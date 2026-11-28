@@ -171,6 +171,7 @@ import {
   getStoredQuickExpenses,
   recordLocalAuditLog
 } from './services/storageService';
+import { syncWarehouseToServer, warehouseApiRef, WarehouseSyncResult } from './services/warehouseSync';
 import './App.css';
 
 const DATE_RANGE_OPTIONS = [
@@ -716,7 +717,7 @@ function DashboardApp() {
   ], [warehouses]);
 
   // Warehouse CRUD Handlers
-  const handleCreateWarehouse = (data: {
+  const handleCreateWarehouse = async (data: {
     code: string;
     nameAr: string;
     nameEn?: string;
@@ -740,21 +741,32 @@ function DashboardApp() {
     try {
       const newWh = createWarehouse(data);
       setWarehouses(getStoredWarehouses());
-      showToast(isAr 
-        ? `تم تسجيل المستودع بنجاح: ${newWh.nameAr} (${newWh.code})` 
+      showToast(isAr
+        ? `تم تسجيل المستودع بنجاح: ${newWh.nameAr} (${newWh.code})`
         : `Warehouse registered: ${newWh.nameAr} (${newWh.code})`);
+      reportWarehouseSync(await syncWarehouseToServer(newWh));
     } catch (err: any) {
       showToast(`${err?.message || 'Error registering warehouse'}`);
     }
   };
 
-  const handleUpdateWarehouse = (id: string, updates: Partial<Warehouse>) => {
+  // Warehouses are kept locally first; this tells the user when the server copy was not saved.
+  const reportWarehouseSync = (result: WarehouseSyncResult) => {
+    if (result.ok) return;
+    showToast(isAr
+      ? `تم الحفظ على هذا الجهاز فقط، وتعذّر الحفظ على الخادم (${result.errorCode})`
+      : `Saved on this device only; the server did not save it (${result.errorCode})`);
+  };
+
+  const handleUpdateWarehouse = async (id: string, updates: Partial<Warehouse>) => {
     try {
+      const previous = warehouses.find(w => w.id === id);
       const updated = updateWarehouse(id, updates);
       setWarehouses(getStoredWarehouses());
-      showToast(isAr 
-        ? `تم تحديث بيانات المستودع: ${updated.nameAr}` 
+      showToast(isAr
+        ? `تم تحديث بيانات المستودع: ${updated.nameAr}`
         : `Warehouse updated: ${updated.nameAr}`);
+      reportWarehouseSync(await syncWarehouseToServer(updated, previous ? warehouseApiRef(previous) : undefined));
     } catch (err: any) {
       showToast(`${err?.message || 'Error updating warehouse'}`);
     }

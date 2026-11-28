@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Product, Warehouse as WarehouseType } from '../../types/warehouse';
 import { getTenantAuthHeaders } from '../../lib/api-client';
+import { syncWarehouseToServer, warehouseApiRef } from '../../services/warehouseSync';
 import { getTranslation } from '../../lib/i18n';
 import PrintBarcodeLabelsModal from '../modals/PrintBarcodeLabelsModal';
 
@@ -120,7 +121,7 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
 
     try {
       const headers = getTenantAuthHeaders();
-      const res = await fetch(`/api/warehouses/${encodeURIComponent(warehouse.id)}/shelves`, {
+      const res = await fetch(`/api/warehouses/${encodeURIComponent(warehouseApiRef(warehouse))}/shelves`, {
         method: 'GET',
         headers
       });
@@ -280,13 +281,13 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
         'Content-Type': 'application/json'
       };
       const isEdit = Boolean(editingShelf && !editingShelf.id.startsWith('shelf-'));
-      const warehouseRef = warehouse.id || warehouse.code;
+      const warehouseRef = warehouseApiRef(warehouse);
       const url = isEdit
         ? `/api/warehouses/${encodeURIComponent(warehouseRef)}/shelves/${encodeURIComponent(editingShelf!.id)}`
         : `/api/warehouses/${encodeURIComponent(warehouseRef)}/shelves`;
       const method = isEdit ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const sendShelf = () => fetch(url, {
         method,
         headers,
         body: JSON.stringify({
@@ -296,8 +297,19 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
         })
       });
 
+      let res = await sendShelf();
+      let err = res.ok ? null : await res.json().catch(() => null);
+
+      // The warehouse may exist only on this device so far: save it to the server, then retry once.
+      if (res.status === 404 && err?.errorCode === 'ERR_WAREHOUSE_NOT_FOUND') {
+        const sync = await syncWarehouseToServer(warehouse);
+        if (sync.ok) {
+          res = await sendShelf();
+          err = res.ok ? null : await res.json().catch(() => null);
+        }
+      }
+
       if (!res.ok) {
-        const err = await res.json().catch(() => null);
         console.error('[ShelfSaveError]', res.status, err);
         const code =
           err?.errorCode ||
@@ -336,7 +348,7 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
     setDrawerError('');
     try {
       const res = await fetch(
-        `/api/warehouses/${encodeURIComponent(warehouse.id)}/shelves/${encodeURIComponent(targetShelfId)}/assign-items`,
+        `/api/warehouses/${encodeURIComponent(warehouseApiRef(warehouse))}/shelves/${encodeURIComponent(targetShelfId)}/assign-items`,
         {
           method: 'POST',
           headers: {

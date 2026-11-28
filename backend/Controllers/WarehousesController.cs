@@ -11,6 +11,18 @@ using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+public class UpsertWarehouseRequest
+{
+    public string? Code { get; set; }
+    public string? Name { get; set; }
+    public string? Location { get; set; }
+    public string? Manager { get; set; }
+    public string? Phone { get; set; }
+    public string? StorageType { get; set; }
+    public string? Type { get; set; }
+    public decimal? Capacity { get; set; }
+}
+
 [ApiController]
 [Route("api/v1/[controller]")]
 [Route("api/[controller]")]
@@ -45,6 +57,7 @@ public class WarehousesController : ControllerBase
 
         // 2. Query warehouses scoped by TenantId
         var query = _context.Warehouses.AsQueryable();
+        Guid? resolvedTenantId = tenantGuid;
 
         if (tenantGuid.HasValue)
         {
@@ -57,6 +70,7 @@ public class WarehousesController : ControllerBase
                 .FirstOrDefaultAsync(t => t.Slug == tenantIdClaim.ToLower());
             if (matchedTenant != null)
             {
+                resolvedTenantId = matchedTenant.Id;
                 query = query.Where(w => w.TenantId == matchedTenant.Id);
             }
         }
@@ -65,6 +79,17 @@ public class WarehousesController : ControllerBase
             .Where(w => w.IsActive)
             .OrderBy(w => w.Code)
             .ToListAsync();
+
+        // A tenant with no warehouse row gets its default main warehouse persisted, so that
+        // dependent features (shelves, stock, invoices) can resolve it by id/code.
+        if (warehouseEntities.Count == 0 && resolvedTenantId.HasValue)
+        {
+            var defaultWarehouse = await EnsureDefaultWarehouseAsync(resolvedTenantId.Value);
+            if (defaultWarehouse != null)
+            {
+                warehouseEntities.Add(defaultWarehouse);
+            }
+        }
 
         var warehouseIds = warehouseEntities.Select(w => w.Id).ToList();
         var stockRows = await _context.WarehouseStocks
@@ -370,5 +395,186 @@ public class WarehousesController : ControllerBase
             success = true,
             message = $"تم تعطيل وحذف المستودع \"{warehouse.Name}\" بنجاح مع الحفاظ على سلامة القيود التاريخية."
         });
+    }
+
+    /// <summary>
+    /// PUT /api/v1/warehouses/{idOrCode}
+    /// Saves a warehouse edited in the dashboard. Warehouses are created client-side first
+    /// (local ids such as "WH-01"), so a warehouse the server has not seen yet is created
+    /// under the caller's tenant (subject to the plan quota) instead of failing.
+    /// </summary>
+    [HttpPut("{idOrCode}")]
+    public async Task<ActionResult<object>> UpsertWarehouse(string idOrCode, [FromBody] UpsertWarehouseRequest? request)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.Name))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_WAREHOUSE_NAME_REQUIRED" });
+        }
+
+        var tenantId = await ResolveCallerTenantIdAsync();
+        if (!tenantId.HasValue)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var tenantWarehouses = _context.Warehouses.IgnoreQueryFilters().Where(w => w.TenantId == tenantId.Value);
+        var warehouse = Guid.TryParse(idOrCode, out var whGuid)
+            ? await tenantWarehouses.FirstOrDefaultAsync(w => w.Id == whGuid)
+            : await tenantWarehouses.FirstOrDefaultAsync(w => w.Code == idOrCode);
+
+        var newCode = string.IsNullOrWhiteSpace(request.Code) ? null : request.Code.Trim().ToUpperInvariant();
+        var isNew = warehouse == null;
+
+        if (isNew)
+        {
+            newCode ??= Guid.TryParse(idOrCode, out _) ? null : idOrCode.Trim().ToUpperInvariant();
+            if (newCode == null)
+            {
+                return NotFound(new { success = false, errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
+            }
+
+            var quotaCheck = await _planService.CheckWarehouseQuotaAsync(tenantId.Value);
+            if (!quotaCheck.IsAllowed)
+            {
+                return StatusCode(403, new
+                {
+                    success = false,
+                    errorCode = quotaCheck.ErrorCode,
+                    details = new
+                    {
+                        currentCount = quotaCheck.CurrentCount,
+                        maxAllowed = quotaCheck.MaxAllowed,
+                        requiredPlan = quotaCheck.RequiredPlan
+                    }
+                });
+            }
+
+            warehouse = new ERP.Warehouse.Api.Models.Warehouse
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId.Value,
+                CreatedAt = DateTime.UtcNow
+            };
+            _context.Warehouses.Add(warehouse);
+        }
+
+        var targetCode = newCode ?? warehouse!.Code;
+        var codeTaken = await tenantWarehouses.AnyAsync(w => w.Id != warehouse!.Id && w.Code == targetCode);
+        if (codeTaken)
+        {
+            return Conflict(new { success = false, errorCode = "ERR_WAREHOUSE_CODE_ALREADY_EXISTS" });
+        }
+
+        warehouse!.Code = targetCode;
+        warehouse.Name = request.Name.Trim();
+        warehouse.Location = string.IsNullOrWhiteSpace(request.Location) ? null : request.Location.Trim();
+        warehouse.ManagerName = string.IsNullOrWhiteSpace(request.Manager) ? null : request.Manager.Trim();
+        warehouse.ContactPhone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
+        warehouse.StorageType = WarehouseStorageTypes.Normalize(request.StorageType);
+        if (!string.IsNullOrWhiteSpace(request.Type))
+        {
+            warehouse.Type = request.Type.Trim().ToUpperInvariant();
+        }
+        if (request.Capacity.HasValue && request.Capacity.Value > 0)
+        {
+            warehouse.TotalCapacity = request.Capacity.Value;
+        }
+        warehouse.IsActive = true;
+        warehouse.UpdatedAt = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new
+        {
+            success = true,
+            created = isNew,
+            id = warehouse.Id.ToString(),
+            code = warehouse.Code,
+            name = warehouse.Name,
+            location = warehouse.Location,
+            manager = warehouse.ManagerName,
+            phone = warehouse.ContactPhone,
+            storageType = warehouse.StorageType,
+            totalCapacity = warehouse.TotalCapacity,
+            isActive = warehouse.IsActive
+        });
+    }
+
+    /// <summary>
+    /// Resolves the caller's tenant from the JWT claims or the dashboard's X-Tenant-Id /
+    /// X-Tenant-Slug headers (each may carry a GUID or a slug).
+    /// </summary>
+    private async Task<Guid?> ResolveCallerTenantIdAsync()
+    {
+        var candidates = new[]
+        {
+            User.FindFirst("tenant_id")?.Value,
+            User.FindFirst("TenantId")?.Value,
+            Request.Headers["X-Tenant-Id"].FirstOrDefault(),
+            User.FindFirst("tenant_slug")?.Value,
+            Request.Headers["X-Tenant-Slug"].FirstOrDefault()
+        };
+
+        foreach (var raw in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var value = raw.Trim();
+            if (Guid.TryParse(value, out var parsed))
+            {
+                if (await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == parsed)) return parsed;
+                continue;
+            }
+            var slug = value.ToLower();
+            var tenant = await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug.ToLower() == slug);
+            if (tenant != null) return tenant.Id;
+        }
+
+        return null;
+    }
+
+    private const string DefaultWarehouseCode = "WH-01";
+
+    /// <summary>
+    /// Persists (or reactivates) the tenant's default main warehouse. Returns null when the
+    /// tenant row does not exist, since the warehouse would violate the tenant foreign key.
+    /// </summary>
+    private async Task<ERP.Warehouse.Api.Models.Warehouse?> EnsureDefaultWarehouseAsync(Guid tenantId)
+    {
+        if (!await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId))
+        {
+            return null;
+        }
+
+        var existing = await _context.Warehouses
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(w => w.TenantId == tenantId && w.Code == DefaultWarehouseCode);
+
+        var nowUtc = DateTime.UtcNow;
+        if (existing != null)
+        {
+            existing.IsActive = true;
+            existing.UpdatedAt = nowUtc;
+        }
+        else
+        {
+            existing = new ERP.Warehouse.Api.Models.Warehouse
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                Code = DefaultWarehouseCode,
+                Name = "المستودع الرئيسي",
+                Location = "بغداد",
+                Type = "WAREHOUSE",
+                StorageType = WarehouseStorageTypes.Standard,
+                TotalCapacity = 10000m,
+                IsActive = true,
+                CreatedAt = nowUtc,
+                UpdatedAt = nowUtc
+            };
+            _context.Warehouses.Add(existing);
+        }
+
+        await _context.SaveChangesAsync();
+        return existing;
     }
 }
