@@ -23,6 +23,16 @@ To check lint only for files you touched: `cd web-dashboard && npx oxlint src/pa
 
 Report the numbers, e.g. "lint: 140 errors / 606 warnings before, 140 / 603 after".
 
+These are the checks CI runs on every pull request (`.github/workflows/ci.yml`). Run the same scripts locally before pushing:
+
+```bash
+bash scripts/ci/backend-build.sh                          # build + warnings vs baseline
+node scripts/ci/lint-baseline.mjs                         # dashboard lint vs baseline
+node scripts/ci/forbidden-patterns.mjs origin/main HEAD   # forbidden patterns in your added lines
+```
+
+Baselines are in `scripts/ci/baselines.json`. If a check fails, fix the code. Never raise a baseline, weaken a rule in `forbidden-patterns.mjs`, or add a suppression to get green. If your change lowers a number, lower the baseline in the same PR.
+
 ## 2. Run the stack locally
 
 ```bash

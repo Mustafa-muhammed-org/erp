@@ -85,6 +85,18 @@ The full audit with file locations is in `docs/SYSTEM_AUDIT_AND_ROADMAP.md`. Fin
 
 The codebase does not pass all checks today. **Your change must not make any number worse**, and must not add a new error in a file you touched.
 
+**CI enforces this on every pull request** (`.github/workflows/ci.yml`):
+- **Backend:** must build, with warnings no higher than the baseline.
+- **Dashboard:** must build, with lint errors and warnings no higher than the baseline.
+- **Guardrails:** `scripts/ci/forbidden-patterns.mjs` rejects added lines that hide failures, suppress checks, compare passwords or PINs with fixed values, send identity headers, or contain secrets. It also flags hex colors, `isAr` text ternaries, `any`, `localStorage` writes, `[AllowAnonymous]` and `Random` document numbers for review.
+
+The baselines live in `scripts/ci/baselines.json`. When your change lowers a number, lower the baseline in the same PR. Never raise a baseline to make CI pass. Run the checks locally before pushing:
+- `bash scripts/ci/backend-build.sh`
+- `node scripts/ci/lint-baseline.mjs` (after `npm --prefix web-dashboard ci`)
+- `node scripts/ci/forbidden-patterns.mjs origin/main HEAD`
+
+Flutter and the WPF host are not covered by CI yet.
+
 | Part | Command (from repo root) | Baseline (2026-11-29) |
 |---|---|---|
 | Backend | `dotnet build backend/ERP.Warehouse.Api.csproj` | 0 errors, 5 warnings |
