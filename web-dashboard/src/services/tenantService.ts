@@ -460,6 +460,8 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   userAccount?: UserAccount;
   userProfile?: import('../types/rbac').UserProfile;
   token?: string;
+  /** false when the server could not be reached and the tenant exists only in this browser */
+  savedOnServer?: boolean;
   message: string;
 }> {
   const cleanSlug = input.slug.trim().toLowerCase();
@@ -514,6 +516,15 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
         contactInfo: input.contactInfo?.trim() || ''
       })
     });
+    if (!res.ok && res.status < 500) {
+      // The server answered and rejected the registration: report it instead of silently
+      // creating a tenant that only exists in this browser.
+      const err = await res.json().catch(() => null);
+      return {
+        success: false,
+        message: err?.message || err?.errorCode || `HTTP ${res.status}`
+      };
+    }
     if (res.ok) {
       const data = await res.json();
       if (data.token) {
@@ -651,6 +662,7 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
     userAccount: newAdminAccount,
     userProfile,
     token: backendToken,
+    savedOnServer: Boolean(backendTenantId),
     message: `تهانينا! تم إنشاء حساب منشأة "${newTenant.name}" بنجاح، وتفعيل فترة التجربة المجانية لمدة 14 يوماً.`
   };
 }
@@ -935,4 +947,57 @@ export async function updateTenantFeatures(
     tenant: target,
     message: `تم حفظ مفاتيح التشغيل المخصصة لمنشأة "${target.name}" بنجاح وتحديث الكاش اللحظي.`
   };
+}
+
+const SERVER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * True for a tenant that was only ever saved in this browser: self-service registration
+ * falls back to local storage (id "tenant-…") when the backend cannot be reached.
+ */
+export function isLocalOnlyTenant(tenant: Pick<Tenant, 'id'>): boolean {
+  return !SERVER_ID_PATTERN.test(tenant.id);
+}
+
+/**
+ * Registers a local-only tenant on the server using its stored details and the admin's
+ * credentials, then adopts the server tenant id locally. Tenant data stays in place because
+ * local storage is keyed by slug, not id.
+ */
+export async function syncLocalTenantToServer(
+  tenant: Tenant,
+  adminUsername: string,
+  adminPassword: string
+): Promise<{ ok: boolean; errorCode?: string }> {
+  try {
+    const res = await fetch('/api/v1/public/tenants/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        companyName: tenant.name,
+        slug: tenant.slug,
+        countryCode: tenant.countryCode || 'IQ',
+        currency: tenant.currency || 'IQD',
+        maxWarehouses: tenant.maxBranches || 1,
+        maxUsers: tenant.maxUsers || 3,
+        wmsEnabled: tenant.features?.multiWarehouse ?? true,
+        posEnabled: tenant.features?.enablePOS ?? true,
+        billingCycle: 'yearly',
+        adminFullName: tenant.adminFullName || adminUsername,
+        adminUsername,
+        adminPassword,
+        contactInfo: tenant.contactInfo || ''
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.tenant?.id) {
+      return { ok: false, errorCode: data?.errorCode || `HTTP_${res.status}` };
+    }
+
+    const serverId = String(data.tenant.id);
+    saveStoredTenants(getStoredTenants().map(t => (t.slug === tenant.slug ? { ...t, id: serverId } : t)));
+    return { ok: true };
+  } catch {
+    return { ok: false, errorCode: 'ERR_NETWORK' };
+  }
 }

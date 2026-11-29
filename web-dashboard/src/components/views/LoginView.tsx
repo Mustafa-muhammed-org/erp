@@ -15,10 +15,43 @@ import {
 } from 'lucide-react';
 import { UserAccount, UserProfile, buildUserProfileFromAccount } from '../../types/rbac';
 import { getStoredUsers, getAllStoredUsersMaster } from '../../services/storageService';
-import { getStoredTenants, createDefaultFeaturesForPreset } from '../../services/tenantService';
+import { getStoredTenants, createDefaultFeaturesForPreset, isLocalOnlyTenant, syncLocalTenantToServer } from '../../services/tenantService';
 import { getRoleDefaultNav } from '../../auth/login-handler';
 import { saveStoredJwtToken } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
+import { toast } from 'sonner';
+
+/**
+ * For "admin@slug" whose company exists only in this browser, registers that company on the
+ * server with the typed credentials. Only the company admin can do this, and only when the
+ * password matches the locally stored one.
+ */
+async function syncLocalTenantForLogin(
+  identifier: string,
+  password: string
+): Promise<{ attempted: boolean; ok?: boolean; errorCode?: string }> {
+  const [userPrefix, slug] = identifier.split('@').map(part => (part || '').trim().toLowerCase());
+  if (!userPrefix || !slug) return { attempted: false };
+
+  const tenant = getStoredTenants().find(t => t.slug.toLowerCase() === slug);
+  if (!tenant || !tenant.isActive || !isLocalOnlyTenant(tenant)) return { attempted: false };
+
+  const adminUsername = (tenant.adminUsername || '').toLowerCase().trim();
+  const adminPrefix = adminUsername.includes('@') ? adminUsername.split('@')[0] : adminUsername;
+  if (adminPrefix !== userPrefix) return { attempted: false };
+
+  const localAccount = getAllStoredUsersMaster().find(u => {
+    const uname = u.username.toLowerCase().trim();
+    const uSlug = (u.tenantSlug || (uname.includes('@') ? uname.split('@')[1] : '')).toLowerCase();
+    const uPrefix = uname.includes('@') ? uname.split('@')[0] : uname;
+    return uSlug === slug && uPrefix === userPrefix;
+  });
+  const storedPassword = localAccount?.password || '';
+  if (storedPassword && storedPassword !== password) return { attempted: false };
+
+  const result = await syncLocalTenantToServer(tenant, userPrefix, password);
+  return { attempted: true, ...result };
+}
 
 interface LoginViewProps {
   onLoginSuccess: (profile: UserProfile, account: UserAccount) => void;
@@ -64,11 +97,32 @@ export default function LoginView({
 
     // 1. Try Backend Authentication API First
     try {
-      const apiRes = await fetch('/api/v1/auth/login', {
+      const postLogin = () => fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanUser, password })
       });
+
+      let apiRes = await postLogin();
+      let tenantSyncFailed = false;
+
+      // The server does not know this account: if its company exists only in this browser,
+      // register the company on the server with the same credentials, then log in again.
+      if (apiRes.status === 401) {
+        const sync = await syncLocalTenantForLogin(cleanUser, password);
+        if (sync.attempted && sync.ok) {
+          apiRes = await postLogin();
+          toast.success(isAr
+            ? 'تمت مزامنة منشأتك مع الخادم، وأصبحت بياناتها تُحفظ على الخادم.'
+            : 'Your company is now synced to the server.');
+        } else if (sync.attempted) {
+          tenantSyncFailed = true;
+          toast.error(isAr
+            ? `تعذّرت مزامنة منشأتك مع الخادم (${sync.errorCode})، فتم الدخول على هذا الجهاز فقط ولن تُحفظ التعديلات على الخادم.`
+            : `Could not sync your company to the server (${sync.errorCode}); signed in on this device only.`,
+            { duration: 12000 });
+        }
+      }
 
       if (apiRes.ok) {
         const data = await apiRes.json();
@@ -85,7 +139,7 @@ export default function LoginView({
           onLoginSuccess(serverProfile, data.user);
           return;
         }
-      } else if (apiRes.status === 401 || apiRes.status === 400 || apiRes.status === 403) {
+      } else if (!tenantSyncFailed && (apiRes.status === 401 || apiRes.status === 400 || apiRes.status === 403)) {
         const err = await apiRes.json().catch(() => ({}));
         setIsLoading(false);
         const errCode = (err.errorCode || err.error_code) as string | undefined;
