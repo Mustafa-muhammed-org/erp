@@ -23,14 +23,13 @@ import {
   createReceiptVoucher,
   createPaymentVoucher,
   transferTreasuryFunds,
-  createTreasuryAccount,
-  updateTreasuryAccount,
   toggleTreasuryAccountActive,
   formatTreasuryErrorMessage,
+  normalizeAccountSubtype,
   TreasuryAccountRecord,
-  TreasuryAccountType,
   TreasuryVoucherRecord
 } from '../../services/treasuryService';
+import { AddFinancialAccountModal } from '../treasury/AddFinancialAccountModal';
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDate, formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
@@ -81,12 +80,6 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   // Add / Edit Account Modal State
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<TreasuryAccountRecord | null>(null);
-  const [accName, setAccName] = useState('');
-  const [accType, setAccType] = useState<TreasuryAccountType>('Cashbox');
-  const [accCurrency, setAccCurrency] = useState(financialSettings.baseCurrency.code || 'IQD');
-  const [accInitialBalance, setAccInitialBalance] = useState<number>(0);
-  const [accError, setAccError] = useState('');
-  const [isSavingAccount, setIsSavingAccount] = useState(false);
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab);
@@ -130,10 +123,12 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
     return acc.nameEn || acc.name;
   };
 
-  const getAccountTypeLabel = (type: TreasuryAccountType) => {
-    if (type === 'BankAccount') return getTranslation(lang, 'finance.accountTypeBank');
-    if (type === 'DigitalWallet') return getTranslation(lang, 'finance.accountTypeWallet');
-    return getTranslation(lang, 'finance.accountTypeCashbox');
+  const getAccountTypeLabel = (acc: TreasuryAccountRecord) => {
+    const subtype = normalizeAccountSubtype(acc.accountSubtype, acc.accountType, acc.code, acc.name);
+    if (subtype === 'ZAINCASH') return getTranslation(lang, 'finance.typeCardZainTitle');
+    if (subtype === 'QICARD') return getTranslation(lang, 'finance.typeCardQiTitle');
+    if (subtype === 'BANK') return getTranslation(lang, 'finance.typeCardBankTitle');
+    return getTranslation(lang, 'finance.typeCardCashTitle');
   };
 
   // Liquidity totals from ACTIVE accounts only
@@ -274,59 +269,12 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
   const openCreateAccountModal = () => {
     setEditingAccount(null);
-    setAccName('');
-    setAccType('DigitalWallet');
-    setAccCurrency(financialSettings.baseCurrency.code || 'IQD');
-    setAccInitialBalance(0);
-    setAccError('');
     setAccountModalOpen(true);
   };
 
   const openEditAccountModal = (acc: TreasuryAccountRecord) => {
     setEditingAccount(acc);
-    setAccName(acc.name);
-    setAccType(acc.accountType);
-    setAccCurrency(acc.currency || financialSettings.baseCurrency.code || 'IQD');
-    setAccInitialBalance(acc.currentBalance);
-    setAccError('');
     setAccountModalOpen(true);
-  };
-
-  const handleSaveAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSavingAccount) return;
-    setAccError('');
-
-    if (!accName.trim()) {
-      setAccError(formatTreasuryErrorMessage({ errorCode: 'ERR_TREASURY_ACCOUNT_NAME_REQUIRED' }, lang));
-      return;
-    }
-
-    setIsSavingAccount(true);
-    try {
-      if (editingAccount) {
-        await updateTreasuryAccount(editingAccount.id, {
-          name: accName.trim(),
-          accountType: accType,
-          currency: accCurrency
-        });
-        showToast(getTranslation(lang, 'finance.accountUpdatedToast'));
-      } else {
-        await createTreasuryAccount({
-          name: accName.trim(),
-          accountType: accType,
-          currency: accCurrency,
-          initialBalance: accInitialBalance
-        });
-        showToast(getTranslation(lang, 'finance.accountCreatedToast'));
-      }
-      await loadTreasuryData();
-      setAccountModalOpen(false);
-    } catch (err: any) {
-      setAccError(formatTreasuryErrorMessage(err, lang));
-    } finally {
-      setIsSavingAccount(false);
-    }
   };
 
   const handleToggleAccountVisibility = async (acc: TreasuryAccountRecord) => {
@@ -586,10 +534,15 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-muted-foreground">
-                  {getAccountTypeLabel(acc.accountType)}
+                  {getAccountTypeLabel(acc)}
                 </span>
 
                 <div className="flex items-center gap-1.5">
+                  {acc.isDefaultPos && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/10 text-primary border border-primary/20">
+                      {getTranslation(lang, 'finance.defaultPosBadge')}
+                    </span>
+                  )}
                   {!acc.isActive && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-muted text-muted-foreground border border-border">
                       {getTranslation(lang, 'finance.hiddenAccountBadge')}
@@ -603,11 +556,18 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
               <div>
                 <h3 className="m-0 text-sm font-extrabold text-foreground">
-                  {getAccountDisplayName(acc)}
+                  <bdi dir="auto">{getAccountDisplayName(acc)}</bdi>
                 </h3>
-                {acc.code && (
-                  <span className="text-[11px] font-mono text-primary font-semibold">{acc.code}</span>
-                )}
+                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                  {acc.code && (
+                    <span dir="ltr" className="text-[11px] font-semibold text-primary">{acc.code}</span>
+                  )}
+                  {acc.walletOrAccountNumber && (
+                    <span dir="ltr" className="text-[11px] text-muted-foreground tabular-nums">
+                      • {acc.walletOrAccountNumber}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="border-t border-border pt-2.5 mt-1 flex items-end justify-between gap-2">
@@ -883,7 +843,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                   onClick={() => setVoucherModalMode(null)}
                   className="px-4 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-bold"
                 >
-                  {getTranslation(lang, 'actions.cancel')}
+                  {getTranslation(lang, 'common.actions.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1015,7 +975,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                   onClick={() => setIsTransferModalOpen(false)}
                   className="px-4 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-bold"
                 >
-                  {getTranslation(lang, 'actions.cancel')}
+                  {getTranslation(lang, 'common.actions.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1030,110 +990,15 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
         </ModalBackdropPortal>
       )}
 
-      {/* Add / Edit Account Modal */}
-      {accountModalOpen && (
-        <ModalBackdropPortal onClose={() => !isSavingAccount && setAccountModalOpen(false)} dir={isAr ? 'rtl' : 'ltr'}>
-          <div className="bg-card border border-border rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-foreground" onClick={e => e.stopPropagation()}>
-            <div className="flex justify-between items-center border-b border-border pb-3">
-              <h3 className="font-extrabold text-sm m-0">
-                {getTranslation(lang, editingAccount ? 'finance.editAccountModalTitle' : 'finance.addAccountModalTitle')}
-              </h3>
-              <button type="button" onClick={() => !isSavingAccount && setAccountModalOpen(false)} className="p-1 hover:bg-muted rounded-lg">
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAccount} className="space-y-3">
-              {accError && (
-                <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold flex items-center gap-2">
-                  <AlertCircle size={15} className="shrink-0" />
-                  <span>{accError}</span>
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-foreground">
-                  {getTranslation(lang, 'finance.accountNameLabel')} <span className="text-destructive">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={accName}
-                  onChange={e => setAccName(e.target.value)}
-                  placeholder={getTranslation(lang, 'finance.accountNamePlaceholder')}
-                  className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-foreground">
-                    {getTranslation(lang, 'finance.accountTypeLabel')}
-                  </label>
-                  <select
-                    value={accType}
-                    onChange={e => setAccType(e.target.value as TreasuryAccountType)}
-                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary cursor-pointer"
-                  >
-                    <option value="Cashbox">{getTranslation(lang, 'finance.accountTypeCashbox')}</option>
-                    <option value="BankAccount">{getTranslation(lang, 'finance.accountTypeBank')}</option>
-                    <option value="DigitalWallet">{getTranslation(lang, 'finance.accountTypeWallet')}</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-foreground">
-                    {getTranslation(lang, 'finance.accountCurrencyLabel')}
-                  </label>
-                  <select
-                    value={accCurrency}
-                    onChange={e => setAccCurrency(e.target.value)}
-                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-mono font-semibold outline-none focus:border-primary cursor-pointer"
-                  >
-                    <option value="IQD">IQD</option>
-                    <option value="USD">USD</option>
-                  </select>
-                </div>
-              </div>
-
-              {!editingAccount && (
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-foreground">
-                    {getTranslation(lang, 'finance.openingBalanceLabel')}
-                  </label>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    step="0.01"
-                    value={accInitialBalance || ''}
-                    onChange={e => setAccInitialBalance(Math.max(0, parseFloat(e.target.value) || 0))}
-                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground font-mono tabular-nums font-bold text-xs outline-none focus:border-primary"
-                  />
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  disabled={isSavingAccount}
-                  onClick={() => setAccountModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-bold"
-                >
-                  {getTranslation(lang, 'actions.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingAccount}
-                  className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold disabled:opacity-50"
-                >
-                  {getTranslation(lang, 'actions.save')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </ModalBackdropPortal>
-      )}
+      {/* Add / Edit Account Modal (Redesigned Sleek Fintech Modal) */}
+      <AddFinancialAccountModal
+        isOpen={accountModalOpen}
+        lang={lang}
+        defaultCurrency={financialSettings.baseCurrency.code || 'IQD'}
+        editingAccount={editingAccount}
+        onClose={() => setAccountModalOpen(false)}
+        onSuccess={loadTreasuryData}
+      />
     </div>
   );
 }

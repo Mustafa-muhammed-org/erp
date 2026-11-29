@@ -1,13 +1,17 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/treasury")]
 [Route("api/v1/treasury")]
@@ -17,11 +21,10 @@ public class TreasuryController : ControllerBase
     private readonly ITenantPlanService _planService;
     private readonly ILogger<TreasuryController> _logger;
 
-    private static readonly HashSet<string> ValidAccountTypes = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ValidCurrencies = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Cashbox",
-        "BankAccount",
-        "DigitalWallet"
+        "IQD",
+        "USD"
     };
 
     public TreasuryController(AppDbContext context, ITenantPlanService planService, ILogger<TreasuryController> logger)
@@ -37,19 +40,33 @@ public class TreasuryController : ControllerBase
         ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
         ?? "System";
 
-    private static string NormalizeAccountType(string? rawType)
+    private (Guid? TenantId, bool IsPlatformAdmin) GetVerifiedCallerScope()
     {
-        var trimmed = (rawType ?? "Cashbox").Trim();
-        if (string.Equals(trimmed, "CASH", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, "Cashbox", StringComparison.OrdinalIgnoreCase))
-            return "Cashbox";
-        if (string.Equals(trimmed, "BANK", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, "BankAccount", StringComparison.OrdinalIgnoreCase))
-            return "BankAccount";
-        if (string.Equals(trimmed, "WALLET", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, "DigitalWallet", StringComparison.OrdinalIgnoreCase))
-            return "DigitalWallet";
-        return string.Empty;
+        if (User?.Identity?.IsAuthenticated != true)
+            return (null, false);
+
+        var isPlatformAdmin =
+            User.IsInRole("PlatformSuperAdmin") ||
+            User.HasClaim(ClaimTypes.Role, "PlatformSuperAdmin") ||
+            User.HasClaim("role", "PlatformSuperAdmin");
+
+        var claimTenant = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        Guid? tenantId = Guid.TryParse(claimTenant, out var parsed) && parsed != Guid.Empty ? parsed : null;
+        return (tenantId, isPlatformAdmin);
+    }
+
+    private static (string CanonicalType, string Subtype)? NormalizeAccountTypeAndSubtype(string? rawType)
+    {
+        var trimmed = (rawType ?? "CASH").Trim().ToUpperInvariant();
+        return trimmed switch
+        {
+            "CASH" or "CASHBOX" => ("Cashbox", "CASH"),
+            "ZAINCASH" => ("DigitalWallet", "ZAINCASH"),
+            "WALLET" or "DIGITALWALLET" => ("DigitalWallet", "ZAINCASH"),
+            "QICARD" => ("BankAccount", "QICARD"),
+            "BANK" or "BANKACCOUNT" => ("BankAccount", "BANK"),
+            _ => null
+        };
     }
 
     // =========================================================================
@@ -57,6 +74,7 @@ public class TreasuryController : ControllerBase
     // =========================================================================
 
     [HttpGet("vouchers")]
+    [HasPermission(Permissions.Treasury.AccountsView)]
     public async Task<IActionResult> GetVouchers(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
@@ -143,6 +161,7 @@ public class TreasuryController : ControllerBase
     }
 
     [HttpPost("vouchers/receipt")]
+    [HasPermission(Permissions.Treasury.VouchersManage)]
     public async Task<IActionResult> CreateReceiptVoucher([FromBody] TreasuryVoucherRequestDto dto)
     {
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);
@@ -255,6 +274,7 @@ public class TreasuryController : ControllerBase
     }
 
     [HttpPost("vouchers/payment")]
+    [HasPermission(Permissions.Treasury.VouchersManage)]
     public async Task<IActionResult> CreatePaymentVoucher([FromBody] TreasuryVoucherRequestDto dto)
     {
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);
@@ -378,6 +398,7 @@ public class TreasuryController : ControllerBase
     }
 
     [HttpPost("transfers")]
+    [HasPermission(Permissions.Treasury.VouchersManage)]
     public async Task<IActionResult> TransferFunds([FromBody] TreasuryTransferRequestDto dto)
     {
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);
@@ -526,12 +547,19 @@ public class TreasuryController : ControllerBase
     // =========================================================================
 
     [HttpGet("accounts")]
+    [HasPermission(Permissions.Treasury.AccountsView)]
     public async Task<IActionResult> GetAccounts([FromQuery] bool includeInactive = false)
     {
-        var tenantId = _context.CurrentTenantId;
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         var query = _context.CashBoxes
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
+            .Where(cb => !callerTenantId.HasValue || cb.TenantId == callerTenantId.Value);
 
         if (!includeInactive)
         {
@@ -539,7 +567,8 @@ public class TreasuryController : ControllerBase
         }
 
         var accounts = await query
-            .OrderByDescending(cb => cb.IsActive)
+            .OrderByDescending(cb => cb.IsDefaultPos)
+            .ThenByDescending(cb => cb.IsActive)
             .ThenBy(cb => cb.Code)
             .Select(cb => new
             {
@@ -547,8 +576,12 @@ public class TreasuryController : ControllerBase
                 cb.Code,
                 cb.Name,
                 cb.AccountType,
+                cb.AccountSubtype,
                 cb.Currency,
                 cb.CurrentBalance,
+                cb.WalletOrAccountNumber,
+                cb.IsDefaultPos,
+                cb.Notes,
                 cb.IsActive,
                 cb.CreatedAt,
                 cb.UpdatedAt
@@ -559,31 +592,48 @@ public class TreasuryController : ControllerBase
     }
 
     [HttpPost("accounts")]
-    public async Task<IActionResult> CreateAccount([FromBody] CreateTreasuryAccountDto dto)
+    [HasPermission(Permissions.Treasury.CashBoxesManage)]
+    public async Task<IActionResult> CreateAccount([FromBody] CreateTreasuryAccountDto? dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.Name))
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Name))
         {
             return BadRequest(new { errorCode = "ERR_TREASURY_ACCOUNT_NAME_REQUIRED" });
         }
 
-        var normalizedType = NormalizeAccountType(dto.AccountType);
-        if (string.IsNullOrEmpty(normalizedType) || !ValidAccountTypes.Contains(normalizedType))
+        var (callerTenantId, _) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var tenantId = callerTenantId.Value;
+
+        var typeResolution = NormalizeAccountTypeAndSubtype(dto.AccountType);
+        if (!typeResolution.HasValue)
         {
             return BadRequest(new { errorCode = "ERR_INVALID_ACCOUNT_TYPE" });
         }
 
-        var initialBalance = Math.Round(dto.InitialBalance, 4, MidpointRounding.AwayFromZero);
-        if (initialBalance < 0m)
+        var (normalizedType, accountSubtype) = typeResolution.Value;
+        var currency = string.IsNullOrWhiteSpace(dto.Currency) ? "IQD" : dto.Currency.Trim().ToUpperInvariant();
+        if (!ValidCurrencies.Contains(currency))
         {
-            return BadRequest(new { errorCode = "ERR_INVALID_AMOUNT" });
+            return BadRequest(new { errorCode = "ERR_INVALID_CURRENCY" });
         }
 
-        var tenantId = _context.CurrentTenantId;
+        var rawOpening = dto.OpeningBalance ?? dto.InitialBalance;
+        var openingBalance = Math.Round(rawOpening, 4, MidpointRounding.AwayFromZero);
+        if (openingBalance < 0m)
+        {
+            return BadRequest(new { errorCode = "ERR_INVALID_OPENING_BALANCE" });
+        }
+
         var multiBoxCheck = await _planService.CheckFeatureAccessAsync(tenantId, PlanFeatureKeys.MultipleBanksAndCashboxes);
         if (!multiBoxCheck.IsAllowed)
         {
             var existingBoxesCount = await _context.CashBoxes
-                .CountAsync(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+                .IgnoreQueryFilters()
+                .CountAsync(cb => cb.IsActive && cb.TenantId == tenantId);
 
             if (normalizedType != "Cashbox" || existingBoxesCount >= 1)
             {
@@ -602,39 +652,68 @@ public class TreasuryController : ControllerBase
         }
 
         var actor = CurrentActorName;
-        var currency = string.IsNullOrWhiteSpace(dto.Currency) ? "IQD" : dto.Currency.Trim().ToUpperInvariant();
+        var cleanName = dto.Name.Trim();
+        var cleanWalletOrAccountNumber = string.IsNullOrWhiteSpace(dto.WalletOrAccountNumber)
+            ? null
+            : dto.WalletOrAccountNumber.Trim();
+        var cleanNotes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
+        if (cleanNotes != null && cleanNotes.Length > 500)
+        {
+            cleanNotes = cleanNotes[..500];
+        }
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
+            var nameExists = await _context.CashBoxes
+                .IgnoreQueryFilters()
+                .AnyAsync(cb => cb.TenantId == tenantId && cb.Name.ToLower() == cleanName.ToLower());
+
+            if (nameExists)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new { errorCode = "ERR_DUPLICATE_ACCOUNT_NAME" });
+            }
+
             string code;
             if (!string.IsNullOrWhiteSpace(dto.Code))
             {
                 code = dto.Code.Trim().ToUpperInvariant();
                 var exists = await _context.CashBoxes
-                    .AnyAsync(cb => (!tenantId.HasValue || cb.TenantId == tenantId.Value) && cb.Code.ToUpper() == code);
+                    .IgnoreQueryFilters()
+                    .AnyAsync(cb => cb.TenantId == tenantId && cb.Code.ToUpper() == code);
                 if (exists)
                 {
                     await transaction.RollbackAsync();
-                    return BadRequest(new { errorCode = "ERR_TREASURY_ACCOUNT_CODE_EXISTS" });
+                    return Conflict(new { errorCode = "ERR_TREASURY_ACCOUNT_CODE_EXISTS" });
                 }
             }
             else
             {
-                var prefix = normalizedType switch
+                var prefix = accountSubtype switch
                 {
-                    "BankAccount" => "BNK",
-                    "DigitalWallet" => "WAL",
+                    "ZAINCASH" => "WAL",
+                    "QICARD" => "QI",
+                    "BANK" => "BNK",
                     _ => "CB"
                 };
                 var count = await _context.CashBoxes
-                    .CountAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
+                    .IgnoreQueryFilters()
+                    .CountAsync(cb => cb.TenantId == tenantId);
                 var seq = count + 1;
                 do
                 {
                     code = $"{prefix}-{seq:D2}";
                     seq++;
-                } while (await _context.CashBoxes.AnyAsync(cb => (!tenantId.HasValue || cb.TenantId == tenantId.Value) && cb.Code.ToUpper() == code));
+                } while (await _context.CashBoxes.IgnoreQueryFilters().AnyAsync(cb => cb.TenantId == tenantId && cb.Code.ToUpper() == code));
+            }
+
+            if (dto.IsDefaultPos)
+            {
+                await _context.CashBoxes
+                    .IgnoreQueryFilters()
+                    .Where(cb => cb.TenantId == tenantId && cb.IsDefaultPos)
+                    .ExecuteUpdateAsync(s => s.SetProperty(cb => cb.IsDefaultPos, false));
             }
 
             var now = DateTime.UtcNow;
@@ -643,10 +722,14 @@ public class TreasuryController : ControllerBase
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
                 Code = code,
-                Name = dto.Name.Trim(),
+                Name = cleanName,
                 AccountType = normalizedType,
+                AccountSubtype = accountSubtype,
                 Currency = currency,
-                CurrentBalance = initialBalance,
+                CurrentBalance = openingBalance,
+                WalletOrAccountNumber = cleanWalletOrAccountNumber,
+                IsDefaultPos = dto.IsDefaultPos,
+                Notes = cleanNotes,
                 IsActive = true,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -654,21 +737,21 @@ public class TreasuryController : ControllerBase
 
             _context.CashBoxes.Add(cashBox);
 
-            if (initialBalance > 0m)
+            if (openingBalance > 0m)
             {
-                var openingRef = $"RV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+                var openingRef = $"OB-{code}-{now:yyyyMMdd}";
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     CashBoxId = cashBox.Id,
                     TransactionType = "RECEIPT",
-                    Amount = initialBalance,
-                    BalanceAfter = initialBalance,
+                    Amount = openingBalance,
+                    BalanceAfter = openingBalance,
                     ReferenceNumber = openingRef,
                     PartyName = cashBox.Name,
                     VoucherDate = DateTimeOffset.UtcNow,
-                    Notes = openingRef,
+                    Notes = cleanNotes ?? openingRef,
                     CreatedBy = actor,
                     CreatedAt = DateTimeOffset.UtcNow
                 });
@@ -682,7 +765,16 @@ public class TreasuryController : ControllerBase
                 Action = "CREATE_TREASURY_ACC",
                 EntityName = "cash_boxes",
                 EntityId = cashBox.Id.ToString(),
-                NewValues = JsonSerializer.Serialize(new { cashBox.Code, cashBox.Name, cashBox.AccountType, cashBox.Currency, cashBox.CurrentBalance }),
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    cashBox.Code,
+                    cashBox.Name,
+                    cashBox.AccountType,
+                    cashBox.AccountSubtype,
+                    cashBox.Currency,
+                    cashBox.CurrentBalance,
+                    cashBox.IsDefaultPos
+                }),
                 Timestamp = DateTimeOffset.UtcNow
             });
 
@@ -695,8 +787,12 @@ public class TreasuryController : ControllerBase
                 cashBox.Code,
                 cashBox.Name,
                 cashBox.AccountType,
+                cashBox.AccountSubtype,
                 cashBox.Currency,
                 cashBox.CurrentBalance,
+                cashBox.WalletOrAccountNumber,
+                cashBox.IsDefaultPos,
+                cashBox.Notes,
                 cashBox.IsActive,
                 cashBox.CreatedAt
             });
@@ -710,71 +806,166 @@ public class TreasuryController : ControllerBase
     }
 
     [HttpPut("accounts/{id:guid}")]
-    public async Task<IActionResult> UpdateAccount(Guid id, [FromBody] UpdateTreasuryAccountDto dto)
+    [HasPermission(Permissions.Treasury.CashBoxesManage)]
+    public async Task<IActionResult> UpdateAccount(Guid id, [FromBody] UpdateTreasuryAccountDto? dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.Name))
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Name))
         {
             return BadRequest(new { errorCode = "ERR_TREASURY_ACCOUNT_NAME_REQUIRED" });
         }
 
-        var normalizedType = NormalizeAccountType(dto.AccountType);
-        if (string.IsNullOrEmpty(normalizedType) || !ValidAccountTypes.Contains(normalizedType))
+        var typeResolution = NormalizeAccountTypeAndSubtype(dto.AccountType);
+        if (!typeResolution.HasValue)
         {
             return BadRequest(new { errorCode = "ERR_INVALID_ACCOUNT_TYPE" });
         }
 
-        var tenantId = _context.CurrentTenantId;
-        var cashBox = await _context.CashBoxes
-            .FirstOrDefaultAsync(cb => cb.Id == id && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-
-        if (cashBox == null)
+        var (normalizedType, accountSubtype) = typeResolution.Value;
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
         {
-            return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
         }
 
-        if (dto.IsActive.HasValue && !dto.IsActive.Value && cashBox.IsActive)
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        try
         {
-            var otherActiveCount = await _context.CashBoxes
-                .CountAsync(cb => cb.Id != id && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-            if (otherActiveCount == 0)
+            var cashBox = await _context.CashBoxes
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(cb => cb.Id == id && (!callerTenantId.HasValue || cb.TenantId == callerTenantId.Value));
+
+            if (cashBox == null)
             {
-                return BadRequest(new { errorCode = "ERR_LAST_ACTIVE_TREASURY_ACCOUNT" });
+                await transaction.RollbackAsync();
+                return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
             }
-        }
 
-        cashBox.Name = dto.Name.Trim();
-        cashBox.AccountType = normalizedType;
-        if (!string.IsNullOrWhiteSpace(dto.Currency))
-        {
-            cashBox.Currency = dto.Currency.Trim().ToUpperInvariant();
-        }
-        if (dto.IsActive.HasValue)
-        {
-            cashBox.IsActive = dto.IsActive.Value;
-        }
-        cashBox.UpdatedAt = DateTime.UtcNow;
+            var targetTenantId = cashBox.TenantId;
+            var cleanName = dto.Name.Trim();
+            var nameExists = await _context.CashBoxes
+                .IgnoreQueryFilters()
+                .AnyAsync(cb =>
+                    cb.Id != id &&
+                    cb.TenantId == targetTenantId &&
+                    cb.Name.ToLower() == cleanName.ToLower());
 
-        await _context.SaveChangesAsync();
+            if (nameExists)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new { errorCode = "ERR_DUPLICATE_ACCOUNT_NAME" });
+            }
 
-        return Ok(new
+            if (!string.IsNullOrWhiteSpace(dto.Currency))
+            {
+                var nextCurrency = dto.Currency.Trim().ToUpperInvariant();
+                if (!ValidCurrencies.Contains(nextCurrency))
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { errorCode = "ERR_INVALID_CURRENCY" });
+                }
+
+                if (!string.Equals(cashBox.Currency, nextCurrency, StringComparison.OrdinalIgnoreCase))
+                {
+                    var hasLedgerOrBalance = cashBox.CurrentBalance != 0m || await _context.TreasuryTransactions
+                        .IgnoreQueryFilters()
+                        .AnyAsync(tt => tt.CashBoxId == cashBox.Id && tt.TenantId == targetTenantId);
+
+                    if (hasLedgerOrBalance)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { errorCode = "ERR_CURRENCY_CHANGE_BLOCKED" });
+                    }
+
+                    cashBox.Currency = nextCurrency;
+                }
+            }
+
+            if (dto.IsActive.HasValue && !dto.IsActive.Value && cashBox.IsActive)
+            {
+                var otherActiveCount = await _context.CashBoxes
+                    .IgnoreQueryFilters()
+                    .CountAsync(cb => cb.Id != id && cb.IsActive && cb.TenantId == targetTenantId);
+                if (otherActiveCount == 0)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { errorCode = "ERR_LAST_ACTIVE_TREASURY_ACCOUNT" });
+                }
+            }
+
+            if (dto.IsDefaultPos == true && targetTenantId.HasValue)
+            {
+                await _context.CashBoxes
+                    .IgnoreQueryFilters()
+                    .Where(cb => cb.TenantId == targetTenantId && cb.Id != id && cb.IsDefaultPos)
+                    .ExecuteUpdateAsync(s => s.SetProperty(cb => cb.IsDefaultPos, false));
+            }
+
+            cashBox.Name = cleanName;
+            cashBox.AccountType = normalizedType;
+            cashBox.AccountSubtype = accountSubtype;
+            if (dto.WalletOrAccountNumber != null)
+            {
+                cashBox.WalletOrAccountNumber = string.IsNullOrWhiteSpace(dto.WalletOrAccountNumber)
+                    ? null
+                    : dto.WalletOrAccountNumber.Trim();
+            }
+            if (dto.IsDefaultPos.HasValue)
+            {
+                cashBox.IsDefaultPos = dto.IsDefaultPos.Value;
+            }
+            if (dto.Notes != null)
+            {
+                var trimmedNotes = dto.Notes.Trim();
+                cashBox.Notes = string.IsNullOrEmpty(trimmedNotes)
+                    ? null
+                    : (trimmedNotes.Length > 500 ? trimmedNotes[..500] : trimmedNotes);
+            }
+            if (dto.IsActive.HasValue)
+            {
+                cashBox.IsActive = dto.IsActive.Value;
+            }
+            cashBox.UpdatedAt = DateTime.UtcNow;
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                cashBox.Id,
+                cashBox.Code,
+                cashBox.Name,
+                cashBox.AccountType,
+                cashBox.AccountSubtype,
+                cashBox.Currency,
+                cashBox.CurrentBalance,
+                cashBox.WalletOrAccountNumber,
+                cashBox.IsDefaultPos,
+                cashBox.Notes,
+                cashBox.IsActive,
+                cashBox.UpdatedAt
+            });
+        }
+        catch (Exception ex)
         {
-            cashBox.Id,
-            cashBox.Code,
-            cashBox.Name,
-            cashBox.AccountType,
-            cashBox.Currency,
-            cashBox.CurrentBalance,
-            cashBox.IsActive,
-            cashBox.UpdatedAt
-        });
+            await transaction.RollbackAsync();
+            _logger.LogError(ex, "Failed to update treasury account {AccountId}", id);
+            return StatusCode(500, new { errorCode = "ERR_TREASURY_ACCOUNT_SAVE_FAILED" });
+        }
     }
 
     [HttpPatch("accounts/{id:guid}/toggle")]
+    [HasPermission(Permissions.Treasury.CashBoxesManage)]
     public async Task<IActionResult> ToggleAccountActive(Guid id)
     {
-        var tenantId = _context.CurrentTenantId;
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         var cashBox = await _context.CashBoxes
-            .FirstOrDefaultAsync(cb => cb.Id == id && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(cb => cb.Id == id && (!callerTenantId.HasValue || cb.TenantId == callerTenantId.Value));
 
         if (cashBox == null)
         {
@@ -784,7 +975,8 @@ public class TreasuryController : ControllerBase
         if (cashBox.IsActive)
         {
             var otherActiveCount = await _context.CashBoxes
-                .CountAsync(cb => cb.Id != id && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+                .IgnoreQueryFilters()
+                .CountAsync(cb => cb.Id != id && cb.IsActive && cb.TenantId == cashBox.TenantId);
             if (otherActiveCount == 0)
             {
                 return BadRequest(new { errorCode = "ERR_LAST_ACTIVE_TREASURY_ACCOUNT" });
@@ -801,19 +993,30 @@ public class TreasuryController : ControllerBase
             cashBox.Code,
             cashBox.Name,
             cashBox.AccountType,
+            cashBox.AccountSubtype,
             cashBox.Currency,
             cashBox.CurrentBalance,
+            cashBox.WalletOrAccountNumber,
+            cashBox.IsDefaultPos,
+            cashBox.Notes,
             cashBox.IsActive,
             cashBox.UpdatedAt
         });
     }
 
     [HttpDelete("accounts/{id:guid}")]
+    [HasPermission(Permissions.Treasury.CashBoxesManage)]
     public async Task<IActionResult> DeactivateAccount(Guid id)
     {
-        var tenantId = _context.CurrentTenantId;
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         var cashBox = await _context.CashBoxes
-            .FirstOrDefaultAsync(cb => cb.Id == id && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(cb => cb.Id == id && (!callerTenantId.HasValue || cb.TenantId == callerTenantId.Value));
 
         if (cashBox == null)
         {
@@ -821,7 +1024,8 @@ public class TreasuryController : ControllerBase
         }
 
         var otherActiveCount = await _context.CashBoxes
-            .CountAsync(cb => cb.Id != id && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+            .IgnoreQueryFilters()
+            .CountAsync(cb => cb.Id != id && cb.IsActive && cb.TenantId == cashBox.TenantId);
         if (otherActiveCount == 0)
         {
             return BadRequest(new { errorCode = "ERR_LAST_ACTIVE_TREASURY_ACCOUNT" });

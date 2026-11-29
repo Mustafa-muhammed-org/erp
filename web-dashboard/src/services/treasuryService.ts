@@ -9,6 +9,7 @@ import { getTranslation } from '../lib/i18n';
 import { formatLatinDateTime } from '../lib/formatters';
 
 export type TreasuryAccountType = 'Cashbox' | 'BankAccount' | 'DigitalWallet';
+export type TreasuryAccountSubtype = 'CASH' | 'ZAINCASH' | 'QICARD' | 'BANK';
 
 export interface TreasuryAccountRecord {
   id: string;
@@ -17,8 +18,12 @@ export interface TreasuryAccountRecord {
   nameAr?: string;
   nameEn?: string;
   accountType: TreasuryAccountType;
+  accountSubtype?: TreasuryAccountSubtype;
   currency: string;
   currentBalance: number;
+  walletOrAccountNumber?: string | null;
+  isDefaultPos?: boolean;
+  notes?: string | null;
   isActive: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -62,10 +67,14 @@ export interface TreasuryTransferInput {
 
 export interface UpsertTreasuryAccountInput {
   name: string;
-  accountType: TreasuryAccountType;
+  accountType: TreasuryAccountType | TreasuryAccountSubtype;
   currency?: string;
+  openingBalance?: number;
   initialBalance?: number;
   code?: string;
+  walletOrAccountNumber?: string;
+  isDefaultPos?: boolean;
+  notes?: string;
 }
 
 function authHeaders(): Record<string, string> {
@@ -81,15 +90,43 @@ function notifyTreasuryUpdated(): void {
   }
 }
 
+export function normalizeAccountSubtype(
+  rawSubtype?: string | null,
+  rawType?: string | null,
+  code?: string | null,
+  name?: string | null
+): TreasuryAccountSubtype {
+  const sub = (rawSubtype || '').trim().toUpperCase();
+  if (sub === 'CASH' || sub === 'ZAINCASH' || sub === 'QICARD' || sub === 'BANK') {
+    return sub;
+  }
+  const typeVal = (rawType || '').trim().toUpperCase();
+  if (typeVal === 'CASH' || typeVal === 'ZAINCASH' || typeVal === 'QICARD' || typeVal === 'BANK') {
+    return typeVal;
+  }
+  const c = (code || '').toUpperCase();
+  const n = (name || '').toLowerCase();
+  if (c.startsWith('QI') || n.includes('qi') || n.includes('كي كارد') || n.includes('ماستر')) {
+    return 'QICARD';
+  }
+  if (typeVal === 'DIGITALWALLET' || typeVal === 'WALLET' || c.startsWith('WAL') || n.includes('زين') || n.includes('zain') || n.includes('محفظ')) {
+    return 'ZAINCASH';
+  }
+  if (typeVal === 'BANKACCOUNT' || c.startsWith('BNK') || c.startsWith('BANK') || n.includes('مصرف') || n.includes('بنك') || n.includes('bank')) {
+    return 'BANK';
+  }
+  return 'CASH';
+}
+
 export function normalizeAccountType(raw?: string | null, code?: string | null, name?: string | null): TreasuryAccountType {
   const val = (raw || '').trim().toLowerCase();
-  if (val === 'bankaccount' || val === 'bank') return 'BankAccount';
-  if (val === 'digitalwallet' || val === 'wallet') return 'DigitalWallet';
+  if (val === 'bankaccount' || val === 'bank' || val === 'qicard') return 'BankAccount';
+  if (val === 'digitalwallet' || val === 'wallet' || val === 'zaincash') return 'DigitalWallet';
   if (val === 'cashbox' || val === 'cash') return 'Cashbox';
 
   const c = (code || '').toUpperCase();
   const n = (name || '').toLowerCase();
-  if (c.startsWith('BNK') || c.startsWith('BANK') || c === 'ACC-02' || c === 'ACC-03' || n.includes('bank') || n.includes('بنك') || n.includes('مصرف')) {
+  if (c.startsWith('BNK') || c.startsWith('BANK') || c.startsWith('QI') || c === 'ACC-02' || c === 'ACC-03' || n.includes('bank') || n.includes('بنك') || n.includes('مصرف') || n.includes('كي كارد')) {
     return 'BankAccount';
   }
   if (c.startsWith('WAL') || c === 'ACC-04' || n.includes('wallet') || n.includes('zain') || n.includes('محفظ') || n.includes('زين كاش')) {
@@ -99,18 +136,25 @@ export function normalizeAccountType(raw?: string | null, code?: string | null, 
 }
 
 export function formatTreasuryErrorMessage(err: any, lang: string): string {
-  const code = String(err?.errorCode || err?.message || 'ERR_TREASURY_VOUCHER_FAILED').trim();
+  const raw = String(err?.errorCode || err?.message || '').trim();
+  const code =
+    err instanceof TypeError || raw.toLowerCase().includes('failed to fetch') || raw.toLowerCase().includes('network')
+      ? 'ERR_NETWORK'
+      : raw || 'ERR_UNKNOWN';
+
   const candidates = [
     `errors.ERR.TREASURY.${code}`,
     `errors.ERR.EXPENSES.${code}`,
     `errors.ERR.PURCHASES.${code}`,
-    `errors.ERR.RECURRING.${code}`
+    `errors.ERR.RECURRING.${code}`,
+    `errors.ERR.AUTH.${code}`,
+    `errors.ERR.COMMON.${code}`
   ];
   for (const key of candidates) {
     const translated = getTranslation(lang, key, '');
     if (translated) return translated;
   }
-  return code;
+  return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
 }
 
 function mapLocalAccounts(includeInactive = false): TreasuryAccountRecord[] {
@@ -148,8 +192,12 @@ export async function fetchTreasuryAccountsList(includeInactive = false): Promis
             code: String(row.code || ''),
             name: String(row.name || ''),
             accountType: normalizeAccountType(row.accountType, row.code, row.name),
+            accountSubtype: normalizeAccountSubtype(row.accountSubtype, row.accountType, row.code, row.name),
             currency: String(row.currency || 'IQD'),
             currentBalance: Number(row.currentBalance) || 0,
+            walletOrAccountNumber: row.walletOrAccountNumber ?? null,
+            isDefaultPos: Boolean(row.isDefaultPos),
+            notes: row.notes ?? null,
             isActive: row.isActive !== false,
             createdAt: row.createdAt,
             updatedAt: row.updatedAt
@@ -534,130 +582,109 @@ export async function transferTreasuryFunds(input: TreasuryTransferInput): Promi
 
 export async function createTreasuryAccount(input: UpsertTreasuryAccountInput): Promise<TreasuryAccountRecord> {
   if (!input.name.trim()) throw new Error('ERR_TREASURY_ACCOUNT_NAME_REQUIRED');
-  const initialBalance = Math.round((Number(input.initialBalance) || 0) * 10000) / 10000;
-  if (initialBalance < 0) throw new Error('ERR_INVALID_AMOUNT');
+  const rawBalance = input.openingBalance ?? input.initialBalance ?? 0;
+  const openingBalance = Math.round((Number(rawBalance) || 0) * 10000) / 10000;
+  if (openingBalance < 0) throw new Error('ERR_INVALID_OPENING_BALANCE');
 
   const token = getAuthToken();
-  if (token) {
-    const res = await fetch('/api/treasury/accounts', {
+  if (!token) throw new Error('ERR_TENANT_REQUIRED');
+
+  let res: Response;
+  try {
+    res = await fetch('/api/treasury/accounts', {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({
         name: input.name.trim(),
         accountType: input.accountType,
         currency: input.currency || 'IQD',
-        initialBalance,
-        code: input.code?.trim() || null
+        openingBalance,
+        code: input.code?.trim() || null,
+        walletOrAccountNumber: input.walletOrAccountNumber?.trim() || null,
+        isDefaultPos: Boolean(input.isDefaultPos),
+        notes: input.notes?.trim() || null
       })
     });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(json?.errorCode || 'ERR_TREASURY_ACCOUNT_SAVE_FAILED');
-    notifyTreasuryUpdated();
-    return {
-      id: String(json.id),
-      code: String(json.code),
-      name: String(json.name),
-      accountType: normalizeAccountType(json.accountType),
-      currency: String(json.currency || 'IQD'),
-      currentBalance: Number(json.currentBalance) || 0,
-      isActive: json.isActive !== false
-    };
+  } catch {
+    throw new Error('ERR_NETWORK');
   }
 
-  const stored = getStoredTreasuryAccounts();
-  const prefix = input.accountType === 'BankAccount' ? 'BNK' : input.accountType === 'DigitalWallet' ? 'WAL' : 'CB';
-  const code = input.code?.trim().toUpperCase() || `${prefix}-${String(stored.length + 1).padStart(2, '0')}`;
-  const created = {
-    id: `ACC-${Date.now().toString().slice(-6)}`,
-    code,
-    name: input.name.trim(),
-    nameAr: input.name.trim(),
-    nameEn: input.name.trim(),
-    type: input.accountType === 'BankAccount' ? 'BANK' : input.accountType === 'DigitalWallet' ? 'WALLET' : 'CASH',
-    accountType: input.accountType,
-    balanceIqd: initialBalance,
-    balanceUsd: Math.round(initialBalance / 1520),
-    currentBalance: initialBalance,
-    currency: input.currency || 'IQD',
-    isActive: true
-  };
-  saveStoredTreasuryAccounts([...stored, created]);
-  notifyTreasuryUpdated();
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_TREASURY_ACCOUNT_SAVE_FAILED');
+  }
 
+  notifyTreasuryUpdated();
   return {
-    id: created.id,
-    code: created.code,
-    name: created.name,
-    accountType: input.accountType,
-    currency: created.currency,
-    currentBalance: initialBalance,
-    isActive: true
+    id: String(json.id),
+    code: String(json.code),
+    name: String(json.name),
+    accountType: normalizeAccountType(json.accountType, json.code, json.name),
+    accountSubtype: normalizeAccountSubtype(json.accountSubtype, json.accountType, json.code, json.name),
+    currency: String(json.currency || 'IQD'),
+    currentBalance: Number(json.currentBalance) || 0,
+    walletOrAccountNumber: json.walletOrAccountNumber ?? null,
+    isDefaultPos: Boolean(json.isDefaultPos),
+    notes: json.notes ?? null,
+    isActive: json.isActive !== false
   };
 }
 
 export async function updateTreasuryAccount(
   id: string,
-  input: { name: string; accountType: TreasuryAccountType; currency?: string; isActive?: boolean }
+  input: {
+    name: string;
+    accountType: TreasuryAccountType | TreasuryAccountSubtype;
+    currency?: string;
+    isActive?: boolean;
+    walletOrAccountNumber?: string;
+    isDefaultPos?: boolean;
+    notes?: string;
+  }
 ): Promise<TreasuryAccountRecord> {
   if (!input.name.trim()) throw new Error('ERR_TREASURY_ACCOUNT_NAME_REQUIRED');
 
   const token = getAuthToken();
-  if (token && isUuid(id)) {
-    const res = await fetch(`/api/treasury/accounts/${encodeURIComponent(id)}`, {
+  if (!token) throw new Error('ERR_TENANT_REQUIRED');
+  if (!isUuid(id)) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
+
+  let res: Response;
+  try {
+    res = await fetch(`/api/treasury/accounts/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify({
         name: input.name.trim(),
         accountType: input.accountType,
         currency: input.currency || 'IQD',
-        isActive: input.isActive
+        isActive: input.isActive,
+        walletOrAccountNumber: input.walletOrAccountNumber?.trim() || '',
+        isDefaultPos: input.isDefaultPos,
+        notes: input.notes?.trim() || ''
       })
     });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(json?.errorCode || 'ERR_TREASURY_ACCOUNT_SAVE_FAILED');
-    notifyTreasuryUpdated();
-    return {
-      id: String(json.id),
-      code: String(json.code),
-      name: String(json.name),
-      accountType: normalizeAccountType(json.accountType),
-      currency: String(json.currency || 'IQD'),
-      currentBalance: Number(json.currentBalance) || 0,
-      isActive: json.isActive !== false
-    };
+  } catch {
+    throw new Error('ERR_NETWORK');
   }
 
-  const stored = getStoredTreasuryAccounts();
-  const idx = stored.findIndex((a: any) => a.id === id);
-  if (idx < 0) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-
-  if (input.isActive === false && stored[idx].isActive !== false) {
-    const activeCount = stored.filter((a: any) => a.isActive !== false).length;
-    if (activeCount <= 1) throw new Error('ERR_LAST_ACTIVE_TREASURY_ACCOUNT');
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_TREASURY_ACCOUNT_SAVE_FAILED');
   }
 
-  const next = {
-    ...stored[idx],
-    name: input.name.trim(),
-    nameAr: input.name.trim(),
-    nameEn: input.name.trim(),
-    accountType: input.accountType,
-    type: input.accountType === 'BankAccount' ? 'BANK' : input.accountType === 'DigitalWallet' ? 'WALLET' : 'CASH',
-    currency: input.currency || stored[idx].currency || 'IQD',
-    isActive: input.isActive !== undefined ? input.isActive : stored[idx].isActive !== false
-  };
-  stored[idx] = next;
-  saveStoredTreasuryAccounts(stored);
   notifyTreasuryUpdated();
-
   return {
-    id: next.id,
-    code: next.code || next.id,
-    name: next.name,
-    accountType: input.accountType,
-    currency: next.currency,
-    currentBalance: Number(next.balanceIqd ?? next.currentBalance ?? 0),
-    isActive: next.isActive
+    id: String(json.id),
+    code: String(json.code),
+    name: String(json.name),
+    accountType: normalizeAccountType(json.accountType, json.code, json.name),
+    accountSubtype: normalizeAccountSubtype(json.accountSubtype, json.accountType, json.code, json.name),
+    currency: String(json.currency || 'IQD'),
+    currentBalance: Number(json.currentBalance) || 0,
+    walletOrAccountNumber: json.walletOrAccountNumber ?? null,
+    isDefaultPos: Boolean(json.isDefaultPos),
+    notes: json.notes ?? null,
+    isActive: json.isActive !== false
   };
 }
 

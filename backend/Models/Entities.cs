@@ -1260,6 +1260,21 @@ public class CashBox : ITenantEntity
     [Column("account_type")]
     public string AccountType { get; set; } = "Cashbox"; // Cashbox, BankAccount, DigitalWallet
 
+    [MaxLength(30)]
+    [Column("account_subtype")]
+    public string? AccountSubtype { get; set; } // CASH, ZAINCASH, QICARD, BANK
+
+    [MaxLength(100)]
+    [Column("wallet_or_account_number")]
+    public string? WalletOrAccountNumber { get; set; }
+
+    [Column("is_default_pos")]
+    public bool IsDefaultPos { get; set; } = false;
+
+    [MaxLength(500)]
+    [Column("notes")]
+    public string? Notes { get; set; }
+
     [Column("current_balance")]
     public decimal CurrentBalance { get; set; } = 0.0000m;
 
@@ -1365,15 +1380,22 @@ public record CreateTreasuryAccountDto(
     string Name,
     string AccountType = "Cashbox",
     string? Currency = "IQD",
+    decimal? OpeningBalance = null,
     decimal InitialBalance = 0m,
-    string? Code = null
+    string? Code = null,
+    string? WalletOrAccountNumber = null,
+    bool IsDefaultPos = false,
+    string? Notes = null
 );
 
 public record UpdateTreasuryAccountDto(
     string Name,
     string AccountType = "Cashbox",
     string? Currency = "IQD",
-    bool? IsActive = null
+    bool? IsActive = null,
+    string? WalletOrAccountNumber = null,
+    bool? IsDefaultPos = null,
+    string? Notes = null
 );
 
 [Table("cash_expenses")]

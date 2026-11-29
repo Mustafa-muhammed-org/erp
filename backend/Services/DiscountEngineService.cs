@@ -1338,7 +1338,8 @@ public class DiscountEngineService : IDiscountEngineService
             }
             cashBox ??= await _context.CashBoxes
                 .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                .OrderByDescending(cb => cb.AccountType == "Cashbox")
+                .OrderByDescending(cb => cb.IsDefaultPos)
+                .ThenByDescending(cb => cb.AccountType == "Cashbox")
                 .ThenBy(cb => cb.Code)
                 .FirstOrDefaultAsync();
 
@@ -1376,7 +1377,8 @@ public class DiscountEngineService : IDiscountEngineService
             }
             bankAccount ??= await _context.CashBoxes
                 .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                .OrderByDescending(cb => cb.AccountType == "BankAccount")
+                .OrderByDescending(cb => cb.IsDefaultPos)
+                .ThenByDescending(cb => cb.AccountType == "BankAccount")
                 .ThenBy(cb => cb.Code)
                 .FirstOrDefaultAsync();
 
@@ -1456,7 +1458,8 @@ public class DiscountEngineService : IDiscountEngineService
                 }
                 cashBox ??= await _context.CashBoxes
                     .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => cb.AccountType == "Cashbox")
+                    .OrderByDescending(cb => cb.IsDefaultPos)
+                    .ThenByDescending(cb => cb.AccountType == "Cashbox")
                     .ThenBy(cb => cb.Code)
                     .FirstOrDefaultAsync();
 
