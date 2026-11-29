@@ -276,7 +276,7 @@ export default function SelfServiceRegisterView({
       className="min-h-screen bg-zinc-950 text-zinc-100 selection:bg-emerald-500/30"
       style={{
         direction: 'rtl',
-        fontFamily: 'Cairo, Inter, system-ui, sans-serif',
+        fontFamily: "'Thmanyah Sans', system-ui, sans-serif",
         minHeight: '100vh',
         backgroundColor: '#09090b',
         color: '#f4f4f5',

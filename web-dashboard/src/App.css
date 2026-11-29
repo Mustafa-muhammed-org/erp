@@ -30,7 +30,7 @@
   --text-muted: var(--muted-foreground);
   --text-dim: var(--muted-foreground);
 
-  --font-family: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-family: 'Thmanyah Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 * {
@@ -4861,7 +4861,7 @@ input[type="number"] {
 
 .stock-unit-label {
   font-size: 0.74rem;
-  font-family: 'IBM Plex Sans Arabic', sans-serif;
+  font-family: 'Thmanyah Sans', sans-serif;
   font-weight: 500;
 }
 

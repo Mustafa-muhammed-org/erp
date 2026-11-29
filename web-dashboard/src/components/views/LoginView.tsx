@@ -358,7 +358,7 @@ export default function LoginView({
         backgroundColor: '#09090b',
         padding: '1.5rem',
         direction: isAr ? 'rtl' : 'ltr',
-        fontFamily: 'Cairo, Inter, system-ui, sans-serif'
+        fontFamily: "'Thmanyah Sans', system-ui, sans-serif"
       }}
     >
       <div 

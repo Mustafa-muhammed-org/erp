@@ -114,7 +114,7 @@ export default function LandingPageView({
       className="min-h-screen w-full overflow-y-auto bg-zinc-950 text-zinc-100 selection:bg-emerald-500/30"
       style={{
         direction: 'rtl',
-        fontFamily: 'Cairo, Inter, system-ui, sans-serif',
+        fontFamily: "'Thmanyah Sans', system-ui, sans-serif",
         minHeight: '100vh',
         width: '100%',
         overflowY: 'auto',
