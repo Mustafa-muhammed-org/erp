@@ -168,35 +168,53 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             var type = (el.ElementType ?? string.Empty).Trim().ToUpperInvariant();
             if (!ValidElementTypes.Contains(type))
             {
-                return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_ELEMENT_TYPE", Domain, new { index = i, elementType = el.ElementType });
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_INVALID_ELEMENT_TYPE",
+                    Domain,
+                    new Dictionary<string, object> { ["index"] = i, ["elementType"] = el.ElementType ?? string.Empty });
             }
 
             if (string.IsNullOrWhiteSpace(el.Label))
             {
-                return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_ELEMENT_LABEL_REQUIRED", Domain, new { index = i });
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_ELEMENT_LABEL_REQUIRED",
+                    Domain,
+                    new Dictionary<string, object> { ["index"] = i });
             }
 
             if (el.Rotation != 0 && el.Rotation != 90)
             {
-                return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_ELEMENT_ROTATION", Domain, new { index = i, rotation = el.Rotation });
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_INVALID_ELEMENT_ROTATION",
+                    Domain,
+                    new Dictionary<string, object> { ["index"] = i, ["rotation"] = el.Rotation });
             }
 
             if (el.LevelsCount < 1 || el.LevelsCount > 20)
             {
-                return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_LEVELS_COUNT", Domain, new { index = i, levelsCount = el.LevelsCount });
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_INVALID_LEVELS_COUNT",
+                    Domain,
+                    new Dictionary<string, object> { ["index"] = i, ["levelsCount"] = el.LevelsCount });
             }
 
             if (el.PosX < 0 || el.PosY < 0 || el.WidthCells < 1 || el.HeightCells < 1 ||
                 el.PosX + el.WidthCells > request.GridCols ||
                 el.PosY + el.HeightCells > request.GridRows)
             {
-                return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_GRID_BOUNDS", Domain, new { index = i, code = el.Code });
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_INVALID_GRID_BOUNDS",
+                    Domain,
+                    new Dictionary<string, object> { ["index"] = i, ["code"] = el.Code ?? string.Empty });
             }
 
             var cleanCode = string.IsNullOrWhiteSpace(el.Code) ? null : el.Code.Trim().ToUpperInvariant();
             if (cleanCode != null && !seenCodes.Add(cleanCode))
             {
-                return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_ELEMENT_CODE_ALREADY_EXISTS", Domain, new { code = cleanCode });
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_ELEMENT_CODE_ALREADY_EXISTS",
+                    Domain,
+                    new Dictionary<string, object> { ["code"] = cleanCode });
             }
 
             var x1 = el.PosX;
@@ -211,7 +229,13 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     return ApiResponse<WarehouseFloorPlanDto>.Fail(
                         "ERR_LAYOUT_COLLISION",
                         Domain,
-                        new { elementIndex = i, code = cleanCode, collidesWithIndex = prev.Index, collidesWithCode = prev.Code });
+                        new Dictionary<string, object>
+                        {
+                            ["elementIndex"] = i,
+                            ["code"] = cleanCode ?? string.Empty,
+                            ["collidesWithIndex"] = prev.Index,
+                            ["collidesWithCode"] = prev.Code ?? string.Empty
+                        });
                 }
             }
 
@@ -275,7 +299,12 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     return ApiResponse<WarehouseFloorPlanDto>.Fail(
                         "ERR_RACK_NOT_EMPTY",
                         Domain,
-                        new { elementId = existing.Id, code = existing.Code, totalPieces = activeBins.TotalQty });
+                        new Dictionary<string, object>
+                        {
+                            ["elementId"] = existing.Id,
+                            ["code"] = existing.Code ?? string.Empty,
+                            ["totalPieces"] = activeBins.TotalQty
+                        });
                 }
             }
 
@@ -301,7 +330,12 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                         return ApiResponse<WarehouseFloorPlanDto>.Fail(
                             "ERR_RACK_LEVEL_NOT_EMPTY",
                             Domain,
-                            new { elementId = target.Id, highestOccupiedLevel = activeBins.MaxLevel, requestedLevels = levelsCount });
+                            new Dictionary<string, object>
+                            {
+                                ["elementId"] = target.Id,
+                                ["highestOccupiedLevel"] = activeBins.MaxLevel,
+                                ["requestedLevels"] = levelsCount
+                            });
                     }
 
                     target.ElementType = type;
@@ -559,7 +593,11 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     return ApiResponse<MoveFloorBinStockResultDto>.Fail(
                         "ERR_INSUFFICIENT_UNASSIGNED_STOCK",
                         Domain,
-                        new { availableUnassigned, requested = request.Quantity });
+                        new Dictionary<string, object>
+                        {
+                            ["availableUnassigned"] = availableUnassigned,
+                            ["requested"] = request.Quantity
+                        });
                 }
             }
             else
@@ -573,7 +611,11 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     return ApiResponse<MoveFloorBinStockResultDto>.Fail(
                         "ERR_INSUFFICIENT_BIN_STOCK",
                         Domain,
-                        new { availableInBin, requested = request.Quantity });
+                        new Dictionary<string, object>
+                        {
+                            ["availableInBin"] = availableInBin,
+                            ["requested"] = request.Quantity
+                        });
                 }
 
                 var remaining = sourceBin.Quantity - request.Quantity;
