@@ -76,7 +76,7 @@ public class WarehouseFloorPlanController : ControllerBase
         {
             "ERR_TENANT_REQUIRED" => Unauthorized(result),
             "ERR_WAREHOUSE_NOT_FOUND" or "ERR_ELEMENT_NOT_FOUND" => NotFound(result),
-            "ERR_LAYOUT_COLLISION" or "ERR_RACK_NOT_EMPTY" or "ERR_RACK_LEVEL_NOT_EMPTY" or "ERR_ELEMENT_CODE_ALREADY_EXISTS" => Conflict(result),
+            "ERR_LAYOUT_COLLISION" or "ERR_RACK_NOT_EMPTY" or "ERR_RACK_LEVEL_NOT_EMPTY" or "ERR_ELEMENT_CODE_ALREADY_EXISTS" or "ERR_DIMENSIONS_BELOW_ELEMENTS" => Conflict(result),
             "ERR_INSUFFICIENT_UNASSIGNED_STOCK" or "ERR_INSUFFICIENT_BIN_STOCK" => UnprocessableEntity(result),
             "ERR_FLOOR_PLAN_SAVE_FAILED" or "ERR_FLOOR_BIN_MOVE_FAILED" => StatusCode(500, result),
             _ => BadRequest(result)

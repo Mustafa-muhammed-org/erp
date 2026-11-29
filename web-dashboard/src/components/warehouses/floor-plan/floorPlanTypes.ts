@@ -10,10 +10,15 @@ export type FloorElementType =
 
 export type ResizeHandleDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
+export const MIN_GRID_CELLS = 6;
+export const MAX_GRID_CELLS = 120;
+
 export interface FloorPlanLayoutSettings {
   gridCols: number;
   gridRows: number;
   cellSizeMeters: number;
+  lengthMeters: number;
+  widthMeters: number;
   updatedAt: string;
 }
 
@@ -105,6 +110,18 @@ export function resolveFloorPlanError(lang: 'ar' | 'en', errorCode?: string | nu
     if (msg && msg !== key) return msg;
   }
   return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+}
+
+export function clampElementToGrid(
+  el: FloorPlanElement,
+  gridCols: number,
+  gridRows: number
+): FloorPlanElement {
+  const widthCells = Math.max(1, Math.min(gridCols, el.widthCells));
+  const heightCells = Math.max(1, Math.min(gridRows, el.heightCells));
+  const posX = Math.max(0, Math.min(gridCols - widthCells, el.posX));
+  const posY = Math.max(0, Math.min(gridRows - heightCells, el.posY));
+  return { ...el, posX, posY, widthCells, heightCells };
 }
 
 export function isStorageElementType(type: FloorElementType): boolean {

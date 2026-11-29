@@ -7,6 +7,8 @@ public record FloorPlanLayoutSettingsDto(
     int GridCols,
     int GridRows,
     decimal CellSizeMeters,
+    decimal LengthMeters,
+    decimal WidthMeters,
     DateTime UpdatedAt);
 
 public record FloorPlanBinItemDto(
@@ -88,6 +90,8 @@ public record SaveFloorPlanRequest(
     int GridCols,
     int GridRows,
     decimal CellSizeMeters,
+    decimal? LengthMeters,
+    decimal? WidthMeters,
     List<SaveFloorElementInput> Elements);
 
 public record MoveFloorBinStockRequest(

@@ -32,6 +32,7 @@
       "ERR_IMPORT_VALIDATION_FAILED": "File contains invalid rows; please resolve all errors before importing.",
       "ERR_IMPORT_TRANSACTION_FAILED": "Database transaction failed during bulk product import.",
       "ERR_INVALID_GRID_BOUNDS": "Grid size or element placement exceeds the floor plan boundaries.",
+      "ERR_DIMENSIONS_BELOW_ELEMENTS": "Cannot shrink warehouse dimensions below existing placed elements.",
       "ERR_INVALID_ELEMENT_TYPE": "Invalid floor plan element type.",
       "ERR_ELEMENT_LABEL_REQUIRED": "Element label is required.",
       "ERR_INVALID_ELEMENT_ROTATION": "Element rotation must be 0 or 90 degrees.",

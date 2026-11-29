@@ -25,7 +25,11 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
     private const string Domain = "INVENTORY";
     private const int DefaultGridCols = 24;
     private const int DefaultGridRows = 16;
+    private const int MinGridCells = 6;
+    private const int MaxGridCells = 120;
     private const decimal DefaultCellSizeMeters = 0.50m;
+    private const decimal DefaultLengthMeters = 12.00m;
+    private const decimal DefaultWidthMeters = 8.00m;
 
     private static readonly HashSet<string> ValidElementTypes = new(StringComparer.Ordinal)
     {
@@ -142,12 +146,39 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_PAYLOAD", Domain);
         }
 
-        if (request.GridCols < 8 || request.GridCols > 64 ||
-            request.GridRows < 8 || request.GridRows > 64 ||
-            request.CellSizeMeters <= 0)
+        var cellSizeMeters = Math.Round(request.CellSizeMeters, 2, MidpointRounding.AwayFromZero);
+        if (cellSizeMeters < 0.05m || cellSizeMeters > 10m)
         {
             return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_GRID_BOUNDS", Domain);
         }
+
+        var effectiveLengthMeters = request.LengthMeters.HasValue
+            ? Math.Round(request.LengthMeters.Value, 2, MidpointRounding.AwayFromZero)
+            : Math.Round(request.GridCols * cellSizeMeters, 2, MidpointRounding.AwayFromZero);
+        var effectiveWidthMeters = request.WidthMeters.HasValue
+            ? Math.Round(request.WidthMeters.Value, 2, MidpointRounding.AwayFromZero)
+            : Math.Round(request.GridRows * cellSizeMeters, 2, MidpointRounding.AwayFromZero);
+
+        if (effectiveLengthMeters <= 0m || effectiveWidthMeters <= 0m)
+        {
+            return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_GRID_BOUNDS", Domain);
+        }
+
+        var rawCols = request.LengthMeters.HasValue
+            ? Math.Round(effectiveLengthMeters / cellSizeMeters, 0, MidpointRounding.AwayFromZero)
+            : request.GridCols;
+        var rawRows = request.WidthMeters.HasValue
+            ? Math.Round(effectiveWidthMeters / cellSizeMeters, 0, MidpointRounding.AwayFromZero)
+            : request.GridRows;
+
+        if (rawCols < MinGridCells || rawCols > MaxGridCells ||
+            rawRows < MinGridCells || rawRows > MaxGridCells)
+        {
+            return ApiResponse<WarehouseFloorPlanDto>.Fail("ERR_INVALID_GRID_BOUNDS", Domain);
+        }
+
+        var effectiveGridCols = (int)rawCols;
+        var effectiveGridRows = (int)rawRows;
 
         var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
         var (warehouse, resolveErr) = await ResolveWarehouseAsync(warehouseIdOrCode, callerTenantId, isPlatformAdmin, ct);
@@ -198,12 +229,19 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     new Dictionary<string, object> { ["index"] = i, ["levelsCount"] = el.LevelsCount });
             }
 
-            if (el.PosX < 0 || el.PosY < 0 || el.WidthCells < 1 || el.HeightCells < 1 ||
-                el.PosX + el.WidthCells > request.GridCols ||
-                el.PosY + el.HeightCells > request.GridRows)
+            if (el.PosX < 0 || el.PosY < 0 || el.WidthCells < 1 || el.HeightCells < 1)
             {
                 return ApiResponse<WarehouseFloorPlanDto>.Fail(
                     "ERR_INVALID_GRID_BOUNDS",
+                    Domain,
+                    new Dictionary<string, object> { ["index"] = i, ["code"] = el.Code ?? string.Empty });
+            }
+
+            if (el.PosX + el.WidthCells > effectiveGridCols ||
+                el.PosY + el.HeightCells > effectiveGridRows)
+            {
+                return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                    "ERR_DIMENSIONS_BELOW_ELEMENTS",
                     Domain,
                     new Dictionary<string, object> { ["index"] = i, ["code"] = el.Code ?? string.Empty });
             }
@@ -258,18 +296,22 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     WarehouseId = warehouse.Id,
-                    GridCols = request.GridCols,
-                    GridRows = request.GridRows,
-                    CellSizeMeters = Math.Round(request.CellSizeMeters, 2, MidpointRounding.AwayFromZero),
+                    GridCols = effectiveGridCols,
+                    GridRows = effectiveGridRows,
+                    CellSizeMeters = cellSizeMeters,
+                    LengthMeters = effectiveLengthMeters,
+                    WidthMeters = effectiveWidthMeters,
                     UpdatedAt = nowUtc
                 };
                 _context.WarehouseFloorLayouts.Add(layout);
             }
             else
             {
-                layout.GridCols = request.GridCols;
-                layout.GridRows = request.GridRows;
-                layout.CellSizeMeters = Math.Round(request.CellSizeMeters, 2, MidpointRounding.AwayFromZero);
+                layout.GridCols = effectiveGridCols;
+                layout.GridRows = effectiveGridRows;
+                layout.CellSizeMeters = cellSizeMeters;
+                layout.LengthMeters = effectiveLengthMeters;
+                layout.WidthMeters = effectiveWidthMeters;
                 layout.UpdatedAt = nowUtc;
             }
 
@@ -788,8 +830,20 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             .ToList();
 
         var layoutSettings = layout == null
-            ? new FloorPlanLayoutSettingsDto(DefaultGridCols, DefaultGridRows, DefaultCellSizeMeters, DateTime.UtcNow)
-            : new FloorPlanLayoutSettingsDto(layout.GridCols, layout.GridRows, layout.CellSizeMeters, layout.UpdatedAt);
+            ? new FloorPlanLayoutSettingsDto(
+                DefaultGridCols,
+                DefaultGridRows,
+                DefaultCellSizeMeters,
+                DefaultLengthMeters,
+                DefaultWidthMeters,
+                DateTime.UtcNow)
+            : new FloorPlanLayoutSettingsDto(
+                layout.GridCols,
+                layout.GridRows,
+                layout.CellSizeMeters,
+                layout.LengthMeters ?? Math.Round(layout.GridCols * layout.CellSizeMeters, 2, MidpointRounding.AwayFromZero),
+                layout.WidthMeters ?? Math.Round(layout.GridRows * layout.CellSizeMeters, 2, MidpointRounding.AwayFromZero),
+                layout.UpdatedAt);
 
         return new WarehouseFloorPlanDto(
             warehouse.Id,

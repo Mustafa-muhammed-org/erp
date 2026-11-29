@@ -525,6 +525,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("22_warehouse_shelves.sql");
                 RunScriptSafe("25_shelf_zone_and_status.sql");
                 RunScriptSafe("26_warehouse_floor_plan.sql");
+                RunScriptSafe("27_warehouse_floor_layout_dimensions.sql");
                 RunScriptSafe("21_treasury_vouchers_and_accounts.sql");
             }
 

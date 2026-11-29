@@ -32,6 +32,7 @@
       "ERR_IMPORT_VALIDATION_FAILED": "يحتوي الملف على صفوف غير صالحة؛ يرجى تصحيح الأخطاء قبل التأكيد.",
       "ERR_IMPORT_TRANSACTION_FAILED": "تعذر إتمام عملية استيراد الأصناف داخل قاعدة البيانات.",
       "ERR_INVALID_GRID_BOUNDS": "أبعاد الشبكة أو موقع العنصر يتجاوز حدود خريطة المستودع.",
+      "ERR_DIMENSIONS_BELOW_ELEMENTS": "لا يمكن تصغير أبعاد المستودع لأنها ستتعارض مع مواقع الرفوف أو العناصر الموضوعة حالياً.",
       "ERR_INVALID_ELEMENT_TYPE": "نوع عنصر الخريطة المحدد غير صالح.",
       "ERR_ELEMENT_LABEL_REQUIRED": "اسم أو تسمية العنصر مطلوبة.",
       "ERR_INVALID_ELEMENT_ROTATION": "زاوية التدوير يجب أن تكون 0 أو 90 درجة فقط.",

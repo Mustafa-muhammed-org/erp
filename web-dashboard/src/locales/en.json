@@ -1174,7 +1174,11 @@
       "panHint": "Hold Space + drag to pan",
       "dimensionTooltipMeters": "{width}m × {height}m ({cols}×{rows})",
       "zoomInBtn": "Zoom in",
-      "zoomOutBtn": "Zoom out"
+      "zoomOutBtn": "Zoom out",
+      "lengthMetersLabel": "Length (m)",
+      "widthMetersLabel": "Width (m)",
+      "areaBadge": "{area} m²",
+      "meterValue": "{val} m"
     },
     "warehouseRacks": {
       "title": "Shelves & Storage Locations -",

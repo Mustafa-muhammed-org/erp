@@ -38,7 +38,14 @@ function makePresetElement(
 export function buildFloorPlanPreset(
   presetId: FloorPlanPresetId,
   lang: 'ar' | 'en'
-): { gridCols: number; gridRows: number; cellSizeMeters: number; elements: FloorPlanElement[] } {
+): {
+  gridCols: number;
+  gridRows: number;
+  cellSizeMeters: number;
+  lengthMeters: number;
+  widthMeters: number;
+  elements: FloorPlanElement[];
+} {
   const tr = (key: string) => getTranslation(lang, `ui.warehouseFloorPlan.${key}`);
   const showroomZone = getTranslation(lang, 'ui.warehouseRacks.zonePresetShowroom');
   const mainZone = getTranslation(lang, 'ui.warehouseRacks.zonePresetMain');
@@ -49,6 +56,8 @@ export function buildFloorPlanPreset(
       gridCols: 24,
       gridRows: 16,
       cellSizeMeters: 0.5,
+      lengthMeters: 12,
+      widthMeters: 8,
       elements: [
         makePresetElement('DOOR', 'D-01', tr('presetLabelEntrance'), showroomZone, 10, 15, 4, 1, 1),
         makePresetElement('SHOWCASE', 'S-01', tr('presetLabelShowcaseFront'), showroomZone, 2, 12, 6, 2, 1),
@@ -68,6 +77,8 @@ export function buildFloorPlanPreset(
       gridCols: 24,
       gridRows: 16,
       cellSizeMeters: 0.5,
+      lengthMeters: 12,
+      widthMeters: 8,
       elements: [
         makePresetElement('DOOR', 'D-01', tr('presetLabelEntrance'), showroomZone, 10, 15, 4, 1, 1),
         makePresetElement('WORKBENCH', 'W-01', tr('presetLabelCashierCounter'), showroomZone, 2, 12, 6, 2, 1),
@@ -88,6 +99,8 @@ export function buildFloorPlanPreset(
     gridCols: 24,
     gridRows: 16,
     cellSizeMeters: 0.5,
+    lengthMeters: 12,
+    widthMeters: 8,
     elements: [
       makePresetElement('DOOR', 'D-01', tr('presetLabelLoadingGate'), mainZone, 9, 15, 6, 1, 1),
       makePresetElement('RACK', 'A-01', `${tr('presetLabelBackRack')} A1`, mainZone, 2, 1, 8, 2, 4),

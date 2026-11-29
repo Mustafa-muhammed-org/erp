@@ -23,11 +23,23 @@ interface FloorPlanElementNodeProps {
   cellPx: number;
   lang: 'ar' | 'en';
   isDesignMode: boolean;
-  isSelected: boolean;
   isPanMode?: boolean;
   radarMatches: FloorPlanBinItem[];
   onSelect: (element: FloorPlanElement) => void;
+  onHoverChange?: (elementId: string | null) => void;
   onStartMove: (e: React.PointerEvent, element: FloorPlanElement) => void;
+}
+
+interface FloorPlanElementOverlayProps {
+  element: FloorPlanElement;
+  cellPx: number;
+  gridRows: number;
+  lang: 'ar' | 'en';
+  isDesignMode: boolean;
+  isSelected: boolean;
+  isHovered: boolean;
+  isPanMode?: boolean;
+  radarMatches: FloorPlanBinItem[];
   onStartResize: (e: React.PointerEvent, element: FloorPlanElement, handle: ResizeHandleDirection) => void;
   onRotate: (elementId: string) => void;
   onDuplicate: (elementId: string) => void;
@@ -49,35 +61,45 @@ const RESIZE_HANDLES: {
   { dir: 'w', positionClass: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize', isCorner: false }
 ];
 
+function buildElementMeta(element: FloorPlanElement, lang: 'ar' | 'en') {
+  const tr = (key: string) => getTranslation(lang, `ui.warehouseFloorPlan.${key}`);
+  const isStorage = isStorageElementType(element.elementType);
+  const shortBadge =
+    element.code ||
+    element.elementType.slice(0, 1) + '-' + formatLatinNumber(element.posX + 1);
+  const tooltipSummary = isStorage
+    ? `${element.label}${element.code ? ` (${element.code})` : ''} • ${tr('levelsTag').replace('{count}', formatLatinNumber(element.levelsCount))} • ${tr('piecesTag').replace('{count}', formatLatinNumber(element.totalPieces))}`
+    : `${element.label}${element.code ? ` (${element.code})` : ''}`;
+
+  const codeBadgeClass =
+    element.elementType === 'SHOWCASE'
+      ? 'bg-sky-500/20 text-sky-800 dark:text-sky-200'
+      : element.elementType === 'WORKBENCH'
+        ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200'
+        : 'bg-primary/15 text-primary';
+
+  return { tr, isStorage, shortBadge, tooltipSummary, codeBadgeClass };
+}
+
 export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
   element,
   cellPx,
   lang,
   isDesignMode,
-  isSelected,
   isPanMode = false,
   radarMatches,
   onSelect,
-  onStartMove,
-  onStartResize,
-  onRotate,
-  onDuplicate,
-  onDelete
+  onHoverChange,
+  onStartMove
 }) => {
-  const tr = (key: string) => getTranslation(lang, `ui.warehouseFloorPlan.${key}`);
-  const isStorage = isStorageElementType(element.elementType);
+  const { tr, isStorage, shortBadge, tooltipSummary, codeBadgeClass } = buildElementMeta(element, lang);
   const isOccupied = element.totalPieces > 0;
   const hasRadarHit = radarMatches.length > 0;
-  const isNarrow = element.widthCells < 2 || element.heightCells < 2;
 
   const leftPx = element.posX * cellPx;
   const topPx = element.posY * cellPx;
   const widthPx = element.widthCells * cellPx;
   const heightPx = element.heightCells * cellPx;
-
-  const shortBadge =
-    element.code ||
-    element.elementType.slice(0, 1) + '-' + formatLatinNumber(element.posX + 1);
 
   const getVisualClasses = () => {
     if (element.elementType === 'WALL') {
@@ -127,9 +149,9 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
     return <Layers size={size} className="text-primary shrink-0" />;
   };
 
-  const tooltipSummary = isStorage
-    ? `${element.label}${element.code ? ` (${element.code})` : ''} • ${tr('levelsTag').replace('{count}', formatLatinNumber(element.levelsCount))} • ${tr('piecesTag').replace('{count}', formatLatinNumber(element.totalPieces))}`
-    : `${element.label}${element.code ? ` (${element.code})` : ''}`;
+  const isSingleRowHorizontal = element.heightCells === 1 && element.widthCells >= 2;
+  const isSingleCellSquare = element.heightCells === 1 && element.widthCells === 1;
+  const isNarrowVertical = element.widthCells === 1 && element.heightCells >= 2;
 
   return (
     <div
@@ -141,6 +163,8 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         height: `${heightPx}px`,
         ...getInlinePattern()
       }}
+      onMouseEnter={() => onHoverChange?.(element.id)}
+      onMouseLeave={() => onHoverChange?.(null)}
       onPointerDown={e => {
         if (isDesignMode && !isPanMode && e.button === 0) {
           onStartMove(e, element);
@@ -151,7 +175,7 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         e.stopPropagation();
         onSelect(element);
       }}
-      className={`group absolute border-2 transition-shadow select-none flex flex-col justify-between p-1.5 overflow-visible ${getVisualClasses()} ${
+      className={`group absolute box-border border-2 transition-shadow select-none overflow-hidden ${getVisualClasses()} ${
         isPanMode
           ? 'cursor-grab'
           : isDesignMode
@@ -159,17 +183,196 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
             : isStorage
               ? 'cursor-pointer hover:shadow-md'
               : 'cursor-default'
-      } ${isSelected ? 'ring-2 ring-primary ring-offset-1 ring-offset-background z-30 shadow-lg' : 'z-10'} ${
-        hasRadarHit ? 'ring-4 ring-sky-500 animate-pulse z-30 shadow-xl' : ''
-      }`}
+      } ${hasRadarHit ? 'z-20 shadow-lg' : 'z-10'}`}
+    >
+      {element.elementType === 'WALL' ? (
+        <div className="w-full h-full" />
+      ) : element.elementType === 'DOOR' ? (
+        <div className="w-full h-full flex items-center justify-center gap-1.5 overflow-hidden px-1">
+          <svg viewBox="0 0 40 40" className="w-5 h-5 shrink-0 opacity-90" aria-hidden="true">
+            <path d="M 6 34 L 6 6" stroke="currentColor" strokeWidth="3.5" fill="none" strokeLinecap="round" />
+            <path d="M 6 6 A 28 28 0 0 1 34 34" stroke="currentColor" strokeWidth="2.2" strokeDasharray="3 3" fill="none" />
+            <path d="M 6 34 L 34 34" stroke="currentColor" strokeWidth="1.5" fill="none" />
+          </svg>
+          {element.widthCells >= 2 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold shrink-0 leading-none">
+              {tr('doorEntranceBadge')}
+            </span>
+          )}
+        </div>
+      ) : element.elementType === 'AISLE_LABEL' ? (
+        <div
+          className="w-full h-full flex items-center justify-center overflow-hidden px-1.5"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+        >
+          {isSingleCellSquare || (element.widthCells === 1 && element.heightCells >= 1) ? (
+            <span dir="ltr" className="text-[10px] font-extrabold leading-none truncate">
+              {shortBadge}
+            </span>
+          ) : (
+            <span className="text-[11px] font-extrabold truncate text-center leading-none">
+              <bdi dir="auto">{element.label}</bdi>
+            </span>
+          )}
+        </div>
+      ) : isSingleCellSquare ? (
+        <div className="w-full h-full flex items-center justify-center overflow-hidden p-0.5">
+          {heightPx >= 34 && element.code ? (
+            <div className="flex flex-col items-center justify-center gap-0.5 overflow-hidden">
+              {renderTypeIcon(11)}
+              <span dir="ltr" className={`px-1 rounded text-[9px] font-extrabold leading-none ${codeBadgeClass}`}>
+                {shortBadge}
+              </span>
+            </div>
+          ) : element.code ? (
+            <span dir="ltr" className={`px-1 rounded text-[9px] font-extrabold leading-none truncate ${codeBadgeClass}`}>
+              {shortBadge}
+            </span>
+          ) : (
+            renderTypeIcon(13)
+          )}
+        </div>
+      ) : isSingleRowHorizontal ? (
+        /* Single horizontal compact row for heightCells === 1 & widthCells >= 2 (prevents W-01 clipping) */
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="w-full h-full flex items-center gap-1.5 px-1.5 min-w-0 overflow-hidden"
+        >
+          {renderTypeIcon(12)}
+          {element.code && (
+            <span
+              dir="ltr"
+              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold leading-none shrink-0 ${codeBadgeClass}`}
+            >
+              {element.code}
+            </span>
+          )}
+          <span className="text-[11px] font-bold text-foreground truncate min-w-0 flex-1 leading-none text-start">
+            <bdi dir="auto">{element.label}</bdi>
+          </span>
+          {isStorage && element.widthCells >= 4 && widthPx >= 120 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-muted border border-border/70 text-[9px] font-bold text-muted-foreground shrink-0 leading-none tabular-nums">
+              {tr('levelsTag').replace('{count}', formatLatinNumber(element.levelsCount))}
+            </span>
+          )}
+        </div>
+      ) : isNarrowVertical ? (
+        /* Narrow 1-col vertical strip */
+        <div className="w-full h-full flex flex-col items-center justify-center gap-1 overflow-hidden p-1">
+          {renderTypeIcon(13)}
+          <span
+            dir="ltr"
+            className={`px-1 py-0.5 rounded text-[9px] font-extrabold tracking-tight leading-none max-w-full truncate ${codeBadgeClass}`}
+          >
+            {shortBadge}
+          </span>
+        </div>
+      ) : (
+        /* Multi-cell (>= 2x2): clean Header row + Label row + optional bottom occupancy footer */
+        <div
+          className="w-full h-full flex flex-col justify-between p-1.5 min-w-0 overflow-hidden"
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+        >
+          <div className="flex items-center justify-between gap-1 min-w-0 shrink-0">
+            <div className="flex items-center gap-1 min-w-0">
+              {renderTypeIcon(12)}
+              {element.code && (
+                <span
+                  dir="ltr"
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold tracking-wide leading-none shrink-0 ${codeBadgeClass}`}
+                >
+                  {element.code}
+                </span>
+              )}
+            </div>
+            {element.hasLowStock && (
+              <AlertTriangle size={11} className="text-amber-500 shrink-0" />
+            )}
+          </div>
+
+          <div className="text-[11px] font-bold text-foreground truncate leading-tight text-start min-w-0">
+            <bdi dir="auto">{element.label}</bdi>
+          </div>
+
+          {isStorage && heightPx >= 56 ? (
+            <div className="space-y-0.5 shrink-0">
+              <div className="flex items-center justify-between gap-1 text-[9px] font-semibold text-muted-foreground tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-full bg-muted border border-border/70 text-[9px] font-bold leading-none">
+                  {tr('levelsTag').replace('{count}', formatLatinNumber(element.levelsCount))}
+                </span>
+                <span dir="ltr">{formatLatinNumber(element.totalPieces)}</span>
+              </div>
+              <div className="w-full h-1 rounded-full bg-muted overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    element.hasLowStock || element.occupancyPercent >= 100
+                      ? 'bg-amber-500'
+                      : isOccupied
+                        ? 'bg-emerald-500'
+                        : 'bg-transparent'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, element.occupancyPercent))}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const FloorPlanElementOverlay: React.FC<FloorPlanElementOverlayProps> = ({
+  element,
+  cellPx,
+  gridRows,
+  lang,
+  isDesignMode,
+  isSelected,
+  isHovered,
+  isPanMode = false,
+  radarMatches,
+  onStartResize,
+  onRotate,
+  onDuplicate,
+  onDelete
+}) => {
+  const { tr, tooltipSummary } = buildElementMeta(element, lang);
+  const hasRadarHit = radarMatches.length > 0;
+  const isCompactElement = element.widthCells < 2 || element.heightCells < 2 || element.elementType === 'WALL';
+
+  const leftPx = element.posX * cellPx;
+  const topPx = element.posY * cellPx;
+  const widthPx = element.widthCells * cellPx;
+  const heightPx = element.heightCells * cellPx;
+
+  if (!isSelected && !hasRadarHit && !(isHovered && isCompactElement)) {
+    return null;
+  }
+
+  const placeActionBarBelow = element.posY === 0 && element.posY + element.heightCells < gridRows;
+
+  return (
+    <div
+      style={{
+        left: `${leftPx}px`,
+        top: `${topPx}px`,
+        width: `${widthPx}px`,
+        height: `${heightPx}px`
+      }}
+      className={`pointer-events-none absolute rounded-xl ${
+        isSelected ? 'ring-2 ring-primary ring-offset-1 ring-offset-background z-40 shadow-lg' : ''
+      } ${hasRadarHit ? 'ring-4 ring-sky-500 animate-pulse z-30 shadow-xl' : ''}`}
     >
       {/* Floating Quick-Action Bar on Selection in Design Mode */}
-      {isDesignMode && isSelected && (
+      {isDesignMode && isSelected && !isPanMode && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => e.stopPropagation()}
-          className="absolute -top-10 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1 px-1.5 py-1 rounded-xl bg-popover border border-border shadow-xl whitespace-nowrap"
+          className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 z-50 flex items-center gap-1 px-1.5 py-1 rounded-xl bg-popover border border-border shadow-xl whitespace-nowrap ${
+            placeActionBarBelow ? '-bottom-11' : '-top-10'
+          }`}
         >
           <button
             type="button"
@@ -206,11 +409,13 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         </div>
       )}
 
-      {/* Hover Floating Tooltip Pill for Narrow / Non-Labeled Blocks */}
-      {!isSelected && !hasRadarHit && (isNarrow || element.elementType === 'WALL') && (
+      {/* Unclipped Hover Floating Tooltip Pill for Compact Elements */}
+      {!isSelected && !hasRadarHit && isHovered && isCompactElement && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 z-40 whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-900 text-white text-[10px] font-bold shadow-lg"
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-40 whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-900 text-white text-[10px] font-bold shadow-lg ${
+            element.posY === 0 ? '-bottom-8' : '-top-8'
+          }`}
         >
           <bdi dir="auto">{tooltipSummary}</bdi>
         </div>
@@ -220,7 +425,9 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
       {hasRadarHit && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-bold shadow-md flex items-center gap-1 z-40 pointer-events-none"
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-bold shadow-md flex items-center gap-1 z-40 ${
+            element.posY === 0 ? '-bottom-7' : '-top-7'
+          }`}
         >
           <MapPin size={10} />
           <span>
@@ -236,109 +443,7 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         </div>
       )}
 
-      {/* Element Body by Type */}
-      {element.elementType === 'WALL' ? (
-        <div className="w-full h-full" />
-      ) : element.elementType === 'DOOR' ? (
-        <div className="w-full h-full flex items-center justify-center gap-1.5 overflow-hidden px-1">
-          <svg viewBox="0 0 40 40" className="w-6 h-6 shrink-0 opacity-90" aria-hidden="true">
-            <path d="M 6 34 L 6 6" stroke="currentColor" strokeWidth="3.5" fill="none" strokeLinecap="round" />
-            <path d="M 6 6 A 28 28 0 0 1 34 34" stroke="currentColor" strokeWidth="2.2" strokeDasharray="3 3" fill="none" />
-            <path d="M 6 34 L 34 34" stroke="currentColor" strokeWidth="1.5" fill="none" />
-          </svg>
-          {element.widthCells >= 2 && (
-            <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold shrink-0">
-              {tr('doorEntranceBadge')}
-            </span>
-          )}
-        </div>
-      ) : element.elementType === 'AISLE_LABEL' ? (
-        <div className="w-full h-full flex items-center justify-center overflow-hidden px-1.5" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-          {isNarrow && element.widthCells < 2 ? (
-            <span dir="ltr" className="text-[10px] font-extrabold">
-              {shortBadge}
-            </span>
-          ) : (
-            <span className="text-[11px] font-extrabold truncate text-center">
-              <bdi dir="auto">{element.label}</bdi>
-            </span>
-          )}
-        </div>
-      ) : isNarrow ? (
-        /* Narrow 1-cell block: clean centered Icon + Short Code Badge (no cut-off Arabic text) */
-        <div className="w-full h-full flex flex-col items-center justify-center gap-0.5 overflow-hidden">
-          {renderTypeIcon(13)}
-          <span
-            dir="ltr"
-            className={`px-1 py-0 rounded text-[9px] font-extrabold tracking-tight leading-tight ${
-              element.elementType === 'SHOWCASE'
-                ? 'bg-sky-500/20 text-sky-800 dark:text-sky-200'
-                : element.elementType === 'WORKBENCH'
-                  ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200'
-                  : 'bg-primary/15 text-primary'
-            }`}
-          >
-            {shortBadge}
-          </span>
-        </div>
-      ) : (
-        /* Wide/Multi-cell block (>= 2x2): [Code Badge] + Full Name + Levels Pill + Occupancy */
-        <div className="w-full h-full flex flex-col justify-between min-w-0" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-          <div className="flex items-center justify-between gap-1 min-w-0">
-            <div className="flex items-center gap-1 min-w-0">
-              {renderTypeIcon(12)}
-              {element.code && (
-                <span
-                  dir="ltr"
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-extrabold tracking-wide shrink-0 ${
-                    element.elementType === 'SHOWCASE'
-                      ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300'
-                      : element.elementType === 'WORKBENCH'
-                        ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
-                        : 'bg-primary/15 text-primary'
-                  }`}
-                >
-                  {element.code}
-                </span>
-              )}
-            </div>
-            {element.hasLowStock && (
-              <AlertTriangle size={11} className="text-amber-500 shrink-0" />
-            )}
-          </div>
-
-          <div className="text-[11px] font-bold text-foreground truncate leading-tight text-start">
-            <bdi dir="auto">{element.label}</bdi>
-          </div>
-
-          {isStorage ? (
-            <div className="space-y-0.5">
-              <div className="flex items-center justify-between gap-1 text-[9px] font-semibold text-muted-foreground tabular-nums">
-                <span className="px-1.5 py-0 rounded-full bg-muted border border-border/70 text-[9px] font-bold">
-                  {tr('levelsTag').replace('{count}', formatLatinNumber(element.levelsCount))}
-                </span>
-                <span dir="ltr">{formatLatinNumber(element.totalPieces)}</span>
-              </div>
-              <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all ${
-                    element.hasLowStock || element.occupancyPercent >= 100
-                      ? 'bg-amber-500'
-                      : isOccupied
-                        ? 'bg-emerald-500'
-                        : 'bg-transparent'
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(0, element.occupancyPercent))}%` }}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="h-1" />
-          )}
-        </div>
-      )}
-
-      {/* 8-Point Image-Style Resize Handles on Selected Element in Design Mode */}
+      {/* 8-Point Image-Style Resize Handles */}
       {isDesignMode && isSelected && !isPanMode &&
         RESIZE_HANDLES.map(handle => (
           <div
@@ -350,7 +455,7 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
               onStartResize(e, element, handle.dir);
             }}
             onClick={e => e.stopPropagation()}
-            className={`absolute z-50 bg-white border-2 border-primary shadow-md transition-transform hover:scale-125 ${
+            className={`pointer-events-auto absolute z-50 bg-white border-2 border-primary shadow-md transition-transform hover:scale-125 ${
               handle.isCorner ? 'w-3 h-3 rounded-full' : 'w-2.5 h-2.5 rounded-[3px]'
             } ${handle.positionClass}`}
           />

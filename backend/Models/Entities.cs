@@ -296,6 +296,12 @@ public class WarehouseFloorLayout : ITenantEntity
     [Column("cell_size_meters")]
     public decimal CellSizeMeters { get; set; } = 0.50m;
 
+    [Column("length_meters")]
+    public decimal? LengthMeters { get; set; }
+
+    [Column("width_meters")]
+    public decimal? WidthMeters { get; set; }
+
     [Column("updated_at")]
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

@@ -1174,7 +1174,11 @@
       "panHint": "اضغط Space مع السحب للتحريك",
       "dimensionTooltipMeters": "{width}م × {height}م ({cols}×{rows})",
       "zoomInBtn": "تكبير",
-      "zoomOutBtn": "تصغير"
+      "zoomOutBtn": "تصغير",
+      "lengthMetersLabel": "الطول (م)",
+      "widthMetersLabel": "العرض (م)",
+      "areaBadge": "{area} م²",
+      "meterValue": "{val} م"
     },
     "warehouseRacks": {
       "title": "تنظيم الرفوف وأماكن التخزين -",
