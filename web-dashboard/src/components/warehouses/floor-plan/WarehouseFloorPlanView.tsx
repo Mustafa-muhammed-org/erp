@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  ChevronDown,
   Compass,
   Eye,
-  Grid,
+  LayoutTemplate,
   PencilRuler,
   RefreshCw,
+  Ruler,
   Save,
   Search,
   Undo2,
@@ -22,6 +24,7 @@ import PrintBarcodeLabelsModal from '../../modals/PrintBarcodeLabelsModal';
 import { FloorPlanElementNode } from './FloorPlanElementNode';
 import { FloorPlanPaletteAndInspector } from './FloorPlanPaletteAndInspector';
 import { RackLevelsDrawer } from './RackLevelsDrawer';
+import { buildFloorPlanPreset, FloorPlanPresetId } from './floorPlanPresets';
 import {
   ApiEnvelope,
   boxesOverlap,
@@ -62,13 +65,16 @@ const DEFAULT_LAYOUT: FloorPlanLayoutSettings = {
   updatedAt: ''
 };
 
-const DEFAULT_DIMENSIONS: Record<FloorElementType, { w: number; h: number; levels: number; prefix: string; labelKey: string }> = {
+const DEFAULT_DIMENSIONS: Record<
+  FloorElementType,
+  { w: number; h: number; levels: number; prefix: string; labelKey: string }
+> = {
   RACK: { w: 3, h: 2, levels: 4, prefix: 'A', labelKey: 'typeRack' },
-  SHOWCASE: { w: 3, h: 1, levels: 1, prefix: 'S', labelKey: 'typeShowcase' },
+  SHOWCASE: { w: 3, h: 2, levels: 1, prefix: 'S', labelKey: 'typeShowcase' },
   WORKBENCH: { w: 3, h: 2, levels: 1, prefix: 'W', labelKey: 'typeWorkbench' },
-  DOOR: { w: 2, h: 1, levels: 1, prefix: 'D', labelKey: 'typeDoor' },
+  DOOR: { w: 3, h: 1, levels: 1, prefix: 'D', labelKey: 'typeDoor' },
   WALL: { w: 4, h: 1, levels: 1, prefix: '', labelKey: 'typeWall' },
-  AISLE_LABEL: { w: 3, h: 1, levels: 1, prefix: '', labelKey: 'typeAisleLabel' }
+  AISLE_LABEL: { w: 4, h: 1, levels: 1, prefix: '', labelKey: 'typeAisleLabel' }
 };
 
 const BASE_CELL_PX = 42;
@@ -92,6 +98,8 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
   const [zoom, setZoom] = useState<ZoomLevel>(1);
   const [radarQuery, setRadarQuery] = useState<string>('');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [isRoomPopoverOpen, setIsRoomPopoverOpen] = useState<boolean>(false);
+  const [isPresetMenuOpen, setIsPresetMenuOpen] = useState<boolean>(false);
 
   const [activeLevelsDetail, setActiveLevelsDetail] = useState<ElementLevelsDetail | null>(null);
   const [isLoadingLevels, setIsLoadingLevels] = useState<boolean>(false);
@@ -148,6 +156,23 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
   useEffect(() => {
     void fetchFloorPlan();
   }, [fetchFloorPlan]);
+
+  useEffect(() => {
+    if (!isRoomPopoverOpen && !isPresetMenuOpen) return;
+    const closePopovers = () => {
+      setIsRoomPopoverOpen(false);
+      setIsPresetMenuOpen(false);
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePopovers();
+    };
+    window.addEventListener('click', closePopovers);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('click', closePopovers);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isRoomPopoverOpen, isPresetMenuOpen]);
 
   const fetchElementLevels = useCallback(
     async (elementId: string) => {
@@ -380,6 +405,26 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
     setHasUnsavedChanges(true);
   };
 
+  const handleApplyPreset = (presetId: FloorPlanPresetId) => {
+    setIsPresetMenuOpen(false);
+    if (draftElements.some(el => el.totalPieces > 0)) {
+      toast.error(resolveFloorPlanError(lang, 'ERR_RACK_NOT_EMPTY'));
+      return;
+    }
+
+    const preset = buildFloorPlanPreset(presetId, lang);
+    setDraftLayout(prev => ({
+      ...prev,
+      gridCols: preset.gridCols,
+      gridRows: preset.gridRows,
+      cellSizeMeters: preset.cellSizeMeters
+    }));
+    setDraftElements(preset.elements);
+    setSelectedElementId(null);
+    setHasUnsavedChanges(true);
+    toast.success(tr('presetAppliedSuccess'));
+  };
+
   const handleSaveFloorPlan = async () => {
     if (isSavingLayout) return;
     setIsSavingLayout(true);
@@ -505,6 +550,18 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
   const selectedQuickTarget = storageElements.find(el => el.id === quickTargetElementId) || null;
   const warehouseDisplayName = lang === 'ar' ? warehouse.nameAr : (warehouse.nameEn || warehouse.nameAr);
 
+  const roomWidthMeters = formatLatinNumber(Number((draftLayout.gridCols * draftLayout.cellSizeMeters).toFixed(1)));
+  const roomHeightMeters = formatLatinNumber(Number((draftLayout.gridRows * draftLayout.cellSizeMeters).toFixed(1)));
+  const roomSizeSummary = tr('roomDimensionsSize')
+    .replace('{width}', roomWidthMeters)
+    .replace('{height}', roomHeightMeters);
+
+  const presetOptions: { id: FloorPlanPresetId; labelKey: string }[] = [
+    { id: 'mobile_shop', labelKey: 'presetMobileShop' },
+    { id: 'supermarket', labelKey: 'presetSupermarket' },
+    { id: 'warehouse_corridors', labelKey: 'presetWarehouseCorridors' }
+  ];
+
   return (
     <div className="bg-card border border-border rounded-2xl p-6 mt-6 shadow-xs space-y-5">
       {/* Header & Mode Switcher */}
@@ -592,7 +649,6 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {/* Color Legend */}
           <div className="hidden xl:flex items-center gap-3 text-[11px] font-semibold text-muted-foreground">
             <span className="inline-flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded-sm bg-card border-2 border-border" />
@@ -608,7 +664,6 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
             </span>
           </div>
 
-          {/* Zoom Controls */}
           <div className="inline-flex items-center p-0.5 rounded-xl bg-card border border-border">
             {([0.75, 1, 1.25] as ZoomLevel[]).map(z => (
               <button
@@ -635,66 +690,115 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
         </div>
       </div>
 
-      {/* Design Mode Action Bar */}
+      {/* Simplified Design Mode Toolbar: Ready Templates + Room Dimensions Popover + Save */}
       {isDesignMode && (
         <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-primary/5 border border-primary/20">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-extrabold text-primary inline-flex items-center gap-1.5">
-              <Grid size={14} />
-              <span>{tr('gridDimensionsLabel')}:</span>
-            </span>
-
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <span>{tr('colsLabel')}</span>
-              <input
-                type="number"
-                dir="ltr"
-                min={8}
-                max={64}
-                value={draftLayout.gridCols}
-                onChange={e => {
-                  const val = Math.max(8, Math.min(64, Number(e.target.value) || 24));
-                  setDraftLayout(prev => ({ ...prev, gridCols: val }));
-                  setHasUnsavedChanges(true);
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 1-Click Ready Templates Dropdown */}
+            <div className="relative" onClick={e => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRoomPopoverOpen(false);
+                  setIsPresetMenuOpen(prev => !prev);
                 }}
-                className="w-16 h-8 px-2 rounded-lg border border-input bg-card text-xs tabular-nums"
-              />
-            </label>
+                className="h-9 px-3 rounded-xl border border-border bg-card text-foreground text-xs font-bold inline-flex items-center gap-1.5 hover:bg-muted transition-colors"
+              >
+                <LayoutTemplate size={14} className="text-primary" />
+                <span>{tr('presetTemplatesBtn')}</span>
+                <ChevronDown size={13} className="text-muted-foreground" />
+              </button>
 
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <span>{tr('rowsLabel')}</span>
-              <input
-                type="number"
-                dir="ltr"
-                min={8}
-                max={64}
-                value={draftLayout.gridRows}
-                onChange={e => {
-                  const val = Math.max(8, Math.min(64, Number(e.target.value) || 16));
-                  setDraftLayout(prev => ({ ...prev, gridRows: val }));
-                  setHasUnsavedChanges(true);
-                }}
-                className="w-16 h-8 px-2 rounded-lg border border-input bg-card text-xs tabular-nums"
-              />
-            </label>
+              {isPresetMenuOpen && (
+                <div className="absolute top-10 start-0 z-40 w-60 rounded-xl bg-popover border border-border shadow-xl p-1.5 space-y-0.5">
+                  {presetOptions.map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleApplyPreset(opt.id)}
+                      className="w-full px-3 py-2 rounded-lg text-start text-xs font-bold text-foreground hover:bg-muted transition-colors"
+                    >
+                      {tr(opt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <span>{tr('cellSizeLabel')}</span>
-              <input
-                type="number"
-                dir="ltr"
-                step="0.1"
-                min="0.2"
-                max="5"
-                value={draftLayout.cellSizeMeters}
-                onChange={e => {
-                  const val = Math.max(0.2, Math.min(5, Number(e.target.value) || 0.5));
-                  setDraftLayout(prev => ({ ...prev, cellSizeMeters: val }));
-                  setHasUnsavedChanges(true);
+            {/* Room Dimensions Popover Button */}
+            <div className="relative" onClick={e => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPresetMenuOpen(false);
+                  setIsRoomPopoverOpen(prev => !prev);
                 }}
-                className="w-16 h-8 px-2 rounded-lg border border-input bg-card text-xs tabular-nums"
-              />
-            </label>
+                className="h-9 px-3 rounded-xl border border-border bg-card text-foreground text-xs font-bold inline-flex items-center gap-1.5 hover:bg-muted transition-colors"
+              >
+                <Ruler size={14} className="text-muted-foreground" />
+                <span>{tr('roomDimensionsBtn')}</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-muted text-[11px] font-bold text-primary tabular-nums">
+                  {roomSizeSummary}
+                </span>
+              </button>
+
+              {isRoomPopoverOpen && (
+                <div className="absolute top-10 start-0 z-40 w-64 rounded-2xl bg-popover border border-border shadow-xl p-3.5 space-y-3">
+                  <div className="text-xs font-extrabold text-foreground">{tr('gridDimensionsLabel')}</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-muted-foreground mb-1">{tr('colsLabel')}</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        min={8}
+                        max={64}
+                        value={draftLayout.gridCols}
+                        onChange={e => {
+                          const val = Math.max(8, Math.min(64, Number(e.target.value) || 24));
+                          setDraftLayout(prev => ({ ...prev, gridCols: val }));
+                          setHasUnsavedChanges(true);
+                        }}
+                        className="w-full h-8 px-2 rounded-lg border border-input bg-muted/60 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-muted-foreground mb-1">{tr('rowsLabel')}</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        min={8}
+                        max={64}
+                        value={draftLayout.gridRows}
+                        onChange={e => {
+                          const val = Math.max(8, Math.min(64, Number(e.target.value) || 16));
+                          setDraftLayout(prev => ({ ...prev, gridRows: val }));
+                          setHasUnsavedChanges(true);
+                        }}
+                        className="w-full h-8 px-2 rounded-lg border border-input bg-muted/60 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-muted-foreground mb-1">{tr('cellSizeLabel')}</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        step="0.1"
+                        min="0.2"
+                        max="5"
+                        value={draftLayout.cellSizeMeters}
+                        onChange={e => {
+                          const val = Math.max(0.2, Math.min(5, Number(e.target.value) || 0.5));
+                          setDraftLayout(prev => ({ ...prev, cellSizeMeters: val }));
+                          setHasUnsavedChanges(true);
+                        }}
+                        className="w-full h-8 px-2 rounded-lg border border-input bg-muted/60 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -707,7 +811,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
               <button
                 type="button"
                 onClick={handleDiscardChanges}
-                className="h-8 px-3 rounded-lg border border-border bg-card text-xs font-bold text-foreground inline-flex items-center gap-1"
+                className="h-9 px-3 rounded-xl border border-border bg-card text-xs font-bold text-foreground inline-flex items-center gap-1"
               >
                 <Undo2 size={12} />
                 <span>{tr('discardChangesBtn')}</span>
@@ -717,7 +821,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
               type="button"
               disabled={isSavingLayout}
               onClick={() => void handleSaveFloorPlan()}
-              className="btn-add-primary h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+              className="btn-add-primary h-9 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
             >
               {isSavingLayout ? <RefreshCw size={12} className="animate-spin" /> : <Save size={12} />}
               <span>{isSavingLayout ? tr('savingLayoutBtn') : tr('saveLayoutBtn')}</span>
@@ -768,8 +872,8 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="rounded-2xl border border-border bg-muted/25 overflow-auto p-4 max-h-[680px]">
-              {/* Architectural Blueprint Grid (LTR coordinates for consistent spatial mapping) */}
+            <div className="rounded-2xl border border-border bg-muted/30 overflow-auto pt-12 pb-6 px-6 max-h-[700px]">
+              {/* Real Architectural Room Wall Frame */}
               <div
                 ref={canvasRef}
                 dir="ltr"
@@ -786,12 +890,12 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                   const row = Math.floor((e.clientY - rect.top) / cellPx);
                   handleAddElementAt(type, col, row);
                 }}
-                className="relative rounded-xl border border-border bg-card shadow-inner mx-auto"
+                className="relative rounded-lg border-4 border-slate-700 dark:border-slate-500 bg-slate-50 dark:bg-zinc-900/90 shadow-lg mx-auto"
                 style={{
                   width: `${draftLayout.gridCols * cellPx}px`,
                   height: `${draftLayout.gridRows * cellPx}px`,
                   backgroundImage:
-                    'linear-gradient(to right, var(--border) 1px, transparent 1px), linear-gradient(to bottom, var(--border) 1px, transparent 1px)',
+                    'linear-gradient(to right, rgba(148, 163, 184, 0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
                   backgroundSize: `${cellPx}px ${cellPx}px`
                 }}
               >
@@ -836,6 +940,9 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                         originHeight: target.heightCells
                       });
                     }}
+                    onRotate={handleRotateElement}
+                    onDuplicate={handleDuplicateElement}
+                    onDelete={handleDeleteElement}
                   />
                 ))}
               </div>
