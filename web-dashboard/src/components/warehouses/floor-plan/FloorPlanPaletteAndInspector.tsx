@@ -10,9 +10,11 @@ import {
   Trash2,
   Wrench
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { getTranslation } from '../../../lib/i18n';
 import { formatLatinNumber } from '../../../lib/formatters';
-import { FloorElementType, FloorPlanElement, isStorageElementType } from './floorPlanTypes';
+import { FloorElementType, FloorPlanElement, isStorageElementType, resolveFloorPlanError } from './floorPlanTypes';
+import { NumericDraftInput } from './NumericDraftInput';
 
 interface FloorPlanPaletteAndInspectorProps {
   lang: 'ar' | 'en';
@@ -164,16 +166,13 @@ export const FloorPlanPaletteAndInspector: React.FC<FloorPlanPaletteAndInspector
               <label className="block text-[11px] font-bold text-muted-foreground mb-1">
                 {tr('elementWidthField')}
               </label>
-              <input
-                type="number"
-                dir="ltr"
+              <NumericDraftInput
+                key={`${selectedElement.id}-width`}
+                value={selectedElement.widthCells}
                 min={1}
                 max={Math.max(1, gridCols - selectedElement.posX)}
-                value={selectedElement.widthCells}
-                onChange={e => {
-                  const val = Math.max(1, Math.min(gridCols - selectedElement.posX, Number(e.target.value) || 1));
-                  onUpdateElement(selectedElement.id, { widthCells: val });
-                }}
+                onCommit={val => onUpdateElement(selectedElement.id, { widthCells: val })}
+                onReject={() => toast.error(resolveFloorPlanError(lang, 'ERR_INVALID_GRID_BOUNDS'))}
                 className="w-full h-9 px-2.5 rounded-xl border border-input bg-muted/60 text-foreground text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
               />
             </div>
@@ -181,16 +180,13 @@ export const FloorPlanPaletteAndInspector: React.FC<FloorPlanPaletteAndInspector
               <label className="block text-[11px] font-bold text-muted-foreground mb-1">
                 {tr('elementHeightField')}
               </label>
-              <input
-                type="number"
-                dir="ltr"
+              <NumericDraftInput
+                key={`${selectedElement.id}-height`}
+                value={selectedElement.heightCells}
                 min={1}
                 max={Math.max(1, gridRows - selectedElement.posY)}
-                value={selectedElement.heightCells}
-                onChange={e => {
-                  const val = Math.max(1, Math.min(gridRows - selectedElement.posY, Number(e.target.value) || 1));
-                  onUpdateElement(selectedElement.id, { heightCells: val });
-                }}
+                onCommit={val => onUpdateElement(selectedElement.id, { heightCells: val })}
+                onReject={() => toast.error(resolveFloorPlanError(lang, 'ERR_INVALID_GRID_BOUNDS'))}
                 className="w-full h-9 px-2.5 rounded-xl border border-input bg-muted/60 text-foreground text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
               />
             </div>
@@ -201,16 +197,13 @@ export const FloorPlanPaletteAndInspector: React.FC<FloorPlanPaletteAndInspector
               <label className="block text-[11px] font-bold text-muted-foreground mb-1">
                 {tr('elementLevelsField')}
               </label>
-              <input
-                type="number"
-                dir="ltr"
+              <NumericDraftInput
+                key={`${selectedElement.id}-levels`}
+                value={selectedElement.levelsCount}
                 min={1}
                 max={20}
-                value={selectedElement.levelsCount}
-                onChange={e => {
-                  const val = Math.max(1, Math.min(20, Number(e.target.value) || 1));
-                  onUpdateElement(selectedElement.id, { levelsCount: val });
-                }}
+                onCommit={val => onUpdateElement(selectedElement.id, { levelsCount: val })}
+                onReject={() => toast.error(resolveFloorPlanError(lang, 'ERR_INVALID_GRID_BOUNDS'))}
                 className="w-full h-9 px-2.5 rounded-xl border border-input bg-muted/60 text-foreground text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
               />
             </div>

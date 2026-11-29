@@ -23,6 +23,7 @@ import { formatLatinNumber } from '../../../lib/formatters';
 import PrintBarcodeLabelsModal from '../../modals/PrintBarcodeLabelsModal';
 import { FloorPlanElementNode } from './FloorPlanElementNode';
 import { FloorPlanPaletteAndInspector } from './FloorPlanPaletteAndInspector';
+import { NumericDraftInput } from './NumericDraftInput';
 import { RackLevelsDrawer } from './RackLevelsDrawer';
 import { buildFloorPlanPreset, FloorPlanPresetId } from './floorPlanPresets';
 import {
@@ -748,50 +749,45 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                   <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] font-bold text-muted-foreground mb-1">{tr('colsLabel')}</label>
-                      <input
-                        type="number"
-                        dir="ltr"
+                      <NumericDraftInput
+                        value={draftLayout.gridCols}
                         min={8}
                         max={64}
-                        value={draftLayout.gridCols}
-                        onChange={e => {
-                          const val = Math.max(8, Math.min(64, Number(e.target.value) || 24));
+                        onCommit={val => {
                           setDraftLayout(prev => ({ ...prev, gridCols: val }));
                           setHasUnsavedChanges(true);
                         }}
+                        onReject={() => toast.error(resolveFloorPlanError(lang, 'ERR_INVALID_GRID_BOUNDS'))}
                         className="w-full h-8 px-2 rounded-lg border border-input bg-muted/60 text-xs tabular-nums"
                       />
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold text-muted-foreground mb-1">{tr('rowsLabel')}</label>
-                      <input
-                        type="number"
-                        dir="ltr"
+                      <NumericDraftInput
+                        value={draftLayout.gridRows}
                         min={8}
                         max={64}
-                        value={draftLayout.gridRows}
-                        onChange={e => {
-                          const val = Math.max(8, Math.min(64, Number(e.target.value) || 16));
+                        onCommit={val => {
                           setDraftLayout(prev => ({ ...prev, gridRows: val }));
                           setHasUnsavedChanges(true);
                         }}
+                        onReject={() => toast.error(resolveFloorPlanError(lang, 'ERR_INVALID_GRID_BOUNDS'))}
                         className="w-full h-8 px-2 rounded-lg border border-input bg-muted/60 text-xs tabular-nums"
                       />
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold text-muted-foreground mb-1">{tr('cellSizeLabel')}</label>
-                      <input
-                        type="number"
-                        dir="ltr"
-                        step="0.1"
-                        min="0.2"
-                        max="5"
+                      <NumericDraftInput
                         value={draftLayout.cellSizeMeters}
-                        onChange={e => {
-                          const val = Math.max(0.2, Math.min(5, Number(e.target.value) || 0.5));
+                        min={0.2}
+                        max={5}
+                        step={0.1}
+                        integerOnly={false}
+                        onCommit={val => {
                           setDraftLayout(prev => ({ ...prev, cellSizeMeters: val }));
                           setHasUnsavedChanges(true);
                         }}
+                        onReject={() => toast.error(resolveFloorPlanError(lang, 'ERR_INVALID_GRID_BOUNDS'))}
                         className="w-full h-8 px-2 rounded-lg border border-input bg-muted/60 text-xs tabular-nums"
                       />
                     </div>
