@@ -33,6 +33,7 @@ interface FloorPlanElementNodeProps {
 interface FloorPlanElementOverlayProps {
   element: FloorPlanElement;
   cellPx: number;
+  gridCols: number;
   gridRows: number;
   lang: 'ar' | 'en';
   isDesignMode: boolean;
@@ -216,16 +217,16 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
           )}
         </div>
       ) : isSingleCellSquare ? (
-        <div className="w-full h-full flex items-center justify-center overflow-hidden p-0.5">
-          {heightPx >= 34 && element.code ? (
-            <div className="flex flex-col items-center justify-center gap-0.5 overflow-hidden">
+        <div className="w-full h-full flex items-center justify-center overflow-hidden px-0.5">
+          {heightPx >= 36 && widthPx >= 36 && element.code ? (
+            <div className="flex flex-col items-center justify-center gap-0.5 overflow-hidden max-w-full">
               {renderTypeIcon(11)}
-              <span dir="ltr" className={`px-1 rounded text-[9px] font-extrabold leading-none ${codeBadgeClass}`}>
+              <span dir="ltr" className={`px-1 rounded text-[9px] font-extrabold leading-none truncate max-w-full ${codeBadgeClass}`}>
                 {shortBadge}
               </span>
             </div>
           ) : element.code ? (
-            <span dir="ltr" className={`px-1 rounded text-[9px] font-extrabold leading-none truncate ${codeBadgeClass}`}>
+            <span dir="ltr" className={`px-1 rounded text-[9px] font-extrabold leading-none truncate max-w-full ${codeBadgeClass}`}>
               {shortBadge}
             </span>
           ) : (
@@ -233,24 +234,34 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
           )}
         </div>
       ) : isSingleRowHorizontal ? (
-        /* Single horizontal compact row for heightCells === 1 & widthCells >= 2 (prevents W-01 clipping) */
+        /* Single horizontal compact row for heightCells === 1 & widthCells >= 2 (adapts cleanly to zoomed-out widthPx) */
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="w-full h-full flex items-center gap-1.5 px-1.5 min-w-0 overflow-hidden"
+          className={`w-full h-full flex items-center min-w-0 overflow-hidden ${
+            widthPx < 76 ? 'justify-center px-0.5 gap-1' : 'px-1.5 gap-1.5'
+          }`}
         >
-          {renderTypeIcon(12)}
-          {element.code && (
+          {widthPx >= 64 && renderTypeIcon(12)}
+          {element.code ? (
             <span
               dir="ltr"
-              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold leading-none shrink-0 ${codeBadgeClass}`}
+              className={`px-1 py-0.5 rounded text-[10px] font-extrabold leading-none truncate max-w-full ${
+                widthPx >= 105 ? 'shrink-0' : ''
+              } ${codeBadgeClass}`}
             >
               {element.code}
             </span>
+          ) : (
+            <span className="text-[10px] font-bold text-foreground truncate min-w-0 flex-1 leading-none text-center">
+              <bdi dir="auto">{element.label}</bdi>
+            </span>
           )}
-          <span className="text-[11px] font-bold text-foreground truncate min-w-0 flex-1 leading-none text-start">
-            <bdi dir="auto">{element.label}</bdi>
-          </span>
-          {isStorage && element.widthCells >= 4 && widthPx >= 120 && (
+          {element.code && widthPx >= 105 && (
+            <span className="text-[11px] font-bold text-foreground truncate min-w-0 flex-1 leading-none text-start">
+              <bdi dir="auto">{element.label}</bdi>
+            </span>
+          )}
+          {isStorage && element.widthCells >= 4 && widthPx >= 155 && (
             <span className="px-1.5 py-0.5 rounded-full bg-muted border border-border/70 text-[9px] font-bold text-muted-foreground shrink-0 leading-none tabular-nums">
               {tr('levelsTag').replace('{count}', formatLatinNumber(element.levelsCount))}
             </span>
@@ -258,8 +269,8 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         </div>
       ) : isNarrowVertical ? (
         /* Narrow 1-col vertical strip */
-        <div className="w-full h-full flex flex-col items-center justify-center gap-1 overflow-hidden p-1">
-          {renderTypeIcon(13)}
+        <div className="w-full h-full flex flex-col items-center justify-center gap-1 overflow-hidden p-0.5">
+          {heightPx >= 42 && renderTypeIcon(12)}
           <span
             dir="ltr"
             className={`px-1 py-0.5 rounded text-[9px] font-extrabold tracking-tight leading-none max-w-full truncate ${codeBadgeClass}`}
@@ -275,17 +286,17 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         >
           <div className="flex items-center justify-between gap-1 min-w-0 shrink-0">
             <div className="flex items-center gap-1 min-w-0">
-              {renderTypeIcon(12)}
+              {widthPx >= 56 && renderTypeIcon(12)}
               {element.code && (
                 <span
                   dir="ltr"
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold tracking-wide leading-none shrink-0 ${codeBadgeClass}`}
+                  className={`px-1 py-0.5 rounded text-[10px] font-extrabold tracking-wide leading-none truncate max-w-full ${codeBadgeClass}`}
                 >
                   {element.code}
                 </span>
               )}
             </div>
-            {element.hasLowStock && (
+            {element.hasLowStock && widthPx >= 56 && (
               <AlertTriangle size={11} className="text-amber-500 shrink-0" />
             )}
           </div>
@@ -325,6 +336,7 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
 export const FloorPlanElementOverlay: React.FC<FloorPlanElementOverlayProps> = ({
   element,
   cellPx,
+  gridCols,
   gridRows,
   lang,
   isDesignMode,
@@ -350,7 +362,19 @@ export const FloorPlanElementOverlay: React.FC<FloorPlanElementOverlayProps> = (
     return null;
   }
 
-  const placeActionBarBelow = element.posY === 0 && element.posY + element.heightCells < gridRows;
+  const totalFloorW = gridCols * cellPx;
+  const totalFloorH = gridRows * cellPx;
+  const centerX = leftPx + widthPx / 2;
+
+  const horizontalAlignClass =
+    centerX < 150
+      ? 'left-0'
+      : totalFloorW - centerX < 150
+        ? 'right-0'
+        : 'left-1/2 -translate-x-1/2';
+
+  const placeActionBarBelow = topPx < 48 && topPx + heightPx + 48 <= totalFloorH;
+  const placePillBelow = topPx < 36 && topPx + heightPx + 36 <= totalFloorH;
 
   return (
     <div
@@ -370,7 +394,7 @@ export const FloorPlanElementOverlay: React.FC<FloorPlanElementOverlayProps> = (
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => e.stopPropagation()}
-          className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 z-50 flex items-center gap-1 px-1.5 py-1 rounded-xl bg-popover border border-border shadow-xl whitespace-nowrap ${
+          className={`pointer-events-auto absolute z-[60] flex items-center gap-1 px-1.5 py-1 rounded-xl bg-popover border border-border shadow-xl whitespace-nowrap ${horizontalAlignClass} ${
             placeActionBarBelow ? '-bottom-11' : '-top-10'
           }`}
         >
@@ -413,8 +437,8 @@ export const FloorPlanElementOverlay: React.FC<FloorPlanElementOverlayProps> = (
       {!isSelected && !hasRadarHit && isHovered && isCompactElement && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-40 whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-900 text-white text-[10px] font-bold shadow-lg ${
-            element.posY === 0 ? '-bottom-8' : '-top-8'
+          className={`pointer-events-none absolute z-40 whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-900 text-white text-[10px] font-bold shadow-lg ${horizontalAlignClass} ${
+            placePillBelow ? '-bottom-8' : '-top-8'
           }`}
         >
           <bdi dir="auto">{tooltipSummary}</bdi>
@@ -425,8 +449,8 @@ export const FloorPlanElementOverlay: React.FC<FloorPlanElementOverlayProps> = (
       {hasRadarHit && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-bold shadow-md flex items-center gap-1 z-40 ${
-            element.posY === 0 ? '-bottom-7' : '-top-7'
+          className={`pointer-events-none absolute whitespace-nowrap px-2.5 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-bold shadow-md flex items-center gap-1 z-40 ${horizontalAlignClass} ${
+            placePillBelow ? '-bottom-7' : '-top-7'
           }`}
         >
           <MapPin size={10} />

@@ -1231,7 +1231,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                   {/* Top Outer Wall Dimension Ruler (Length in Meters) */}
                   <div
                     dir={lang === 'ar' ? 'rtl' : 'ltr'}
-                    className="pointer-events-none select-none absolute left-0 right-0 -top-7 flex items-center"
+                    className="pointer-events-none select-none absolute left-0 right-0 -top-8 z-10 flex items-center"
                   >
                     <span className="w-[1.5px] h-3 bg-slate-500/80 dark:bg-slate-400/80 shrink-0" />
                     <span className="flex-1 h-[1.5px] bg-slate-400/70 dark:bg-slate-500/70" />
@@ -1248,7 +1248,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                   {/* Right Outer Wall Dimension Ruler (Width in Meters) */}
                   <div
                     dir={lang === 'ar' ? 'rtl' : 'ltr'}
-                    className="pointer-events-none select-none absolute top-0 bottom-0 -right-12 w-10 flex flex-col items-center"
+                    className="pointer-events-none select-none absolute top-0 bottom-0 -right-12 z-10 w-10 flex flex-col items-center"
                   >
                     <span className="h-[1.5px] w-3 bg-slate-500/80 dark:bg-slate-400/80 shrink-0" />
                     <span className="flex-1 w-[1.5px] bg-slate-400/70 dark:bg-slate-500/70" />
@@ -1332,6 +1332,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                           key={el.id}
                           element={el}
                           cellPx={cellPx}
+                          gridCols={draftLayout.gridCols}
                           gridRows={draftLayout.gridRows}
                           lang={lang}
                           isDesignMode={isDesignMode}
@@ -1435,7 +1436,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
         ? createPortal(
             <div
               dir={lang === 'ar' ? 'rtl' : 'ltr'}
-              className="fixed inset-0 z-[9000] bg-background/95 backdrop-blur-xs p-3 sm:p-5 flex flex-col overflow-hidden"
+              className="fixed inset-0 z-[9000] bg-background p-3 sm:p-5 flex flex-col overflow-hidden"
             >
               {studioCard}
             </div>,
