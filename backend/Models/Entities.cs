@@ -272,6 +272,130 @@ public class WarehouseShelf : ITenantEntity
     public DateTime? UpdatedAt { get; set; }
 }
 
+[Table("warehouse_floor_layouts")]
+public class WarehouseFloorLayout : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("grid_cols")]
+    public int GridCols { get; set; } = 24;
+
+    [Column("grid_rows")]
+    public int GridRows { get; set; } = 16;
+
+    [Column("cell_size_meters")]
+    public decimal CellSizeMeters { get; set; } = 0.50m;
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("warehouse_floor_elements")]
+public class WarehouseFloorElement : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Required]
+    [MaxLength(30)]
+    [Column("element_type")]
+    public string ElementType { get; set; } = "RACK";
+
+    [MaxLength(50)]
+    [Column("code")]
+    public string? Code { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("label")]
+    public string Label { get; set; } = string.Empty;
+
+    [MaxLength(100)]
+    [Column("zone_name")]
+    public string? ZoneName { get; set; }
+
+    [Column("pos_x")]
+    public int PosX { get; set; }
+
+    [Column("pos_y")]
+    public int PosY { get; set; }
+
+    [Column("width_cells")]
+    public int WidthCells { get; set; } = 2;
+
+    [Column("height_cells")]
+    public int HeightCells { get; set; } = 1;
+
+    [Column("rotation")]
+    public int Rotation { get; set; }
+
+    [Column("levels_count")]
+    public int LevelsCount { get; set; } = 4;
+
+    [Column("is_active")]
+    public bool IsActive { get; set; } = true;
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("warehouse_floor_bin_allocations")]
+public class WarehouseFloorBinAllocation : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Required]
+    [Column("element_id")]
+    public Guid ElementId { get; set; }
+    public WarehouseFloorElement? Element { get; set; }
+
+    [Column("level_number")]
+    public int LevelNumber { get; set; } = 1;
+
+    [Required]
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("quantity")]
+    public int Quantity { get; set; }
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
 [Table("inventory_transactions")]
 public class InventoryTransaction : ITenantEntity
 {

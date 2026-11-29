@@ -16,12 +16,15 @@ import {
   Filter,
   Package,
   ExternalLink,
-  Trash2
+  Trash2,
+  Compass,
+  LayoutGrid
 } from 'lucide-react';
 import { Warehouse, Product, normalizeWarehouseStorageType } from '../../types/warehouse';
 import EditWarehouseModal from '../modals/EditWarehouseModal';
 import AddWarehouseModal from '../modals/AddWarehouseModal';
 import WarehouseLiveLayout, { RackBayItem } from './WarehouseLiveLayout';
+import { WarehouseFloorPlanView } from '../warehouses/floor-plan/WarehouseFloorPlanView';
 import {
   GLOBAL_COUNTRIES,
   getCountryByCode
@@ -135,6 +138,7 @@ export default function WarehousesRacksView({
   const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [liveRacksByWarehouse, setLiveRacksByWarehouse] = useState<Record<string, RackBayItem[]>>({});
+  const [rackLayoutTab, setRackLayoutTab] = useState<'CARDS' | 'FLOOR_PLAN'>('CARDS');
 
   const [selectedWhId, setSelectedWhId] = useState<string>(() => {
     if (selectedWarehouseId && selectedWarehouseId !== 'ALL') return selectedWarehouseId;
@@ -790,16 +794,50 @@ export default function WarehousesRacksView({
             </div>
           </div>
 
-          {/* Visual Live Rack Grid */}
-          <WarehouseLiveLayout
-            warehouse={activeWh}
-            products={activeWhProducts}
-            lang={lang}
-            onConfigureRacks={() => setIsEditModalOpen(true)}
-            onOpenRestock={() => onOpenAddGoods?.('restock', activeWh.id)}
-            onNavigateToInventory={onNavigateToInventory}
-            onRacksLoaded={handleRacksLoaded}
-          />
+          {/* Dual View Switcher: Shelf Cards vs 2D Floor Plan */}
+          <div className="mt-6 flex items-center justify-end">
+            <div className="inline-flex items-center p-1 rounded-xl bg-muted border border-border">
+              <button
+                type="button"
+                onClick={() => setRackLayoutTab('CARDS')}
+                className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  rackLayoutTab === 'CARDS'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <LayoutGrid size={13} />
+                <span>{tr('racksViewTab')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRackLayoutTab('FLOOR_PLAN')}
+                className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  rackLayoutTab === 'FLOOR_PLAN'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Compass size={13} />
+                <span>{tr('floorPlanViewTab')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Visual Live Rack Grid or 2D Floor Plan */}
+          {rackLayoutTab === 'FLOOR_PLAN' ? (
+            <WarehouseFloorPlanView warehouse={activeWh} lang={lang} />
+          ) : (
+            <WarehouseLiveLayout
+              warehouse={activeWh}
+              products={activeWhProducts}
+              lang={lang}
+              onConfigureRacks={() => setIsEditModalOpen(true)}
+              onOpenRestock={() => onOpenAddGoods?.('restock', activeWh.id)}
+              onNavigateToInventory={onNavigateToInventory}
+              onRacksLoaded={handleRacksLoaded}
+            />
+          )}
 
           {/* Live Goods Stored in this Active Warehouse */}
           <div

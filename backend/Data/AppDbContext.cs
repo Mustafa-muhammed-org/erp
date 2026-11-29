@@ -23,6 +23,9 @@ public class AppDbContext : DbContext
     public DbSet<Product> Products => Set<Product>();
     public DbSet<WarehouseStock> WarehouseStocks => Set<WarehouseStock>();
     public DbSet<WarehouseShelf> WarehouseShelves => Set<WarehouseShelf>();
+    public DbSet<WarehouseFloorLayout> WarehouseFloorLayouts => Set<WarehouseFloorLayout>();
+    public DbSet<WarehouseFloorElement> WarehouseFloorElements => Set<WarehouseFloorElement>();
+    public DbSet<WarehouseFloorBinAllocation> WarehouseFloorBinAllocations => Set<WarehouseFloorBinAllocation>();
     public DbSet<InventoryTransaction> InventoryTransactions => Set<InventoryTransaction>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
     public DbSet<StockMovementItem> StockMovementItems => Set<StockMovementItem>();
@@ -158,6 +161,48 @@ public class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(s => s.WarehouseId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<WarehouseFloorLayout>(entity =>
+        {
+            entity.ToTable("warehouse_floor_layouts");
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.CellSizeMeters).HasColumnType("numeric(6, 2)");
+            entity.HasIndex(l => new { l.TenantId, l.WarehouseId }).IsUnique();
+            entity.HasOne(l => l.Warehouse)
+                .WithMany()
+                .HasForeignKey(l => l.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<WarehouseFloorElement>(entity =>
+        {
+            entity.ToTable("warehouse_floor_elements");
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => new { e.TenantId, e.WarehouseId, e.IsActive });
+            entity.HasOne(e => e.Warehouse)
+                .WithMany()
+                .HasForeignKey(e => e.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<WarehouseFloorBinAllocation>(entity =>
+        {
+            entity.ToTable("warehouse_floor_bin_allocations");
+            entity.HasKey(b => b.Id);
+            entity.HasIndex(b => new { b.WarehouseId, b.ElementId, b.LevelNumber, b.ProductId }).IsUnique();
+            entity.HasOne(b => b.Warehouse)
+                .WithMany()
+                .HasForeignKey(b => b.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(b => b.Element)
+                .WithMany()
+                .HasForeignKey(b => b.ElementId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(b => b.Product)
+                .WithMany()
+                .HasForeignKey(b => b.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         // Movement items relation

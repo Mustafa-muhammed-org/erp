@@ -107,6 +107,7 @@ builder.Services.AddScoped<IInvoiceOcrService, GeminiInvoiceOcrService>();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddScoped<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
+builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 
 // JWT Authentication Configuration
 var jwtSecret = "ZiloxEnterpriseSecretSigningKey2026_SecureKeyForJwtTokenAuth!!";
@@ -523,6 +524,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("20_purchase_treasury_and_supplier_payments.sql");
                 RunScriptSafe("22_warehouse_shelves.sql");
                 RunScriptSafe("25_shelf_zone_and_status.sql");
+                RunScriptSafe("26_warehouse_floor_plan.sql");
                 RunScriptSafe("21_treasury_vouchers_and_accounts.sql");
             }
 
