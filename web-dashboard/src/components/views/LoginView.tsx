@@ -29,7 +29,7 @@ import { toast } from 'sonner';
 async function syncLocalTenantForLogin(
   identifier: string,
   password: string
-): Promise<{ attempted: boolean; ok?: boolean; errorCode?: string }> {
+): Promise<{ attempted: boolean; ok?: boolean; errorCode?: string; message?: string }> {
   const [userPrefix, slug] = identifier.split('@').map(part => (part || '').trim().toLowerCase());
   if (!userPrefix || !slug) return { attempted: false };
 
@@ -117,10 +117,18 @@ export default function LoginView({
             : 'Your company is now synced to the server.');
         } else if (sync.attempted) {
           tenantSyncFailed = true;
-          toast.error(isAr
-            ? `تعذّرت مزامنة منشأتك مع الخادم (${sync.errorCode})، فتم الدخول على هذا الجهاز فقط ولن تُحفظ التعديلات على الخادم.`
-            : `Could not sync your company to the server (${sync.errorCode}); signed in on this device only.`,
-            { duration: 12000 });
+          const locale = isAr ? 'ar' : 'en';
+          const codeKey = sync.errorCode ? `errors.ERR.AUTH.${sync.errorCode}` : '';
+          const translatedReason = codeKey ? getTranslation(locale, codeKey) : '';
+          const reason =
+            (translatedReason && translatedReason !== codeKey ? translatedReason : '') ||
+            sync.message ||
+            sync.errorCode ||
+            getTranslation(locale, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          toast.error(
+            getTranslation(locale, 'errors.ERR.AUTH.ERR_TENANT_SYNC_FAILED').replace('{reason}', reason),
+            { duration: 12000 }
+          );
         }
       }
 

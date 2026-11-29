@@ -76,18 +76,18 @@ public class PublicTenantsController : ControllerBase
         // 1. Validation
         if (string.IsNullOrWhiteSpace(dto.CompanyName))
         {
-            return BadRequest(new { message = "اسم الشركة أو المتجر مطلوب." });
+            return BadRequest(new { success = false, errorCode = "ERR_COMPANY_NAME_REQUIRED", message = "اسم الشركة أو المتجر مطلوب." });
         }
 
         var cleanSlug = (dto.Slug ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(cleanSlug) || !Regex.IsMatch(cleanSlug, @"^[a-z0-9_-]{2,30}$"))
         {
-            return BadRequest(new { message = "رمز المنشأة المختصر (المعرّف) غير صالح. يجب أن يحتوي على أحرف إنجليزية وأرقام فقط." });
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_TENANT_SLUG", message = "رمز المنشأة المختصر (المعرّف) غير صالح. يجب أن يحتوي على أحرف إنجليزية وأرقام فقط." });
         }
 
         if (string.IsNullOrWhiteSpace(dto.AdminFullName))
         {
-            return BadRequest(new { message = "الاسم الكامل للمدير مطلوب." });
+            return BadRequest(new { success = false, errorCode = "ERR_ADMIN_NAME_REQUIRED", message = "الاسم الكامل للمدير مطلوب." });
         }
 
         var cleanAdminUsername = (dto.AdminUsername ?? "admin").Trim().ToLowerInvariant().Replace(" ", "");
@@ -103,14 +103,14 @@ public class PublicTenantsController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(dto.AdminPassword) || dto.AdminPassword.Length < 4)
         {
-            return BadRequest(new { message = "كلمة المرور يجب ألا تقل عن 4 خانات." });
+            return BadRequest(new { success = false, errorCode = "ERR_PASSWORD_TOO_SHORT", message = "كلمة المرور يجب ألا تقل عن 4 خانات." });
         }
 
         // 2. Global Uniqueness Check
         var isSlugTaken = await _dbContext.Tenants.AnyAsync(t => t.Slug.ToLower() == cleanSlug);
         if (isSlugTaken)
         {
-            return Conflict(new { message = $"رمز المنشأة المختصر (@{cleanSlug}) محجوز مسبقاً من قِبل منشأة أخرى. يرجى اختيار رمز بديل." });
+            return Conflict(new { success = false, errorCode = "ERR_TENANT_SLUG_TAKEN", message = $"رمز المنشأة المختصر (@{cleanSlug}) محجوز مسبقاً من قِبل منشأة أخرى. يرجى اختيار رمز بديل." });
         }
 
         // 3. Atomic Database Transaction Execution

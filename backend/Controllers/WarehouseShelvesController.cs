@@ -133,19 +133,32 @@ public class WarehouseShelvesController : ControllerBase
             return _context.CurrentTenantId.Value;
         }
 
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value
-                         ?? User.FindFirst("TenantId")?.Value
-                         ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
-
-        if (!string.IsNullOrWhiteSpace(tenantIdClaim))
+        var candidates = new[]
         {
-            if (Guid.TryParse(tenantIdClaim, out var parsed))
+            User.FindFirst("tenant_id")?.Value,
+            User.FindFirst("TenantId")?.Value,
+            Request.Headers["X-Tenant-Id"].FirstOrDefault(),
+            User.FindFirst("tenant_slug")?.Value,
+            Request.Headers["X-Tenant-Slug"].FirstOrDefault()
+        };
+
+        foreach (var raw in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var value = raw.Trim();
+            if (Guid.TryParse(value, out var parsed))
             {
-                return parsed;
+                if (await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == parsed))
+                {
+                    return parsed;
+                }
+                continue;
             }
+
+            var slug = value.ToLowerInvariant();
             var matched = await _context.Tenants
                 .AsNoTracking()
-                .FirstOrDefaultAsync(t => t.Slug == tenantIdClaim.Trim().ToLower());
+                .FirstOrDefaultAsync(t => t.Slug.ToLower() == slug);
             if (matched != null)
             {
                 return matched.Id;
@@ -157,10 +170,18 @@ public class WarehouseShelvesController : ControllerBase
 
     private async Task<ERP.Warehouse.Api.Models.Warehouse?> ResolveWarehouseAsync(string warehouseId, Guid? tenantId)
     {
-        var query = _context.Warehouses.AsNoTracking().AsQueryable();
+        var query = _context.Warehouses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(w => w.IsActive);
+
         if (tenantId.HasValue)
         {
             query = query.Where(w => w.TenantId == tenantId.Value);
+        }
+        else if (!_context.IsPlatformSuperAdmin)
+        {
+            return null;
         }
 
         if (Guid.TryParse(warehouseId, out var whGuid))
@@ -168,7 +189,8 @@ public class WarehouseShelvesController : ControllerBase
             return await query.FirstOrDefaultAsync(w => w.Id == whGuid);
         }
 
-        return await query.FirstOrDefaultAsync(w => w.Code == warehouseId);
+        var normalizedCode = warehouseId.Trim().ToUpperInvariant();
+        return await query.FirstOrDefaultAsync(w => w.Code.ToUpper() == normalizedCode);
     }
 
     [HttpGet]
@@ -183,17 +205,20 @@ public class WarehouseShelvesController : ControllerBase
             return NotFound(new { errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
         }
 
+        var effectiveTenantId = tenantId ?? warehouse.TenantId;
         var shelves = await _context.WarehouseShelves
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(s => s.WarehouseId == warehouse.Id && s.IsActive && (!tenantId.HasValue || s.TenantId == tenantId.Value))
+            .Where(s => s.WarehouseId == warehouse.Id && s.IsActive && (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value))
             .OrderBy(s => s.Name)
             .ThenBy(s => s.Id)
             .ToListAsync();
 
         var stocks = await _context.WarehouseStocks
+            .IgnoreQueryFilters()
             .AsNoTracking()
             .Include(ws => ws.Product)
-            .Where(ws => ws.WarehouseId == warehouse.Id && (!tenantId.HasValue || ws.TenantId == tenantId.Value))
+            .Where(ws => ws.WarehouseId == warehouse.Id && (!effectiveTenantId.HasValue || ws.TenantId == effectiveTenantId.Value))
             .ToListAsync();
 
         var result = shelves.Select(shelf =>
@@ -261,15 +286,17 @@ public class WarehouseShelvesController : ControllerBase
             var normalizedCode = string.IsNullOrWhiteSpace(request.Code) ? null : request.Code.Trim();
             var normalizedNotes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
 
+            var effectiveTenantId = tenantId ?? warehouse.TenantId;
             if (normalizedCode != null)
             {
                 var codeLower = normalizedCode.ToLowerInvariant();
                 var duplicateExists = await _context.WarehouseShelves
+                    .IgnoreQueryFilters()
                     .AsNoTracking()
                     .AnyAsync(s =>
                         s.WarehouseId == warehouse.Id &&
                         s.IsActive &&
-                        (!tenantId.HasValue || s.TenantId == tenantId.Value) &&
+                        (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value) &&
                         s.Code != null &&
                         s.Code.ToLower() == codeLower);
 
@@ -283,7 +310,7 @@ public class WarehouseShelvesController : ControllerBase
             var shelf = new WarehouseShelf
             {
                 Id = Guid.NewGuid(),
-                TenantId = tenantId ?? warehouse.TenantId,
+                TenantId = effectiveTenantId,
                 WarehouseId = warehouse.Id,
                 Name = request.Name.Trim(),
                 Code = normalizedCode,
@@ -372,12 +399,14 @@ public class WarehouseShelvesController : ControllerBase
                 return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
             }
 
+            var effectiveTenantId = tenantId ?? warehouse.TenantId;
             var shelf = await _context.WarehouseShelves
+                .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(s =>
                     s.Id == shelfId &&
                     s.WarehouseId == warehouse.Id &&
                     s.IsActive &&
-                    (!tenantId.HasValue || s.TenantId == tenantId.Value));
+                    (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value));
 
             if (shelf == null)
             {
@@ -391,12 +420,13 @@ public class WarehouseShelvesController : ControllerBase
             {
                 var codeLower = normalizedCode.ToLowerInvariant();
                 var duplicateExists = await _context.WarehouseShelves
+                    .IgnoreQueryFilters()
                     .AsNoTracking()
                     .AnyAsync(s =>
                         s.Id != shelf.Id &&
                         s.WarehouseId == warehouse.Id &&
                         s.IsActive &&
-                        (!tenantId.HasValue || s.TenantId == tenantId.Value) &&
+                        (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value) &&
                         s.Code != null &&
                         s.Code.ToLower() == codeLower);
 
@@ -488,12 +518,14 @@ public class WarehouseShelvesController : ControllerBase
             return NotFound(new { success = false, errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
         }
 
+        var effectiveTenantId = tenantId ?? warehouse.TenantId;
         var shelf = await _context.WarehouseShelves
+            .IgnoreQueryFilters()
             .FirstOrDefaultAsync(s =>
                 s.Id == shelfId &&
                 s.WarehouseId == warehouse.Id &&
                 s.IsActive &&
-                (!tenantId.HasValue || s.TenantId == tenantId.Value));
+                (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value));
 
         if (shelf == null)
         {
@@ -506,10 +538,11 @@ public class WarehouseShelvesController : ControllerBase
         try
         {
             var existingStocks = await _context.WarehouseStocks
+                .IgnoreQueryFilters()
                 .Where(ws =>
                     ws.WarehouseId == warehouse.Id &&
                     distinctProductIds.Contains(ws.ProductId) &&
-                    (!tenantId.HasValue || ws.TenantId == tenantId.Value))
+                    (!effectiveTenantId.HasValue || ws.TenantId == effectiveTenantId.Value))
                 .ToListAsync();
 
             var existingProductIds = existingStocks.Select(ws => ws.ProductId).ToHashSet();
@@ -524,8 +557,9 @@ public class WarehouseShelvesController : ControllerBase
             if (missingIds.Count > 0)
             {
                 var validProducts = await _context.Products
+                    .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .Where(p => missingIds.Contains(p.Id) && (!tenantId.HasValue || p.TenantId == tenantId.Value))
+                    .Where(p => missingIds.Contains(p.Id) && (!effectiveTenantId.HasValue || p.TenantId == effectiveTenantId.Value))
                     .Select(p => p.Id)
                     .ToListAsync();
 
@@ -533,7 +567,7 @@ public class WarehouseShelvesController : ControllerBase
                 {
                     _context.WarehouseStocks.Add(new WarehouseStock
                     {
-                        TenantId = tenantId ?? shelf.TenantId,
+                        TenantId = effectiveTenantId ?? shelf.TenantId,
                         WarehouseId = warehouse.Id,
                         ProductId = productId,
                         Quantity = 0,
@@ -556,9 +590,10 @@ public class WarehouseShelvesController : ControllerBase
                 assignedCount = distinctProductIds.Count
             });
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             await tx.RollbackAsync();
+            _logger.LogError(ex, "AssignItemsToShelf failed for warehouse {WarehouseIdOrCode} and shelf {ShelfId}", warehouseIdOrCode, shelfId);
             return StatusCode(500, new { errorCode = "ERR_SHELF_ASSIGN_FAILED" });
         }
     }

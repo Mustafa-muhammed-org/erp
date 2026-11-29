@@ -968,7 +968,7 @@ export async function syncLocalTenantToServer(
   tenant: Tenant,
   adminUsername: string,
   adminPassword: string
-): Promise<{ ok: boolean; errorCode?: string }> {
+): Promise<{ ok: boolean; errorCode?: string; message?: string }> {
   try {
     const res = await fetch('/api/v1/public/tenants/register', {
       method: 'POST',
@@ -991,7 +991,11 @@ export async function syncLocalTenantToServer(
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.tenant?.id) {
-      return { ok: false, errorCode: data?.errorCode || `HTTP_${res.status}` };
+      return {
+        ok: false,
+        errorCode: data?.errorCode || `HTTP_${res.status}`,
+        message: typeof data?.message === 'string' ? data.message : undefined
+      };
     }
 
     const serverId = String(data.tenant.id);

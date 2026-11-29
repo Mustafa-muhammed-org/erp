@@ -55,15 +55,17 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
   const tr = useCallback((k: string) => getTranslation(lang, `ui.warehouseRacks.${k}`), [lang]);
   const resolveShelfError = useCallback(
     (code: string) => {
-      const invKey = `errors.ERR.INVENTORY.${code}`;
-      const invMsg = getTranslation(lang, invKey);
-      if (invMsg && invMsg !== invKey) return invMsg;
-      const trKey = `errors.ERR.TREASURY.${code}`;
-      const trMsg = getTranslation(lang, trKey);
-      if (trMsg && trMsg !== trKey) return trMsg;
-      const directKey = `errors.${code}`;
-      const directMsg = getTranslation(lang, directKey);
-      if (directMsg && directMsg !== directKey) return directMsg;
+      const lookupKeys = [
+        `errors.ERR.INVENTORY.${code}`,
+        `errors.ERR.TREASURY.${code}`,
+        `errors.ERR.AUTH.${code}`,
+        `errors.ERR.COMMON.${code}`,
+        `errors.${code}`
+      ];
+      for (const key of lookupKeys) {
+        const msg = getTranslation(lang, key);
+        if (msg && msg !== key) return msg;
+      }
       return getTranslation(lang, 'errors.ERR.TREASURY.ERR_SHELF_SAVE_FAILED');
     },
     [lang]
@@ -306,6 +308,14 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
         if (sync.ok) {
           res = await sendShelf();
           err = res.ok ? null : await res.json().catch(() => null);
+        } else {
+          const syncCode = sync.errorCode || 'ERR_SHELF_SAVE_FAILED';
+          const statusLabel = sync.status ? `HTTP ${sync.status}` : 'SYNC_FAILED';
+          setShelfFormError({
+            message: resolveShelfError(syncCode),
+            meta: `${syncCode} • ${statusLabel}`
+          });
+          return;
         }
       }
 

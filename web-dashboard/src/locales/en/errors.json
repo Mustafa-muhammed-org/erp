@@ -12,6 +12,9 @@
       "INSUFFICIENT_STOCK_FOR_RETURN": "Available stock in warehouse is lower than the requested return quantity",
       "ERR_SAME_SOURCE_AND_DESTINATION_WAREHOUSE": "Source and destination warehouses cannot be the same.",
       "ERR_WAREHOUSE_NOT_FOUND": "Selected warehouse was not found or is inactive.",
+      "ERR_WAREHOUSE_NAME_REQUIRED": "Warehouse name is required.",
+      "ERR_WAREHOUSE_CODE_ALREADY_EXISTS": "This warehouse code is already used in your organization.",
+      "ERR_PLAN_WAREHOUSE_LIMIT_REACHED": "Your organization has reached the maximum number of warehouses allowed on the current plan.",
       "ERR_INVALID_QUANTITY": "Transfer quantity must be a positive whole number greater than zero.",
       "ERR_INSUFFICIENT_SOURCE_STOCK": "Insufficient available stock in the source warehouse.",
       "ERR_INVALID_SERIAL_FOR_TRANSFER": "Selected InStock serial numbers in the source warehouse must match the transfer quantity.",
@@ -167,7 +170,18 @@
       "ERR_ACCOUNT_INACTIVE": "This account has been deactivated by your company administrator.",
       "ERR_TENANT_SUSPENDED": "This organization subscription has been suspended. Please contact support.",
       "ERR_TENANT_SUBSCRIPTION_EXPIRED": "This organization subscription has expired. Please renew to continue.",
-      "ERR_TENANT_NOT_FOUND": "Tenant organization code was not found."
+      "ERR_TENANT_NOT_FOUND": "Tenant organization code was not found.",
+      "ERR_TENANT_REQUIRED": "This session is not linked to a registered organization on the server; please sign in with a registered company account.",
+      "ERR_COMPANY_NAME_REQUIRED": "Company or store name is required.",
+      "ERR_INVALID_TENANT_SLUG": "Organization slug must be 2 to 30 English letters, digits, hyphens, or underscores.",
+      "ERR_ADMIN_NAME_REQUIRED": "Administrator full name is required.",
+      "ERR_PASSWORD_TOO_SHORT": "Password must be at least 4 characters long.",
+      "ERR_TENANT_SLUG_TAKEN": "This organization slug is already taken by another company.",
+      "ERR_TENANT_SYNC_FAILED": "Could not sync your company to the server ({reason}); signed in on this device only and changes will not be saved to the server."
+    },
+    "COMMON": {
+      "ERR_UNKNOWN": "An unexpected error occurred while processing the request.",
+      "ERR_NETWORK": "Could not reach the server. Please check your connection and try again."
     }
   }
 }
