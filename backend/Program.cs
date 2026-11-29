@@ -522,6 +522,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("19_serial_warranty_lifecycle.sql");
                 RunScriptSafe("20_purchase_treasury_and_supplier_payments.sql");
                 RunScriptSafe("22_warehouse_shelves.sql");
+                RunScriptSafe("25_shelf_zone_and_status.sql");
                 RunScriptSafe("21_treasury_vouchers_and_accounts.sql");
             }
 

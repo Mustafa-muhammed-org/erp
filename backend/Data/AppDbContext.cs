@@ -148,6 +148,8 @@ public class AppDbContext : DbContext
             entity.Property(s => s.Name).HasColumnName("name").HasMaxLength(200).IsRequired();
             entity.Property(s => s.Code).HasColumnName("code").HasMaxLength(50);
             entity.Property(s => s.Notes).HasColumnName("notes");
+            entity.Property(s => s.Zone).HasColumnName("zone").HasMaxLength(100);
+            entity.Property(s => s.Status).HasColumnName("status").HasMaxLength(30);
             entity.Property(s => s.MaxCapacity).HasColumnName("max_capacity");
             entity.Property(s => s.IsActive).HasColumnName("is_active");
             entity.Property(s => s.CreatedAt).HasColumnName("created_at");

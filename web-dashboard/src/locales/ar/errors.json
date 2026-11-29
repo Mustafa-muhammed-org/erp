@@ -161,7 +161,11 @@
       "ERR_SHELF_CODE_ALREADY_EXISTS": "رمز الرف المختصر مستخدم بالفعل في هذا المستودع.",
       "ERR_SHELF_NOT_FOUND": "الرف المحدد غير موجود في هذا المستودع.",
       "ERR_SHELF_SAVE_FAILED": "تعذر حفظ بيانات الرف.",
-      "ERR_SHELF_ASSIGN_FAILED": "تعذر تسكين الأصناف في الرف المحدد."
+      "ERR_SHELF_ASSIGN_FAILED": "تعذر تسكين الأصناف في الرف المحدد.",
+      "ERR_INVALID_SHELF_STATUS": "حالة الرف المحددة غير صالحة.",
+      "ERR_SHELF_NOT_EMPTY": "لا يمكن حذف هذا الرف لأنه يحتوي على أصناف مسكنة؛ أزل الأصناف أولاً.",
+      "ERR_SHELF_UNASSIGN_FAILED": "تعذر إزالة الصنف من الرف المحدد.",
+      "ERR_SHELF_DELETE_FAILED": "تعذر حذف الرف."
     },
     "AUTH": {
       "ERR_AUTH_IDENTIFIER_REQUIRED": "يرجى إدخال اسم المستخدم أو البريد الإلكتروني أو رقم الهاتف.",

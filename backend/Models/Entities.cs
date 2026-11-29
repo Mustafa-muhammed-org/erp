@@ -251,6 +251,14 @@ public class WarehouseShelf : ITenantEntity
     [Column("notes")]
     public string? Notes { get; set; }
 
+    [MaxLength(100)]
+    [Column("zone")]
+    public string? Zone { get; set; }
+
+    [MaxLength(30)]
+    [Column("status")]
+    public string? Status { get; set; } = "Available";
+
     [Column("max_capacity")]
     public int? MaxCapacity { get; set; }
 

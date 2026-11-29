@@ -161,7 +161,11 @@
       "ERR_SHELF_CODE_ALREADY_EXISTS": "Shelf code already exists in this warehouse.",
       "ERR_SHELF_NOT_FOUND": "Selected shelf was not found in this warehouse.",
       "ERR_SHELF_SAVE_FAILED": "Failed to save shelf details.",
-      "ERR_SHELF_ASSIGN_FAILED": "Failed to assign items to the selected shelf."
+      "ERR_SHELF_ASSIGN_FAILED": "Failed to assign items to the selected shelf.",
+      "ERR_INVALID_SHELF_STATUS": "Invalid shelf status selected.",
+      "ERR_SHELF_NOT_EMPTY": "Cannot delete this shelf while items are assigned to it; unassign items first.",
+      "ERR_SHELF_UNASSIGN_FAILED": "Failed to unassign item from the selected shelf.",
+      "ERR_SHELF_DELETE_FAILED": "Failed to delete shelf."
     },
     "AUTH": {
       "ERR_AUTH_IDENTIFIER_REQUIRED": "Please enter your username, email, or phone number.",

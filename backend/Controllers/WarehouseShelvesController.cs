@@ -17,6 +17,8 @@ public class UpsertWarehouseShelfRequest
     public string Name { get; set; } = string.Empty;
     public string? Code { get; set; }
     public string? Notes { get; set; }
+    public string? Zone { get; set; }
+    public string? Status { get; set; }
     public int? MaxCapacity { get; set; }
 }
 
@@ -73,6 +75,8 @@ public class WarehouseShelvesController : ControllerBase
                         ADD COLUMN IF NOT EXISTS name VARCHAR(150) NULL,
                         ADD COLUMN IF NOT EXISTS code VARCHAR(50) NULL,
                         ADD COLUMN IF NOT EXISTS notes TEXT NULL,
+                        ADD COLUMN IF NOT EXISTS zone VARCHAR(100) NULL,
+                        ADD COLUMN IF NOT EXISTS status VARCHAR(30) NULL DEFAULT 'Available',
                         ADD COLUMN IF NOT EXISTS max_capacity INT NULL,
                         ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
                         ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -193,6 +197,24 @@ public class WarehouseShelvesController : ControllerBase
         return await query.FirstOrDefaultAsync(w => w.Code.ToUpper() == normalizedCode);
     }
 
+    private static string? NormalizeShelfStatus(string? rawStatus)
+    {
+        if (string.IsNullOrWhiteSpace(rawStatus)) return "Available";
+        var trimmed = rawStatus.Trim();
+        if (string.Equals(trimmed, "Available", StringComparison.OrdinalIgnoreCase)) return "Available";
+        if (string.Equals(trimmed, "Full", StringComparison.OrdinalIgnoreCase)) return "Full";
+        return null;
+    }
+
+    private static bool StockMatchesShelf(WarehouseStock ws, WarehouseShelf shelf)
+    {
+        if (ws.ShelfId == shelf.Id) return true;
+        if (ws.ShelfId.HasValue || string.IsNullOrWhiteSpace(ws.ShelfLocation)) return false;
+        var loc = ws.ShelfLocation.Trim();
+        return (!string.IsNullOrWhiteSpace(shelf.Code) && string.Equals(loc, shelf.Code.Trim(), StringComparison.OrdinalIgnoreCase))
+            || string.Equals(loc, shelf.Name.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
     [HttpGet]
     public async Task<ActionResult> GetShelves(string warehouseIdOrCode)
     {
@@ -223,12 +245,7 @@ public class WarehouseShelvesController : ControllerBase
 
         var result = shelves.Select(shelf =>
         {
-            var matchedStocks = stocks.Where(ws =>
-                ws.ShelfId == shelf.Id ||
-                (!ws.ShelfId.HasValue && !string.IsNullOrWhiteSpace(ws.ShelfLocation) &&
-                 ((!string.IsNullOrWhiteSpace(shelf.Code) && string.Equals(ws.ShelfLocation.Trim(), shelf.Code.Trim(), StringComparison.OrdinalIgnoreCase)) ||
-                  string.Equals(ws.ShelfLocation.Trim(), shelf.Name.Trim(), StringComparison.OrdinalIgnoreCase))))
-                .ToList();
+            var matchedStocks = stocks.Where(ws => StockMatchesShelf(ws, shelf)).ToList();
 
             var items = matchedStocks
                 .Where(ws => ws.Product != null)
@@ -252,6 +269,8 @@ public class WarehouseShelvesController : ControllerBase
                 name = shelf.Name,
                 code = shelf.Code,
                 notes = shelf.Notes,
+                zone = shelf.Zone,
+                status = NormalizeShelfStatus(shelf.Status) ?? "Available",
                 maxCapacity = shelf.MaxCapacity,
                 isActive = shelf.IsActive,
                 itemCount = items.Count,
@@ -285,6 +304,12 @@ public class WarehouseShelvesController : ControllerBase
 
             var normalizedCode = string.IsNullOrWhiteSpace(request.Code) ? null : request.Code.Trim();
             var normalizedNotes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
+            var normalizedZone = string.IsNullOrWhiteSpace(request.Zone) ? null : request.Zone.Trim();
+            var normalizedStatus = NormalizeShelfStatus(request.Status);
+            if (normalizedStatus == null)
+            {
+                return BadRequest(new ApiErrorResponse(false, "ERR_INVALID_SHELF_STATUS"));
+            }
 
             var effectiveTenantId = tenantId ?? warehouse.TenantId;
             if (normalizedCode != null)
@@ -315,6 +340,8 @@ public class WarehouseShelvesController : ControllerBase
                 Name = request.Name.Trim(),
                 Code = normalizedCode,
                 Notes = normalizedNotes,
+                Zone = normalizedZone,
+                Status = normalizedStatus,
                 MaxCapacity = request.MaxCapacity,
                 IsActive = true,
                 CreatedAt = nowUtc,
@@ -331,6 +358,8 @@ public class WarehouseShelvesController : ControllerBase
                 name = shelf.Name,
                 code = shelf.Code,
                 notes = shelf.Notes,
+                zone = shelf.Zone,
+                status = shelf.Status,
                 maxCapacity = shelf.MaxCapacity,
                 isActive = shelf.IsActive,
                 itemCount = 0,
@@ -415,6 +444,12 @@ public class WarehouseShelvesController : ControllerBase
 
             var normalizedCode = string.IsNullOrWhiteSpace(request.Code) ? null : request.Code.Trim();
             var normalizedNotes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
+            var normalizedZone = string.IsNullOrWhiteSpace(request.Zone) ? null : request.Zone.Trim();
+            var normalizedStatus = NormalizeShelfStatus(request.Status);
+            if (normalizedStatus == null)
+            {
+                return BadRequest(new ApiErrorResponse(false, "ERR_INVALID_SHELF_STATUS"));
+            }
 
             if (normalizedCode != null)
             {
@@ -439,6 +474,8 @@ public class WarehouseShelvesController : ControllerBase
             shelf.Name = request.Name.Trim();
             shelf.Code = normalizedCode;
             shelf.Notes = normalizedNotes;
+            shelf.Zone = normalizedZone;
+            shelf.Status = normalizedStatus;
             shelf.MaxCapacity = request.MaxCapacity;
             shelf.UpdatedAt = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
 
@@ -451,6 +488,8 @@ public class WarehouseShelvesController : ControllerBase
                 name = shelf.Name,
                 code = shelf.Code,
                 notes = shelf.Notes,
+                zone = shelf.Zone,
+                status = shelf.Status,
                 maxCapacity = shelf.MaxCapacity,
                 isActive = shelf.IsActive
             });
@@ -596,5 +635,125 @@ public class WarehouseShelvesController : ControllerBase
             _logger.LogError(ex, "AssignItemsToShelf failed for warehouse {WarehouseIdOrCode} and shelf {ShelfId}", warehouseIdOrCode, shelfId);
             return StatusCode(500, new { errorCode = "ERR_SHELF_ASSIGN_FAILED" });
         }
+    }
+
+    [HttpPost("{shelfId:guid}/unassign-items")]
+    public async Task<ActionResult> UnassignItemsFromShelf(string warehouseIdOrCode, Guid shelfId, [FromBody] AssignShelfItemsRequest? request)
+    {
+        var distinctProductIds = (request?.ProductIds ?? new List<Guid>())
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList();
+
+        if (distinctProductIds.Count == 0)
+        {
+            return BadRequest(new ApiErrorResponse(false, "ERR_INVALID_PAYLOAD"));
+        }
+
+        await EnsureShelvesSchemaAsync();
+        var tenantId = await ResolveTenantIdAsync();
+        var warehouse = await ResolveWarehouseAsync(warehouseIdOrCode, tenantId);
+        if (warehouse == null)
+        {
+            return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
+        }
+
+        var effectiveTenantId = tenantId ?? warehouse.TenantId;
+        var shelf = await _context.WarehouseShelves
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s =>
+                s.Id == shelfId &&
+                s.WarehouseId == warehouse.Id &&
+                s.IsActive &&
+                (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value));
+
+        if (shelf == null)
+        {
+            return NotFound(new ApiErrorResponse(false, "ERR_SHELF_NOT_FOUND"));
+        }
+
+        await using var tx = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            var candidateStocks = await _context.WarehouseStocks
+                .IgnoreQueryFilters()
+                .Where(ws =>
+                    ws.WarehouseId == warehouse.Id &&
+                    distinctProductIds.Contains(ws.ProductId) &&
+                    (!effectiveTenantId.HasValue || ws.TenantId == effectiveTenantId.Value))
+                .ToListAsync();
+
+            var matchedStocks = candidateStocks.Where(ws => StockMatchesShelf(ws, shelf)).ToList();
+
+            var nowUtc = DateTime.UtcNow;
+            foreach (var stock in matchedStocks)
+            {
+                stock.ShelfId = null;
+                stock.ShelfLocation = null;
+                stock.LastCountedAt = nowUtc;
+            }
+
+            await _context.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            return Ok(new
+            {
+                success = true,
+                shelfId = shelf.Id,
+                unassignedCount = matchedStocks.Count
+            });
+        }
+        catch (Exception ex)
+        {
+            await tx.RollbackAsync();
+            _logger.LogError(ex, "UnassignItemsFromShelf failed for warehouse {WarehouseIdOrCode} and shelf {ShelfId}", warehouseIdOrCode, shelfId);
+            return StatusCode(500, new ApiErrorResponse(false, "ERR_SHELF_UNASSIGN_FAILED"));
+        }
+    }
+
+    [HttpDelete("{shelfId:guid}")]
+    public async Task<ActionResult> DeleteShelf(string warehouseIdOrCode, Guid shelfId)
+    {
+        await EnsureShelvesSchemaAsync();
+        var tenantId = await ResolveTenantIdAsync();
+        var warehouse = await ResolveWarehouseAsync(warehouseIdOrCode, tenantId);
+        if (warehouse == null)
+        {
+            return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
+        }
+
+        var effectiveTenantId = tenantId ?? warehouse.TenantId;
+        var shelf = await _context.WarehouseShelves
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s =>
+                s.Id == shelfId &&
+                s.WarehouseId == warehouse.Id &&
+                s.IsActive &&
+                (!effectiveTenantId.HasValue || s.TenantId == effectiveTenantId.Value));
+
+        if (shelf == null)
+        {
+            return NotFound(new ApiErrorResponse(false, "ERR_SHELF_NOT_FOUND"));
+        }
+
+        var warehouseStocks = await _context.WarehouseStocks
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(ws => ws.Product)
+            .Where(ws => ws.WarehouseId == warehouse.Id && (!effectiveTenantId.HasValue || ws.TenantId == effectiveTenantId.Value))
+            .ToListAsync();
+
+        var hasAssignedItems = warehouseStocks.Any(ws => ws.Product != null && StockMatchesShelf(ws, shelf));
+
+        if (hasAssignedItems)
+        {
+            return Conflict(new ApiErrorResponse(false, "ERR_SHELF_NOT_EMPTY"));
+        }
+
+        shelf.IsActive = false;
+        shelf.UpdatedAt = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+        await _context.SaveChangesAsync();
+
+        return Ok(new { success = true, shelfId = shelf.Id });
     }
 }
