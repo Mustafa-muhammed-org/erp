@@ -26,6 +26,7 @@ import { checkSlugAvailabilityApi, registerSelfServiceTenant, SelfServiceRegiste
 import { UserProfile, UserAccount } from '../../types/rbac';
 import { PRICING_TIERS, PlanTierId } from '../../lib/pricing-tiers';
 import { saveStoredJwtToken } from '../../lib/api-client';
+import { toast } from 'sonner';
 
 interface SelfServiceRegisterViewProps {
   initialConfig?: {
@@ -256,6 +257,9 @@ export default function SelfServiceRegisterView({
         const profileWithToken = result.token
           ? ({ ...result.userProfile, token: result.token } as UserProfile)
           : result.userProfile;
+        if (!result.savedOnServer) {
+          toast.warning('تعذّر الوصول إلى الخادم، فتم إنشاء المنشأة على هذا الجهاز فقط. ستتم مزامنتها مع الخادم تلقائياً عند تسجيل دخول المدير والخادم متاح.', { duration: 15000 });
+        }
         onRegisterSuccess(profileWithToken, result.userAccount);
       } else {
         setIsSubmitting(false);

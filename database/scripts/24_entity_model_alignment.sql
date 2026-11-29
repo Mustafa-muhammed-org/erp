@@ -187,3 +187,7 @@ CREATE TABLE IF NOT EXISTS installment_schedule_items (
     CONSTRAINT "PK_installment_schedule_items" PRIMARY KEY (id)
 );
 
+
+-- Warehouse codes are unique per tenant, not globally: every tenant gets its own default "WH-01".
+ALTER TABLE IF EXISTS warehouses DROP CONSTRAINT IF EXISTS warehouses_code_key;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_warehouses_tenant_code ON warehouses (tenant_id, code);
