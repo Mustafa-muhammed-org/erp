@@ -94,7 +94,7 @@ export default function SaasAdminLayout({
         backgroundColor: 'var(--background, #09090b)',
         color: 'var(--foreground, #f4f4f5)',
         direction: isAr ? 'rtl' : 'ltr',
-        fontFamily: 'Cairo, Inter, system-ui, sans-serif'
+        fontFamily: "'Thmanyah Sans', system-ui, sans-serif"
       }}
     >
       {/* SaaS Control Plane Sidebar */}
