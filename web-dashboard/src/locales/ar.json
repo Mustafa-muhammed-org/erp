@@ -1167,7 +1167,14 @@
       "presetLabelAisle": "ممر العرض",
       "presetLabelWallRack": "رف الجدار",
       "presetLabelCorridor": "ممر التخزين",
-      "presetLabelPartition": "قاطع داخلي"
+      "presetLabelPartition": "قاطع داخلي",
+      "fitToScreenBtn": "احتواء بالشاشة",
+      "fullscreenEnterBtn": "وضع ملء الشاشة",
+      "fullscreenExitBtn": "إنهاء ملء الشاشة",
+      "panHint": "اضغط Space مع السحب للتحريك",
+      "dimensionTooltipMeters": "{width}م × {height}م ({cols}×{rows})",
+      "zoomInBtn": "تكبير",
+      "zoomOutBtn": "تصغير"
     },
     "warehouseRacks": {
       "title": "تنظيم الرفوف وأماكن التخزين -",

@@ -6,7 +6,12 @@ import {
   Compass,
   Eye,
   LayoutTemplate,
+  Maximize,
+  Maximize2,
+  Minimize,
+  Minus,
   PencilRuler,
+  Plus,
   RefreshCw,
   Ruler,
   Save,
@@ -36,7 +41,9 @@ import {
   FloorPlanBinItem,
   FloorPlanElement,
   FloorPlanLayoutSettings,
+  generateNextSequencedCode,
   isStorageElementType,
+  ResizeHandleDirection,
   resolveFloorPlanError,
   WarehouseFloorPlanData
 } from './floorPlanTypes';
@@ -46,18 +53,30 @@ interface WarehouseFloorPlanViewProps {
   lang: 'ar' | 'en';
 }
 
-type ZoomLevel = 0.75 | 1 | 1.25;
-
 interface DragInteractionState {
   kind: 'move' | 'resize';
   elementId: string;
+  handle?: ResizeHandleDirection;
   startClientX: number;
   startClientY: number;
+  currentClientX: number;
+  currentClientY: number;
   originPosX: number;
   originPosY: number;
   originWidth: number;
   originHeight: number;
 }
+
+interface PanInteractionState {
+  startClientX: number;
+  startClientY: number;
+  startScrollLeft: number;
+  startScrollTop: number;
+}
+
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 2.0;
+const ZOOM_STEP = 0.1;
 
 const DEFAULT_LAYOUT: FloorPlanLayoutSettings = {
   gridCols: 24,
@@ -96,7 +115,10 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
   const [loadError, setLoadError] = useState<string>('');
 
   const [isDesignMode, setIsDesignMode] = useState<boolean>(false);
-  const [zoom, setZoom] = useState<ZoomLevel>(1);
+  const [zoom, setZoom] = useState<number>(0.85);
+  const [isAutoFitActive, setIsAutoFitActive] = useState<boolean>(true);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isSpacePressed, setIsSpacePressed] = useState<boolean>(false);
   const [radarQuery, setRadarQuery] = useState<string>('');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [isRoomPopoverOpen, setIsRoomPopoverOpen] = useState<boolean>(false);
@@ -114,9 +136,38 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
 
   const [printLevelsDetail, setPrintLevelsDetail] = useState<ElementLevelsDetail | null>(null);
   const [dragState, setDragState] = useState<DragInteractionState | null>(null);
+  const [dragCursorPos, setDragCursorPos] = useState<{ x: number; y: number } | null>(null);
+  const [panState, setPanState] = useState<PanInteractionState | null>(null);
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const cellPx = Math.round(BASE_CELL_PX * zoom);
+  const cellPx = Math.max(12, Math.floor(BASE_CELL_PX * zoom));
+
+  const computeFitZoom = useCallback(
+    (containerWidth: number, containerHeight: number): number => {
+      const availW = Math.max(240, containerWidth - 56);
+      const availH = Math.max(220, containerHeight - 104);
+      const baseW = draftLayout.gridCols * BASE_CELL_PX + 8;
+      const baseH = draftLayout.gridRows * BASE_CELL_PX + 8;
+      const ratio = Math.min(availW / baseW, availH / baseH, 1.25);
+      return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(ratio.toFixed(2))));
+    },
+    [draftLayout.gridCols, draftLayout.gridRows]
+  );
+
+  const handleFitToScreen = useCallback(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const nextZoom = computeFitZoom(vp.clientWidth, vp.clientHeight);
+    setIsAutoFitActive(true);
+    setZoom(nextZoom);
+    vp.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+  }, [computeFitZoom]);
+
+  const adjustZoom = useCallback((delta: number) => {
+    setIsAutoFitActive(false);
+    setZoom(prev => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number((prev + delta).toFixed(2)))));
+  }, []);
 
   const authHeaders = useCallback(() => {
     const token = getStoredJwtToken();
@@ -202,8 +253,10 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
     if (!dragState) return;
 
     const handlePointerMove = (e: PointerEvent) => {
+      setDragCursorPos({ x: e.clientX, y: e.clientY });
       const deltaCols = Math.round((e.clientX - dragState.startClientX) / cellPx);
       const deltaRows = Math.round((e.clientY - dragState.startClientY) / cellPx);
+      let didModify = false;
 
       setDraftElements(prev =>
         prev.map(el => {
@@ -213,24 +266,81 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
           if (dragState.kind === 'move') {
             const nextX = Math.max(0, Math.min(draftLayout.gridCols - el.widthCells, dragState.originPosX + deltaCols));
             const nextY = Math.max(0, Math.min(draftLayout.gridRows - el.heightCells, dragState.originPosY + deltaRows));
+            if (nextX === el.posX && nextY === el.posY) return el;
             const candidate = { ...el, posX: nextX, posY: nextY };
             if (others.some(o => boxesOverlap(candidate, o))) return el;
+            didModify = true;
             return candidate;
           }
 
-          const maxW = Math.max(1, draftLayout.gridCols - el.posX);
-          const maxH = Math.max(1, draftLayout.gridRows - el.posY);
-          const nextW = Math.max(1, Math.min(maxW, dragState.originWidth + deltaCols));
-          const nextH = Math.max(1, Math.min(maxH, dragState.originHeight + deltaRows));
-          const candidate = { ...el, widthCells: nextW, heightCells: nextH };
-          if (others.some(o => boxesOverlap(candidate, o))) return el;
-          return candidate;
+          const handle = dragState.handle || 'se';
+          const originRight = dragState.originPosX + dragState.originWidth;
+          const originBottom = dragState.originPosY + dragState.originHeight;
+
+          let nextPosX = dragState.originPosX;
+          let nextWidth = dragState.originWidth;
+          if (handle.includes('w')) {
+            nextPosX = Math.max(0, Math.min(originRight - 1, dragState.originPosX + deltaCols));
+            nextWidth = originRight - nextPosX;
+          } else if (handle.includes('e')) {
+            const maxW = Math.max(1, draftLayout.gridCols - dragState.originPosX);
+            nextWidth = Math.max(1, Math.min(maxW, dragState.originWidth + deltaCols));
+          }
+
+          let nextPosY = dragState.originPosY;
+          let nextHeight = dragState.originHeight;
+          if (handle.includes('n')) {
+            nextPosY = Math.max(0, Math.min(originBottom - 1, dragState.originPosY + deltaRows));
+            nextHeight = originBottom - nextPosY;
+          } else if (handle.includes('s')) {
+            const maxH = Math.max(1, draftLayout.gridRows - dragState.originPosY);
+            nextHeight = Math.max(1, Math.min(maxH, dragState.originHeight + deltaRows));
+          }
+
+          const fullCandidate = {
+            ...el,
+            posX: nextPosX,
+            posY: nextPosY,
+            widthCells: nextWidth,
+            heightCells: nextHeight
+          };
+          if (!others.some(o => boxesOverlap(fullCandidate, o))) {
+            if (
+              fullCandidate.posX !== el.posX ||
+              fullCandidate.posY !== el.posY ||
+              fullCandidate.widthCells !== el.widthCells ||
+              fullCandidate.heightCells !== el.heightCells
+            ) {
+              didModify = true;
+              return fullCandidate;
+            }
+            return el;
+          }
+
+          const horizCandidate = { ...el, posX: nextPosX, widthCells: nextWidth };
+          if (!others.some(o => boxesOverlap(horizCandidate, o)) && (horizCandidate.posX !== el.posX || horizCandidate.widthCells !== el.widthCells)) {
+            didModify = true;
+            return horizCandidate;
+          }
+
+          const vertCandidate = { ...el, posY: nextPosY, heightCells: nextHeight };
+          if (!others.some(o => boxesOverlap(vertCandidate, o)) && (vertCandidate.posY !== el.posY || vertCandidate.heightCells !== el.heightCells)) {
+            didModify = true;
+            return vertCandidate;
+          }
+
+          return el;
         })
       );
-      setHasUnsavedChanges(true);
+      if (didModify) {
+        setHasUnsavedChanges(true);
+      }
     };
 
-    const handlePointerUp = () => setDragState(null);
+    const handlePointerUp = () => {
+      setDragState(null);
+      setDragCursorPos(null);
+    };
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
@@ -239,6 +349,92 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
       window.removeEventListener('pointerup', handlePointerUp);
     };
   }, [dragState, cellPx, draftLayout.gridCols, draftLayout.gridRows]);
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || typeof ResizeObserver === 'undefined') return;
+
+    const updateFit = () => {
+      if (!isAutoFitActive) return;
+      const nextZoom = computeFitZoom(vp.clientWidth, vp.clientHeight);
+      setZoom(prev => (Math.abs(prev - nextZoom) >= 0.01 ? nextZoom : prev));
+    };
+
+    updateFit();
+    const observer = new ResizeObserver(updateFit);
+    observer.observe(vp);
+    return () => observer.disconnect();
+  }, [isAutoFitActive, computeFitZoom, isFullscreen, isDesignMode, floorData, draftElements.length]);
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      adjustZoom(e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP);
+    };
+    vp.addEventListener('wheel', handleWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', handleWheel);
+  }, [adjustZoom, isFullscreen, isLoading, floorData, isDesignMode, draftElements.length]);
+
+  useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        setIsSpacePressed(true);
+      } else if (
+        e.key === 'Escape' &&
+        isFullscreen &&
+        !isQuickAssignOpen &&
+        !activeLevelsDetail &&
+        !printLevelsDetail &&
+        !isRoomPopoverOpen &&
+        !isPresetMenuOpen
+      ) {
+        setIsFullscreen(false);
+        setIsAutoFitActive(true);
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setIsSpacePressed(false);
+    };
+
+    const handleWindowBlur = () => setIsSpacePressed(false);
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [isFullscreen, isQuickAssignOpen, activeLevelsDetail, printLevelsDetail, isRoomPopoverOpen, isPresetMenuOpen]);
+
+  useEffect(() => {
+    if (!panState) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      vp.scrollLeft = panState.startScrollLeft - (e.clientX - panState.startClientX);
+      vp.scrollTop = panState.startScrollTop - (e.clientY - panState.startClientY);
+    };
+    const handlePointerUp = () => setPanState(null);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [panState]);
 
   useEffect(() => {
     if (!isQuickAssignOpen) return;
@@ -376,11 +572,13 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
       toast.error(resolveFloorPlanError(lang, 'ERR_LAYOUT_COLLISION'));
       return;
     }
-    const copyNum = draftElements.length + 1;
     const duplicated: FloorPlanElement = {
       ...source,
       id: createClientUuid(),
-      code: source.code ? `${source.code}-${formatLatinNumber(copyNum)}` : null,
+      code: generateNextSequencedCode(
+        source.code,
+        draftElements.map(e => e.code)
+      ),
       posX: pos.posX,
       posY: pos.posY,
       totalItems: 0,
@@ -423,6 +621,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
     setDraftElements(preset.elements);
     setSelectedElementId(null);
     setHasUnsavedChanges(true);
+    setIsAutoFitActive(true);
     toast.success(tr('presetAppliedSuccess'));
   };
 
@@ -563,10 +762,19 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
     { id: 'warehouse_corridors', labelKey: 'presetWarehouseCorridors' }
   ];
 
-  return (
-    <div className="bg-card border border-border rounded-2xl p-6 mt-6 shadow-xs space-y-5">
-      {/* Header & Mode Switcher */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+  const draggedResizeElement =
+    dragState?.kind === 'resize' ? draftElements.find(el => el.id === dragState.elementId) || null : null;
+
+  const studioCard = (
+    <div
+      className={`bg-card border border-border flex flex-col ${
+        isFullscreen
+          ? 'w-full h-full rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3 overflow-hidden'
+          : 'rounded-2xl p-6 mt-6 shadow-xs space-y-4'
+      }`}
+    >
+      {/* Header, Mode Switcher & Fullscreen Studio Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <h4 className="text-lg font-extrabold text-foreground m-0 flex items-center gap-2">
             <Compass size={19} className="text-primary" />
@@ -574,35 +782,53 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
               {tr('title')} <bdi dir="auto">{warehouseDisplayName}</bdi>
             </span>
           </h4>
-          <p className="text-xs text-muted-foreground mt-1 m-0">{tr('subtitle')}</p>
+          {!isFullscreen && <p className="text-xs text-muted-foreground mt-1 m-0">{tr('subtitle')}</p>}
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-xl bg-muted border border-border">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-1 rounded-xl bg-muted border border-border">
+            <button
+              type="button"
+              onClick={() => setIsDesignMode(false)}
+              className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                !isDesignMode ? 'bg-card text-primary shadow-xs' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Eye size={13} />
+              <span>{tr('liveModeBtn')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsDesignMode(true)}
+              className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                isDesignMode ? 'bg-card text-primary shadow-xs' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <PencilRuler size={13} />
+              <span>{tr('designModeBtn')}</span>
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => setIsDesignMode(false)}
-            className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
-              !isDesignMode ? 'bg-card text-primary shadow-xs' : 'text-muted-foreground hover:text-foreground'
+            onClick={() => {
+              setIsFullscreen(prev => !prev);
+              setIsAutoFitActive(true);
+            }}
+            className={`h-10 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+              isFullscreen
+                ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                : 'bg-card text-foreground border-border hover:bg-muted'
             }`}
           >
-            <Eye size={13} />
-            <span>{tr('liveModeBtn')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsDesignMode(true)}
-            className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
-              isDesignMode ? 'bg-card text-primary shadow-xs' : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <PencilRuler size={13} />
-            <span>{tr('designModeBtn')}</span>
+            {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+            <span>{isFullscreen ? tr('fullscreenExitBtn') : tr('fullscreenEnterBtn')}</span>
           </button>
         </div>
       </div>
 
-      {/* Item Locator Radar + Unassigned KPI + Legend + Zoom */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-muted/40 border border-border">
+      {/* Item Locator Radar + Unassigned KPI + Legend + Refresh */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-muted/40 border border-border shrink-0">
         <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search
@@ -663,21 +889,6 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
               <span className="w-2.5 h-2.5 rounded-sm bg-amber-500/20 border-2 border-amber-500/70" />
               {tr('legendFullOrLow')}
             </span>
-          </div>
-
-          <div className="inline-flex items-center p-0.5 rounded-xl bg-card border border-border">
-            {([0.75, 1, 1.25] as ZoomLevel[]).map(z => (
-              <button
-                key={z}
-                type="button"
-                onClick={() => setZoom(z)}
-                className={`h-7 px-2 rounded-lg text-[11px] font-bold tabular-nums transition-colors ${
-                  zoom === z ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <span dir="ltr">{formatLatinNumber(Math.round(z * 100))}%</span>
-              </button>
-            ))}
           </div>
 
           <button
@@ -833,22 +1044,24 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
       )}
 
       {/* Main Canvas + Design Dock */}
-      <div className="flex flex-col lg:flex-row gap-4 items-start">
+      <div className={`flex flex-col lg:flex-row gap-4 items-stretch ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
         {isDesignMode && (
-          <FloorPlanPaletteAndInspector
-            lang={lang}
-            selectedElement={selectedElement}
-            gridCols={draftLayout.gridCols}
-            gridRows={draftLayout.gridRows}
-            onAddElement={type => handleAddElementAt(type)}
-            onUpdateElement={handleUpdateElement}
-            onRotateElement={handleRotateElement}
-            onDuplicateElement={handleDuplicateElement}
-            onDeleteElement={handleDeleteElement}
-          />
+          <div className={isFullscreen ? 'lg:h-full lg:overflow-y-auto shrink-0' : 'shrink-0'}>
+            <FloorPlanPaletteAndInspector
+              lang={lang}
+              selectedElement={selectedElement}
+              gridCols={draftLayout.gridCols}
+              gridRows={draftLayout.gridRows}
+              onAddElement={type => handleAddElementAt(type)}
+              onUpdateElement={handleUpdateElement}
+              onRotateElement={handleRotateElement}
+              onDuplicateElement={handleDuplicateElement}
+              onDeleteElement={handleDeleteElement}
+            />
+          </div>
         )}
 
-        <div className="flex-1 w-full min-w-0">
+        <div className={`flex-1 w-full min-w-0 flex flex-col ${isFullscreen ? 'h-full min-h-0' : ''}`}>
           {isLoading && !floorData ? (
             <div className="h-[440px] rounded-2xl bg-muted border border-border animate-pulse" />
           ) : !isDesignMode && draftElements.length === 0 ? (
@@ -868,84 +1081,212 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="rounded-2xl border border-border bg-muted/30 overflow-auto pt-12 pb-6 px-6 max-h-[700px]">
-              {/* Real Architectural Room Wall Frame */}
+            <div className={`relative rounded-2xl border border-border bg-muted/30 overflow-hidden ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
               <div
-                ref={canvasRef}
-                dir="ltr"
-                onClick={() => setSelectedElementId(null)}
-                onDragOver={e => {
-                  if (isDesignMode) e.preventDefault();
+                ref={viewportRef}
+                onPointerDown={e => {
+                  const shouldPan = e.button === 1 || (isSpacePressed && e.button === 0);
+                  if (!shouldPan || !viewportRef.current) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPanState({
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startScrollLeft: viewportRef.current.scrollLeft,
+                    startScrollTop: viewportRef.current.scrollTop
+                  });
                 }}
-                onDrop={e => {
-                  if (!isDesignMode || !canvasRef.current) return;
-                  const type = e.dataTransfer.getData('application/x-floor-element-type') as FloorElementType;
-                  if (!type) return;
-                  const rect = canvasRef.current.getBoundingClientRect();
-                  const col = Math.floor((e.clientX - rect.left) / cellPx);
-                  const row = Math.floor((e.clientY - rect.top) / cellPx);
-                  handleAddElementAt(type, col, row);
-                }}
-                className="relative rounded-lg border-4 border-slate-700 dark:border-slate-500 bg-slate-50 dark:bg-zinc-900/90 shadow-lg mx-auto"
-                style={{
-                  width: `${draftLayout.gridCols * cellPx}px`,
-                  height: `${draftLayout.gridRows * cellPx}px`,
-                  backgroundImage:
-                    'linear-gradient(to right, rgba(148, 163, 184, 0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
-                  backgroundSize: `${cellPx}px ${cellPx}px`
-                }}
+                className={`w-full overflow-auto pt-12 pb-14 px-6 flex ${
+                  isFullscreen ? 'h-full' : 'h-[min(68vh,660px)] min-h-[420px]'
+                } ${panState ? 'cursor-grabbing select-none' : isSpacePressed ? 'cursor-grab select-none' : ''}`}
               >
-                {draftElements.map(el => (
-                  <FloorPlanElementNode
-                    key={el.id}
-                    element={el}
-                    cellPx={cellPx}
-                    lang={lang}
-                    isDesignMode={isDesignMode}
-                    isSelected={selectedElementId === el.id}
-                    radarMatches={radarMatchesByElement.get(el.id) || []}
-                    onSelect={clicked => {
-                      setSelectedElementId(clicked.id);
-                      if (!isDesignMode && isStorageElementType(clicked.elementType)) {
-                        void fetchElementLevels(clicked.id);
-                      }
-                    }}
-                    onStartMove={(e, target) => {
-                      setSelectedElementId(target.id);
-                      setDragState({
-                        kind: 'move',
-                        elementId: target.id,
-                        startClientX: e.clientX,
-                        startClientY: e.clientY,
-                        originPosX: target.posX,
-                        originPosY: target.posY,
-                        originWidth: target.widthCells,
-                        originHeight: target.heightCells
-                      });
-                    }}
-                    onStartResize={(e, target) => {
-                      setSelectedElementId(target.id);
-                      setDragState({
-                        kind: 'resize',
-                        elementId: target.id,
-                        startClientX: e.clientX,
-                        startClientY: e.clientY,
-                        originPosX: target.posX,
-                        originPosY: target.posY,
-                        originWidth: target.widthCells,
-                        originHeight: target.heightCells
-                      });
-                    }}
-                    onRotate={handleRotateElement}
-                    onDuplicate={handleDuplicateElement}
-                    onDelete={handleDeleteElement}
-                  />
-                ))}
+                {/* Real Architectural Room Wall Frame */}
+                <div
+                  ref={canvasRef}
+                  dir="ltr"
+                  onClick={() => {
+                    if (!isSpacePressed) setSelectedElementId(null);
+                  }}
+                  onDragOver={e => {
+                    if (isDesignMode) e.preventDefault();
+                  }}
+                  onDrop={e => {
+                    if (!isDesignMode || !canvasRef.current) return;
+                    const type = e.dataTransfer.getData('application/x-floor-element-type') as FloorElementType;
+                    if (!type) return;
+                    const rect = canvasRef.current.getBoundingClientRect();
+                    const col = Math.floor((e.clientX - rect.left) / cellPx);
+                    const row = Math.floor((e.clientY - rect.top) / cellPx);
+                    handleAddElementAt(type, col, row);
+                  }}
+                  className="relative m-auto shrink-0 rounded-lg border-4 border-slate-700 dark:border-slate-500 bg-slate-50 dark:bg-zinc-900/90 shadow-lg"
+                  style={{
+                    width: `${draftLayout.gridCols * cellPx}px`,
+                    height: `${draftLayout.gridRows * cellPx}px`,
+                    backgroundImage:
+                      'linear-gradient(to right, rgba(148, 163, 184, 0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.22) 1px, transparent 1px)',
+                    backgroundSize: `${cellPx}px ${cellPx}px`
+                  }}
+                >
+                  {draftElements.map(el => (
+                    <FloorPlanElementNode
+                      key={el.id}
+                      element={el}
+                      cellPx={cellPx}
+                      lang={lang}
+                      isDesignMode={isDesignMode}
+                      isSelected={selectedElementId === el.id}
+                      isPanMode={isSpacePressed || Boolean(panState)}
+                      radarMatches={radarMatchesByElement.get(el.id) || []}
+                      onSelect={clicked => {
+                        setSelectedElementId(clicked.id);
+                        if (!isDesignMode && isStorageElementType(clicked.elementType)) {
+                          void fetchElementLevels(clicked.id);
+                        }
+                      }}
+                      onStartMove={(e, target) => {
+                        setSelectedElementId(target.id);
+                        setDragCursorPos({ x: e.clientX, y: e.clientY });
+                        setDragState({
+                          kind: 'move',
+                          elementId: target.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          currentClientX: e.clientX,
+                          currentClientY: e.clientY,
+                          originPosX: target.posX,
+                          originPosY: target.posY,
+                          originWidth: target.widthCells,
+                          originHeight: target.heightCells
+                        });
+                      }}
+                      onStartResize={(e, target, handle) => {
+                        setSelectedElementId(target.id);
+                        setDragCursorPos({ x: e.clientX, y: e.clientY });
+                        setDragState({
+                          kind: 'resize',
+                          elementId: target.id,
+                          handle,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          currentClientX: e.clientX,
+                          currentClientY: e.clientY,
+                          originPosX: target.posX,
+                          originPosY: target.posY,
+                          originWidth: target.widthCells,
+                          originHeight: target.heightCells
+                        });
+                      }}
+                      onRotate={handleRotateElement}
+                      onDuplicate={handleDuplicateElement}
+                      onDelete={handleDeleteElement}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* Bottom-Left Floating Canvas Viewport Controls Pill */}
+              <div
+                dir="ltr"
+                onClick={e => e.stopPropagation()}
+                onPointerDown={e => e.stopPropagation()}
+                className="absolute bottom-3 left-3 z-40 inline-flex items-center gap-1 px-1.5 py-1 rounded-full bg-card/95 backdrop-blur-sm border border-border shadow-lg"
+              >
+                <button
+                  type="button"
+                  onClick={handleFitToScreen}
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    isAutoFitActive
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-foreground hover:bg-muted'
+                  }`}
+                >
+                  <Maximize2 size={12} />
+                  <span>{tr('fitToScreenBtn')}</span>
+                </button>
+
+                <span className="h-4 w-px bg-border mx-0.5" />
+
+                <button
+                  type="button"
+                  aria-label={tr('zoomOutBtn')}
+                  title={tr('zoomOutBtn')}
+                  disabled={zoom <= MIN_ZOOM}
+                  onClick={() => adjustZoom(-ZOOM_STEP)}
+                  className="w-7 h-7 rounded-full inline-flex items-center justify-center text-foreground hover:bg-muted disabled:opacity-40"
+                >
+                  <Minus size={12} />
+                </button>
+
+                <span className="min-w-[44px] text-center text-[11px] font-extrabold text-foreground tabular-nums">
+                  {formatLatinNumber(Math.round(zoom * 100))}%
+                </span>
+
+                <button
+                  type="button"
+                  aria-label={tr('zoomInBtn')}
+                  title={tr('zoomInBtn')}
+                  disabled={zoom >= MAX_ZOOM}
+                  onClick={() => adjustZoom(ZOOM_STEP)}
+                  className="w-7 h-7 rounded-full inline-flex items-center justify-center text-foreground hover:bg-muted disabled:opacity-40"
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+
+              {/* Subtle Pan Hint Pill */}
+              <div
+                dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                className="pointer-events-none hidden md:flex items-center px-2.5 py-1 rounded-full bg-card/85 backdrop-blur-xs border border-border/70 text-[10px] font-semibold text-muted-foreground absolute bottom-3 right-3 z-30"
+              >
+                {tr('panHint')}
               </div>
             </div>
           )}
         </div>
       </div>
+    </div>
+  );
+
+  return (
+    <>
+      {isFullscreen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              dir={lang === 'ar' ? 'rtl' : 'ltr'}
+              className="fixed inset-0 z-[9000] bg-background/95 backdrop-blur-xs p-3 sm:p-5 flex flex-col overflow-hidden"
+            >
+              {studioCard}
+            </div>,
+            document.body
+          )
+        : studioCard}
+
+      {/* Live Drag-to-Resize Physical Dimension Tooltip */}
+      {draggedResizeElement && dragCursorPos && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            dir="ltr"
+            style={{
+              left: `${dragCursorPos.x + 16}px`,
+              top: `${Math.max(8, dragCursorPos.y - 36)}px`
+            }}
+            className="fixed z-[9500] pointer-events-none px-2.5 py-1 rounded-full bg-slate-900 text-white text-[11px] font-extrabold tabular-nums shadow-xl border border-white/15 whitespace-nowrap"
+          >
+            {tr('dimensionTooltipMeters')
+              .replace(
+                '{width}',
+                formatLatinNumber(Number((draggedResizeElement.widthCells * draftLayout.cellSizeMeters).toFixed(1)))
+              )
+              .replace(
+                '{height}',
+                formatLatinNumber(Number((draggedResizeElement.heightCells * draftLayout.cellSizeMeters).toFixed(1)))
+              )
+              .replace('{cols}', formatLatinNumber(draggedResizeElement.widthCells))
+              .replace('{rows}', formatLatinNumber(draggedResizeElement.heightCells))}
+          </div>,
+          document.body
+        )}
 
       {/* Rack Levels Vertical Cross-Section Drawer */}
       <RackLevelsDrawer
@@ -1115,6 +1456,6 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
           }))}
         />
       )}
-    </div>
+    </>
   );
 };

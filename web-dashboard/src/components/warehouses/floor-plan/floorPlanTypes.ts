@@ -8,6 +8,8 @@ export type FloorElementType =
   | 'WALL'
   | 'AISLE_LABEL';
 
+export type ResizeHandleDirection = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
 export interface FloorPlanLayoutSettings {
   gridCols: number;
   gridRows: number;
@@ -137,6 +139,42 @@ export function findFreeGridPosition(
     }
   }
   return null;
+}
+
+export function generateNextSequencedCode(
+  sourceCode: string | null,
+  existingCodes: Iterable<string | null>
+): string | null {
+  if (!sourceCode || !sourceCode.trim()) return null;
+  const trimmed = sourceCode.trim();
+  const used = new Set<string>();
+  for (const code of existingCodes) {
+    if (code && code.trim()) {
+      used.add(code.trim().toUpperCase());
+    }
+  }
+
+  const trailingDigits = /^(.*?)(\d+)$/.exec(trimmed);
+  if (trailingDigits) {
+    const prefix = trailingDigits[1];
+    const numStr = trailingDigits[2];
+    const padLen = numStr.length;
+    let nextNum = Number(numStr) + 1;
+    let candidate = `${prefix}${String(nextNum).padStart(padLen, '0')}`;
+    while (used.has(candidate.toUpperCase())) {
+      nextNum += 1;
+      candidate = `${prefix}${String(nextNum).padStart(padLen, '0')}`;
+    }
+    return candidate;
+  }
+
+  let suffixNum = 2;
+  let candidate = `${trimmed}-${suffixNum}`;
+  while (used.has(candidate.toUpperCase())) {
+    suffixNum += 1;
+    candidate = `${trimmed}-${suffixNum}`;
+  }
+  return candidate;
 }
 
 export function createClientUuid(): string {

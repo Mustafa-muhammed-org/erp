@@ -1167,7 +1167,14 @@
       "presetLabelAisle": "Display Aisle",
       "presetLabelWallRack": "Wall Rack",
       "presetLabelCorridor": "Storage Corridor",
-      "presetLabelPartition": "Interior Partition"
+      "presetLabelPartition": "Interior Partition",
+      "fitToScreenBtn": "Fit to Screen",
+      "fullscreenEnterBtn": "Fullscreen Studio",
+      "fullscreenExitBtn": "Exit Fullscreen",
+      "panHint": "Hold Space + drag to pan",
+      "dimensionTooltipMeters": "{width}m × {height}m ({cols}×{rows})",
+      "zoomInBtn": "Zoom in",
+      "zoomOutBtn": "Zoom out"
     },
     "warehouseRacks": {
       "title": "Shelves & Storage Locations -",

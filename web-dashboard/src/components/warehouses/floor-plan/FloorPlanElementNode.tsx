@@ -11,7 +11,12 @@ import {
 } from 'lucide-react';
 import { getTranslation } from '../../../lib/i18n';
 import { formatLatinNumber } from '../../../lib/formatters';
-import { FloorPlanBinItem, FloorPlanElement, isStorageElementType } from './floorPlanTypes';
+import {
+  FloorPlanBinItem,
+  FloorPlanElement,
+  isStorageElementType,
+  ResizeHandleDirection
+} from './floorPlanTypes';
 
 interface FloorPlanElementNodeProps {
   element: FloorPlanElement;
@@ -19,14 +24,30 @@ interface FloorPlanElementNodeProps {
   lang: 'ar' | 'en';
   isDesignMode: boolean;
   isSelected: boolean;
+  isPanMode?: boolean;
   radarMatches: FloorPlanBinItem[];
   onSelect: (element: FloorPlanElement) => void;
   onStartMove: (e: React.PointerEvent, element: FloorPlanElement) => void;
-  onStartResize: (e: React.PointerEvent, element: FloorPlanElement) => void;
+  onStartResize: (e: React.PointerEvent, element: FloorPlanElement, handle: ResizeHandleDirection) => void;
   onRotate: (elementId: string) => void;
   onDuplicate: (elementId: string) => void;
   onDelete: (elementId: string) => void;
 }
+
+const RESIZE_HANDLES: {
+  dir: ResizeHandleDirection;
+  positionClass: string;
+  isCorner: boolean;
+}[] = [
+  { dir: 'nw', positionClass: '-top-1.5 -left-1.5 cursor-nwse-resize', isCorner: true },
+  { dir: 'n', positionClass: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize', isCorner: false },
+  { dir: 'ne', positionClass: '-top-1.5 -right-1.5 cursor-nesw-resize', isCorner: true },
+  { dir: 'e', positionClass: 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize', isCorner: false },
+  { dir: 'se', positionClass: '-bottom-1.5 -right-1.5 cursor-nwse-resize', isCorner: true },
+  { dir: 's', positionClass: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize', isCorner: false },
+  { dir: 'sw', positionClass: '-bottom-1.5 -left-1.5 cursor-nesw-resize', isCorner: true },
+  { dir: 'w', positionClass: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize', isCorner: false }
+];
 
 export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
   element,
@@ -34,6 +55,7 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
   lang,
   isDesignMode,
   isSelected,
+  isPanMode = false,
   radarMatches,
   onSelect,
   onStartMove,
@@ -120,16 +142,23 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         ...getInlinePattern()
       }}
       onPointerDown={e => {
-        if (isDesignMode) {
+        if (isDesignMode && !isPanMode && e.button === 0) {
           onStartMove(e, element);
         }
       }}
       onClick={e => {
+        if (isPanMode) return;
         e.stopPropagation();
         onSelect(element);
       }}
       className={`group absolute border-2 transition-shadow select-none flex flex-col justify-between p-1.5 overflow-visible ${getVisualClasses()} ${
-        isDesignMode ? 'cursor-grab active:cursor-grabbing' : isStorage ? 'cursor-pointer hover:shadow-md' : 'cursor-default'
+        isPanMode
+          ? 'cursor-grab'
+          : isDesignMode
+            ? 'cursor-grab active:cursor-grabbing'
+            : isStorage
+              ? 'cursor-pointer hover:shadow-md'
+              : 'cursor-default'
       } ${isSelected ? 'ring-2 ring-primary ring-offset-1 ring-offset-background z-30 shadow-lg' : 'z-10'} ${
         hasRadarHit ? 'ring-4 ring-sky-500 animate-pulse z-30 shadow-xl' : ''
       }`}
@@ -309,18 +338,23 @@ export const FloorPlanElementNode: React.FC<FloorPlanElementNodeProps> = ({
         </div>
       )}
 
-      {/* Design Mode Corner Resize Handle */}
-      {isDesignMode && (
-        <div
-          onPointerDown={e => {
-            e.stopPropagation();
-            onStartResize(e, element);
-          }}
-          className="absolute bottom-0 right-0 w-3.5 h-3.5 cursor-nwse-resize flex items-end justify-end p-0.5"
-        >
-          <span className="w-2 h-2 rounded-br bg-primary/85 block" />
-        </div>
-      )}
+      {/* 8-Point Image-Style Resize Handles on Selected Element in Design Mode */}
+      {isDesignMode && isSelected && !isPanMode &&
+        RESIZE_HANDLES.map(handle => (
+          <div
+            key={handle.dir}
+            role="presentation"
+            onPointerDown={e => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              onStartResize(e, element, handle.dir);
+            }}
+            onClick={e => e.stopPropagation()}
+            className={`absolute z-50 bg-white border-2 border-primary shadow-md transition-transform hover:scale-125 ${
+              handle.isCorner ? 'w-3 h-3 rounded-full' : 'w-2.5 h-2.5 rounded-[3px]'
+            } ${handle.positionClass}`}
+          />
+        ))}
     </div>
   );
 };
