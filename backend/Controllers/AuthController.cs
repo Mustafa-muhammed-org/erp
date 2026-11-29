@@ -1136,6 +1136,7 @@ public class AuthController : ControllerBase
                     Permissions.InventoryView,
                     Permissions.InventoryManage,
                     Permissions.TransfersManage,
+                    Permissions.PurchasesManage,
                     Permissions.ReportsExecutive,
                     Permissions.InventoryCostPriceView,
                     Permissions.Treasury.PartnersManage

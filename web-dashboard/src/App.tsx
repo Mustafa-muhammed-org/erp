@@ -96,7 +96,12 @@ import PricingCalculatorView from './components/views/PricingCalculatorView';
 import SelfServiceRegisterView from './components/views/SelfServiceRegisterView';
 import UsersStaffView from './components/views/UsersStaffView';
 import { UserRole, UserProfile, UserAccount, SYSTEM_ROLES_CONFIG, buildUserProfileFromAccount } from './types/rbac';
-import { getPermittedNavigation, isRouteAllowed, NAVIGATION_GROUPS } from './config/navigationSchema';
+import {
+  getPermittedNavigation,
+  isRouteAllowed,
+  resolveNavIdFromPath,
+  resolvePathFromNavId
+} from './config/navigationSchema';
 import InvoiceDetailsModal from './components/modals/InvoiceDetailsModal';
 import CreateInvoiceModal from './components/modals/CreateInvoiceModal';
 import WarehousesRacksView from './components/views/WarehousesRacksView';
@@ -261,13 +266,8 @@ function DashboardApp() {
   const lang: 'ar' | 'en' = effectiveLanguage === 'ar' ? 'ar' : 'en';
   const [activeNav, setActiveNav] = useState<string>(() => {
     if (typeof window !== 'undefined') {
-      const currentPath = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
-      if (currentPath !== '/' && currentPath !== '/dashboard') {
-        for (const group of NAVIGATION_GROUPS) {
-          const matchedItem = group.items.find(it => it.path.toLowerCase() === currentPath);
-          if (matchedItem) return matchedItem.id;
-        }
-      }
+      const matchedNav = resolveNavIdFromPath(window.location.pathname);
+      if (matchedNav) return matchedNav;
     }
     const session = getStoredAuthSession();
     if (session) {
@@ -638,6 +638,18 @@ function DashboardApp() {
       setExpensesInitialTab('VOUCHERS');
     }
   }, [activeNav]);
+
+  // Keep browser URL synced with active authenticated screen so Cmd+Shift+R stays on the current page
+  useEffect(() => {
+    if (typeof window === 'undefined' || publicCardToken || !currentUser || currentUser.role === 'PlatformSuperAdmin') {
+      return;
+    }
+    const targetPath = resolvePathFromNavId(activeNav);
+    const currentPath = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    if (currentPath !== targetPath.toLowerCase()) {
+      window.history.replaceState({ nav: activeNav }, '', targetPath);
+    }
+  }, [activeNav, currentUser, publicCardToken]);
 
   // Auto-close open menu on click outside or on Escape key
   useEffect(() => {

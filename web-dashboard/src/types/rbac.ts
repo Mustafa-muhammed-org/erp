@@ -81,6 +81,7 @@ export interface UserProfile {
   features?: CompanyFeatures;
   assignedBranches?: string[];
   permissions: PermissionKey[];
+  permissionsList?: string[];
   defaultRoute: string;
   canViewCostPrice: boolean;
   isReadOnlyCatalog: boolean;
@@ -180,6 +181,7 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.view',
       'inventory.manage',
       'transfers.manage',
+      'purchases.manage',
       'reports.executive',
       'inventory.cost_price.view',
       'finance.partners.manage',
@@ -264,6 +266,7 @@ export interface UserAccount {
   lastLoginAt?: string;
   notes?: string;
   permissions?: string[];
+  permissionsList?: string[];
   avatarUrl?: string;
   avatarId?: string;
   preferredLanguage?: 'ar' | 'en' | 'ku';
@@ -273,8 +276,11 @@ export const DEFAULT_USER_ACCOUNTS: UserAccount[] = [];
 
 export function buildUserProfileFromAccount(account: UserAccount): UserProfile {
   const baseConfig = SYSTEM_ROLES_CONFIG[account.role] || SYSTEM_ROLES_CONFIG.Cashier;
-  const effectivePermissions = (account.permissions && account.permissions.length > 0)
-    ? (account.permissions as any[])
+  const rawAccountPerms = Array.isArray(account.permissions) && account.permissions.length > 0
+    ? account.permissions
+    : (Array.isArray(account.permissionsList) && account.permissionsList.length > 0 ? account.permissionsList : null);
+  const effectivePermissions = rawAccountPerms
+    ? (rawAccountPerms as any[])
     : baseConfig.permissions;
 
   const canViewCostPrice = effectivePermissions.includes('inventory.cost_price.view') || 

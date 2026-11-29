@@ -2044,6 +2044,10 @@ export function getStoredAuthSession(): UserProfile | null {
   const session = safeGet<UserProfile | null>(KEYS.AUTH_SESSION, null);
   if (!session) return null;
 
+  if (!Array.isArray(session.permissions) && Array.isArray(session.permissionsList)) {
+    session.permissions = session.permissionsList as any[];
+  }
+
   // Defensive auto-healing: If session belongs to a tenant other than 'm',
   // guarantee zero cross-tenant name bleeding from old stale caches
   if (session.tenantSlug && session.tenantSlug !== 'm') {

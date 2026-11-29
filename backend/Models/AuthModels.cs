@@ -33,6 +33,7 @@ public class UserProfileDto
     public List<string> AssignedBranches { get; set; } = new();
     public bool IsReadOnlyCatalog { get; set; }
     public List<string> PermissionsList { get; set; } = new();
+    public List<string> Permissions => PermissionsList;
     public string DefaultRoute { get; set; } = "/dashboard";
     public bool CanViewCostPrice { get; set; }
     public string? AvatarUrl { get; set; }

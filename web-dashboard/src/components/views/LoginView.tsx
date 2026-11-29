@@ -139,8 +139,12 @@ export default function LoginView({
             saveStoredJwtToken(data.token);
           }
           setIsLoading(false);
+          const resolvedPermissions = Array.isArray(data.user.permissions)
+            ? data.user.permissions
+            : (Array.isArray(data.user.permissionsList) ? data.user.permissionsList : []);
           const serverProfile: UserProfile = {
             ...data.user,
+            permissions: resolvedPermissions,
             ...(data.token ? { token: data.token } : {}),
             defaultRoute: getRoleDefaultNav(data.user.role)
           };

@@ -26,9 +26,10 @@ export function usePermissions(userOverride?: UserProfile | null) {
   }, [userRole, activeSession?.id, activeSession?.username]);
 
   const permissionsSet = useMemo(() => {
-    const list = activeSession?.permissions || [];
-    return new Set<string>(list.map(p => p.toLowerCase().trim()));
-  }, [activeSession?.permissions]);
+    const rawList = activeSession?.permissions ?? activeSession?.permissionsList;
+    const list = Array.isArray(rawList) ? rawList : [];
+    return new Set<string>(list.map(p => String(p).toLowerCase().trim()));
+  }, [activeSession?.permissions, activeSession?.permissionsList]);
 
   /**
    * Evaluates if the current user possesses the specified granular permission code.

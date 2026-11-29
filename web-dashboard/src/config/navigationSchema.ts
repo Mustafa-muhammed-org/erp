@@ -323,9 +323,80 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
   }
 ];
 
-export function checkUserHasPermission(permissions: string[], required: string): boolean {
+export function resolveUserPermissions(user?: UserProfile | null): string[] {
+  if (!user) return [];
+  const raw = user.permissions ?? user.permissionsList;
+  return Array.isArray(raw) ? raw : [];
+}
+
+const ROUTE_PATH_ALIASES: Record<string, string> = {
+  '/dashboard': 'Dashboard',
+  '/pos': 'Cloud POS',
+  '/shifts': 'Shifts & Cash Drawer',
+  '/pos/shifts': 'Shifts & Cash Drawer',
+  '/invoices': 'Sales Invoices',
+  '/sales/invoices': 'Sales Invoices',
+  '/purchases': 'Purchases & POs',
+  '/purchases/bills': 'Purchases & POs',
+  '/purchases/returns': 'Purchase Returns',
+  '/purchases/orders': 'Purchase Orders',
+  '/purchases/suppliers': 'Suppliers',
+  '/suppliers': 'Suppliers',
+  '/items': 'Inventory & Items',
+  '/inventory': 'Inventory & Items',
+  '/inventory/products': 'Inventory & Items',
+  '/inventory/serials': 'Serial & Warranty Tracking',
+  '/transfers': 'Transfers & In-Transit',
+  '/inventory/transfers': 'Transfers & In-Transit',
+  '/stock-counts': 'Stock Counts',
+  '/inventory/adjustments': 'Stock Counts',
+  '/warehouses': 'Warehouses & Racks',
+  '/inventory/warehouses': 'Warehouses & Racks',
+  '/warehouse/dispatch-queue': 'Dispatch Queue',
+  '/inventory/dispatch': 'Dispatch Queue',
+  '/finance': 'Finance & Treasury',
+  '/finance/accounts': 'Finance & Treasury',
+  '/finance/expenses': 'Operational Expenses',
+  '/finance/vouchers': 'Finance Vouchers',
+  '/finance/partners': 'Partners & Profit Sharing',
+  '/reports': 'Reports',
+  '/users-staff': 'Users & Staff',
+  '/admin/users': 'Users & Staff',
+  '/admin/audit-logs': 'Audit Log',
+  '/settings': 'Settings',
+  '/admin/settings': 'Settings',
+};
+
+export function resolveNavIdFromPath(pathname: string): string | null {
+  const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  if (normalized === '/' || normalized === '/dashboard') {
+    return null;
+  }
+  for (const group of NAVIGATION_GROUPS) {
+    const matchedItem = group.items.find(it => it.path.toLowerCase() === normalized);
+    if (matchedItem) return matchedItem.id;
+  }
+  return ROUTE_PATH_ALIASES[normalized] || null;
+}
+
+export function resolvePathFromNavId(navId: string): string {
+  if (navId === 'Dashboard' || navId === '/' || navId === '/dashboard') {
+    return MAIN_DASHBOARD_ITEM.path;
+  }
+  for (const group of NAVIGATION_GROUPS) {
+    const matchedItem = group.items.find(it => it.id === navId);
+    if (matchedItem) return matchedItem.path;
+  }
+  if (navId === 'Invoices & Billing' || navId === 'Create Invoice' || navId === 'Sales Invoices') {
+    return '/invoices';
+  }
+  return MAIN_DASHBOARD_ITEM.path;
+}
+
+export function checkUserHasPermission(permissions: string[] | undefined | null, required: string): boolean {
   if (!required) return true;
-  const set = new Set(permissions.map(p => p.toLowerCase().trim()));
+  const safeList = Array.isArray(permissions) ? permissions : [];
+  const set = new Set(safeList.map(p => String(p).toLowerCase().trim()));
   const target = required.toLowerCase().trim();
 
   if (set.has(target) || set.has('*') || set.has('all')) return true;
@@ -404,37 +475,39 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
 
   if (user.role === 'SuperAdmin') return true;
 
+  const userPerms = resolveUserPermissions(user);
+
   if (routeId === 'Dashboard') {
-    return checkUserHasPermission(user.permissions, 'dashboard.view');
+    return checkUserHasPermission(userPerms, 'dashboard.view');
   }
 
   if (routeId === 'Cloud POS' || routeId === 'POS Terminal' || routeId === '/pos') {
-    return checkUserHasPermission(user.permissions, 'pos.terminal.access');
+    return checkUserHasPermission(userPerms, 'pos.terminal.access');
   }
 
   // Find the item in all groups
   for (const group of NAVIGATION_GROUPS) {
     const item = group.items.find(i => i.id === routeId);
     if (item) {
-      return checkUserHasPermission(user.permissions, item.requiredPermission);
+      return checkUserHasPermission(userPerms, item.requiredPermission);
     }
   }
 
   // Supporting views & aliases
   if (routeId === 'Sales Invoices' || routeId === 'Create Invoice' || routeId === 'Invoices & Billing') {
-    return checkUserHasPermission(user.permissions, 'invoices.manage');
+    return checkUserHasPermission(userPerms, 'invoices.manage');
   }
 
   if (routeId === 'Warehouses & Racks' || routeId === 'Inbound (Goods In)' || routeId === 'Outbound (Goods Out)' || routeId === 'Dispatch Queue') {
-    return checkUserHasPermission(user.permissions, 'inventory.view') || checkUserHasPermission(user.permissions, 'inventory.manage') || checkUserHasPermission(user.permissions, 'transfers.manage');
+    return checkUserHasPermission(userPerms, 'inventory.view') || checkUserHasPermission(userPerms, 'inventory.manage') || checkUserHasPermission(userPerms, 'transfers.manage');
   }
 
   if (routeId === 'Suppliers' || routeId === 'Purchase Orders') {
-    return checkUserHasPermission(user.permissions, 'purchases.manage');
+    return checkUserHasPermission(userPerms, 'purchases.manage');
   }
 
   if (routeId === 'Finance Vouchers') {
-    return checkUserHasPermission(user.permissions, 'finance.ledger');
+    return checkUserHasPermission(userPerms, 'finance.ledger');
   }
 
   return false;
@@ -443,7 +516,8 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
 export function getPermittedNavigation(user: UserProfile) {
   const isPlatformSuper = user.role === 'PlatformSuperAdmin';
   const isSuper = user.role === 'SuperAdmin' || isPlatformSuper;
-  const isDashboardAllowed = isSuper || checkUserHasPermission(user.permissions, MAIN_DASHBOARD_ITEM.requiredPermission);
+  const userPerms = resolveUserPermissions(user);
+  const isDashboardAllowed = isSuper || checkUserHasPermission(userPerms, MAIN_DASHBOARD_ITEM.requiredPermission);
 
   const permittedGroups = NAVIGATION_GROUPS
     .filter(group => isPlatformSuper || isFeatureAllowed(user.features, group.requiredFeature))
@@ -451,7 +525,7 @@ export function getPermittedNavigation(user: UserProfile) {
       const permittedItems = group.items.filter(item => {
         const featureOk = isPlatformSuper || isFeatureAllowed(user.features, item.requiredFeature);
         if (!featureOk) return false;
-        return isSuper || checkUserHasPermission(user.permissions, item.requiredPermission);
+        return isSuper || checkUserHasPermission(userPerms, item.requiredPermission);
       });
       return {
         ...group,
