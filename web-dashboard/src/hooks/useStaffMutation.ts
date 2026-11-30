@@ -1,30 +1,32 @@
 import { useState } from 'react';
 import { queryClient } from './useUsersQuery';
 import { deleteUserAccount, toggleUserStatus } from '../services/storageService';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 
 export function useDeleteStaffMutation() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const mutateAsync = async (userId: string): Promise<boolean> => {
     setIsDeleting(true);
-    const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
+    const token = getStoredJwtToken();
 
     try {
-      const response = await fetch(`/api/v1/users/${userId}`, {
+      if (!token) {
+        deleteUserAccount(userId);
+        await queryClient.invalidateQueries({ queryKey: ['users'] });
+        return true;
+      }
+
+      const response = await fetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+        headers: getTenantAuthHeaders()
       });
 
-      // Synchronize persistent local record
-      deleteUserAccount(userId);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.errorCode || 'ERR_STAFF_DELETE_FAILED');
+      }
 
-      // Invalidate cache immediately so row vanishes cleanly
-      await queryClient.invalidateQueries({ queryKey: ['users'] });
-      return response.ok;
-    } catch {
       deleteUserAccount(userId);
       await queryClient.invalidateQueries({ queryKey: ['users'] });
       return true;
@@ -41,22 +43,26 @@ export function useToggleStaffStatusMutation() {
 
   const mutateAsync = async (userId: string): Promise<boolean> => {
     setIsUpdating(true);
-    const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
+    const token = getStoredJwtToken();
 
     try {
-      await fetch(`/api/v1/users/${userId}/status`, {
+      if (!token) {
+        const nextStatus = toggleUserStatus(userId);
+        await queryClient.invalidateQueries({ queryKey: ['users'] });
+        return nextStatus;
+      }
+
+      const response = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/status`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+        headers: getTenantAuthHeaders()
       });
 
-      const nextStatus = toggleUserStatus(userId);
-      await queryClient.invalidateQueries({ queryKey: ['users'] });
-      return nextStatus;
-    } catch {
-      const nextStatus = toggleUserStatus(userId);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.errorCode || 'ERR_STAFF_STATUS_FAILED');
+      }
+
+      const nextStatus = typeof payload?.isActive === 'boolean' ? payload.isActive : toggleUserStatus(userId);
       await queryClient.invalidateQueries({ queryKey: ['users'] });
       return nextStatus;
     } finally {

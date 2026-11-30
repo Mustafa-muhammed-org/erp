@@ -2099,5 +2099,33 @@
       "TREASURY_TRANSFER": "تحويل بين الخزائن",
       "CREATE_TREASURY_ACC": "إنشاء حساب خزينة"
     }
+  },
+  "staffManagement": {
+    "createModalTitle": "إنشاء حساب موظف جديد",
+    "createModalSubtitle": "سيتم حفظ الحساب في قاعدة البيانات وتفعيل تسجيل الدخول فوراً",
+    "fullNameLabel": "اسم الموظف الكامل الثلاثي *",
+    "fullNamePlaceholder": "مثال: أحمد محمد علي",
+    "usernameLabel": "اسم المستخدم *",
+    "usernamePlaceholder": "مثال: ahmed_pos",
+    "passwordLabel": "كلمة المرور الأولية *",
+    "passwordPlaceholder": "أدخل كلمة المرور...",
+    "roleLabel": "الرتبة والدور الوظيفي *",
+    "rolePlaceholder": "اختر الرتبة",
+    "roleCashier": "الكاشير وموظف البيع",
+    "roleStorekeeper": "أمين المخزن والمستودع",
+    "roleAccountant": "المحاسب المالي",
+    "roleBranchManager": "مدير الفرع / المشرف",
+    "branchLabel": "الفرع / المستودع *",
+    "branchPlaceholder": "اختر الفرع",
+    "allBranchesOption": "كافة الفروع والمستودعات",
+    "phoneLabel": "رقم الهاتف",
+    "phonePlaceholder": "رقم الهاتف مع رمز الدولة...",
+    "emailLabel": "البريد الإلكتروني (اختياري)",
+    "emailPlaceholder": "name@company.com",
+    "cancelBtn": "إلغاء",
+    "submitBtn": "حفظ وإنشاء الحساب",
+    "submittingBtn": "جاري الحفظ...",
+    "createdSuccessToast": "تم إنشاء حساب الموظف ({name}) وحفظه بنجاح!",
+    "retryLoadBtn": "إعادة المحاولة"
   }
 }

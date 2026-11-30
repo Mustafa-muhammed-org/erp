@@ -25,67 +25,146 @@ public class UsersController : ControllerBase
         _planService = planService;
     }
 
+    private sealed record WarehouseBranchInfo(Guid Id, Guid? TenantId, string Code, string Name);
+
+    private Guid? ResolveTokenTenantId()
+    {
+        var claim = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        return Guid.TryParse(claim, out var id) ? id : null;
+    }
+
+    private string? CallerRole =>
+        User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
+
+    private bool IsPlatformSuperAdmin =>
+        string.Equals(CallerRole, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase);
+
+    private bool IsCallerSuperAdmin =>
+        IsPlatformSuperAdmin || string.Equals(CallerRole, nameof(UserRole.SuperAdmin), StringComparison.OrdinalIgnoreCase);
+
+    private string? CallerBranchId =>
+        User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+
+    private static StaffRole MapToStaffRole(UserRole role) => role switch
+    {
+        UserRole.PlatformSuperAdmin or UserRole.SuperAdmin => StaffRole.Admin,
+        UserRole.BranchManager => StaffRole.Supervisor,
+        _ => StaffRole.Cashier
+    };
+
+    private static string GetRoleDefaultAvatar(UserRole role) => role switch
+    {
+        UserRole.PlatformSuperAdmin or UserRole.SuperAdmin or UserRole.BranchManager => "/avatars/memoji-01.png",
+        UserRole.Cashier => "/avatars/memoji-04.png",
+        UserRole.Storekeeper => "/avatars/memoji-05.png",
+        UserRole.Accountant => "/avatars/memoji-03.png",
+        _ => "/avatars/memoji-01.png"
+    };
+
+    private async Task<User?> FindScopedUserAsync(string id, Guid? callerTenantId, CancellationToken ct)
+    {
+        var query = _context.Users.IgnoreQueryFilters().AsQueryable();
+        if (!IsPlatformSuperAdmin)
+        {
+            if (!callerTenantId.HasValue) return null;
+            query = query.Where(u => u.TenantId == callerTenantId.Value);
+        }
+
+        if (Guid.TryParse(id, out var userGuid))
+        {
+            return await query.FirstOrDefaultAsync(u => u.Id == userGuid, ct);
+        }
+
+        var lowerId = id.Trim().ToLowerInvariant();
+        return await query.FirstOrDefaultAsync(u => u.Username.ToLower() == lowerId, ct);
+    }
+
     /// <summary>
     /// GET /api/v1/users
-    /// Retrieves all user accounts scoped to the active tenant.
-    /// Pure real-database query; zero hardcoded/mock arrays.
+    /// Retrieves all user accounts scoped strictly to the JWT tenant claim.
     /// </summary>
     [HttpGet]
     public async Task<ActionResult<List<UserAccountDto>>> GetUsers(CancellationToken ct)
     {
-        var currentTenantId = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
-            
-        var currentTenantSlug = User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
-
-        var callerRole = User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
-        var isPlatformAdmin = string.Equals(callerRole, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase);
-
-        var query = _context.Users.AsNoTracking().Include(u => u.Tenant).AsQueryable();
-
-        if (!isPlatformAdmin)
+        var callerTenantId = ResolveTokenTenantId();
+        if (!IsPlatformSuperAdmin && !callerTenantId.HasValue)
         {
-            if (!string.IsNullOrWhiteSpace(currentTenantId) && Guid.TryParse(currentTenantId, out var parsedTenantId))
+            return StatusCode(StatusCodes.Status403Forbidden, new
             {
-                query = query.Where(u => u.TenantId == parsedTenantId);
-            }
-            else if (!string.IsNullOrWhiteSpace(currentTenantSlug))
-            {
-                query = query.Where(u => u.Tenant != null && u.Tenant.Slug.ToLower() == currentTenantSlug.ToLower());
-            }
+                success = false,
+                errorCode = "ERR_TENANT_REQUIRED"
+            });
+        }
+
+        var query = _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(u => u.Tenant)
+            .AsQueryable();
+
+        if (!IsPlatformSuperAdmin && callerTenantId.HasValue)
+        {
+            query = query.Where(u => u.TenantId == callerTenantId.Value);
         }
 
         var users = await query.OrderBy(u => u.CreatedAt).ToListAsync(ct);
 
-        var dtos = users.Select(u => new UserAccountDto
+        var tenantIds = users
+            .Where(u => u.TenantId.HasValue)
+            .Select(u => u.TenantId!.Value)
+            .Distinct()
+            .ToList();
+
+        var warehouses = tenantIds.Count > 0
+            ? await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId.HasValue && tenantIds.Contains(w.TenantId.Value))
+                .Select(w => new WarehouseBranchInfo(w.Id, w.TenantId, w.Code, w.Name))
+                .ToListAsync(ct)
+            : new List<WarehouseBranchInfo>();
+
+        var dtos = users.Select(u =>
         {
-            Id = u.Id.ToString(),
-            FullName = u.FullName,
-            Username = u.Username,
-            TenantSlug = u.Tenant?.Slug ?? currentTenantSlug ?? "m",
-            TenantName = u.Tenant?.Name ?? "المنشأة",
-            Email = u.Email ?? $"{u.Username}@zilox.com",
-            Phone = u.Phone ?? string.Empty,
-            Role = u.Role,
-            RoleNameAr = u.Role switch
+            var matchedWh = warehouses.FirstOrDefault(w =>
+                w.TenantId == u.TenantId &&
+                (string.Equals(w.Id.ToString(), u.BranchId, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(w.Code, u.BranchId, StringComparison.OrdinalIgnoreCase)));
+
+            var branchName = u.BranchId == "ALL"
+                ? "كافة الفروع والمستودعات"
+                : (matchedWh != null
+                    ? matchedWh.Name
+                    : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : u.BranchId));
+
+            return new UserAccountDto
             {
-                UserRole.PlatformSuperAdmin => "المدير العام للمنصة",
-                UserRole.SuperAdmin => "المدير العام",
-                UserRole.BranchManager => "مدير الفرع",
-                UserRole.Accountant => "المحاسب المالي",
-                UserRole.Storekeeper => "أمين المخزن",
-                UserRole.Cashier => "كاشير مبيعات",
-                _ => u.Role.ToString()
-            },
-            BranchId = u.BranchId,
-            BranchName = u.BranchId == "ALL" ? "كافة الفروع والمستودعات" : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : $"فرع {u.BranchId}"),
-            IsActive = u.IsActive,
-            CreatedAt = u.CreatedAt,
-            LastLoginAt = u.LastLoginAt,
-            Notes = u.Notes,
-            AvatarUrl = u.AvatarUrl
+                Id = u.Id.ToString(),
+                FullName = u.FullName,
+                Username = u.Username,
+                TenantSlug = u.Tenant?.Slug ?? string.Empty,
+                TenantName = u.Tenant?.Name ?? string.Empty,
+                Email = u.Email ?? string.Empty,
+                Phone = u.Phone ?? string.Empty,
+                Role = u.Role,
+                RoleNameAr = u.Role switch
+                {
+                    UserRole.PlatformSuperAdmin => "المدير العام للمنصة",
+                    UserRole.SuperAdmin => "المدير العام",
+                    UserRole.BranchManager => "مدير الفرع",
+                    UserRole.Accountant => "المحاسب المالي",
+                    UserRole.Storekeeper => "أمين المخزن",
+                    UserRole.Cashier => "كاشير مبيعات",
+                    _ => u.Role.ToString()
+                },
+                BranchId = u.BranchId,
+                BranchName = branchName,
+                IsActive = u.IsActive,
+                CreatedAt = u.CreatedAt,
+                LastLoginAt = u.LastLoginAt,
+                Notes = u.Notes,
+                AvatarUrl = u.AvatarUrl
+            };
         }).ToList();
 
         return Ok(dtos);
@@ -93,100 +172,246 @@ public class UsersController : ControllerBase
 
     /// <summary>
     /// POST /api/v1/users
-    /// Creates a new staff member account in the database.
+    /// Atomically creates a staff login account (users) and linked employee record (staff_users)
+    /// inside a single ACID transaction scoped to the caller's verified JWT tenant.
     /// </summary>
     [HttpPost]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult<UserAccountDto>> CreateUser([FromBody] CreateUserAccountRequestDto dto, CancellationToken ct)
     {
-        if (dto == null || string.IsNullOrWhiteSpace(dto.Username) || string.IsNullOrWhiteSpace(dto.FullName))
+        if (dto == null || string.IsNullOrWhiteSpace(dto.FullName))
         {
-            return BadRequest(new { success = false, message = "بيانات الموظف غير مكتملة" });
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_NAME_REQUIRED" });
         }
 
-        var currentTenantId = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
-            
-        var currentTenantSlug = dto.TenantSlug 
-            ?? User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
-
-        Guid? tenantGuid = null;
-        if (!string.IsNullOrWhiteSpace(currentTenantId) && Guid.TryParse(currentTenantId, out var parsedTenantId))
+        if (string.IsNullOrWhiteSpace(dto.Username))
         {
-            tenantGuid = parsedTenantId;
-        }
-        else if (!string.IsNullOrWhiteSpace(currentTenantSlug))
-        {
-            var tenant = await _context.Tenants.FirstOrDefaultAsync(t => t.Slug.ToLower() == currentTenantSlug.ToLower(), ct);
-            if (tenant != null) tenantGuid = tenant.Id;
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_USERNAME_REQUIRED" });
         }
 
-        if (tenantGuid.HasValue)
+        var rawUsername = dto.Username.Trim().ToLowerInvariant();
+        var atIdx = rawUsername.IndexOf('@');
+        var cleanUsername = atIdx > 0 ? rawUsername[..atIdx].Trim() : rawUsername;
+        if (cleanUsername.Length < 2 || cleanUsername.Length > 50 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(cleanUsername, @"^[a-z0-9_.]+$"))
         {
-            var quotaCheck = await _planService.CheckUserQuotaAsync(tenantGuid.Value, ct);
-            if (!quotaCheck.IsAllowed)
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_USERNAME_INVALID" });
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.Password))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_PASSWORD_REQUIRED" });
+        }
+
+        var cleanPassword = dto.Password.Trim();
+        if (cleanPassword.Length < 6)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_PASSWORD_TOO_SHORT" });
+        }
+
+        string? cleanEmail = string.IsNullOrWhiteSpace(dto.Email) ? null : dto.Email.Trim();
+        if (cleanEmail != null && !cleanEmail.Contains('@'))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID" });
+        }
+
+        if (dto.Role == UserRole.PlatformSuperAdmin || dto.Role == UserRole.SuperAdmin)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        if (!IsCallerSuperAdmin && dto.Role != UserRole.Cashier && dto.Role != UserRole.Storekeeper)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        var callerTenantId = ResolveTokenTenantId();
+        Tenant? targetTenant = null;
+
+        if (!IsPlatformSuperAdmin)
+        {
+            if (!callerTenantId.HasValue)
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new
                 {
                     success = false,
-                    errorCode = quotaCheck.ErrorCode,
-                    details = new
-                    {
-                        currentCount = quotaCheck.CurrentCount,
-                        maxAllowed = quotaCheck.MaxAllowed,
-                        requiredPlan = quotaCheck.RequiredPlan
-                    }
+                    errorCode = "ERR_TENANT_REQUIRED"
                 });
+            }
+            targetTenant = await _context.Tenants
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Id == callerTenantId.Value, ct);
+        }
+        else
+        {
+            if (callerTenantId.HasValue)
+            {
+                targetTenant = await _context.Tenants
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(t => t.Id == callerTenantId.Value, ct);
+            }
+            else if (!string.IsNullOrWhiteSpace(dto.TenantSlug))
+            {
+                var slugLower = dto.TenantSlug.Trim().ToLowerInvariant();
+                targetTenant = await _context.Tenants
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(t => t.Slug.ToLower() == slugLower, ct);
             }
         }
 
-        var cleanUsername = dto.Username.Trim().ToLower();
-        var existingUser = await _context.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == cleanUsername, ct);
-        if (existingUser != null)
+        if (targetTenant == null)
         {
-            return BadRequest(new { success = false, message = "اسم المستخدم مسجل مسبقاً" });
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
         }
 
-        var newUser = new User
+        var quotaCheck = await _planService.CheckUserQuotaAsync(targetTenant.Id, ct);
+        if (!quotaCheck.IsAllowed)
         {
-            Id = Guid.NewGuid(),
-            TenantId = tenantGuid,
-            Username = cleanUsername,
-            PasswordHash = PasswordHasher.Hash(string.IsNullOrWhiteSpace(dto.Password) ? "123456" : dto.Password),
-            FullName = dto.FullName.Trim(),
-            Email = dto.Email,
-            Phone = dto.Phone,
-            Role = dto.Role,
-            BranchId = string.IsNullOrWhiteSpace(dto.BranchId) ? "WH-01" : dto.BranchId,
-            DefaultWarehouseId = string.IsNullOrWhiteSpace(dto.BranchId) ? "WH-01" : dto.BranchId,
-            IsActive = true,
-            CreatedAt = DateTime.UtcNow,
-            Notes = dto.Notes,
-            AvatarUrl = string.IsNullOrWhiteSpace(dto.AvatarUrl) 
-                ? (dto.Role == UserRole.SuperAdmin ? "/avatars/memoji-admin.png" : (dto.Role == UserRole.Cashier ? "/avatars/memoji-cashier.png" : (dto.Role == UserRole.Storekeeper ? "/avatars/memoji-warehouse.png" : "/avatars/memoji-accountant.png")))
-                : dto.AvatarUrl
-        };
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = quotaCheck.ErrorCode,
+                details = new
+                {
+                    currentCount = quotaCheck.CurrentCount,
+                    maxAllowed = quotaCheck.MaxAllowed,
+                    requiredPlan = quotaCheck.RequiredPlan
+                }
+            });
+        }
 
-        _context.Users.Add(newUser);
-        await _context.SaveChangesAsync(ct);
+        var prefixedUsername = $"{cleanUsername}@{targetTenant.Slug.ToLowerInvariant()}";
+        var usernameExists = await _context.Users
+            .IgnoreQueryFilters()
+            .AnyAsync(u =>
+                u.TenantId == targetTenant.Id &&
+                (u.Username.ToLower() == cleanUsername || u.Username.ToLower() == prefixedUsername), ct);
 
-        return Ok(new UserAccountDto
+        if (usernameExists)
         {
-            Id = newUser.Id.ToString(),
-            FullName = newUser.FullName,
-            Username = newUser.Username,
-            TenantSlug = currentTenantSlug ?? "m",
-            Email = newUser.Email ?? string.Empty,
-            Phone = newUser.Phone ?? string.Empty,
-            Role = newUser.Role,
-            RoleNameAr = newUser.Role.ToString(),
-            BranchId = newUser.BranchId,
-            BranchName = newUser.BranchId,
-            IsActive = newUser.IsActive,
-            CreatedAt = newUser.CreatedAt,
-            AvatarUrl = newUser.AvatarUrl
-        });
+            return Conflict(new { success = false, errorCode = "ERR_USERNAME_ALREADY_EXISTS" });
+        }
+
+        var requestedBranch = string.IsNullOrWhiteSpace(dto.BranchId) ? "WH-01" : dto.BranchId.Trim();
+        var effectiveBranchId = !IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId)
+            ? CallerBranchId!.Trim()
+            : requestedBranch;
+
+        if (!IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId) &&
+            !string.Equals(requestedBranch, CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        var matchedWh = effectiveBranchId != "ALL"
+            ? await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(w =>
+                    w.TenantId == targetTenant.Id &&
+                    (w.Id.ToString() == effectiveBranchId || w.Code.ToLower() == effectiveBranchId.ToLower()), ct)
+            : null;
+
+        var defaultWarehouseId = matchedWh != null ? matchedWh.Code : (effectiveBranchId == "ALL" ? "WH-01" : effectiveBranchId);
+        var resolvedBranchName = effectiveBranchId == "ALL"
+            ? "كافة الفروع والمستودعات"
+            : (matchedWh?.Name ?? effectiveBranchId);
+
+        var nowUtc = DateTime.UtcNow;
+        var userId = Guid.NewGuid();
+        var cleanPhone = string.IsNullOrWhiteSpace(dto.Phone) ? null : dto.Phone.Trim();
+        var avatarUrl = string.IsNullOrWhiteSpace(dto.AvatarUrl) ? GetRoleDefaultAvatar(dto.Role) : dto.AvatarUrl.Trim();
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var newUser = new User
+            {
+                Id = userId,
+                TenantId = targetTenant.Id,
+                Username = cleanUsername,
+                PasswordHash = PasswordHasher.Hash(cleanPassword),
+                FullName = dto.FullName.Trim(),
+                Email = cleanEmail,
+                Phone = cleanPhone,
+                Role = dto.Role,
+                BranchId = effectiveBranchId,
+                DefaultWarehouseId = defaultWarehouseId,
+                IsActive = true,
+                CreatedAt = nowUtc,
+                Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim(),
+                AvatarUrl = avatarUrl
+            };
+
+            var staffProfile = new StaffUser
+            {
+                Id = userId,
+                TenantId = targetTenant.Id,
+                StaffCode = $"STF-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
+                FullName = newUser.FullName,
+                Role = MapToStaffRole(dto.Role),
+                PinHash = string.Empty,
+                MaxDiscountPercent = dto.Role == UserRole.Cashier ? 5.0m : 15.0m,
+                IsActive = true,
+                CreatedAt = nowUtc
+            };
+
+            _context.Users.Add(newUser);
+            _context.StaffUsers.Add(staffProfile);
+
+            await _context.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+
+            return Ok(new UserAccountDto
+            {
+                Id = newUser.Id.ToString(),
+                FullName = newUser.FullName,
+                Username = newUser.Username,
+                TenantSlug = targetTenant.Slug,
+                TenantName = targetTenant.Name,
+                Email = newUser.Email ?? string.Empty,
+                Phone = newUser.Phone ?? string.Empty,
+                Role = newUser.Role,
+                RoleNameAr = newUser.Role switch
+                {
+                    UserRole.BranchManager => "مدير الفرع",
+                    UserRole.Accountant => "المحاسب المالي",
+                    UserRole.Storekeeper => "أمين المخزن",
+                    UserRole.Cashier => "كاشير مبيعات",
+                    _ => newUser.Role.ToString()
+                },
+                BranchId = newUser.BranchId,
+                BranchName = resolvedBranchName,
+                IsActive = newUser.IsActive,
+                CreatedAt = newUser.CreatedAt,
+                Notes = newUser.Notes,
+                AvatarUrl = newUser.AvatarUrl
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                success = false,
+                errorCode = "ERR_STAFF_CREATE_FAILED"
+            });
+        }
     }
 
     /// <summary>
@@ -198,101 +423,95 @@ public class UsersController : ControllerBase
     {
         if (dto == null || string.IsNullOrWhiteSpace(dto.AvatarUrl))
         {
-            return BadRequest(new { success = false, message = "مسار الأفاتار غير صالح" });
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD" });
         }
 
-        Guid userGuid;
-        User? targetUser = null;
-
-        if (Guid.TryParse(id, out userGuid))
-        {
-            targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Id == userGuid, ct);
-        }
-        else
-        {
-            targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == id.ToLower(), ct);
-        }
-
+        var callerTenantId = ResolveTokenTenantId();
+        var targetUser = await FindScopedUserAsync(id, callerTenantId, ct);
         if (targetUser == null)
         {
-            return NotFound(new { success = false, message = "حساب الموظف غير موجود" });
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
+        }
+
+        var callerId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+        var isSelf = Guid.TryParse(callerId, out var callerGuid) && callerGuid == targetUser.Id;
+        var hasUsersManage = IsCallerSuperAdmin || User.FindAll("Permission").Any(c => string.Equals(c.Value, Permissions.System.UsersManage, StringComparison.OrdinalIgnoreCase));
+        if (!isSelf && !hasUsersManage)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
         }
 
         targetUser.AvatarUrl = dto.AvatarUrl.Trim();
         await _context.SaveChangesAsync(ct);
 
-        return Ok(new { success = true, avatarUrl = targetUser.AvatarUrl, message = "تم تحديث الأفاتار بنجاح" });
+        return Ok(new { success = true, avatarUrl = targetUser.AvatarUrl });
     }
 
     /// <summary>
     /// DELETE /api/v1/users/{id}
-    /// Permanently deletes an employee account and their assigned permissions.
+    /// Permanently deletes an employee account, linked StaffUser, and assigned permissions inside one transaction.
     /// Root Owners are completely protected.
     /// </summary>
     [HttpDelete("{id}")]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult> DeleteUser(string id, CancellationToken ct)
     {
-        Guid userGuid;
-        User? targetUser = null;
-
-        if (Guid.TryParse(id, out userGuid))
-        {
-            targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Id == userGuid, ct);
-        }
-        else
-        {
-            targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == id.ToLower(), ct);
-        }
-
+        var callerTenantId = ResolveTokenTenantId();
+        var targetUser = await FindScopedUserAsync(id, callerTenantId, ct);
         if (targetUser == null)
         {
-            return NotFound(new { success = false, message = "حساب الموظف غير موجود" });
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
         }
 
         if (targetUser.Role == UserRole.SuperAdmin || targetUser.Role == UserRole.PlatformSuperAdmin || targetUser.Username.ToLower() == "admin")
         {
-            return BadRequest(new { success = false, message = "حساب المدير العام محمي ولا يمكن حذفه" });
+            return BadRequest(new { success = false, errorCode = "ERR_CANNOT_MODIFY_OWNER" });
         }
 
+        await using var transaction = await _context.Database.BeginTransactionAsync(ct);
         var userPerms = await _context.UserPermissions.Where(up => up.UserId == targetUser.Id).ToListAsync(ct);
         _context.UserPermissions.RemoveRange(userPerms);
 
+        var staffProfile = await _context.StaffUsers.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == targetUser.Id, ct);
+        if (staffProfile != null)
+        {
+            _context.StaffUsers.Remove(staffProfile);
+        }
+
         _context.Users.Remove(targetUser);
         await _context.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
-        return Ok(new { success = true, message = "تم حذف حساب الموظف بنجاح" });
+        return Ok(new { success = true });
     }
 
     /// <summary>
     /// PATCH /api/v1/users/{id}/status
-    /// Toggles active/suspended state of a staff member.
+    /// Toggles active/suspended state of a staff member and linked StaffUser.
     /// </summary>
     [HttpPatch("{id}/status")]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult> ToggleUserStatus(string id, CancellationToken ct)
     {
-        Guid userGuid;
-        User? targetUser = null;
-
-        if (Guid.TryParse(id, out userGuid))
-        {
-            targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Id == userGuid, ct);
-        }
-        else
-        {
-            targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == id.ToLower(), ct);
-        }
-
+        var callerTenantId = ResolveTokenTenantId();
+        var targetUser = await FindScopedUserAsync(id, callerTenantId, ct);
         if (targetUser == null)
         {
-            return NotFound(new { success = false, message = "حساب الموظف غير موجود" });
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
         }
 
         if (targetUser.Role == UserRole.SuperAdmin || targetUser.Role == UserRole.PlatformSuperAdmin)
         {
-            return BadRequest(new { success = false, message = "لا يمكن تعطيل حساب المدير العام" });
+            return BadRequest(new { success = false, errorCode = "ERR_CANNOT_MODIFY_OWNER" });
         }
 
         targetUser.IsActive = !targetUser.IsActive;
+        var staffProfile = await _context.StaffUsers.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == targetUser.Id, ct);
+        if (staffProfile != null)
+        {
+            staffProfile.IsActive = targetUser.IsActive;
+        }
+
         await _context.SaveChangesAsync(ct);
 
         return Ok(new { success = true, isActive = targetUser.IsActive });

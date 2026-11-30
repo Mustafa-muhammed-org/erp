@@ -210,6 +210,24 @@
       "ERR_TENANT_SLUG_TAKEN": "This organization slug is already taken by another company.",
       "ERR_TENANT_SYNC_FAILED": "Could not sync your company to the server ({reason}); signed in on this device only and changes will not be saved to the server."
     },
+    "STAFF": {
+      "ERR_STAFF_NAME_REQUIRED": "Please enter the employee's full name.",
+      "ERR_STAFF_USERNAME_REQUIRED": "Please enter a username.",
+      "ERR_STAFF_USERNAME_INVALID": "Username must be 2 to 50 English letters, digits, dots, or underscores.",
+      "ERR_STAFF_PASSWORD_REQUIRED": "Please provide an initial password.",
+      "ERR_STAFF_PASSWORD_TOO_SHORT": "Password must be at least 6 characters long.",
+      "ERR_STAFF_PHONE_INVALID": "Please enter a valid phone number or leave it blank.",
+      "ERR_STAFF_EMAIL_INVALID": "Please enter a valid email address or leave it blank.",
+      "ERR_USERNAME_ALREADY_EXISTS": "This username already exists in this organization. Please choose another.",
+      "ERR_FORBIDDEN_ROLE_ASSIGNMENT": "You do not have permission to assign this role or branch.",
+      "ERR_PLAN_USER_LIMIT_REACHED": "Your organization has reached the maximum staff limit for the current plan.",
+      "ERR_USER_NOT_FOUND": "The requested staff account was not found.",
+      "ERR_CANNOT_MODIFY_OWNER": "Owner and SuperAdmin accounts are protected and cannot be deleted or deactivated.",
+      "ERR_STAFF_CREATE_FAILED": "Failed to create the staff account on the server.",
+      "ERR_STAFF_FETCH_FAILED": "Failed to load staff members from the server.",
+      "ERR_STAFF_DELETE_FAILED": "Failed to delete the staff account from the server.",
+      "ERR_STAFF_STATUS_FAILED": "Failed to update staff account status."
+    },
     "COMMON": {
       "ERR_UNKNOWN": "An unexpected error occurred while processing the request.",
       "ERR_NETWORK": "Could not reach the server. Please check your connection and try again."

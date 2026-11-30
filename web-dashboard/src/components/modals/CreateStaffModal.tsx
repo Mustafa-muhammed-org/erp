@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
-import { UserPlus, AlertTriangle, Eye, EyeOff } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { UserPlus, AlertTriangle, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { UserProfile, UserRole, UserAccount } from '../../types/rbac';
 import { Warehouse } from '../../types/warehouse';
 import { createUserAccount } from '../../services/storageService';
 import { getRoleDefaultAvatar } from '../../services/avatarService';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { getTranslation } from '../../lib/i18n';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -16,6 +18,26 @@ import {
   SelectItem
 } from '../ui/select';
 
+export function resolveStaffErrorMessage(errorCodeOrMsg: unknown, lang: 'ar' | 'en'): string {
+  const code = String(
+    (errorCodeOrMsg as { errorCode?: string; message?: string })?.errorCode ||
+    (errorCodeOrMsg as { message?: string })?.message ||
+    errorCodeOrMsg ||
+    'ERR_STAFF_CREATE_FAILED'
+  ).trim();
+
+  const keys = [
+    `errors.ERR.STAFF.${code}`,
+    `errors.ERR.AUTH.${code}`,
+    `errors.ERR.COMMON.${code}`
+  ];
+  for (const key of keys) {
+    const translated = getTranslation(lang, key, '');
+    if (translated) return translated;
+  }
+  return getTranslation(lang, 'errors.ERR.STAFF.ERR_STAFF_CREATE_FAILED');
+}
+
 export interface CreateStaffModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -23,7 +45,8 @@ export interface CreateStaffModalProps {
   warehouses: Warehouse[];
   existingUsers: UserAccount[];
   lang: 'ar' | 'en';
-  onUserCreated: (user: UserAccount) => void;
+  onUserCreated: (user: UserAccount) => void | Promise<void>;
+  onError?: (message: string) => void;
 }
 
 export default function CreateStaffModal({
@@ -33,9 +56,10 @@ export default function CreateStaffModal({
   warehouses,
   existingUsers,
   lang,
-  onUserCreated
+  onUserCreated,
+  onError
 }: CreateStaffModalProps) {
-  const isAr = lang === 'ar';
+  const t = (key: string) => getTranslation(lang, `staffManagement.${key}`);
 
   const [newFullName, setNewFullName] = useState('');
   const [newUsername, setNewUsername] = useState('');
@@ -43,13 +67,26 @@ export default function CreateStaffModal({
   const [showPassword, setShowPassword] = useState(false);
   const [newRole, setNewRole] = useState<UserRole>('Cashier');
   const [newBranchId, setNewBranchId] = useState<string>(() => {
-    return warehouses[0]?.id || 'ALL';
+    return warehouses[0]?.id || 'WH-01';
   });
   const [newPhone, setNewPhone] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newNotes, setNewNotes] = useState('');
   const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   // Prevent browser password manager (Keychain / Chrome) from aggressively hijacking username input on mount
   const [isUsernameReadOnly, setIsUsernameReadOnly] = useState(true);
+
+  useEffect(() => {
+    if (!warehouses || warehouses.length === 0) return;
+    setNewBranchId(prev => {
+      if (prev === 'ALL') return prev;
+      const matched = warehouses.find(
+        w => w.id === prev || (w.code || '').toLowerCase() === prev.toLowerCase()
+      );
+      return matched ? matched.id : warehouses[0].id;
+    });
+  }, [warehouses]);
 
   if (!isOpen) return null;
 
@@ -59,80 +96,88 @@ export default function CreateStaffModal({
     setNewPassword('');
     setShowPassword(false);
     setNewRole('Cashier');
-    setNewBranchId(warehouses[0]?.id || 'ALL');
+    setNewBranchId(warehouses[0]?.id || 'WH-01');
     setNewPhone('');
+    setNewEmail('');
     setNewNotes('');
     setFormError('');
     setIsUsernameReadOnly(true);
   };
 
   const handleClose = () => {
+    if (isSubmitting) return;
     resetForm();
     onClose();
   };
 
-  const handleCreateUser = (e: React.FormEvent) => {
+  const showValidationError = (code: string) => {
+    const msg = resolveStaffErrorMessage(code, lang);
+    setFormError(msg);
+    onError?.(msg);
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError('');
 
-    if (newRole === 'SuperAdmin') {
-      setFormError(
-        isAr
-          ? 'لا يمكن إنشاء حساب مدير عام آخر. مالك المنظومة فريد وغير قابل للتكرار.'
-          : 'Cannot create another SuperAdmin. Root Owner is unique.'
-      );
+    if (newRole === 'SuperAdmin' || newRole === 'PlatformSuperAdmin') {
+      showValidationError('ERR_FORBIDDEN_ROLE_ASSIGNMENT');
       return;
     }
 
     const cleanFullName = newFullName.trim();
-    const cleanUsername = newUsername.trim().toLowerCase().replace(/[^a-z0-9_.]/g, '');
+    const rawUsername = newUsername.trim().toLowerCase();
+    const cleanUsername = rawUsername.replace(/[^a-z0-9_.]/g, '');
     const cleanPassword = newPassword.trim();
 
-    if (!cleanFullName || !cleanUsername) {
-      setFormError(
-        isAr ? 'يرجى كتابة الاسم الكامل واسم المستخدم' : 'Please provide full name and username'
-      );
+    if (!cleanFullName) {
+      showValidationError('ERR_STAFF_NAME_REQUIRED');
+      return;
+    }
+
+    if (!cleanUsername) {
+      showValidationError('ERR_STAFF_USERNAME_REQUIRED');
+      return;
+    }
+
+    if (cleanUsername.length < 2 || cleanUsername.length > 50) {
+      showValidationError('ERR_STAFF_USERNAME_INVALID');
       return;
     }
 
     if (!cleanPassword) {
-      setFormError(
-        isAr ? 'يرجى إدخال كلمة المرور الأولية للموظف' : 'Please provide an initial password'
-      );
+      showValidationError('ERR_STAFF_PASSWORD_REQUIRED');
       return;
     }
 
     if (cleanPassword.length < 6) {
-      setFormError(
-        isAr ? 'يجب ألا تقل كلمة المرور عن 6 أحرف أو أرقام' : 'Password must be at least 6 characters'
-      );
+      showValidationError('ERR_STAFF_PASSWORD_TOO_SHORT');
       return;
     }
 
-    // Validate phone number: prevent junk like "w"
     const cleanedPhone = newPhone.trim();
     if (cleanedPhone && !/^[0-9+\s\-()]{4,20}$/.test(cleanedPhone)) {
-      setFormError(
-        isAr ? 'يرجى إدخال رقم هاتف صحيح بالأرقام فقط أو تركه فارغاً' : 'Please enter a valid phone number or leave it blank'
-      );
+      showValidationError('ERR_STAFF_PHONE_INVALID');
       return;
     }
 
-    const tenantSlug = (currentUser.tenantSlug || 'a').toLowerCase();
-    const fullUsername = tenantSlug ? `${cleanUsername}@${tenantSlug}` : cleanUsername;
+    const cleanedEmail = newEmail.trim();
+    if (cleanedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      showValidationError('ERR_STAFF_EMAIL_INVALID');
+      return;
+    }
+
+    const tenantSlug = (currentUser.tenantSlug || '').toLowerCase();
+    const prefixedUsername = tenantSlug ? `${cleanUsername}@${tenantSlug}` : cleanUsername;
 
     if (
-      existingUsers.some(
-        (u) =>
-          u.username.toLowerCase() === fullUsername ||
-          u.username.toLowerCase() === cleanUsername
-      )
+      existingUsers.some((u) => {
+        const uLower = u.username.toLowerCase();
+        return uLower === cleanUsername || uLower === prefixedUsername;
+      })
     ) {
-      setFormError(
-        isAr
-          ? 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم مستخدم آخر'
-          : 'Username already exists, please choose another'
-      );
+      showValidationError('ERR_USERNAME_ALREADY_EXISTS');
       return;
     }
 
@@ -140,29 +185,72 @@ export default function CreateStaffModal({
       currentUser.role === 'BranchManager' ? currentUser.branchId : newBranchId;
     const branchObj = warehouses.find((w) => w.id === targetBranch);
     const resolvedBranchName = branchObj
-      ? (isAr ? branchObj.nameAr : (branchObj.nameEn || branchObj.nameAr))
+      ? (lang === 'ar' ? branchObj.nameAr : (branchObj.nameEn || branchObj.nameAr))
       : targetBranch === 'ALL'
-      ? (isAr ? 'كافة الفروع والمستودعات' : 'All Branches & Warehouses')
+      ? t('allBranchesOption')
       : targetBranch;
 
-    const created = createUserAccount({
-      fullName: cleanFullName,
-      username: fullUsername,
-      password: cleanPassword,
-      email: `${cleanUsername}@${tenantSlug || 'zilox'}.com`,
-      phone: cleanedPhone,
-      role: newRole,
-      avatarUrl: getRoleDefaultAvatar(newRole),
-      branchId: targetBranch,
-      branchName: resolvedBranchName,
-      isActive: true,
-      notes: newNotes.trim(),
-      tenantSlug: currentUser.tenantSlug
-    });
+    const token = getStoredJwtToken();
+    if (!token) {
+      const created = createUserAccount({
+        fullName: cleanFullName,
+        username: prefixedUsername,
+        password: cleanPassword,
+        email: cleanedEmail,
+        phone: cleanedPhone,
+        role: newRole,
+        avatarUrl: getRoleDefaultAvatar(newRole),
+        branchId: targetBranch,
+        branchName: resolvedBranchName,
+        isActive: true,
+        notes: newNotes.trim(),
+        tenantSlug: currentUser.tenantSlug
+      });
 
-    resetForm();
-    onUserCreated(created);
-    onClose();
+      resetForm();
+      await onUserCreated(created);
+      onClose();
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const response = await fetch('/api/v1/users', {
+        method: 'POST',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          fullName: cleanFullName,
+          username: cleanUsername,
+          password: cleanPassword,
+          email: cleanedEmail,
+          phone: cleanedPhone,
+          role: newRole,
+          branchId: targetBranch,
+          notes: newNotes.trim() || null,
+          avatarUrl: getRoleDefaultAvatar(newRole)
+        })
+      });
+
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const errCode = payload?.errorCode || 'ERR_STAFF_CREATE_FAILED';
+        showValidationError(errCode);
+        return;
+      }
+
+      const createdUser: UserAccount = {
+        ...payload,
+        branchName: payload?.branchName || resolvedBranchName
+      };
+
+      resetForm();
+      await onUserCreated(createdUser);
+      onClose();
+    } catch {
+      showValidationError('ERR_NETWORK');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -179,26 +267,24 @@ export default function CreateStaffModal({
           </div>
           <div>
             <h3 className="text-base font-semibold text-foreground m-0 leading-tight">
-              {isAr ? 'إنشاء حساب موظف جديد' : 'Create New Staff Account'}
+              {t('createModalTitle')}
             </h3>
             <p className="text-xs text-muted-foreground m-0 mt-1 leading-normal">
-              {isAr
-                ? 'سيتمكن الموظف من تسجيل الدخول فوراً بهذا الاسم وكلمة المرور'
-                : 'Staff member can log in instantly with these credentials'}
+              {t('createModalSubtitle')}
             </p>
           </div>
         </div>
 
         {/* Error Notification */}
         {formError && (
-          <div className="flex items-center gap-2 p-3 mb-4 text-xs rounded-lg bg-destructive/10 border border-destructive/20 text-destructive">
+          <div role="alert" className="flex items-center gap-2 p-3 mb-4 text-xs rounded-lg bg-destructive/10 border border-destructive/20 text-destructive">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{formError}</span>
           </div>
         )}
 
         {/* Form Body with anti-autofill dummy inputs */}
-        <form onSubmit={handleCreateUser} className="space-y-4" autoComplete="off" data-form-type="other">
+        <form onSubmit={handleCreateUser} noValidate className="space-y-4" autoComplete="off" data-form-type="other">
           {/* Invisible decoy inputs to absorb browser password manager heuristics */}
           <input type="text" style={{ display: 'none' }} tabIndex={-1} autoComplete="username" />
           <input type="password" style={{ display: 'none' }} tabIndex={-1} autoComplete="current-password" />
@@ -206,14 +292,13 @@ export default function CreateStaffModal({
           {/* Full Name */}
           <div className="space-y-1.5">
             <span className="text-xs font-semibold text-foreground/80 block">
-              {isAr ? 'اسم الموظف الكامل الثلاثي *' : 'Full Na\u200Cme *'}
+              {t('fullNameLabel')}
             </span>
             <Input
-              required
               autoComplete="new-password"
               value={newFullName}
               onChange={(e) => setNewFullName(e.target.value)}
-              placeholder={isAr ? 'مثال: أحمد محمد علي' : 'e.g. John Doe'}
+              placeholder={t('fullNamePlaceholder')}
               className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs"
             />
           </div>
@@ -222,7 +307,7 @@ export default function CreateStaffModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="space-y-1.5">
               <Label htmlFor="staff-alias-field">
-                {isAr ? 'اسم المستخدم *' : 'Username *'}
+                {t('usernameLabel')}
               </Label>
               <Input
                 id="staff-alias-field"
@@ -236,19 +321,19 @@ export default function CreateStaffModal({
                 data-form-type="other"
                 readOnly={isUsernameReadOnly}
                 onFocus={() => setIsUsernameReadOnly(false)}
-                required
+                onClick={() => setIsUsernameReadOnly(false)}
                 value={newUsername}
                 onChange={(e) =>
                   setNewUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, ''))
                 }
-                placeholder={isAr ? 'مثال: ahmed_pos' : 'e.g. ahmed_pos'}
+                placeholder={t('usernamePlaceholder')}
                 className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs"
               />
             </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="staff-security-field">
-                {isAr ? 'كلمة المرور الأولية *' : 'Initial Password *'}
+                {t('passwordLabel')}
               </Label>
               <div className="relative flex items-center">
                 <Input
@@ -260,10 +345,9 @@ export default function CreateStaffModal({
                   data-lpignore="true"
                   data-1p-ignore="true"
                   data-form-type="other"
-                  required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder={isAr ? 'أدخل كلمة المرور...' : 'Enter initial password...'}
+                  placeholder={t('passwordPlaceholder')}
                   className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs pl-10"
                 />
                 <button
@@ -283,7 +367,7 @@ export default function CreateStaffModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="space-y-1.5">
               <Label htmlFor="role">
-                {isAr ? 'الرتبة والدور الوظيفي *' : 'Job Role & Permissions *'}
+                {t('roleLabel')}
               </Label>
               <Select
                 value={newRole}
@@ -293,22 +377,22 @@ export default function CreateStaffModal({
                   id="role"
                   className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs"
                 >
-                  <SelectValue placeholder={isAr ? 'اختر الرتبة' : 'Select Role'} />
+                  <SelectValue placeholder={t('rolePlaceholder')} />
                 </SelectTrigger>
                 <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
                   <SelectItem value="Cashier">
-                    {isAr ? 'الكاشير وموظف البيع' : 'Cashier'}
+                    {t('roleCashier')}
                   </SelectItem>
                   <SelectItem value="Storekeeper">
-                    {isAr ? 'أمين المخزن والمستودع' : 'Storekeeper'}
+                    {t('roleStorekeeper')}
                   </SelectItem>
                   {currentUser.role === 'SuperAdmin' && (
                     <>
                       <SelectItem value="Accountant">
-                        {isAr ? 'المحاسب المالي' : 'Accountant'}
+                        {t('roleAccountant')}
                       </SelectItem>
                       <SelectItem value="BranchManager">
-                        {isAr ? 'مدير الفرع / المشرف' : 'Branch Manager'}
+                        {t('roleBranchManager')}
                       </SelectItem>
                     </>
                   )}
@@ -318,7 +402,7 @@ export default function CreateStaffModal({
 
             <div className="space-y-1.5">
               <Label htmlFor="branch">
-                {isAr ? 'الفرع / المستودع *' : 'Assigned Branch *'}
+                {t('branchLabel')}
               </Label>
               <Select
                 value={
@@ -333,18 +417,18 @@ export default function CreateStaffModal({
                   id="branch"
                   className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs"
                 >
-                  <SelectValue placeholder={isAr ? 'اختر الفرع' : 'Select Branch'} />
+                  <SelectValue placeholder={t('branchPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
                   {currentUser.role === 'SuperAdmin' ? (
                     <>
                       {warehouses.map((wh) => (
                         <SelectItem key={wh.id} value={wh.id}>
-                          {isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)}
+                          {lang === 'ar' ? wh.nameAr : (wh.nameEn || wh.nameAr)}
                         </SelectItem>
                       ))}
                       <SelectItem value="ALL">
-                        {isAr ? 'كافة الفروع والمستودعات' : 'All Branches & Warehouses'}
+                        {t('allBranchesOption')}
                       </SelectItem>
                     </>
                   ) : (
@@ -357,21 +441,39 @@ export default function CreateStaffModal({
             </div>
           </div>
 
-          {/* Phone Input with LTR formatting and BiDi protection mark */}
-          <div className="space-y-1.5">
-            <span className="text-xs font-semibold text-foreground/80 block">
-              {isAr ? 'رقم الهاتف' : 'Pho\u200Cne Num\u200Cber'}
-            </span>
-            <Input
-              type="text"
-              dir="ltr"
-              autoComplete="new-password"
-              value={newPhone}
-              onChange={(e) => setNewPhone(e.target.value)}
-              placeholder={isAr ? 'رقم الهاتف مع رمز الدولة...' : '+1 (555) 000-0000'}
-              style={{ direction: 'ltr', textAlign: 'left' }}
-              className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs text-left placeholder:text-left"
-            />
+          {/* Grid: Optional Phone & Optional Email */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold text-foreground/80 block">
+                {t('phoneLabel')}
+              </span>
+              <Input
+                type="text"
+                dir="ltr"
+                autoComplete="new-password"
+                value={newPhone}
+                onChange={(e) => setNewPhone(e.target.value)}
+                placeholder={t('phonePlaceholder')}
+                style={{ direction: 'ltr', textAlign: 'left' }}
+                className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs text-left placeholder:text-left"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold text-foreground/80 block">
+                {t('emailLabel')}
+              </span>
+              <Input
+                type="text"
+                dir="ltr"
+                autoComplete="new-password"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder={t('emailPlaceholder')}
+                style={{ direction: 'ltr', textAlign: 'left' }}
+                className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs text-left placeholder:text-left"
+              />
+            </div>
           </div>
 
           {/* Modern Footer */}
@@ -379,16 +481,19 @@ export default function CreateStaffModal({
             <Button
               type="button"
               variant="outline"
+              disabled={isSubmitting}
               onClick={handleClose}
               className="h-10 px-4 text-sm font-medium"
             >
-              {isAr ? 'إلغاء' : 'Cancel'}
+              {t('cancelBtn')}
             </Button>
             <Button
               type="submit"
-              className="h-10 px-5 text-sm font-medium bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
+              disabled={isSubmitting}
+              className="h-10 px-5 text-sm font-medium bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 gap-2"
             >
-              {isAr ? 'حفظ وإنشاء الحساب' : 'Create Account'}
+              {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{isSubmitting ? t('submittingBtn') : t('submitBtn')}</span>
             </Button>
           </div>
         </form>

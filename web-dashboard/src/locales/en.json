@@ -2099,5 +2099,33 @@
       "TREASURY_TRANSFER": "Treasury Transfer",
       "CREATE_TREASURY_ACC": "Create Treasury Account"
     }
+  },
+  "staffManagement": {
+    "createModalTitle": "Create New Staff Account",
+    "createModalSubtitle": "Account is persisted to PostgreSQL and ready for immediate login",
+    "fullNameLabel": "Full Name *",
+    "fullNamePlaceholder": "e.g. John Doe",
+    "usernameLabel": "Username *",
+    "usernamePlaceholder": "e.g. ahmed_pos",
+    "passwordLabel": "Initial Password *",
+    "passwordPlaceholder": "Enter initial password...",
+    "roleLabel": "Job Role & Permissions *",
+    "rolePlaceholder": "Select Role",
+    "roleCashier": "Cashier & Sales Rep",
+    "roleStorekeeper": "Storekeeper & Warehouse",
+    "roleAccountant": "Financial Accountant",
+    "roleBranchManager": "Branch Manager / Supervisor",
+    "branchLabel": "Assigned Branch *",
+    "branchPlaceholder": "Select Branch",
+    "allBranchesOption": "All Branches & Warehouses",
+    "phoneLabel": "Phone Number",
+    "phonePlaceholder": "+964 770 000 0000",
+    "emailLabel": "Email (Optional)",
+    "emailPlaceholder": "name@company.com",
+    "cancelBtn": "Cancel",
+    "submitBtn": "Create Account",
+    "submittingBtn": "Saving...",
+    "createdSuccessToast": "Staff account ({name}) created and saved successfully!",
+    "retryLoadBtn": "Retry"
   }
 }
