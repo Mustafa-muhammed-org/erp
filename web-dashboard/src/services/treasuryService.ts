@@ -29,6 +29,8 @@ export interface TreasuryAccountRecord {
   updatedAt?: string;
 }
 
+export type TreasuryVoucherPartyType = 'Customer' | 'Supplier' | 'General';
+
 export interface TreasuryVoucherRecord {
   id: string;
   cashBoxId: string;
@@ -41,6 +43,9 @@ export interface TreasuryVoucherRecord {
   balanceAfter: number;
   referenceNumber: string;
   partyName: string;
+  partyType?: TreasuryVoucherPartyType;
+  customerId?: string | null;
+  supplierId?: string | null;
   voucherDate: string;
   notes: string;
   createdBy?: string | null;
@@ -50,10 +55,62 @@ export interface TreasuryVoucherRecord {
 export interface CreateTreasuryVoucherInput {
   accountId: string;
   amount: number;
+  partyType?: TreasuryVoucherPartyType;
+  customerId?: string | null;
+  supplierId?: string | null;
   partyName?: string;
   reference?: string;
   notes?: string;
   voucherDate?: string;
+}
+
+export interface VoucherCustomerOption {
+  id: string;
+  code: string;
+  name: string;
+  phone: string;
+  creditLimit: number;
+  currentBalance: number;
+  isDefaultCashCustomer?: boolean;
+}
+
+export interface VoucherSupplierOption {
+  id: string;
+  code: string;
+  companyName: string;
+  phone: string;
+  currentBalance: number;
+}
+
+export interface CustomerLedgerResponse {
+  customer: {
+    id: string;
+    code: string;
+    name: string;
+    phone: string;
+    creditLimit: number;
+    currentBalance: number;
+  };
+  ledgerEntries: Array<{
+    id: string;
+    customerId: string;
+    transactionType: string;
+    referenceId?: string | null;
+    referenceNumber: string;
+    debit: number;
+    credit: number;
+    runningBalance: number;
+    notes: string;
+    createdAt: string;
+  }>;
+  creditInvoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    totalAmount: number;
+    paymentMethod: string;
+    paymentStatus: string;
+    createdAt: string;
+  }>;
 }
 
 export interface TreasuryTransferInput {
@@ -245,6 +302,9 @@ export async function fetchTreasuryVouchers(params?: {
               balanceAfter: Number(tx.balanceAfter) || 0,
               referenceNumber: String(tx.referenceNumber || tx.id.slice(0, 8)),
               partyName: String(tx.partyName || ''),
+              partyType: (tx.partyType as TreasuryVoucherPartyType) || (tx.customerId ? 'Customer' : tx.supplierId ? 'Supplier' : 'General'),
+              customerId: tx.customerId ? String(tx.customerId) : null,
+              supplierId: tx.supplierId ? String(tx.supplierId) : null,
               voucherDate: String(tx.voucherDate || tx.createdAt || new Date().toISOString()),
               notes: String(tx.notes || ''),
               createdBy: tx.createdBy ?? null,
@@ -310,6 +370,8 @@ export async function createReceiptVoucher(input: CreateTreasuryVoucherInput): P
       body: JSON.stringify({
         accountId: input.accountId,
         amount,
+        partyType: input.partyType || (input.customerId ? 'Customer' : 'General'),
+        customerId: input.customerId || null,
         partyName: input.partyName?.trim() || null,
         reference: input.reference?.trim() || null,
         notes: input.notes?.trim() || null,
@@ -332,6 +394,9 @@ export async function createReceiptVoucher(input: CreateTreasuryVoucherInput): P
       balanceAfter: Number(v.balanceAfter),
       referenceNumber: String(v.referenceNumber),
       partyName: String(v.partyName || ''),
+      partyType: (v.partyType as TreasuryVoucherPartyType) || (v.customerId ? 'Customer' : 'General'),
+      customerId: v.customerId ? String(v.customerId) : null,
+      supplierId: v.supplierId ? String(v.supplierId) : null,
       voucherDate: String(v.voucherDate),
       notes: String(v.notes || ''),
       createdAt: String(v.createdAt)
@@ -408,6 +473,8 @@ export async function createPaymentVoucher(input: CreateTreasuryVoucherInput): P
       body: JSON.stringify({
         accountId: input.accountId,
         amount,
+        partyType: input.partyType || (input.supplierId ? 'Supplier' : 'General'),
+        supplierId: input.supplierId || null,
         partyName: input.partyName?.trim() || null,
         reference: input.reference?.trim() || null,
         notes: input.notes?.trim() || null,
@@ -430,6 +497,9 @@ export async function createPaymentVoucher(input: CreateTreasuryVoucherInput): P
       balanceAfter: Number(v.balanceAfter),
       referenceNumber: String(v.referenceNumber),
       partyName: String(v.partyName || ''),
+      partyType: (v.partyType as TreasuryVoucherPartyType) || (v.supplierId ? 'Supplier' : 'General'),
+      customerId: v.customerId ? String(v.customerId) : null,
+      supplierId: v.supplierId ? String(v.supplierId) : null,
       voucherDate: String(v.voucherDate),
       notes: String(v.notes || ''),
       createdAt: String(v.createdAt)
@@ -714,4 +784,88 @@ export async function toggleTreasuryAccountActive(id: string): Promise<void> {
   stored[idx] = { ...stored[idx], isActive: !currentlyActive };
   saveStoredTreasuryAccounts(stored);
   notifyTreasuryUpdated();
+}
+
+export async function fetchVoucherCustomersList(): Promise<VoucherCustomerOption[]> {
+  const token = getAuthToken();
+  if (!token) return [];
+  const res = await fetch('/api/customers', { headers: authHeaders() });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_LOAD_FAILED');
+  }
+  const rows = Array.isArray(json) ? json : [];
+  return rows
+    .filter((c: any) => !c.isDefaultCashCustomer)
+    .map((c: any) => ({
+      id: String(c.id),
+      code: String(c.code || ''),
+      name: String(c.name || ''),
+      phone: String(c.phone || ''),
+      creditLimit: Number(c.creditLimit) || 0,
+      currentBalance: Number(c.currentBalance) || 0,
+      isDefaultCashCustomer: Boolean(c.isDefaultCashCustomer)
+    }));
+}
+
+export async function fetchVoucherSuppliersList(): Promise<VoucherSupplierOption[]> {
+  const token = getAuthToken();
+  if (!token) return [];
+  const res = await fetch('/api/suppliers', { headers: authHeaders() });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_LOAD_FAILED');
+  }
+  const rows = Array.isArray(json) ? json : [];
+  return rows.map((s: any) => ({
+    id: String(s.id),
+    code: String(s.code || ''),
+    companyName: String(s.companyName || s.name || ''),
+    phone: String(s.phone || ''),
+    currentBalance: Number(s.currentBalance) || 0
+  }));
+}
+
+export async function fetchCustomerLedgerApi(customerId: string): Promise<CustomerLedgerResponse> {
+  const res = await fetch(`/api/customers/${encodeURIComponent(customerId)}/ledger`, {
+    headers: authHeaders()
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.customer) {
+    throw new Error(json?.errorCode || 'ERR_LOAD_FAILED');
+  }
+  return {
+    customer: {
+      id: String(json.customer.id),
+      code: String(json.customer.code || ''),
+      name: String(json.customer.name || ''),
+      phone: String(json.customer.phone || ''),
+      creditLimit: Number(json.customer.creditLimit) || 0,
+      currentBalance: Number(json.customer.currentBalance) || 0
+    },
+    ledgerEntries: Array.isArray(json.ledgerEntries)
+      ? json.ledgerEntries.map((l: any) => ({
+          id: String(l.id),
+          customerId: String(l.customerId),
+          transactionType: String(l.transactionType || 'RECEIPT_VOUCHER'),
+          referenceId: l.referenceId ? String(l.referenceId) : null,
+          referenceNumber: String(l.referenceNumber || ''),
+          debit: Number(l.debit) || 0,
+          credit: Number(l.credit) || 0,
+          runningBalance: Number(l.runningBalance) || 0,
+          notes: String(l.notes || ''),
+          createdAt: String(l.createdAt || '')
+        }))
+      : [],
+    creditInvoices: Array.isArray(json.creditInvoices)
+      ? json.creditInvoices.map((inv: any) => ({
+          id: String(inv.id),
+          invoiceNumber: String(inv.invoiceNumber || ''),
+          totalAmount: Number(inv.totalAmount) || 0,
+          paymentMethod: String(inv.paymentMethod || ''),
+          paymentStatus: String(inv.paymentStatus || ''),
+          createdAt: String(inv.createdAt || '')
+        }))
+      : []
+  };
 }

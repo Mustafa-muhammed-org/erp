@@ -64,6 +64,78 @@ public class CustomersController : ControllerBase
         return Ok(items);
     }
 
+    [HttpGet("{id:guid}/ledger")]
+    public async Task<IActionResult> GetCustomerLedger([FromRoute] Guid id, CancellationToken ct)
+    {
+        var tenantId = _context.CurrentTenantId;
+        var customer = await _context.Customers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c =>
+                c.Id == id &&
+                c.IsActive &&
+                (!tenantId.HasValue || c.TenantId == tenantId.Value), ct);
+
+        if (customer == null)
+        {
+            return NotFound(new { errorCode = "ERR_CUSTOMER_NOT_FOUND" });
+        }
+
+        var ledgerEntries = await _context.CustomerLedgers
+            .AsNoTracking()
+            .Where(l => l.CustomerId == id && (!tenantId.HasValue || l.TenantId == tenantId.Value))
+            .OrderByDescending(l => l.CreatedAt)
+            .Take(200)
+            .Select(l => new
+            {
+                l.Id,
+                l.CustomerId,
+                l.TransactionType,
+                l.ReferenceId,
+                l.ReferenceNumber,
+                l.Debit,
+                l.Credit,
+                l.RunningBalance,
+                l.Notes,
+                l.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        var creditInvoices = await _context.SalesInvoices
+            .AsNoTracking()
+            .Where(si =>
+                si.CustomerId == id &&
+                (!tenantId.HasValue || si.TenantId == tenantId.Value) &&
+                (si.PaymentMethod == "CREDIT" || si.PaymentStatus != "PAID"))
+            .OrderByDescending(si => si.CreatedAt)
+            .Take(100)
+            .Select(si => new
+            {
+                si.Id,
+                si.InvoiceNumber,
+                si.TotalAmount,
+                si.PaymentMethod,
+                si.PaymentStatus,
+                si.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(new
+        {
+            success = true,
+            customer = new
+            {
+                customer.Id,
+                customer.Code,
+                customer.Name,
+                customer.Phone,
+                customer.CreditLimit,
+                customer.CurrentBalance
+            },
+            ledgerEntries,
+            creditInvoices
+        });
+    }
+
     [HttpGet("by-member-code/{code}")]
     public async Task<ActionResult<ApiResponse<PosCustomerLookupDto>>> GetByMemberCode(
         [FromRoute] string code,

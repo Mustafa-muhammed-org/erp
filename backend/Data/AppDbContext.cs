@@ -38,6 +38,7 @@ public class AppDbContext : DbContext
     public DbSet<FifoCostBatch> FifoCostBatches => Set<FifoCostBatch>();
     public DbSet<Supplier> Suppliers => Set<Supplier>();
     public DbSet<SupplierLedger> SupplierLedgers => Set<SupplierLedger>();
+    public DbSet<CustomerLedger> CustomerLedgers => Set<CustomerLedger>();
     public DbSet<Tenant> Tenants => Set<Tenant>();
     public DbSet<CashBox> CashBoxes => Set<CashBox>();
     public DbSet<CashExpense> CashExpenses => Set<CashExpense>();
@@ -705,6 +706,7 @@ public class AppDbContext : DbContext
             entity.HasIndex(tt => tt.ExpenseVoucherId);
             entity.HasIndex(tt => tt.PurchaseBillId);
             entity.HasIndex(tt => tt.SupplierId);
+            entity.HasIndex(tt => tt.CustomerId);
             entity.HasIndex(tt => tt.TransferGroupId);
             entity.Property(tt => tt.Amount).HasColumnType("numeric(18, 4)");
             entity.Property(tt => tt.BalanceAfter).HasColumnType("numeric(18, 4)");
@@ -728,6 +730,23 @@ public class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(tt => tt.SupplierId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(tt => tt.Customer)
+                .WithMany()
+                .HasForeignKey(tt => tt.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<CustomerLedger>(entity =>
+        {
+            entity.HasIndex(cl => new { cl.TenantId, cl.CustomerId, cl.CreatedAt });
+            entity.Property(cl => cl.Debit).HasColumnType("numeric(18, 4)");
+            entity.Property(cl => cl.Credit).HasColumnType("numeric(18, 4)");
+            entity.Property(cl => cl.RunningBalance).HasColumnType("numeric(18, 4)");
+            entity.HasOne(cl => cl.Customer)
+                .WithMany()
+                .HasForeignKey(cl => cl.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<PlatformPlanConfig>(entity =>

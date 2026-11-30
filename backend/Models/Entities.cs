@@ -1325,6 +1325,10 @@ public class TreasuryTransaction : ITenantEntity
     public Guid? SupplierId { get; set; }
     public Supplier? Supplier { get; set; }
 
+    [Column("customer_id")]
+    public Guid? CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+
     [Required]
     [MaxLength(30)]
     [Column("transaction_type")]
@@ -1368,8 +1372,54 @@ public record TreasuryVoucherRequestDto(
     string? PartyName = null,
     string? Reference = null,
     string? Notes = null,
-    DateTimeOffset? VoucherDate = null
+    DateTimeOffset? VoucherDate = null,
+    Guid? CustomerId = null,
+    Guid? SupplierId = null,
+    string? PartyType = null
 );
+
+[Table("customer_ledgers")]
+public class CustomerLedger : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("customer_id")]
+    public Guid CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("transaction_type")]
+    public string TransactionType { get; set; } = "RECEIPT_VOUCHER";
+
+    [Column("reference_id")]
+    public Guid? ReferenceId { get; set; }
+
+    [Required]
+    [MaxLength(100)]
+    [Column("reference_number")]
+    public string ReferenceNumber { get; set; } = string.Empty;
+
+    [Column("debit", TypeName = "numeric(18, 4)")]
+    public decimal Debit { get; set; } = 0.0000m;
+
+    [Column("credit", TypeName = "numeric(18, 4)")]
+    public decimal Credit { get; set; } = 0.0000m;
+
+    [Column("running_balance", TypeName = "numeric(18, 4)")]
+    public decimal RunningBalance { get; set; } = 0.0000m;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
 
 public record TreasuryTransferRequestDto(
     Guid FromAccountId,

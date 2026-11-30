@@ -535,6 +535,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("30_cashier_shifts_and_automation.sql");
                 RunScriptSafe("31_plan_entitlements_and_ui_visibility.sql");
                 RunScriptSafe("32_superadmin_platform_billing_and_plans.sql");
+                RunScriptSafe("33_vouchers_customer_supplier_ledger.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

@@ -26,8 +26,13 @@ import {
   toggleTreasuryAccountActive,
   formatTreasuryErrorMessage,
   normalizeAccountSubtype,
+  fetchVoucherCustomersList,
+  fetchVoucherSuppliersList,
   TreasuryAccountRecord,
-  TreasuryVoucherRecord
+  TreasuryVoucherRecord,
+  TreasuryVoucherPartyType,
+  VoucherCustomerOption,
+  VoucherSupplierOption
 } from '../../services/treasuryService';
 import { AddFinancialAccountModal } from '../treasury/AddFinancialAccountModal';
 import { useSettings } from '../../context/settings-context';
@@ -59,6 +64,12 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   const [voucherModalMode, setVoucherModalMode] = useState<'RECEIPT' | 'PAYMENT' | null>(null);
   const [voucherAccountId, setVoucherAccountId] = useState('');
   const [voucherAmount, setVoucherAmount] = useState<number>(0);
+  const [voucherPartyType, setVoucherPartyType] = useState<TreasuryVoucherPartyType>('Customer');
+  const [voucherCustomerId, setVoucherCustomerId] = useState('');
+  const [voucherSupplierId, setVoucherSupplierId] = useState('');
+  const [voucherPartySearch, setVoucherPartySearch] = useState('');
+  const [voucherCustomers, setVoucherCustomers] = useState<VoucherCustomerOption[]>([]);
+  const [voucherSuppliers, setVoucherSuppliers] = useState<VoucherSupplierOption[]>([]);
   const [voucherPartyName, setVoucherPartyName] = useState('');
   const [voucherReference, setVoucherReference] = useState('');
   const [voucherNotes, setVoucherNotes] = useState('');
@@ -145,15 +156,31 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
   const convertSecondary = (val: number) => (isIqdBase ? val / 1520 : val * 1520);
 
-  const openVoucherModal = (mode: 'RECEIPT' | 'PAYMENT') => {
+  const openVoucherModal = async (mode: 'RECEIPT' | 'PAYMENT') => {
     setVoucherModalMode(mode);
     setVoucherAccountId(activeAccounts[0]?.id || '');
     setVoucherAmount(0);
+    setVoucherPartyType(mode === 'RECEIPT' ? 'Customer' : 'Supplier');
+    setVoucherCustomerId('');
+    setVoucherSupplierId('');
+    setVoucherPartySearch('');
     setVoucherPartyName('');
     setVoucherReference('');
     setVoucherNotes('');
     setVoucherDate(new Date().toISOString().slice(0, 10));
     setVoucherError('');
+
+    try {
+      if (mode === 'RECEIPT') {
+        const list = await fetchVoucherCustomersList();
+        setVoucherCustomers(list);
+      } else {
+        const list = await fetchVoucherSuppliersList();
+        setVoucherSuppliers(list);
+      }
+    } catch (err: any) {
+      setVoucherError(formatTreasuryErrorMessage(err, lang));
+    }
   };
 
   const handleSubmitVoucher = async (e: React.FormEvent) => {
@@ -169,19 +196,42 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
       setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_INVALID_AMOUNT' }, lang));
       return;
     }
+    if (voucherModalMode === 'RECEIPT' && voucherPartyType === 'Customer' && !voucherCustomerId) {
+      setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_CUSTOMER_REQUIRED' }, lang));
+      return;
+    }
+    if (voucherModalMode === 'PAYMENT' && voucherPartyType === 'Supplier' && !voucherSupplierId) {
+      setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_SUPPLIER_REQUIRED' }, lang));
+      return;
+    }
 
     const chosenAcc = activeAccounts.find(a => a.id === voucherAccountId);
     if (voucherModalMode === 'PAYMENT' && chosenAcc && chosenAcc.currentBalance < voucherAmount) {
       setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_INSUFFICIENT_TREASURY_BALANCE' }, lang));
       return;
     }
+    if (voucherModalMode === 'PAYMENT' && voucherPartyType === 'Supplier') {
+      const chosenSup = voucherSuppliers.find(s => s.id === voucherSupplierId);
+      if (chosenSup && voucherAmount > chosenSup.currentBalance) {
+        setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE' }, lang));
+        return;
+      }
+    }
 
     setIsSubmittingVoucher(true);
     try {
+      const effectivePartyType: TreasuryVoucherPartyType =
+        voucherModalMode === 'RECEIPT'
+          ? (voucherPartyType === 'Customer' ? 'Customer' : 'General')
+          : (voucherPartyType === 'Supplier' ? 'Supplier' : 'General');
+
       const payload = {
         accountId: voucherAccountId,
         amount: voucherAmount,
-        partyName: voucherPartyName.trim() || undefined,
+        partyType: effectivePartyType,
+        customerId: effectivePartyType === 'Customer' ? voucherCustomerId : null,
+        supplierId: effectivePartyType === 'Supplier' ? voucherSupplierId : null,
+        partyName: effectivePartyType === 'General' ? (voucherPartyName.trim() || undefined) : undefined,
         reference: voucherReference.trim() || undefined,
         notes: voucherNotes.trim() || undefined,
         voucherDate
@@ -646,7 +696,19 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                           </span>
                         </td>
                         <td className="font-semibold text-foreground text-xs">
-                          <bdi dir="auto">{v.partyName || '—'}</bdi>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <bdi dir="auto">{v.partyName || '—'}</bdi>
+                            {v.partyType === 'Customer' && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[10px] font-bold">
+                                {getTranslation(lang, 'finance.partyBadgeCustomer')}
+                              </span>
+                            )}
+                            {v.partyType === 'Supplier' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 text-[10px] font-bold">
+                                {getTranslation(lang, 'finance.partyBadgeSupplier')}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="text-xs text-muted-foreground">
                           <bdi dir="auto">{v.cashBoxName || '—'}</bdi>
@@ -797,18 +859,187 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <label className="block text-xs font-semibold text-foreground">
-                  {getTranslation(lang, voucherModalMode === 'RECEIPT' ? 'finance.payerLabel' : 'finance.payeeLabel')}
+                  {getTranslation(lang, 'finance.partyTypeLabel')}
                 </label>
-                <input
-                  type="text"
-                  value={voucherPartyName}
-                  onChange={e => setVoucherPartyName(e.target.value)}
-                  placeholder={getTranslation(lang, 'finance.partyPlaceholder')}
-                  className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  {voucherModalMode === 'RECEIPT' ? (
+                    <button
+                      type="button"
+                      data-testid="voucher-party-type-customer"
+                      onClick={() => setVoucherPartyType('Customer')}
+                      className={`h-9 px-3 rounded-lg border text-xs font-bold transition-colors ${
+                        voucherPartyType === 'Customer'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-background text-foreground border-border hover:bg-muted'
+                      }`}
+                    >
+                      {getTranslation(lang, 'finance.partyTypeCustomer')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="voucher-party-type-supplier"
+                      onClick={() => setVoucherPartyType('Supplier')}
+                      className={`h-9 px-3 rounded-lg border text-xs font-bold transition-colors ${
+                        voucherPartyType === 'Supplier'
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-background text-foreground border-border hover:bg-muted'
+                      }`}
+                    >
+                      {getTranslation(lang, 'finance.partyTypeSupplier')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="voucher-party-type-general"
+                    onClick={() => setVoucherPartyType('General')}
+                    className={`h-9 px-3 rounded-lg border text-xs font-bold transition-colors ${
+                      voucherPartyType === 'General'
+                        ? 'bg-slate-800 dark:bg-zinc-200 text-white dark:text-zinc-900 border-slate-800 dark:border-zinc-200'
+                        : 'bg-background text-foreground border-border hover:bg-muted'
+                    }`}
+                  >
+                    {getTranslation(lang, 'finance.partyTypeGeneral')}
+                  </button>
+                </div>
               </div>
+
+              {voucherModalMode === 'RECEIPT' && voucherPartyType === 'Customer' ? (() => {
+                const term = voucherPartySearch.trim().toLowerCase();
+                const filteredCustomers = voucherCustomers.filter(c =>
+                  !term ||
+                  c.name.toLowerCase().includes(term) ||
+                  c.code.toLowerCase().includes(term) ||
+                  c.phone.toLowerCase().includes(term)
+                );
+                const selectedCust = voucherCustomers.find(c => c.id === voucherCustomerId) || null;
+                const nextBal = selectedCust ? selectedCust.currentBalance - (voucherAmount || 0) : 0;
+                return (
+                  <div className="space-y-2 p-3 rounded-xl border border-border bg-muted/30">
+                    <label className="block text-xs font-semibold text-foreground">
+                      {getTranslation(lang, 'finance.selectCustomerLabel')} <span className="text-destructive">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={voucherPartySearch}
+                      onChange={e => setVoucherPartySearch(e.target.value)}
+                      placeholder={getTranslation(lang, 'finance.partySearchPlaceholder')}
+                      className="h-8 w-full px-2.5 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                    />
+                    <select
+                      data-testid="voucher-customer-select"
+                      value={voucherCustomerId}
+                      onChange={e => setVoucherCustomerId(e.target.value)}
+                      required
+                      className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'finance.selectCustomerPlaceholder')}</option>
+                      {filteredCustomers.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {c.phone ? `(${c.phone})` : ''} — {formatMoney(c.currentBalance)}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedCust && (
+                      <div className="text-[11px] flex flex-wrap items-center justify-between gap-2 pt-1 text-muted-foreground">
+                        <span>
+                          {selectedCust.currentBalance >= 0
+                            ? getTranslation(lang, 'finance.currentDebtLabel')
+                            : getTranslation(lang, 'finance.advanceCreditLabel')}
+                          :{' '}
+                          <strong className="font-mono tabular-nums text-foreground" dir="ltr">
+                            {formatMoney(Math.abs(selectedCust.currentBalance))}
+                          </strong>
+                        </span>
+                        {voucherAmount > 0 && (
+                          <span>
+                            {getTranslation(lang, 'finance.balanceAfterVoucherLabel')}:{' '}
+                            <strong
+                              className={`font-mono tabular-nums ${nextBal > 0 ? 'text-amber-600' : 'text-emerald-600'}`}
+                              dir="ltr"
+                            >
+                              {nextBal < 0
+                                ? `${formatMoney(Math.abs(nextBal))} (+)`
+                                : formatMoney(nextBal)}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : voucherModalMode === 'PAYMENT' && voucherPartyType === 'Supplier' ? (() => {
+                const term = voucherPartySearch.trim().toLowerCase();
+                const filteredSuppliers = voucherSuppliers.filter(s =>
+                  !term ||
+                  s.companyName.toLowerCase().includes(term) ||
+                  s.code.toLowerCase().includes(term) ||
+                  s.phone.toLowerCase().includes(term)
+                );
+                const selectedSup = voucherSuppliers.find(s => s.id === voucherSupplierId) || null;
+                const nextBal = selectedSup ? selectedSup.currentBalance - (voucherAmount || 0) : 0;
+                return (
+                  <div className="space-y-2 p-3 rounded-xl border border-border bg-muted/30">
+                    <label className="block text-xs font-semibold text-foreground">
+                      {getTranslation(lang, 'finance.selectSupplierLabel')} <span className="text-destructive">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={voucherPartySearch}
+                      onChange={e => setVoucherPartySearch(e.target.value)}
+                      placeholder={getTranslation(lang, 'finance.partySearchPlaceholder')}
+                      className="h-8 w-full px-2.5 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                    />
+                    <select
+                      data-testid="voucher-supplier-select"
+                      value={voucherSupplierId}
+                      onChange={e => setVoucherSupplierId(e.target.value)}
+                      required
+                      className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'finance.selectSupplierPlaceholder')}</option>
+                      {filteredSuppliers.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {s.companyName} {s.phone ? `(${s.phone})` : ''} — {formatMoney(s.currentBalance)}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedSup && (
+                      <div className="text-[11px] flex flex-wrap items-center justify-between gap-2 pt-1 text-muted-foreground">
+                        <span>
+                          {getTranslation(lang, 'finance.supplierPayableLabel')}:{' '}
+                          <strong className="font-mono tabular-nums text-foreground" dir="ltr">
+                            {formatMoney(selectedSup.currentBalance)}
+                          </strong>
+                        </span>
+                        {voucherAmount > 0 && (
+                          <span>
+                            {getTranslation(lang, 'finance.balanceAfterVoucherLabel')}:{' '}
+                            <strong className="font-mono tabular-nums text-emerald-600" dir="ltr">
+                              {formatMoney(nextBal)}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : (
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-foreground">
+                    {getTranslation(lang, voucherModalMode === 'RECEIPT' ? 'finance.payerLabel' : 'finance.payeeLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={voucherPartyName}
+                    onChange={e => setVoucherPartyName(e.target.value)}
+                    placeholder={getTranslation(lang, 'finance.partyPlaceholder')}
+                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-foreground">

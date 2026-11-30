@@ -82,15 +82,23 @@ public class TreasuryController : ControllerBase
         [FromQuery] Guid? accountId = null,
         [FromQuery] string? search = null)
     {
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var tenantId = callerTenantId ?? _context.CurrentTenantId;
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
 
-        var tenantId = _context.CurrentTenantId;
         var query = _context.TreasuryTransactions
+            .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(tt => !tenantId.HasValue || tt.TenantId == tenantId.Value)
             .Include(tt => tt.CashBox)
             .Include(tt => tt.Supplier)
+            .Include(tt => tt.Customer)
             .AsQueryable();
 
         if (accountId.HasValue && accountId.Value != Guid.Empty)
@@ -119,7 +127,8 @@ public class TreasuryController : ControllerBase
                 (tt.PartyName != null && tt.PartyName.ToLower().Contains(term)) ||
                 (tt.Notes != null && tt.Notes.ToLower().Contains(term)) ||
                 (tt.CashBox != null && tt.CashBox.Name.ToLower().Contains(term)) ||
-                (tt.Supplier != null && tt.Supplier.CompanyName.ToLower().Contains(term)));
+                (tt.Supplier != null && tt.Supplier.CompanyName.ToLower().Contains(term)) ||
+                (tt.Customer != null && tt.Customer.Name.ToLower().Contains(term)));
         }
 
         var totalCount = await query.CountAsync();
@@ -139,10 +148,12 @@ public class TreasuryController : ControllerBase
                 tt.Amount,
                 tt.BalanceAfter,
                 tt.ReferenceNumber,
-                PartyName = tt.PartyName ?? (tt.Supplier != null ? tt.Supplier.CompanyName : null),
+                PartyName = tt.PartyName ?? (tt.Customer != null ? tt.Customer.Name : (tt.Supplier != null ? tt.Supplier.CompanyName : null)),
+                PartyType = tt.CustomerId != null ? "Customer" : (tt.SupplierId != null ? "Supplier" : "General"),
                 tt.ExpenseVoucherId,
                 tt.PurchaseBillId,
                 tt.SupplierId,
+                tt.CustomerId,
                 tt.TransferGroupId,
                 tt.VoucherDate,
                 tt.Notes,
@@ -160,10 +171,73 @@ public class TreasuryController : ControllerBase
         });
     }
 
+    private Task<CashBox?> LockActiveCashBoxAsync(Guid accountId, Guid? tenantId)
+    {
+        return tenantId.HasValue
+            ? _context.CashBoxes
+                .FromSqlInterpolated($@"
+                    SELECT * FROM cash_boxes
+                    WHERE id = {accountId} AND is_active = true AND tenant_id = {tenantId.Value}
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync()
+            : _context.CashBoxes
+                .FromSqlInterpolated($@"
+                    SELECT * FROM cash_boxes
+                    WHERE id = {accountId} AND is_active = true
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync();
+    }
+
+    private Task<Customer?> LockActiveCustomerAsync(Guid customerId, Guid? tenantId)
+    {
+        return tenantId.HasValue
+            ? _context.Customers
+                .FromSqlInterpolated($@"
+                    SELECT * FROM customers
+                    WHERE id = {customerId} AND is_active = true AND tenant_id = {tenantId.Value}
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync()
+            : _context.Customers
+                .FromSqlInterpolated($@"
+                    SELECT * FROM customers
+                    WHERE id = {customerId} AND is_active = true
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync();
+    }
+
+    private Task<Supplier?> LockActiveSupplierAsync(Guid supplierId, Guid? tenantId)
+    {
+        return tenantId.HasValue
+            ? _context.Suppliers
+                .FromSqlInterpolated($@"
+                    SELECT * FROM suppliers
+                    WHERE id = {supplierId} AND is_active = true AND tenant_id = {tenantId.Value}
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync()
+            : _context.Suppliers
+                .FromSqlInterpolated($@"
+                    SELECT * FROM suppliers
+                    WHERE id = {supplierId} AND is_active = true
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync();
+    }
+
     [HttpPost("vouchers/receipt")]
     [HasPermission(Permissions.Treasury.VouchersManage)]
     public async Task<IActionResult> CreateReceiptVoucher([FromBody] TreasuryVoucherRequestDto dto)
     {
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);
         if (roundedAmount <= 0m)
         {
@@ -175,22 +249,47 @@ public class TreasuryController : ControllerBase
             return BadRequest(new { errorCode = "ERR_TREASURY_ACCOUNT_REQUIRED" });
         }
 
-        var tenantId = _context.CurrentTenantId;
+        var normPartyType = (dto.PartyType ?? string.Empty).Trim();
+        var wantsCustomer = string.Equals(normPartyType, "Customer", StringComparison.OrdinalIgnoreCase)
+            || (dto.CustomerId.HasValue && dto.CustomerId.Value != Guid.Empty);
+
+        if (wantsCustomer && (!dto.CustomerId.HasValue || dto.CustomerId.Value == Guid.Empty))
+        {
+            return BadRequest(new { errorCode = "ERR_CUSTOMER_REQUIRED" });
+        }
+
+        if (dto.CustomerId.HasValue && dto.CustomerId.Value != Guid.Empty && dto.SupplierId.HasValue && dto.SupplierId.Value != Guid.Empty)
+        {
+            return BadRequest(new { errorCode = "ERR_INVALID_VOUCHER_PARTY" });
+        }
+
+        var tenantId = callerTenantId ?? _context.CurrentTenantId;
         var actor = CurrentActorName;
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            var cashBox = await _context.CashBoxes
-                .FirstOrDefaultAsync(cb =>
-                    cb.Id == dto.AccountId &&
-                    cb.IsActive &&
-                    (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-
+            var cashBox = await LockActiveCashBoxAsync(dto.AccountId, tenantId);
             if (cashBox == null)
             {
                 await transaction.RollbackAsync();
                 return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
+            }
+
+            Customer? customer = null;
+            decimal? previousCustomerBalance = null;
+            if (wantsCustomer)
+            {
+                customer = await LockActiveCustomerAsync(dto.CustomerId!.Value, tenantId);
+                if (customer == null)
+                {
+                    await transaction.RollbackAsync();
+                    return NotFound(new { errorCode = "ERR_CUSTOMER_NOT_FOUND" });
+                }
+                previousCustomerBalance = customer.CurrentBalance;
+                // Overpayment is permitted per business rule: surplus becomes advance customer credit.
+                customer.CurrentBalance = Math.Round(customer.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
+                customer.UpdatedAt = DateTime.UtcNow;
             }
 
             var previousBalance = cashBox.CurrentBalance;
@@ -199,14 +298,17 @@ public class TreasuryController : ControllerBase
 
             var voucherNo = $"RV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
             var voucherDate = dto.VoucherDate?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
-            var partyName = string.IsNullOrWhiteSpace(dto.PartyName) ? null : dto.PartyName.Trim();
+            var partyName = customer != null
+                ? customer.Name
+                : (string.IsNullOrWhiteSpace(dto.PartyName) ? null : dto.PartyName.Trim());
             var combinedNotes = BuildVoucherNotes(dto.Reference, dto.Notes);
 
             var entry = new TreasuryTransaction
             {
                 Id = Guid.NewGuid(),
-                TenantId = tenantId,
+                TenantId = tenantId ?? cashBox.TenantId,
                 CashBoxId = cashBox.Id,
+                CustomerId = customer?.Id,
                 TransactionType = "RECEIPT",
                 Amount = roundedAmount,
                 BalanceAfter = cashBox.CurrentBalance,
@@ -219,21 +321,47 @@ public class TreasuryController : ControllerBase
             };
 
             _context.TreasuryTransactions.Add(entry);
+
+            if (customer != null)
+            {
+                _context.CustomerLedgers.Add(new CustomerLedger
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId ?? cashBox.TenantId,
+                    CustomerId = customer.Id,
+                    TransactionType = "RECEIPT_VOUCHER",
+                    ReferenceId = entry.Id,
+                    ReferenceNumber = voucherNo,
+                    Debit = 0.0000m,
+                    Credit = roundedAmount,
+                    RunningBalance = customer.CurrentBalance,
+                    Notes = combinedNotes ?? $"{voucherNo} - {customer.Name}",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+
             _context.AuditLogs.Add(new AuditLog
             {
-                TenantId = tenantId,
+                TenantId = tenantId ?? cashBox.TenantId,
                 UserId = actor,
                 Username = actor,
                 Action = "TREASURY_RECEIPT",
                 EntityName = "treasury_transactions",
                 EntityId = entry.Id.ToString(),
-                OldValues = JsonSerializer.Serialize(new { CashBoxBalance = previousBalance }),
+                OldValues = JsonSerializer.Serialize(new
+                {
+                    CashBoxBalance = previousBalance,
+                    CustomerId = customer?.Id,
+                    CustomerBalance = previousCustomerBalance
+                }),
                 NewValues = JsonSerializer.Serialize(new
                 {
                     VoucherNo = voucherNo,
                     AccountId = cashBox.Id,
                     Amount = roundedAmount,
-                    CashBoxBalance = cashBox.CurrentBalance
+                    CashBoxBalance = cashBox.CurrentBalance,
+                    CustomerId = customer?.Id,
+                    CustomerBalance = customer?.CurrentBalance
                 }),
                 Timestamp = DateTimeOffset.UtcNow
             });
@@ -257,12 +385,16 @@ public class TreasuryController : ControllerBase
                     entry.BalanceAfter,
                     entry.ReferenceNumber,
                     entry.PartyName,
+                    PartyType = customer != null ? "Customer" : "General",
+                    entry.CustomerId,
+                    entry.SupplierId,
                     entry.VoucherDate,
                     entry.Notes,
                     entry.CreatedBy,
                     entry.CreatedAt
                 },
-                accountNewBalance = cashBox.CurrentBalance
+                accountNewBalance = cashBox.CurrentBalance,
+                customerNewBalance = customer?.CurrentBalance
             });
         }
         catch (Exception ex)
@@ -277,6 +409,12 @@ public class TreasuryController : ControllerBase
     [HasPermission(Permissions.Treasury.VouchersManage)]
     public async Task<IActionResult> CreatePaymentVoucher([FromBody] TreasuryVoucherRequestDto dto)
     {
+        var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
+        if (!callerTenantId.HasValue && !isPlatformAdmin)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);
         if (roundedAmount <= 0m)
         {
@@ -288,18 +426,27 @@ public class TreasuryController : ControllerBase
             return BadRequest(new { errorCode = "ERR_TREASURY_ACCOUNT_REQUIRED" });
         }
 
-        var tenantId = _context.CurrentTenantId;
+        var normPartyType = (dto.PartyType ?? string.Empty).Trim();
+        var wantsSupplier = string.Equals(normPartyType, "Supplier", StringComparison.OrdinalIgnoreCase)
+            || (dto.SupplierId.HasValue && dto.SupplierId.Value != Guid.Empty);
+
+        if (wantsSupplier && (!dto.SupplierId.HasValue || dto.SupplierId.Value == Guid.Empty))
+        {
+            return BadRequest(new { errorCode = "ERR_SUPPLIER_REQUIRED" });
+        }
+
+        if (dto.CustomerId.HasValue && dto.CustomerId.Value != Guid.Empty && dto.SupplierId.HasValue && dto.SupplierId.Value != Guid.Empty)
+        {
+            return BadRequest(new { errorCode = "ERR_INVALID_VOUCHER_PARTY" });
+        }
+
+        var tenantId = callerTenantId ?? _context.CurrentTenantId;
         var actor = CurrentActorName;
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            var cashBox = await _context.CashBoxes
-                .FirstOrDefaultAsync(cb =>
-                    cb.Id == dto.AccountId &&
-                    cb.IsActive &&
-                    (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-
+            var cashBox = await LockActiveCashBoxAsync(dto.AccountId, tenantId);
             if (cashBox == null)
             {
                 await transaction.RollbackAsync();
@@ -317,20 +464,50 @@ public class TreasuryController : ControllerBase
                 });
             }
 
+            Supplier? supplier = null;
+            decimal? previousSupplierBalance = null;
+            if (wantsSupplier)
+            {
+                supplier = await LockActiveSupplierAsync(dto.SupplierId!.Value, tenantId);
+                if (supplier == null)
+                {
+                    await transaction.RollbackAsync();
+                    return NotFound(new { errorCode = "ERR_SUPPLIER_NOT_FOUND" });
+                }
+
+                if (roundedAmount > supplier.CurrentBalance)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new
+                    {
+                        errorCode = "ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE",
+                        currentBalance = supplier.CurrentBalance,
+                        requestedAmount = roundedAmount
+                    });
+                }
+
+                previousSupplierBalance = supplier.CurrentBalance;
+                supplier.CurrentBalance = Math.Round(supplier.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
+                supplier.UpdatedAt = DateTime.UtcNow;
+            }
+
             var previousBalance = cashBox.CurrentBalance;
             cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             cashBox.UpdatedAt = DateTime.UtcNow;
 
             var voucherNo = $"PV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
             var voucherDate = dto.VoucherDate?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
-            var partyName = string.IsNullOrWhiteSpace(dto.PartyName) ? null : dto.PartyName.Trim();
+            var partyName = supplier != null
+                ? supplier.CompanyName
+                : (string.IsNullOrWhiteSpace(dto.PartyName) ? null : dto.PartyName.Trim());
             var combinedNotes = BuildVoucherNotes(dto.Reference, dto.Notes);
 
             var entry = new TreasuryTransaction
             {
                 Id = Guid.NewGuid(),
-                TenantId = tenantId,
+                TenantId = tenantId ?? cashBox.TenantId,
                 CashBoxId = cashBox.Id,
+                SupplierId = supplier?.Id,
                 TransactionType = "PAYMENT",
                 Amount = roundedAmount,
                 BalanceAfter = cashBox.CurrentBalance,
@@ -343,21 +520,47 @@ public class TreasuryController : ControllerBase
             };
 
             _context.TreasuryTransactions.Add(entry);
+
+            if (supplier != null)
+            {
+                _context.SupplierLedgers.Add(new SupplierLedger
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId ?? cashBox.TenantId,
+                    SupplierId = supplier.Id,
+                    TransactionType = "PAYMENT_VOUCHER",
+                    ReferenceId = entry.Id,
+                    ReferenceNumber = voucherNo,
+                    Debit = roundedAmount,
+                    Credit = 0.0000m,
+                    RunningBalance = supplier.CurrentBalance,
+                    Notes = combinedNotes ?? $"{voucherNo} - {supplier.CompanyName}",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+
             _context.AuditLogs.Add(new AuditLog
             {
-                TenantId = tenantId,
+                TenantId = tenantId ?? cashBox.TenantId,
                 UserId = actor,
                 Username = actor,
                 Action = "TREASURY_PAYMENT",
                 EntityName = "treasury_transactions",
                 EntityId = entry.Id.ToString(),
-                OldValues = JsonSerializer.Serialize(new { CashBoxBalance = previousBalance }),
+                OldValues = JsonSerializer.Serialize(new
+                {
+                    CashBoxBalance = previousBalance,
+                    SupplierId = supplier?.Id,
+                    SupplierBalance = previousSupplierBalance
+                }),
                 NewValues = JsonSerializer.Serialize(new
                 {
                     VoucherNo = voucherNo,
                     AccountId = cashBox.Id,
                     Amount = roundedAmount,
-                    CashBoxBalance = cashBox.CurrentBalance
+                    CashBoxBalance = cashBox.CurrentBalance,
+                    SupplierId = supplier?.Id,
+                    SupplierBalance = supplier?.CurrentBalance
                 }),
                 Timestamp = DateTimeOffset.UtcNow
             });
@@ -381,12 +584,16 @@ public class TreasuryController : ControllerBase
                     entry.BalanceAfter,
                     entry.ReferenceNumber,
                     entry.PartyName,
+                    PartyType = supplier != null ? "Supplier" : "General",
+                    entry.CustomerId,
+                    entry.SupplierId,
                     entry.VoucherDate,
                     entry.Notes,
                     entry.CreatedBy,
                     entry.CreatedAt
                 },
-                accountNewBalance = cashBox.CurrentBalance
+                accountNewBalance = cashBox.CurrentBalance,
+                supplierNewBalance = supplier?.CurrentBalance
             });
         }
         catch (Exception ex)

@@ -13,9 +13,17 @@ import NewCustomerModal from '../modals/NewCustomerModal';
 import DigitalLoyaltyCardModal, { DigitalLoyaltyCustomerInfo } from '../modals/DigitalLoyaltyCardModal';
 import RewardsStorePanel from './RewardsStorePanel';
 import { syncCustomersToBackend } from '../../services/loyaltyRewardsService';
+import {
+  fetchTreasuryAccountsList,
+  createReceiptVoucher,
+  fetchCustomerLedgerApi,
+  formatTreasuryErrorMessage,
+  TreasuryAccountRecord,
+  CustomerLedgerResponse
+} from '../../services/treasuryService';
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDateTime } from '../../lib/formatters';
+import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
 import {
   Users,
@@ -30,9 +38,12 @@ import {
   X,
   ArrowUpRight,
   ArrowDownRight,
+  ArrowDownLeft,
   RotateCcw,
   Gift,
-  QrCode
+  QrCode,
+  FileText,
+  AlertCircle
 } from 'lucide-react';
 
 interface CustomerRecord {
@@ -81,6 +92,24 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
   const [adjustTarget, setAdjustTarget] = useState<CustomerRecord | null>(null);
   const [adjustPointsInput, setAdjustPointsInput] = useState('');
   const [adjustNotes, setAdjustNotes] = useState('');
+
+  // Quick Customer Receipt Voucher Modal
+  const [receiptTarget, setReceiptTarget] = useState<CustomerRecord | null>(null);
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
+  const [receiptAccountId, setReceiptAccountId] = useState('');
+  const [receiptAmount, setReceiptAmount] = useState<number>(0);
+  const [receiptDate, setReceiptDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [receiptRef, setReceiptRef] = useState('');
+  const [receiptNotes, setReceiptNotes] = useState('');
+  const [receiptError, setReceiptError] = useState('');
+  const [isSubmittingReceipt, setIsSubmittingReceipt] = useState(false);
+
+  // Customer Statement / Ledger Modal
+  const [statementTarget, setStatementTarget] = useState<CustomerRecord | null>(null);
+  const [statementData, setStatementData] = useState<CustomerLedgerResponse | null>(null);
+  const [statementTab, setStatementTab] = useState<'ledger' | 'invoices'>('ledger');
+  const [statementLoading, setStatementLoading] = useState(false);
+  const [statementError, setStatementError] = useState('');
 
   useEffect(() => {
     setLoyaltySettings(settings.loyaltySettings || getStoredLoyaltySettings());
@@ -196,9 +225,87 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
     });
   }, [loyaltyTransactions, historyCustomerFilter, searchQuery]);
 
-  const totalDebt = customers.reduce((acc, c) => acc + (Number(c.currentBalance) || 0), 0);
+  const totalDebt = customers.reduce((acc, c) => acc + (Number(c.currentBalance) > 0 ? Number(c.currentBalance) : 0), 0);
   const totalPoints = customers.reduce((acc, c) => acc + getCustomerPoints(c), 0);
   const vipCount = customers.filter(c => c.loyaltyTier === 'GOLD' || c.loyaltyTier === 'PLATINUM').length;
+
+  const openReceiptForCustomer = async (cust: CustomerRecord) => {
+    setReceiptTarget(cust);
+    setReceiptAmount(cust.currentBalance > 0 ? cust.currentBalance : 0);
+    setReceiptDate(new Date().toISOString().slice(0, 10));
+    setReceiptRef('');
+    setReceiptNotes('');
+    setReceiptError('');
+    try {
+      const list = await fetchTreasuryAccountsList(false);
+      setTreasuryAccounts(list);
+      setReceiptAccountId(list[0]?.id || '');
+    } catch (err: any) {
+      setReceiptError(formatTreasuryErrorMessage(err, lang));
+    }
+  };
+
+  const handleSubmitCustomerReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receiptTarget || isSubmittingReceipt) return;
+    setReceiptError('');
+
+    if (!receiptAccountId) {
+      setReceiptError(formatTreasuryErrorMessage({ errorCode: 'ERR_TREASURY_ACCOUNT_REQUIRED' }, lang));
+      return;
+    }
+    if (receiptAmount <= 0) {
+      setReceiptError(formatTreasuryErrorMessage({ errorCode: 'ERR_INVALID_AMOUNT' }, lang));
+      return;
+    }
+
+    setIsSubmittingReceipt(true);
+    try {
+      const created = await createReceiptVoucher({
+        accountId: receiptAccountId,
+        amount: receiptAmount,
+        partyType: 'Customer',
+        customerId: receiptTarget.id,
+        reference: receiptRef.trim() || undefined,
+        notes: receiptNotes.trim() || undefined,
+        voucherDate: receiptDate
+      });
+
+      const updatedCustomers = customers.map(c =>
+        c.id === receiptTarget.id
+          ? { ...c, currentBalance: Math.round((c.currentBalance - receiptAmount) * 10000) / 10000 }
+          : c
+      );
+      setCustomers(updatedCustomers);
+      saveStoredCustomers(updatedCustomers);
+      setReceiptTarget(null);
+      showToast(
+        getTranslation(lang, 'finance.receiptCreatedToast')
+          .replace('{voucher}', created.referenceNumber)
+          .replace('{amount}', formatMoney(created.amount))
+      );
+    } catch (err: any) {
+      setReceiptError(formatTreasuryErrorMessage(err, lang));
+    } finally {
+      setIsSubmittingReceipt(false);
+    }
+  };
+
+  const openCustomerStatement = async (cust: CustomerRecord) => {
+    setStatementTarget(cust);
+    setStatementTab('ledger');
+    setStatementData(null);
+    setStatementError('');
+    setStatementLoading(true);
+    try {
+      const data = await fetchCustomerLedgerApi(cust.id);
+      setStatementData(data);
+    } catch (err: any) {
+      setStatementError(formatTreasuryErrorMessage(err, lang));
+    } finally {
+      setStatementLoading(false);
+    }
+  };
 
   const handleOpenCustomerHistory = (customerId: string) => {
     setHistoryCustomerFilter(customerId);
@@ -504,12 +611,47 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                           {formatMoney(c.creditLimit)}
                         </td>
                         <td>
-                          <strong className={`text-sm font-mono tabular-nums ${c.currentBalance > 0 ? 'text-destructive' : 'text-emerald-500'}`} dir="ltr">
-                            {formatMoney(c.currentBalance)}
-                          </strong>
+                          {c.currentBalance < 0 ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <strong className="text-sm font-mono tabular-nums text-emerald-600 dark:text-emerald-400" dir="ltr">
+                                {formatMoney(Math.abs(c.currentBalance))}
+                              </strong>
+                              <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                                {getTranslation(lang, 'finance.advanceCreditLabel')}
+                              </span>
+                            </div>
+                          ) : (
+                            <strong className={`text-sm font-mono tabular-nums ${c.currentBalance > 0 ? 'text-destructive' : 'text-emerald-500'}`} dir="ltr">
+                              {formatMoney(c.currentBalance)}
+                            </strong>
+                          )}
                         </td>
                         <td>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {!c.isDefaultCashCustomer && (
+                              <button
+                                type="button"
+                                data-testid={`customer-receipt-btn-${c.id}`}
+                                className="btn-clean-primary"
+                                style={{ padding: '4px 10px', fontSize: '11px' }}
+                                onClick={() => openReceiptForCustomer(c)}
+                              >
+                                <ArrowDownLeft size={13} />
+                                <span>{getTranslation(lang, 'finance.customerReceiptActionBtn')}</span>
+                              </button>
+                            )}
+                            {!c.isDefaultCashCustomer && (
+                              <button
+                                type="button"
+                                data-testid={`customer-statement-btn-${c.id}`}
+                                className="btn-clean-secondary"
+                                style={{ padding: '4px 10px', fontSize: '11px' }}
+                                onClick={() => openCustomerStatement(c)}
+                              >
+                                <FileText size={13} />
+                                <span>{getTranslation(lang, 'finance.customerStatementBtn')}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn-clean-secondary"
@@ -718,6 +860,282 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
         customer={digitalCardTarget}
         lang={lang}
       />
+
+      {/* Quick Customer Receipt Voucher Modal */}
+      {receiptTarget && (
+        <ModalBackdropPortal onClose={() => !isSubmittingReceipt && setReceiptTarget(null)} dir={isAr ? 'rtl' : 'ltr'}>
+          <div className="bg-card border border-border rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-foreground" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center border-b border-border pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 flex items-center justify-center">
+                  <ArrowDownLeft size={18} />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm m-0">{getTranslation(lang, 'finance.receiptModalTitle')}</h3>
+                  <p className="text-[11px] text-muted-foreground m-0 mt-0.5">{receiptTarget.name}</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => !isSubmittingReceipt && setReceiptTarget(null)} className="p-1 hover:bg-muted rounded-lg">
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCustomerReceipt} className="space-y-3">
+              {receiptError && (
+                <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{receiptError}</span>
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-muted/40 border border-border flex items-center justify-between text-xs">
+                <span className="text-muted-foreground font-semibold">
+                  {receiptTarget.currentBalance >= 0
+                    ? getTranslation(lang, 'finance.currentDebtLabel')
+                    : getTranslation(lang, 'finance.advanceCreditLabel')}
+                </span>
+                <strong className="font-mono tabular-nums text-foreground" dir="ltr">
+                  {formatMoney(Math.abs(receiptTarget.currentBalance))}
+                </strong>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-foreground">
+                  {getTranslation(lang, 'finance.targetAccountLabel')} <span className="text-destructive">*</span>
+                </label>
+                <select
+                  data-testid="customer-receipt-account-select"
+                  value={receiptAccountId}
+                  onChange={e => setReceiptAccountId(e.target.value)}
+                  required
+                  className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary"
+                >
+                  {treasuryAccounts.map(acc => (
+                    <option key={acc.id} value={acc.id}>
+                      {(isAr ? acc.nameAr || acc.name : acc.nameEn || acc.name)} ({formatMoney(acc.currentBalance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-foreground">
+                    {getTranslation(lang, 'finance.amountLabel')} <span className="text-destructive">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    data-testid="customer-receipt-amount-input"
+                    inputMode="decimal"
+                    min="0.01"
+                    step="0.01"
+                    required
+                    value={receiptAmount || ''}
+                    onChange={e => setReceiptAmount(Math.max(0, parseFloat(e.target.value) || 0))}
+                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground font-mono tabular-nums font-bold text-xs outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-foreground">
+                    {getTranslation(lang, 'finance.voucherDateLabel')}
+                  </label>
+                  <input
+                    type="date"
+                    value={receiptDate}
+                    onChange={e => setReceiptDate(e.target.value)}
+                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-foreground">
+                  {getTranslation(lang, 'finance.referenceLabel')}
+                </label>
+                <input
+                  type="text"
+                  value={receiptRef}
+                  onChange={e => setReceiptRef(e.target.value)}
+                  placeholder={getTranslation(lang, 'finance.referencePlaceholder')}
+                  className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-mono outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-foreground">
+                  {getTranslation(lang, 'finance.notesLabel')}
+                </label>
+                <textarea
+                  rows={2}
+                  value={receiptNotes}
+                  onChange={e => setReceiptNotes(e.target.value)}
+                  placeholder={getTranslation(lang, 'finance.notesPlaceholder')}
+                  className="w-full p-2.5 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  disabled={isSubmittingReceipt}
+                  onClick={() => setReceiptTarget(null)}
+                  className="btn-clean-secondary"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  data-testid="customer-receipt-submit-btn"
+                  disabled={isSubmittingReceipt}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {getTranslation(lang, 'finance.confirmReceiptBtn')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalBackdropPortal>
+      )}
+
+      {/* Customer Statement & Ledger Modal */}
+      {statementTarget && (
+        <ModalBackdropPortal onClose={() => setStatementTarget(null)} dir={isAr ? 'rtl' : 'ltr'}>
+          <div className="bg-card border border-border rounded-2xl w-full max-w-2xl p-5 shadow-2xl space-y-4 text-foreground" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center border-b border-border pb-3">
+              <div>
+                <h3 className="font-extrabold text-sm m-0">{getTranslation(lang, 'finance.customerStatementTitle')}</h3>
+                <p className="text-xs text-muted-foreground m-0 mt-0.5">
+                  {statementTarget.name} ({statementTarget.code})
+                </p>
+              </div>
+              <button type="button" onClick={() => setStatementTarget(null)} className="p-1 hover:bg-muted rounded-lg">
+                <X size={16} />
+              </button>
+            </div>
+
+            {statementError && (
+              <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold flex items-center gap-2">
+                <AlertCircle size={15} />
+                <span>{statementError}</span>
+              </div>
+            )}
+
+            {statementData && (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-muted/40 border border-border">
+                    <div className="text-[11px] text-muted-foreground font-semibold">
+                      {statementData.customer.currentBalance >= 0
+                        ? getTranslation(lang, 'finance.currentDebtLabel')
+                        : getTranslation(lang, 'finance.advanceCreditLabel')}
+                    </div>
+                    <div className="text-base font-extrabold font-mono tabular-nums mt-1" dir="ltr">
+                      {formatMoney(Math.abs(statementData.customer.currentBalance))}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-muted/40 border border-border">
+                    <div className="text-[11px] text-muted-foreground font-semibold">
+                      {isAr ? 'الحد الائتماني' : 'Credit Limit'}
+                    </div>
+                    <div className="text-base font-extrabold font-mono tabular-nums mt-1" dir="ltr">
+                      {formatMoney(statementData.customer.creditLimit)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStatementTab('ledger')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                      statementTab === 'ledger' ? 'bg-primary text-white border-primary' : 'bg-background text-foreground border-border'
+                    }`}
+                  >
+                    {getTranslation(lang, 'finance.statementLedgerTab')} ({formatLatinNumber(statementData.ledgerEntries.length)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatementTab('invoices')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                      statementTab === 'invoices' ? 'bg-primary text-white border-primary' : 'bg-background text-foreground border-border'
+                    }`}
+                  >
+                    {getTranslation(lang, 'finance.statementCreditInvoicesTab')} ({formatLatinNumber(statementData.creditInvoices.length)})
+                  </button>
+                </div>
+
+                <div className="max-h-72 overflow-y-auto border border-border rounded-xl">
+                  {statementTab === 'ledger' ? (
+                    statementData.ledgerEntries.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-muted-foreground">
+                        {getTranslation(lang, 'finance.statementEmptyLedger')}
+                      </div>
+                    ) : (
+                      <table className="w-full text-xs">
+                        <thead className="bg-muted/50 border-b border-border">
+                          <tr>
+                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colVoucherNo')}</th>
+                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colCreditPaid')}</th>
+                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colRunningBalance')}</th>
+                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colTimestamp')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {statementData.ledgerEntries.map(entry => (
+                            <tr key={entry.id}>
+                              <td className="p-2.5 font-mono font-bold text-primary">{entry.referenceNumber}</td>
+                              <td className="p-2.5 font-mono font-bold text-emerald-600 tabular-nums" dir="ltr">
+                                {formatMoney(entry.credit)}
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums" dir="ltr">
+                                {entry.runningBalance < 0
+                                  ? `${formatMoney(Math.abs(entry.runningBalance))} (+)`
+                                  : formatMoney(entry.runningBalance)}
+                              </td>
+                              <td className="p-2.5 font-mono text-muted-foreground tabular-nums" dir="ltr">
+                                {formatLatinDateTime(entry.createdAt, lang)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )
+                  ) : statementData.creditInvoices.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-muted-foreground">
+                      {getTranslation(lang, 'finance.statementEmptyInvoices')}
+                    </div>
+                  ) : (
+                    <table className="w-full text-xs">
+                      <thead className="bg-muted/50 border-b border-border">
+                        <tr>
+                          <th className="p-2.5 text-start">{getTranslation(lang, 'finance.referenceLabel')}</th>
+                          <th className="p-2.5 text-start">{getTranslation(lang, 'finance.amountLabel')}</th>
+                          <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colTimestamp')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {statementData.creditInvoices.map(inv => (
+                          <tr key={inv.id}>
+                            <td className="p-2.5 font-mono font-bold">{inv.invoiceNumber}</td>
+                            <td className="p-2.5 font-mono font-bold tabular-nums" dir="ltr">{formatMoney(inv.totalAmount)}</td>
+                            <td className="p-2.5 font-mono text-muted-foreground tabular-nums" dir="ltr">
+                              {formatLatinDateTime(inv.createdAt, lang)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </>
+            )}
+
+            {statementLoading && (
+              <div className="p-6 text-center text-xs text-muted-foreground">...</div>
+            )}
+          </div>
+        </ModalBackdropPortal>
+      )}
     </div>
   );
 }
