@@ -76,7 +76,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 }) => {
   const isAr = lang === 'ar';
   const { hasPermission } = usePermissions(currentUser);
-  const { canAccess, getRequiredPlan, openUpgradeModal } = useTenantPlan();
+  const { plan, isEntitled, isFeatureVisible, getRequiredPlan, openUpgradeModal } = useTenantPlan();
   const [hoveredGroupKey, setHoveredGroupKey] = useState<string | null>(null);
   const [pinnedGroupKey, setPinnedGroupKey] = useState<string | null>(null);
   const pinnedGroupKeyRef = useRef<string | null>(null);
@@ -159,14 +159,19 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   const permittedNav = useMemo(() => {
     const isDashboardAllowed =
       hasPermission(MAIN_DASHBOARD_ITEM.requiredPermission) || hasPermission('dashboard.view');
+    const isEnterpriseOrSuper = plan === 'Enterprise' || currentUser?.role === 'PlatformSuperAdmin';
 
     const permittedGroups = NAVIGATION_GROUPS
-      .filter(group => isFeatureAllowed(currentUser?.features, group.requiredFeature))
+      .filter(group => isEnterpriseOrSuper || isFeatureAllowed(currentUser?.features, group.requiredFeature))
       .map(group => {
         const permittedItems = group.items.filter(item => {
           if (!hasPermission(item.requiredPermission)) return false;
-          // Keep plan-gated items visible in sidebar even when tenant preset flags are false
-          if (item.planFeature) return true;
+          // Plan-gated modules: keep visible when locked so user sees upgrade CTA; hide only if entitled AND hidden in Store Customization UI preferences
+          if (item.planFeature) {
+            return !isEntitled(item.planFeature) || isFeatureVisible(item.planFeature);
+          }
+          // Enterprise unconditionally unlocks all permissioned modules unless hidden by UI customization
+          if (isEnterpriseOrSuper) return true;
           // Keep Warehouses & Racks visible so user can manage primary warehouse
           if (item.id === 'Warehouses & Racks') return true;
           return isFeatureAllowed(currentUser?.features, item.requiredFeature);
@@ -182,7 +187,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       isDashboardAllowed,
       groups: permittedGroups
     };
-  }, [hasPermission, currentUser?.features]);
+  }, [hasPermission, currentUser?.features, currentUser?.role, plan, isEntitled, isFeatureVisible]);
 
   const inTransitTransfersCount = useMemo(() => {
     try {
@@ -334,12 +339,12 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 <div className="mt-1 space-y-0.5 relative before:content-[''] before:absolute before:top-1.5 before:bottom-1.5 before:start-3.5 before:w-px before:bg-border/70">
                   {group.items.map(item => {
                     const isItemActive = activeNav === item.id || activeNav === item.path;
-                    const isPlanLocked = Boolean(item.planFeature && !canAccess(item.planFeature));
+                    const isPlanLocked = Boolean(item.planFeature && !isEntitled(item.planFeature));
                     const reqPlan = item.requiredPlan || (item.planFeature ? getRequiredPlan(item.planFeature) : 'Pro');
                     const planPillLabel =
                       reqPlan === 'Enterprise'
-                        ? getTranslation(lang, 'ui.plans.pillEnterprise')
-                        : getTranslation(lang, 'ui.plans.pillPro');
+                        ? getTranslation(lang, 'plans.tiers.Enterprise.shortName')
+                        : getTranslation(lang, 'plans.tiers.Business.shortName');
 
                     const badgeContent =
                       item.id === 'Transfers & In-Transit' && !isPlanLocked
@@ -363,7 +368,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                         }`}
                         onClick={() => {
                           if (isPlanLocked && item.planFeature) {
-                            openUpgradeModal(reqPlan, item.planFeature);
+                            openUpgradeModal(reqPlan, 'ERR_PLAN_FEATURE_LOCKED', undefined, item.planFeature);
                             return;
                           }
                           setActiveNav(item.id);
@@ -407,12 +412,12 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     <div className="flex flex-col gap-0.5">
                       {group.items.map(item => {
                         const isItemActive = activeNav === item.id || activeNav === item.path;
-                        const isPlanLocked = Boolean(item.planFeature && !canAccess(item.planFeature));
+                        const isPlanLocked = Boolean(item.planFeature && !isEntitled(item.planFeature));
                         const reqPlan = item.requiredPlan || (item.planFeature ? getRequiredPlan(item.planFeature) : 'Pro');
                         const planPillLabel =
                           reqPlan === 'Enterprise'
-                            ? getTranslation(lang, 'ui.plans.pillEnterprise')
-                            : getTranslation(lang, 'ui.plans.pillPro');
+                            ? getTranslation(lang, 'plans.tiers.Enterprise.shortName')
+                            : getTranslation(lang, 'plans.tiers.Business.shortName');
 
                         const badgeContent =
                           item.id === 'Transfers & In-Transit' && !isPlanLocked
@@ -436,7 +441,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                             }`}
                             onClick={() => {
                               if (isPlanLocked && item.planFeature) {
-                                openUpgradeModal(reqPlan, item.planFeature);
+                                openUpgradeModal(reqPlan, 'ERR_PLAN_FEATURE_LOCKED', undefined, item.planFeature);
                                 closeAllFlyouts();
                                 return;
                               }

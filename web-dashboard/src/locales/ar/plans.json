@@ -1,0 +1,69 @@
+{
+  "tiers": {
+    "Starter": {
+      "name": "الباقة الأساسية (Starter)",
+      "shortName": "الأساسية",
+      "tagline": "للمتاجر والمستودعات الفردية والمبتدئة",
+      "priceMonthly": "29$",
+      "priceAnnual": "290$",
+      "priceLifetime": "690$"
+    },
+    "Business": {
+      "name": "باقة الأعمال (Business)",
+      "shortName": "الأعمال",
+      "tagline": "للأعمال النامية مع الأتمتة والذكاء الاصطناعي",
+      "priceMonthly": "69$",
+      "priceAnnual": "690$",
+      "priceLifetime": "1,490$"
+    },
+    "Pro": {
+      "name": "باقة الأعمال (Business)",
+      "shortName": "الأعمال",
+      "tagline": "للأعمال النامية مع الأتمتة والذكاء الاصطناعي",
+      "priceMonthly": "69$",
+      "priceAnnual": "690$",
+      "priceLifetime": "1,490$"
+    },
+    "Enterprise": {
+      "name": "باقة المؤسسات (Enterprise)",
+      "shortName": "المؤسسات",
+      "tagline": "جميع الميزات مفتوحة بالكامل بلا حدود للمستودعات والمستخدمين",
+      "priceMonthly": "129$",
+      "priceAnnual": "1,290$",
+      "priceLifetime": "2,790$"
+    }
+  },
+  "badges": {
+    "upgrade": "ترقية",
+    "upgradeToPlan": "ترقية إلى {plan}",
+    "unlockedAll": "جميع الميزات مفتوحة",
+    "includedInPlan": "مشمولة في باقتك",
+    "requiresPlan": "تتطلب {plan}"
+  },
+  "limits": {
+    "users": "الموظفون والحسابات",
+    "warehouses": "المستودعات",
+    "branches": "الفروع",
+    "aiRequests": "طلبات الذكاء الاصطناعي شهرياً",
+    "unlimited": "غير محدود",
+    "upToCount": "حتى {count}"
+  },
+  "upgradeModal": {
+    "title": "ميزة متقدمة غير مشمولة في باقتك الحالية",
+    "subtitle": "للاستفادة من \"{feature}\"، يرجى الترقية إلى {requiredPlan} أو التواصل مع إدارة المنصة.",
+    "currentPlanLabel": "الباقة الحالية",
+    "requiredPlanLabel": "الباقة المطلوبة",
+    "unlocksListTitle": "ما الذي ستحصل عليه عند الترقية",
+    "requestUpgradeBtn": "طلب الترقية عبر واتساب / الإدارة",
+    "closeBtn": "لاحقاً",
+    "userLimitReason": "وصلت إلى الحد الأقصى لعدد الموظفين في باقتك ({current} / {max}).",
+    "warehouseLimitReason": "وصلت إلى الحد الأقصى للمستودعات في باقتك ({current} / {max}).",
+    "branchLimitReason": "وصلت إلى الحد الأقصى للفروع في باقتك ({current} / {max}).",
+    "limitReason": "تم بلوغ حد الباقة الحالية للمستخدمين أو المستودعات."
+  },
+  "superAdmin": {
+    "planColumn": "باقة الاشتراك",
+    "allModulesAutoSynced": "تمت مزامنة كافة صلاحيات الباقة بنجاح",
+    "selectTierLabel": "تحديد الباقة (Starter / Business / Enterprise)"
+  }
+}

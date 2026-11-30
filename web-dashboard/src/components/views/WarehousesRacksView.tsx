@@ -285,7 +285,7 @@ export default function WarehousesRacksView({
               onClick={() => {
                 if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
                   openUpgradeModal(
-                    tenantPlan === 'Starter' ? 'Pro' : 'Enterprise',
+                    'Enterprise',
                     'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
                     { current: warehouses.length, max: planUsage.maxWarehouses }
                   );

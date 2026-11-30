@@ -1,0 +1,69 @@
+{
+  "tiers": {
+    "Starter": {
+      "name": "Starter Plan",
+      "shortName": "Starter",
+      "tagline": "Built for single-store and single-warehouse operations",
+      "priceMonthly": "$29",
+      "priceAnnual": "$290",
+      "priceLifetime": "$690"
+    },
+    "Business": {
+      "name": "Business Plan",
+      "shortName": "Business",
+      "tagline": "For growing operations needing automation and AI tools",
+      "priceMonthly": "$69",
+      "priceAnnual": "$690",
+      "priceLifetime": "$1,490"
+    },
+    "Pro": {
+      "name": "Business Plan",
+      "shortName": "Business",
+      "tagline": "For growing operations needing automation and AI tools",
+      "priceMonthly": "$69",
+      "priceAnnual": "$690",
+      "priceLifetime": "$1,490"
+    },
+    "Enterprise": {
+      "name": "Enterprise Plan",
+      "shortName": "Enterprise",
+      "tagline": "Every platform module unlocked with unlimited warehouses and users",
+      "priceMonthly": "$129",
+      "priceAnnual": "$1,290",
+      "priceLifetime": "$2,790"
+    }
+  },
+  "badges": {
+    "upgrade": "Upgrade",
+    "upgradeToPlan": "Upgrade to {plan}",
+    "unlockedAll": "All Modules Unlocked",
+    "includedInPlan": "Included in Plan",
+    "requiresPlan": "Requires {plan}"
+  },
+  "limits": {
+    "users": "Staff & Cashiers",
+    "warehouses": "Warehouses",
+    "branches": "Branches",
+    "aiRequests": "Monthly AI Requests",
+    "unlimited": "Unlimited",
+    "upToCount": "Up to {count}"
+  },
+  "upgradeModal": {
+    "title": "Feature Requires Plan Upgrade",
+    "subtitle": "To unlock \"{feature}\", upgrade to {requiredPlan} or contact platform support.",
+    "currentPlanLabel": "Current Plan",
+    "requiredPlanLabel": "Required Plan",
+    "unlocksListTitle": "Included in the higher tier",
+    "requestUpgradeBtn": "Request Plan Upgrade",
+    "closeBtn": "Maybe Later",
+    "userLimitReason": "You reached the maximum active users for your plan ({current} / {max}).",
+    "warehouseLimitReason": "You reached the maximum warehouses for your plan ({current} / {max}).",
+    "branchLimitReason": "You reached the maximum branches for your plan ({current} / {max}).",
+    "limitReason": "Your current subscription tier limit has been reached."
+  },
+  "superAdmin": {
+    "planColumn": "Subscription Tier",
+    "allModulesAutoSynced": "All tier entitlements have been synchronized automatically",
+    "selectTierLabel": "Subscription Tier (Starter / Business / Enterprise)"
+  }
+}

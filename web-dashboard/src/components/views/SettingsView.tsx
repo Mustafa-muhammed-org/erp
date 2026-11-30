@@ -22,6 +22,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Lock,
+  Crown,
   Sun,
   Moon,
   Monitor,
@@ -53,6 +54,7 @@ import {
   LoyaltySettings,
 } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
+import { PlanFeatureKey } from '../../types/subscription';
 import { formatLatinDateTime } from '../../lib/formatters';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { getAuthToken } from '../../services/purchasesService';
@@ -287,14 +289,24 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
 
   // ── Feature flags & Subscription Plan ─────────────────────────────────────
   const { isFeatureEnabled } = useTenantFeatures();
-  const { plan: activePlan, canAccess, openUpgradeModal } = useTenantPlan();
+  const {
+    plan: activePlan,
+    canAccess,
+    isEntitled,
+    isFeatureVisible,
+    toggleFeatureVisibility,
+    getRequiredPlan,
+    openUpgradeModal,
+  } = useTenantPlan();
+  const [togglingModuleKey, setTogglingModuleKey] = useState<string | null>(null);
   const settingsLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
-  const proPillLabel = getTranslation(settingsLang, 'ui.plans.pillPro');
+  const proPillLabel = getTranslation(settingsLang, 'plans.tiers.Business.shortName');
+  const enterprisePillLabel = getTranslation(settingsLang, 'plans.tiers.Enterprise.shortName');
   const activePlanLabel =
     activePlan === 'Starter'
-      ? getTranslation(settingsLang, 'ui.plans.pillStarter')
+      ? getTranslation(settingsLang, 'plans.tiers.Starter.shortName')
       : activePlan === 'Enterprise'
-      ? getTranslation(settingsLang, 'ui.plans.pillEnterprise')
+      ? enterprisePillLabel
       : proPillLabel;
   // Barcode scales are enabled/available across all subscription plans and presets
   const isScaleAllowedBySuperAdmin = true;
@@ -906,6 +918,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     labelAr: string;
     labelEn: string;
     locked?: boolean;
+    pillLabel?: string;
     onLockedClick?: () => void;
   }[] = [
     {
@@ -920,6 +933,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       labelAr: 'المالية والعملات',
       labelEn: 'Finance & Currencies',
       locked: !canAccess('MultiCurrency'),
+      pillLabel: proPillLabel,
     },
     {
       id: 'pos_hardware',
@@ -933,15 +947,14 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       labelAr: getTranslation('ar', 'ui.loyalty.tabTitle'),
       labelEn: getTranslation('en', 'ui.loyalty.tabTitle'),
       locked: !canAccess('LoyaltyPoints'),
-      onLockedClick: () => openUpgradeModal('Pro', 'LoyaltyPoints'),
+      pillLabel: proPillLabel,
+      onLockedClick: () => openUpgradeModal('Pro', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'LoyaltyPoints'),
     },
     {
       id: 'active_modules',
       icon: <Puzzle className="w-4 h-4" />,
       labelAr: getTranslation('ar', 'serialTracking.additionalFeaturesTab'),
       labelEn: getTranslation('en', 'serialTracking.additionalFeaturesTab'),
-      locked: !canAccess('SerialTracking'),
-      onLockedClick: () => openUpgradeModal('Pro', 'SerialTracking'),
     },
     {
       id: 'backup_restore',
@@ -949,7 +962,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       labelAr: getTranslation('ar', 'backup.tabLabel'),
       labelEn: getTranslation('en', 'backup.tabLabel'),
       locked: !canAccess('SelfServiceBackup'),
-      onLockedClick: () => openUpgradeModal('Pro', 'SelfServiceBackup'),
+      pillLabel: enterprisePillLabel,
+      onLockedClick: () => openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'SelfServiceBackup'),
     },
   ];
 
@@ -1034,7 +1048,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               {tab.locked && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-muted text-muted-foreground border border-border">
                   <Lock className="w-2.5 h-2.5" />
-                  <span>{proPillLabel}</span>
+                  <span>{tab.pillLabel || proPillLabel}</span>
                 </span>
               )}
             </button>
@@ -2014,144 +2028,185 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
         );
       })()}
 
-      {/* ── TAB 5: Active Modules ─────────────────────────────────────────── */}
-      {activeTab === 'active_modules' && (
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            {isAr
-              ? 'الوحدات والميزات المفعلة لهذه المنشأة وفق خطة الاشتراك.'
-              : 'Modules and features enabled for this tenant based on the subscription plan.'}
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {(
-              [
-                {
-                  key: 'enablePOS',
-                  icon: <ShoppingCart className="w-4 h-4" />,
-                  ar: 'نقطة البيع السريعة',
-                  en: 'Point of Sale (POS)',
-                  descAr: 'واجهة البيع السريع للكاشير وإدارة الطلبات',
-                  descEn: 'Fast cashier POS interface and order management',
-                },
-                {
-                  key: 'multiWarehouse',
-                  icon: <Warehouse className="w-4 h-4" />,
-                  ar: 'تعدد المستودعات والفروع',
-                  en: 'Multi-Warehouse & Branches',
-                  descAr: 'إدارة مستودعات وفروع متعددة ضمن نفس المنظومة',
-                  descEn: 'Manage multiple warehouses and branches in one system',
-                },
-                {
-                  key: 'enableInstallments',
-                  icon: <CalendarDays className="w-4 h-4" />,
-                  ar: 'الأقساط والتسهيلات',
-                  en: 'Installments & Financing',
-                  descAr: 'قبول الدفع بالتقسيط وإدارة خطط التسهيلات',
-                  descEn: 'Accept installment payments and manage financing plans',
-                },
-                {
-                  key: 'enableSerialNumbers',
-                  icon: <Hash className="w-4 h-4" />,
-                  ar: getTranslation('ar', 'serialTracking.enableModuleTitle'),
-                  en: getTranslation('en', 'serialTracking.enableModuleTitle'),
-                  descAr: getTranslation('ar', 'serialTracking.enableModuleDesc'),
-                  descEn: getTranslation('en', 'serialTracking.enableModuleDesc'),
-                  interactive: true,
-                },
-                {
-                  key: 'enableVariants',
-                  icon: <Layers className="w-4 h-4" />,
-                  ar: 'متغيرات ومقاسات الأصناف',
-                  en: 'Item Variants & Sizes',
-                  descAr: 'دعم المقاسات والألوان وكل متغيرات الأصناف',
-                  descEn: 'Support sizes, colors, and all item variant attributes',
-                },
-                {
-                  key: 'enableMultiCurrency',
-                  icon: <Coins className="w-4 h-4" />,
-                  ar: 'تعدد العملات وأسعار الصرف',
-                  en: 'Multi-Currency & Exchange Rates',
-                  descAr: 'تسجيل المعاملات بعملات متعددة مع أسعار صرف مخصصة',
-                  descEn: 'Record transactions in multiple currencies with custom rates',
-                },
-                {
-                  key: 'enableCreditLimits',
-                  icon: <CreditCard className="w-4 h-4" />,
-                  ar: 'حدود الائتمان والديون',
-                  en: 'Credit Limits & Debt Management',
-                  descAr: 'ضبط حدود الائتمان وإدارة ديون العملاء',
-                  descEn: 'Set credit limits and manage customer debt tracking',
-                },
-                {
-                  key: 'enableBarcodeScales',
-                  icon: <Scale className="w-4 h-4" />,
-                  ar: 'الموازين الإلكترونية والباركود',
-                  en: 'Electronic Scales & Barcode',
-                  descAr: 'دعم موازين الوزن والملصقات الباركودية التلقائية',
-                  descEn: 'Support weighing scales with automatic barcode label printing',
-                },
-                {
-                  key: 'enableExpiryDates',
-                  icon: <CalendarClock className="w-4 h-4" />,
-                  ar: 'تتبع تواريخ الانتهاء',
-                  en: 'Expiry Date Tracking',
-                  descAr: 'تتبع تواريخ انتهاء صلاحية المنتجات وتنبيهات الانتهاء',
-                  descEn: 'Track product expiry dates with automatic expiry alerts',
-                },
-              ] as const
-            ).map((module) => {
-              const isEnabled = isFeatureEnabled(module.key as any);
-              const isLocked = !isEnabled;
-              const isInteractiveSerial = (module as any).interactive && module.key === 'enableSerialNumbers';
-              return (
-                <div
-                  key={module.key}
-                  className="flex items-center justify-between p-4 rounded-xl border border-border bg-card shadow-sm"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                      {module.icon}
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-foreground leading-snug">
-                        {isAr ? module.ar : module.en}
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        {isAr ? module.descAr : module.descEn}
-                      </p>
-                    </div>
+      {/* ── TAB 5: Active Modules & Store Customization ──────────────────────── */}
+      {activeTab === 'active_modules' && (() => {
+        const moduleCatalog: {
+          planKey: PlanFeatureKey;
+          icon: React.ReactNode;
+        }[] = [
+          { planKey: 'Pos', icon: <ShoppingCart className="w-4 h-4" /> },
+          { planKey: 'Shifts', icon: <CalendarDays className="w-4 h-4" /> },
+          { planKey: 'CreditLimits', icon: <CreditCard className="w-4 h-4" /> },
+          { planKey: 'AutoShifts', icon: <CalendarClock className="w-4 h-4" /> },
+          { planKey: 'AiInvoiceScanner', icon: <Sparkles className="w-4 h-4" /> },
+          { planKey: 'FloorPlan2D', icon: <Warehouse className="w-4 h-4" /> },
+          { planKey: 'SerialTracking', icon: <Hash className="w-4 h-4" /> },
+          { planKey: 'MaintenanceWorkshop', icon: <Settings className="w-4 h-4" /> },
+          { planKey: 'Installments', icon: <CalendarDays className="w-4 h-4" /> },
+          { planKey: 'WhatsAppSharing', icon: <Bell className="w-4 h-4" /> },
+          { planKey: 'Quotations', icon: <Receipt className="w-4 h-4" /> },
+          { planKey: 'VolumePricingAndBundles', icon: <DollarSign className="w-4 h-4" /> },
+          { planKey: 'LoyaltyPoints', icon: <Award className="w-4 h-4" /> },
+          { planKey: 'MultiCurrency', icon: <Coins className="w-4 h-4" /> },
+          { planKey: 'MultipleBanksAndCashboxes', icon: <Banknote className="w-4 h-4" /> },
+          { planKey: 'Variants', icon: <Layers className="w-4 h-4" /> },
+          { planKey: 'ExpiryDates', icon: <CalendarClock className="w-4 h-4" /> },
+          { planKey: 'BarcodeScales', icon: <Scale className="w-4 h-4" /> },
+          { planKey: 'MultiWarehouse', icon: <Warehouse className="w-4 h-4" /> },
+          { planKey: 'WarehouseTransfers', icon: <ArrowLeftRight className="w-4 h-4" /> },
+          { planKey: 'MultiBranch', icon: <Building2 className="w-4 h-4" /> },
+          { planKey: 'PartnersAndProfitShare', icon: <DollarSign className="w-4 h-4" /> },
+          { planKey: 'SalesRepCommissions', icon: <Award className="w-4 h-4" /> },
+          { planKey: 'AuditLog', icon: <ShieldCheck className="w-4 h-4" /> },
+          { planKey: 'PurchaseOrders', icon: <Receipt className="w-4 h-4" /> },
+          { planKey: 'DispatchOrders', icon: <Warehouse className="w-4 h-4" /> },
+          { planKey: 'SelfServiceBackup', icon: <DatabaseBackup className="w-4 h-4" /> },
+        ];
+
+        const handleToggleModuleVisibility = async (planKey: PlanFeatureKey, nextVisible: boolean) => {
+          setTogglingModuleKey(planKey);
+          try {
+            const res = await toggleFeatureVisibility(planKey, nextVisible);
+            if (!res.ok) {
+              if (res.errorCode === 'ERR_PLAN_FEATURE_LOCKED') {
+                openUpgradeModal(getRequiredPlan(planKey), 'ERR_PLAN_FEATURE_LOCKED', undefined, planKey);
+              }
+              toast.error(
+                getTranslation(
+                  settingsLang,
+                  `errors.ERR.SUBSCRIPTION.${res.errorCode || 'ERR_UNKNOWN'}`,
+                  getTranslation(settingsLang, 'features.customization.saveFailed')
+                )
+              );
+              return;
+            }
+            toast.success(getTranslation(settingsLang, 'features.customization.savedPreference'));
+          } finally {
+            setTogglingModuleKey(null);
+          }
+        };
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col gap-1">
+              <h3 className="text-base font-bold text-foreground m-0">
+                {getTranslation(settingsLang, 'features.customization.sectionTitle')}
+              </h3>
+              <p className="text-sm text-muted-foreground m-0">
+                {getTranslation(settingsLang, 'features.customization.sectionSubtitle')}
+              </p>
+            </div>
+
+            {activePlan === 'Enterprise' && (
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200">
+                <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                <div className="space-y-0.5">
+                  <div className="text-sm font-bold">
+                    {getTranslation(settingsLang, 'features.customization.enterpriseBannerTitle')}
                   </div>
-                  <div className="ms-3 shrink-0 flex items-center gap-2.5">
-                    {isInteractiveSerial ? (
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={isEnabled}
-                        onClick={() => handleToggleSerialModule(!isEnabled)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                          isEnabled ? 'bg-primary' : 'bg-muted-foreground/30'
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                            isEnabled
-                              ? isAr
-                                ? '-translate-x-5'
-                                : 'translate-x-5'
-                              : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                    ) : (
-                      <StatusBadge enabled={isEnabled} locked={isLocked} isAr={isAr} />
-                    )}
+                  <div className="text-xs opacity-90">
+                    {getTranslation(settingsLang, 'features.customization.enterpriseBannerDesc')}
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {moduleCatalog.map((mod) => {
+                const entitled = isEntitled(mod.planKey);
+                const visible = isFeatureVisible(mod.planKey);
+                const reqPlan = getRequiredPlan(mod.planKey);
+                const tierName =
+                  reqPlan === 'Enterprise'
+                    ? getTranslation(settingsLang, 'plans.tiers.Enterprise.shortName')
+                    : reqPlan === 'Pro'
+                      ? getTranslation(settingsLang, 'plans.tiers.Business.shortName')
+                      : getTranslation(settingsLang, 'plans.tiers.Starter.shortName');
+                const isBusy = togglingModuleKey === mod.planKey;
+
+                return (
+                  <div
+                    key={mod.planKey}
+                    data-feature-key={mod.planKey}
+                    data-entitled={String(entitled)}
+                    className={`flex items-center justify-between p-4 rounded-xl border bg-card shadow-sm transition-colors ${
+                      entitled ? 'border-border' : 'border-border/60 bg-muted/20'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                          entitled
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {mod.icon}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-semibold text-foreground leading-snug m-0">
+                            {getTranslation(settingsLang, `features.items.${mod.planKey}.title`)}
+                          </p>
+                          {!entitled && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>{tierName}</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5 m-0">
+                          {getTranslation(settingsLang, `features.items.${mod.planKey}.description`)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ms-3 shrink-0 flex items-center gap-2.5">
+                      {entitled ? (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={visible}
+                          disabled={isBusy}
+                          title={getTranslation(
+                            settingsLang,
+                            visible ? 'features.customization.visibleInUi' : 'features.customization.hiddenInUi'
+                          )}
+                          onClick={() => handleToggleModuleVisibility(mod.planKey, !visible)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
+                            visible ? 'bg-primary' : 'bg-muted-foreground/30'
+                          }`}
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                              visible
+                                ? isAr
+                                  ? '-translate-x-5'
+                                  : 'translate-x-5'
+                                : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openUpgradeModal(reqPlan, 'ERR_PLAN_FEATURE_LOCKED', undefined, mod.planKey)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
+                        >
+                          <Crown className="w-3.5 h-3.5" />
+                          <span>{getTranslation(settingsLang, 'plans.badges.upgrade')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ── TAB 6: Self-Service Backup & Restore ──────────────────────────── */}
       {activeTab === 'backup_restore' && (

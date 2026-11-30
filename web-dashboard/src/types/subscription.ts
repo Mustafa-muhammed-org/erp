@@ -1,4 +1,5 @@
 export type SubscriptionPlan = 'Starter' | 'Pro' | 'Enterprise';
+export type CanonicalPlanTier = 'Starter' | 'Business' | 'Enterprise';
 export type BillingCycle = 'Monthly' | 'Annual' | 'Lifetime';
 
 export type PlanFeatureKey =
@@ -15,23 +16,40 @@ export type PlanFeatureKey =
   | 'SecurityAndCostMasking'
   | 'BasicReports'
   | 'CashRounding250'
+  | 'CreditLimits'
+  | 'AutoShifts'
+  | 'AiInvoiceScanner'
+  | 'AiExecutiveAdvisor'
+  | 'FloorPlan2D'
+  | 'ShelvesOrganizer'
+  | 'SerialTracking'
+  | 'MaintenanceWorkshop'
   | 'Installments'
-  | 'VolumePricingAndBundles'
+  | 'WhatsAppSharing'
   | 'Quotations'
-  | 'PartnersAndProfitShare'
+  | 'VolumePricingAndBundles'
   | 'LoyaltyPoints'
   | 'MultiCurrency'
   | 'MultipleBanksAndCashboxes'
-  | 'ShelvesOrganizer'
-  | 'SerialTracking'
-  | 'AiExecutiveAdvisor'
+  | 'Variants'
+  | 'ExpiryDates'
+  | 'BarcodeScales'
+  | 'MultiWarehouse'
   | 'WarehouseTransfers'
-  | 'SelfServiceBackup'
-  | 'AuditLog'
   | 'MultiBranch'
+  | 'PartnersAndProfitShare'
+  | 'SalesRepCommissions'
+  | 'AuditLog'
   | 'PurchaseOrders'
   | 'DispatchOrders'
-  | 'OfficialExportReports';
+  | 'OfficialExportReports'
+  | 'SelfServiceBackup';
+
+export interface FeatureEntitlementItem {
+  entitled: boolean;
+  enabled: boolean;
+  requiredPlan: string;
+}
 
 export interface TenantSubscriptionUsage {
   usersCount: number;
@@ -93,8 +111,8 @@ export const PLAN_PRICING_MATRIX: Record<SubscriptionPlan, PlanPricingSpec> = {
     lifetimeIqd: 350000,
     cloudRenewalYearlyIqd: 50000,
     maxBranches: 1,
-    maxWarehouses: 3,
-    maxUsers: 6,
+    maxWarehouses: 1,
+    maxUsers: 5,
     monthlyAiRequests: 150,
     popular: true,
   },
@@ -126,32 +144,50 @@ export const PLAN_FEATURE_MIN_TIER: Record<PlanFeatureKey, SubscriptionPlan> = {
   SecurityAndCostMasking: 'Starter',
   BasicReports: 'Starter',
   CashRounding250: 'Starter',
+  CreditLimits: 'Starter',
+  AutoShifts: 'Pro',
+  AiInvoiceScanner: 'Pro',
+  AiExecutiveAdvisor: 'Pro',
+  FloorPlan2D: 'Pro',
+  ShelvesOrganizer: 'Pro',
+  SerialTracking: 'Pro',
+  MaintenanceWorkshop: 'Pro',
   Installments: 'Pro',
-  VolumePricingAndBundles: 'Pro',
+  WhatsAppSharing: 'Pro',
   Quotations: 'Pro',
-  PartnersAndProfitShare: 'Pro',
+  VolumePricingAndBundles: 'Pro',
   LoyaltyPoints: 'Pro',
   MultiCurrency: 'Pro',
   MultipleBanksAndCashboxes: 'Pro',
-  ShelvesOrganizer: 'Pro',
-  SerialTracking: 'Pro',
-  AiExecutiveAdvisor: 'Pro',
-  WarehouseTransfers: 'Pro',
-  SelfServiceBackup: 'Pro',
-  AuditLog: 'Pro',
+  Variants: 'Pro',
+  ExpiryDates: 'Pro',
+  BarcodeScales: 'Pro',
+  MultiWarehouse: 'Enterprise',
+  WarehouseTransfers: 'Enterprise',
   MultiBranch: 'Enterprise',
+  PartnersAndProfitShare: 'Enterprise',
+  SalesRepCommissions: 'Enterprise',
+  AuditLog: 'Enterprise',
   PurchaseOrders: 'Enterprise',
   DispatchOrders: 'Enterprise',
   OfficialExportReports: 'Enterprise',
+  SelfServiceBackup: 'Enterprise',
 };
+
+export function toCanonicalPlanTier(plan: SubscriptionPlan): CanonicalPlanTier {
+  if (plan === 'Starter') return 'Starter';
+  if (plan === 'Enterprise') return 'Enterprise';
+  return 'Business';
+}
 
 export function normalizeSubscriptionPlan(raw?: string | number | null): SubscriptionPlan {
   if (raw === 1 || raw === '1') return 'Starter';
   if (raw === 3 || raw === '3') return 'Enterprise';
   if (raw === 2 || raw === '2') return 'Pro';
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'starter') return 'Starter';
+  if (s === 'starter' || s === 'basic') return 'Starter';
   if (s === 'enterprise') return 'Enterprise';
+  if (s === 'business' || s === 'pro') return 'Pro';
   return 'Pro';
 }
 

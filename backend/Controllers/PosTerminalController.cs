@@ -18,6 +18,7 @@ public class PosTerminalController : ControllerBase
     private readonly IDiscountEngineService _discountEngine;
     private readonly ISerialTrackingService _serialTrackingService;
     private readonly IShiftAutomationService _shiftAutomation;
+    private readonly IFeatureGateService _featureGateService;
     private readonly AppDbContext _context;
     private readonly ILogger<PosTerminalController> _logger;
 
@@ -25,12 +26,14 @@ public class PosTerminalController : ControllerBase
         IDiscountEngineService discountEngine,
         ISerialTrackingService serialTrackingService,
         IShiftAutomationService shiftAutomation,
+        IFeatureGateService featureGateService,
         AppDbContext context,
         ILogger<PosTerminalController> logger)
     {
         _discountEngine = discountEngine;
         _serialTrackingService = serialTrackingService;
         _shiftAutomation = shiftAutomation;
+        _featureGateService = featureGateService;
         _context = context;
         _logger = logger;
     }
@@ -288,6 +291,25 @@ public class PosTerminalController : ControllerBase
 
         try
         {
+            if (string.Equals(request?.ShiftMode, ShiftAutomationModes.Automatic, StringComparison.OrdinalIgnoreCase))
+            {
+                var gate = await _featureGateService.CheckFeatureEntitlementAsync(tenantId.Value, PlanFeatureKeys.AutoShifts, ct);
+                if (!gate.IsAllowed)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        errorCode = "ERR_PLAN_FEATURE_LOCKED",
+                        details = new
+                        {
+                            featureKey = gate.FeatureKey,
+                            currentPlan = gate.CurrentPlan,
+                            requiredPlan = gate.RequiredPlan
+                        }
+                    });
+                }
+            }
+
             var (_, actorName) = ResolveAuthenticatedActor();
             var effectiveBranchId = request?.BranchId ?? ResolveAuthenticatedBranchId();
             var normalizedReq = request == null

@@ -1,0 +1,138 @@
+{
+  "customization": {
+    "sectionTitle": "Store Customization & Module Visibility",
+    "sectionSubtitle": "Toggle UI visibility for features included in your subscription tier. Higher-tier modules require a plan upgrade.",
+    "enterpriseBannerTitle": "Enterprise Plan Fully Unlocked",
+    "enterpriseBannerDesc": "Every platform feature—including Multi-Warehouse transfers, Partner Equity, Sales-Rep Commissions, and Full Audit Log—is permanently unlocked. Toggling visibility here only customizes sidebar/UI display.",
+    "visibleInUi": "Visible in UI",
+    "hiddenInUi": "Hidden in UI",
+    "lockedByPlan": "Upgrade Required",
+    "savingPreference": "Saving UI preference...",
+    "savedPreference": "UI visibility preference saved.",
+    "saveFailed": "Could not update UI visibility preference on server.",
+    "entitledGroup": "Included in Your Plan",
+    "upgradeGroup": "Requires Higher Plan"
+  },
+  "items": {
+    "Pos": {
+      "title": "Point of Sale (POS)",
+      "description": "Fast barcode checkout supporting IQD/USD, 250 IQD rounding, ZainCash, and QiCard."
+    },
+    "Shifts": {
+      "title": "Manual Cashier Shifts & Z-Reports",
+      "description": "Manually open and close cashier shifts with opening cash float reconciliation."
+    },
+    "AutoShifts": {
+      "title": "Automatic Scheduled Shifts",
+      "description": "Automatically open and close cashier shifts by store schedule with float carryover."
+    },
+    "AiInvoiceScanner": {
+      "title": "AI Purchase Invoice Scanner",
+      "description": "Automatically extract supplier items, quantities, and costs from invoice photos."
+    },
+    "AiExecutiveAdvisor": {
+      "title": "AI Executive Advisor",
+      "description": "Automated stock alerts, margin analysis, and executive recommendations."
+    },
+    "FloorPlan2D": {
+      "title": "2D Interactive Warehouse Floor Plan",
+      "description": "Visual 2D layout designer for warehouse aisles, racks, and zones."
+    },
+    "ShelvesOrganizer": {
+      "title": "Shelf & Bin Organization",
+      "description": "Assign and locate products across named warehouse shelves and aisles."
+    },
+    "SerialTracking": {
+      "title": "Serial Number & Warranty Tracking (IMEI)",
+      "description": "Track individual serialized units and manage warranty lifecycles."
+    },
+    "MaintenanceWorkshop": {
+      "title": "Maintenance & Repair Workshop",
+      "description": "Track repair tickets, technician diagnostics, spare parts, and service fees."
+    },
+    "Installments": {
+      "title": "Installment Contracts & Schedules",
+      "description": "Manage installment payment plans, due dates, and collections."
+    },
+    "WhatsAppSharing": {
+      "title": "WhatsApp Invoice & Alert Sharing",
+      "description": "Send invoices and customer statements directly via WhatsApp."
+    },
+    "Quotations": {
+      "title": "Price Quotations",
+      "description": "Create formal customer quotes and convert them to invoices in one click."
+    },
+    "VolumePricingAndBundles": {
+      "title": "Price Lists, Volume Tiers & Bundles",
+      "description": "Configure wholesale price lists, tiered quantities, and product bundles."
+    },
+    "LoyaltyPoints": {
+      "title": "Customer Loyalty Points",
+      "description": "Award points on purchases and redeem rewards at checkout."
+    },
+    "MultiCurrency": {
+      "title": "Multi-Currency & Exchange Rates",
+      "description": "Operate in IQD and USD with live exchange-rate conversions."
+    },
+    "MultipleBanksAndCashboxes": {
+      "title": "Multiple Cashboxes & Digital Wallets",
+      "description": "Track multiple cash drawers, banks, ZainCash, and QiCard accounts."
+    },
+    "Variants": {
+      "title": "Product Variants (Size & Color)",
+      "description": "Manage item variations by size, color, and specification."
+    },
+    "ExpiryDates": {
+      "title": "Expiry & Batch Tracking (FEFO)",
+      "description": "Monitor batch expiration dates and prioritize earliest-expiring stock."
+    },
+    "BarcodeScales": {
+      "title": "Barcode Weight Scales",
+      "description": "Parse weight-embedded barcodes automatically during POS scanning."
+    },
+    "MultiWarehouse": {
+      "title": "Multi-Warehouse Management",
+      "description": "Operate unlimited warehouses and track per-location inventory."
+    },
+    "WarehouseTransfers": {
+      "title": "Inter-Warehouse Transfers",
+      "description": "Transfer stock and serialized items safely between warehouses."
+    },
+    "MultiBranch": {
+      "title": "Multi-Branch Operations",
+      "description": "Unify branches and consolidated reporting across the organization."
+    },
+    "PartnersAndProfitShare": {
+      "title": "Partner Equity & Profit Distribution",
+      "description": "Track partner equity shares, capital movements, and profit settlements."
+    },
+    "SalesRepCommissions": {
+      "title": "Sales-Rep Commissions",
+      "description": "Calculate field sales-rep commissions and targets automatically."
+    },
+    "AuditLog": {
+      "title": "Executive Audit Log",
+      "description": "Immutable trail of user actions and before/after field comparisons."
+    },
+    "PurchaseOrders": {
+      "title": "Purchase Orders",
+      "description": "Issue formal supplier purchase orders and track receiving."
+    },
+    "DispatchOrders": {
+      "title": "Warehouse Dispatch Queue",
+      "description": "Verify and release picked sales orders from the warehouse."
+    },
+    "OfficialExportReports": {
+      "title": "Official & Executive Export Reports",
+      "description": "Generate official financial and compliance export statements."
+    },
+    "SelfServiceBackup": {
+      "title": "Self-Service Database Backups",
+      "description": "Export and restore tenant backups directly from settings."
+    },
+    "CreditLimits": {
+      "title": "Customer Credit Ledger",
+      "description": "Set customer credit limits and track receivable balances."
+    }
+  }
+}

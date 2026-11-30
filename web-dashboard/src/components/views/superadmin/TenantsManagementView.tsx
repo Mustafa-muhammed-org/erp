@@ -40,6 +40,7 @@ import {
 } from '../../../services/tenantService';
 import { UserProfile, UserAccount } from '../../../types/rbac';
 import { getStoredUsers } from '../../../services/storageService';
+import { getTranslation } from '../../../lib/i18n';
 import CreateTenantModal from '../../modals/CreateTenantModal';
 import {
   DropdownMenu,
@@ -962,16 +963,16 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
               >
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#f4f4f5' }}>
-                    {isAr ? 'باقة الانطلاقة (Starter)' : 'Starter Tier'}
+                    {getTranslation(lang, 'plans.tiers.Starter.name')}
                   </div>
                   <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginTop: '2px' }}>
-                    {isAr ? 'فرع 1 • مستودع 1 • 2 مستخدمين • 10,000 د.ع/شهرياً' : '1 Branch • 1 Warehouse • 2 Users • 10,000 IQD/mo'}
+                    {getTranslation(lang, 'plans.tiers.Starter.tagline')} • 1/1/2 • {getTranslation(lang, 'plans.tiers.Starter.priceMonthly')}
                   </div>
                 </div>
                 {selectedPlan === 'Starter' && <Check size={18} style={{ color: '#10b981' }} />}
               </div>
 
-              {/* Pro */}
+              {/* Business (Pro) */}
               <div
                 onClick={() => setSelectedPlan('Pro')}
                 style={{
@@ -988,10 +989,10 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
               >
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#f4f4f5' }}>
-                    {isAr ? 'باقة التجار (Pro)' : 'Pro Tier'}
+                    {getTranslation(lang, 'plans.tiers.Business.name')}
                   </div>
                   <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginTop: '2px' }}>
-                    {isAr ? 'فرع 1 • 3 مستودعات • 6 مستخدمين • 150 AI • 25,000 د.ع/شهرياً' : '1 Branch • 3 Warehouses • 6 Users • 25,000 IQD/mo'}
+                    {getTranslation(lang, 'plans.tiers.Business.tagline')} • 1/1/5 • {getTranslation(lang, 'plans.tiers.Business.priceMonthly')}
                   </div>
                 </div>
                 {selectedPlan === 'Pro' && <Check size={18} style={{ color: '#10b981' }} />}
@@ -1014,10 +1015,10 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
               >
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#f4f4f5' }}>
-                    {isAr ? 'باقة الفروع والشركات (Enterprise)' : 'Enterprise Tier'}
+                    {getTranslation(lang, 'plans.tiers.Enterprise.name')}
                   </div>
                   <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginTop: '2px' }}>
-                    {isAr ? 'فروع ومستودعات ومستخدمون غير محدودين • 45,000 د.ع/شهرياً' : 'Unlimited Branches, Warehouses & Users • 45,000 IQD/mo'}
+                    {getTranslation(lang, 'plans.tiers.Enterprise.tagline')} • {getTranslation(lang, 'plans.tiers.Enterprise.priceMonthly')}
                   </div>
                 </div>
                 {selectedPlan === 'Enterprise' && <Check size={18} style={{ color: '#c084fc' }} />}

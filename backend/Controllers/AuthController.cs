@@ -95,9 +95,12 @@ public class AuthController : ControllerBase
                 profile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
                 if (dbUser.Tenant != null)
                 {
+                    var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(dbUser.Tenant);
+                    dbUser.Tenant.PlanType = effectivePlan;
+                    dbUser.Tenant.Plan = PlanEntitlementsRegistry.ToCanonicalTierName(effectivePlan);
                     profile.BusinessPreset = dbUser.Tenant.BusinessPreset;
                     profile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbUser.Tenant.BusinessPreset);
-                    profile.Features = dbUser.Tenant.Features ?? BusinessPresetFactory.CreateFeatures(dbUser.Tenant.BusinessPreset);
+                    profile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbUser.Tenant.Features, effectivePlan);
                 }
                 return Ok(profile);
             }
@@ -754,9 +757,10 @@ public class AuthController : ControllerBase
         userProfile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
         if (effectiveTenant != null)
         {
+            var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(effectiveTenant);
             userProfile.BusinessPreset = effectiveTenant.BusinessPreset;
             userProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(effectiveTenant.BusinessPreset);
-            userProfile.Features = effectiveTenant.Features ?? BusinessPresetFactory.CreateFeatures(effectiveTenant.BusinessPreset);
+            userProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(effectiveTenant.Features, effectivePlan);
         }
 
         if (dbPermissions != null && dbPermissions.Count > 0)
@@ -1295,6 +1299,9 @@ public class AuthController : ControllerBase
             return BadRequest(new { Message = "رمز المنشأة (Slug) مستخدم مسبقاً، يرجى اختيار رمز آخر." });
         }
 
+        var parsedPlan = PlanEntitlementsRegistry.ParsePlan(req.Plan, SubscriptionPlan.Pro);
+        var planQuotas = PlanEntitlementsRegistry.GetQuotas(parsedPlan);
+
         var newTenant = new TenantRecord
         {
             Id = Guid.NewGuid().ToString(),
@@ -1302,11 +1309,12 @@ public class AuthController : ControllerBase
             Slug = cleanSlug,
             CountryCode = string.IsNullOrWhiteSpace(req.CountryCode) ? "IQ" : req.CountryCode.ToUpper(),
             Currency = string.IsNullOrWhiteSpace(req.Currency) ? "IQD" : req.Currency.ToUpper(),
-            Plan = string.IsNullOrWhiteSpace(req.Plan) ? "Pro" : req.Plan,
+            Plan = PlanEntitlementsRegistry.ToCanonicalTierName(parsedPlan),
             ExpiresAt = DateTime.UtcNow.AddDays(30),
-            MaxBranches = req.MaxBranches > 0 ? req.MaxBranches : 5,
-            MaxUsers = req.MaxUsers > 0 ? req.MaxUsers : 20,
-            IsActive = true
+            MaxBranches = planQuotas.MaxBranches ?? 9999,
+            MaxUsers = planQuotas.MaxUsers ?? 9999,
+            IsActive = true,
+            Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(new CompanyFeatures(), parsedPlan)
         };
 
         SupportedTenants.Add(newTenant);
@@ -1415,9 +1423,10 @@ public class AuthController : ControllerBase
                 dbProfile.TenantId = dbTenant.Id.ToString();
                 dbProfile.TenantSlug = dbTenant.Slug;
                 dbProfile.TenantName = dbTenant.Name;
+                var effectiveImpPlan = PlanEntitlementsRegistry.ResolveEffectivePlan(dbTenant);
                 dbProfile.BusinessPreset = dbTenant.BusinessPreset;
                 dbProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbTenant.BusinessPreset);
-                dbProfile.Features = dbTenant.Features ?? BusinessPresetFactory.CreateFeatures(dbTenant.BusinessPreset);
+                dbProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbTenant.Features, effectiveImpPlan);
 
                 var dbToken = GenerateJwtToken(dbProfile);
                 return Ok(new

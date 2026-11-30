@@ -241,6 +241,15 @@
       "ERR_STAFF_DELETE_FAILED": "Failed to delete the staff account from the server.",
       "ERR_STAFF_STATUS_FAILED": "Failed to update staff account status."
     },
+    "SUBSCRIPTION": {
+      "ERR_PLAN_FEATURE_LOCKED": "This feature is not included in your current plan; please upgrade to unlock it.",
+      "ERR_PLAN_LIMIT_REACHED": "Your current subscription tier limit has been reached; please upgrade to continue.",
+      "ERR_PLAN_USER_LIMIT_REACHED": "Your organization has reached the maximum staff limit for the current plan.",
+      "ERR_PLAN_WAREHOUSE_LIMIT_REACHED": "Your organization has reached the maximum warehouse limit for the current plan.",
+      "ERR_PLAN_BRANCH_LIMIT_REACHED": "Your organization has reached the maximum branch limit for the current plan.",
+      "ERR_UNKNOWN_FEATURE_KEY": "The requested feature key is not recognized.",
+      "ERR_SUBSCRIPTION_UPDATE_FAILED": "Failed to update the organization subscription."
+    },
     "COMMON": {
       "ERR_UNKNOWN": "An unexpected error occurred while processing the request.",
       "ERR_NETWORK": "Could not reach the server. Please check your connection and try again."

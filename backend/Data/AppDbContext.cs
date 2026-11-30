@@ -259,6 +259,15 @@ public class AppDbContext : DbContext
                         : System.Text.Json.JsonSerializer.Deserialize<CompanyFeatures>(v, (System.Text.Json.JsonSerializerOptions?)null) ?? new CompanyFeatures()
                 )
                 .HasColumnType("jsonb");
+
+            entity.Property(t => t.UiVisibility)
+                .HasConversion(
+                    v => v == null ? null : System.Text.Json.JsonSerializer.Serialize(v, (System.Text.Json.JsonSerializerOptions?)null),
+                    v => string.IsNullOrWhiteSpace(v)
+                        ? null
+                        : System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, bool>>(v, (System.Text.Json.JsonSerializerOptions?)null)
+                )
+                .HasColumnType("jsonb");
         });
 
         // users.role is VARCHAR in the database (e.g. 'PlatformSuperAdmin'), so store the enum by name.

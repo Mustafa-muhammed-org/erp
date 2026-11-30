@@ -10,6 +10,10 @@ import arAuditLog from '../locales/ar/auditLog.json';
 import enAuditLog from '../locales/en/auditLog.json';
 import arShifts from '../locales/ar/shifts.json';
 import enShifts from '../locales/en/shifts.json';
+import arPlans from '../locales/ar/plans.json';
+import enPlans from '../locales/en/plans.json';
+import arFeatures from '../locales/ar/features.json';
+import enFeatures from '../locales/en/features.json';
 
 export type Locale = 'ar' | 'en' | string;
 
@@ -20,7 +24,9 @@ export const MESSAGES: Record<string, Record<string, any>> = {
     inventory: arInventory,
     errors: arErrors,
     auditLog: arAuditLog,
-    shifts: arShifts
+    shifts: arShifts,
+    plans: arPlans,
+    features: arFeatures
   },
   en: {
     ...enMessages,
@@ -28,7 +34,9 @@ export const MESSAGES: Record<string, Record<string, any>> = {
     inventory: enInventory,
     errors: enErrors,
     auditLog: enAuditLog,
-    shifts: enShifts
+    shifts: enShifts,
+    plans: enPlans,
+    features: enFeatures
   }
 };
 

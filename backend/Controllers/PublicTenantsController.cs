@@ -123,22 +123,19 @@ public class PublicTenantsController : ControllerBase
             var maxUsers = Math.Clamp(dto.MaxUsers, 3, 500);
 
             // Plan tier classification
-            string planTier = !string.IsNullOrWhiteSpace(dto.Plan) ? dto.Plan : "Pro";
+            var parsedPlan = PlanEntitlementsRegistry.ParsePlan(dto.Plan, SubscriptionPlan.Starter);
             if (string.IsNullOrWhiteSpace(dto.Plan))
             {
                 if (maxWarehouses > 5 || maxUsers > 20)
                 {
-                    planTier = "Enterprise";
+                    parsedPlan = SubscriptionPlan.Enterprise;
                 }
-                else if (maxWarehouses > 1 || maxUsers > 5)
+                else if (maxWarehouses > 1 || maxUsers > 2)
                 {
-                    planTier = "Pro";
-                }
-                else
-                {
-                    planTier = "Starter";
+                    parsedPlan = SubscriptionPlan.Pro;
                 }
             }
+            var parsedCycle = TenantPlanService.ParseBillingCycle(dto.BillingCycle, BillingCycle.Annual);
 
             var featuresJson = System.Text.Json.JsonSerializer.Serialize(new
             {
@@ -154,13 +151,7 @@ public class PublicTenantsController : ControllerBase
                 Slug = cleanSlug,
                 CountryCode = string.IsNullOrWhiteSpace(dto.CountryCode) ? "IQ" : dto.CountryCode.ToUpperInvariant(),
                 Currency = string.IsNullOrWhiteSpace(dto.Currency) ? "IQD" : dto.Currency.ToUpperInvariant(),
-                Plan = planTier,
-                PlanType = TenantPlanService.ParsePlan(planTier, SubscriptionPlan.Pro),
-                MaxBranches = maxWarehouses,
-                MaxUsers = maxUsers,
                 FeaturesEnabled = featuresJson,
-                BillingCycle = dto.BillingCycle ?? "yearly",
-                BillingCycleType = TenantPlanService.ParseBillingCycle(dto.BillingCycle, BillingCycle.Annual),
                 ContactInfo = dto.ContactInfo?.Trim(),
                 TrialEndsAt = trialEndsAt,
                 ExpiresAt = trialEndsAt,
@@ -169,6 +160,7 @@ public class PublicTenantsController : ControllerBase
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
+            PlanEntitlementsRegistry.ApplyPlanToTenant(tenant, parsedPlan, parsedCycle, trialEndsAt);
 
             await _dbContext.Tenants.AddAsync(tenant);
             // Persist the tenant first: warehouses/cash_boxes have DB foreign keys to tenants

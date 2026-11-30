@@ -27,6 +27,7 @@ export const SubscriptionUpgradeModal: React.FC = () => {
   const { effectiveLanguage, isAr } = useSettings();
   const lang: 'ar' | 'en' = effectiveLanguage === 'en' ? 'en' : 'ar';
   const tr = (key: string) => getTranslation(lang, `ui.plans.${key}`);
+  const tp = (key: string) => getTranslation(lang, `plans.${key}`);
 
   const {
     upgradeModalOpen,
@@ -35,6 +36,7 @@ export const SubscriptionUpgradeModal: React.FC = () => {
     usage,
     upgradeModalRequiredPlan,
     upgradeModalReasonKey,
+    upgradeModalFeatureKey,
     upgradeModalQuotaMeta,
   } = useTenantPlan();
 
@@ -42,12 +44,12 @@ export const SubscriptionUpgradeModal: React.FC = () => {
 
   if (!upgradeModalOpen) return null;
 
-  const formatNum = (val: number) => val.toLocaleString(isAr ? 'en-US' : 'en-US');
+  const formatNum = (val: number) => val.toLocaleString('en-US');
 
   const getPlanLabel = (p: SubscriptionPlan) => {
-    if (p === 'Starter') return tr('starter.name');
-    if (p === 'Pro') return tr('pro.name');
-    return tr('enterprise.name');
+    if (p === 'Starter') return tp('tiers.Starter.name');
+    if (p === 'Pro') return tp('tiers.Business.name');
+    return tp('tiers.Enterprise.name');
   };
 
   const getPlanHighlights = (p: SubscriptionPlan): string[] => {
@@ -59,21 +61,30 @@ export const SubscriptionUpgradeModal: React.FC = () => {
   const renderNoticeText = () => {
     if (!upgradeModalReasonKey) return null;
     if (upgradeModalReasonKey === 'ERR_PLAN_USER_LIMIT_REACHED') {
-      return tr('quotaUsersBanner')
+      return tp('upgradeModal.userLimitReason')
         .replace('{current}', String(upgradeModalQuotaMeta?.current ?? usage.usersCount))
         .replace('{max}', String(upgradeModalQuotaMeta?.max ?? usage.maxUsers ?? ''));
     }
     if (upgradeModalReasonKey === 'ERR_PLAN_WAREHOUSE_LIMIT_REACHED') {
-      return tr('quotaWarehousesBanner')
+      return tp('upgradeModal.warehouseLimitReason')
         .replace('{current}', String(upgradeModalQuotaMeta?.current ?? usage.warehousesCount))
         .replace('{max}', String(upgradeModalQuotaMeta?.max ?? usage.maxWarehouses ?? ''));
     }
     if (upgradeModalReasonKey === 'ERR_PLAN_BRANCH_LIMIT_REACHED') {
-      return tr('quotaBranchesBanner')
+      return tp('upgradeModal.branchLimitReason')
         .replace('{current}', String(upgradeModalQuotaMeta?.current ?? usage.branchesCount))
         .replace('{max}', String(upgradeModalQuotaMeta?.max ?? usage.maxBranches ?? ''));
     }
-    const targetPlanLabel = getPlanLabel(upgradeModalRequiredPlan || 'Pro');
+    if (upgradeModalReasonKey === 'ERR_PLAN_LIMIT_REACHED') {
+      return tp('upgradeModal.limitReason');
+    }
+    const targetPlanLabel = getPlanLabel(upgradeModalRequiredPlan || 'Enterprise');
+    if (upgradeModalFeatureKey) {
+      const featureTitle = getTranslation(lang, `features.items.${upgradeModalFeatureKey}.title`, upgradeModalFeatureKey);
+      return tp('upgradeModal.subtitle')
+        .replace('{feature}', featureTitle)
+        .replace('{requiredPlan}', targetPlanLabel);
+    }
     return tr('lockedFeatureBanner').replace('{plan}', targetPlanLabel);
   };
 

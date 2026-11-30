@@ -28,48 +28,6 @@ public interface ITenantPlanService
 
 public class TenantPlanService : ITenantPlanService
 {
-    private static readonly HashSet<string> StarterFeatures = new(StringComparer.OrdinalIgnoreCase)
-    {
-        PlanFeatureKeys.Pos,
-        PlanFeatureKeys.Shifts,
-        PlanFeatureKeys.CashAndCreditSales,
-        PlanFeatureKeys.Returns,
-        PlanFeatureKeys.Purchases,
-        PlanFeatureKeys.Suppliers,
-        PlanFeatureKeys.BasicInventoryAndFifo,
-        PlanFeatureKeys.SingleCashbox,
-        PlanFeatureKeys.Expenses,
-        PlanFeatureKeys.Vouchers,
-        PlanFeatureKeys.SecurityAndCostMasking,
-        PlanFeatureKeys.BasicReports,
-        PlanFeatureKeys.CashRounding250
-    };
-
-    private static readonly HashSet<string> ProOnlyFeatures = new(StringComparer.OrdinalIgnoreCase)
-    {
-        PlanFeatureKeys.Installments,
-        PlanFeatureKeys.VolumePricingAndBundles,
-        PlanFeatureKeys.Quotations,
-        PlanFeatureKeys.PartnersAndProfitShare,
-        PlanFeatureKeys.LoyaltyPoints,
-        PlanFeatureKeys.MultiCurrency,
-        PlanFeatureKeys.MultipleBanksAndCashboxes,
-        PlanFeatureKeys.ShelvesOrganizer,
-        PlanFeatureKeys.SerialTracking,
-        PlanFeatureKeys.AiExecutiveAdvisor,
-        PlanFeatureKeys.WarehouseTransfers,
-        PlanFeatureKeys.SelfServiceBackup,
-        PlanFeatureKeys.AuditLog
-    };
-
-    private static readonly HashSet<string> EnterpriseOnlyFeatures = new(StringComparer.OrdinalIgnoreCase)
-    {
-        PlanFeatureKeys.MultiBranch,
-        PlanFeatureKeys.PurchaseOrders,
-        PlanFeatureKeys.DispatchOrders,
-        PlanFeatureKeys.OfficialExportReports
-    };
-
     private readonly AppDbContext _context;
     private readonly IConnectionMultiplexer? _redis;
     private readonly ILogger<TenantPlanService> _logger;
@@ -84,61 +42,13 @@ public class TenantPlanService : ITenantPlanService
         _redis = redis;
     }
 
-    public PlanQuotasDto GetPlanQuotas(SubscriptionPlan plan) => plan switch
-    {
-        SubscriptionPlan.Starter => new PlanQuotasDto(MaxBranches: 1, MaxWarehouses: 1, MaxUsers: 2, MonthlyAiRequests: 0),
-        SubscriptionPlan.Pro => new PlanQuotasDto(MaxBranches: 1, MaxWarehouses: 3, MaxUsers: 6, MonthlyAiRequests: 150),
-        SubscriptionPlan.Enterprise => new PlanQuotasDto(MaxBranches: null, MaxWarehouses: null, MaxUsers: null, MonthlyAiRequests: 1000),
-        _ => new PlanQuotasDto(MaxBranches: 1, MaxWarehouses: 3, MaxUsers: 6, MonthlyAiRequests: 150)
-    };
+    public PlanQuotasDto GetPlanQuotas(SubscriptionPlan plan) => PlanEntitlementsRegistry.GetQuotas(plan);
 
-    public SubscriptionPlan GetRequiredPlanForFeature(string featureKey)
-    {
-        if (StarterFeatures.Contains(featureKey))
-        {
-            return SubscriptionPlan.Starter;
-        }
-        if (EnterpriseOnlyFeatures.Contains(featureKey))
-        {
-            return SubscriptionPlan.Enterprise;
-        }
-        if (ProOnlyFeatures.Contains(featureKey))
-        {
-            return SubscriptionPlan.Pro;
-        }
-        return SubscriptionPlan.Starter;
-    }
+    public SubscriptionPlan GetRequiredPlanForFeature(string featureKey) => PlanEntitlementsRegistry.GetRequiredPlan(featureKey);
 
-    public Dictionary<string, bool> BuildFeatureDictionary(SubscriptionPlan plan)
-    {
-        var dict = new Dictionary<string, bool>(StringComparer.Ordinal);
-        foreach (var key in PlanFeatureKeys.AllKeys)
-        {
-            var required = GetRequiredPlanForFeature(key);
-            dict[key] = (int)plan >= (int)required;
-        }
-        return dict;
-    }
+    public Dictionary<string, bool> BuildFeatureDictionary(SubscriptionPlan plan) => PlanEntitlementsRegistry.BuildFeatureDictionary(plan);
 
-    public SubscriptionPlan ResolveEffectivePlan(Tenant? tenant)
-    {
-        if (tenant == null) return SubscriptionPlan.Pro;
-
-        if (Enum.IsDefined(typeof(SubscriptionPlan), tenant.PlanType) && (int)tenant.PlanType is >= 1 and <= 3)
-        {
-            // Keep string Plan & numeric PlanType aligned when legacy records only had Plan string mutated
-            if (tenant.PlanType == SubscriptionPlan.Pro && !string.IsNullOrWhiteSpace(tenant.Plan))
-            {
-                if (string.Equals(tenant.Plan.Trim(), nameof(SubscriptionPlan.Starter), StringComparison.OrdinalIgnoreCase))
-                    return SubscriptionPlan.Starter;
-                if (string.Equals(tenant.Plan.Trim(), nameof(SubscriptionPlan.Enterprise), StringComparison.OrdinalIgnoreCase))
-                    return SubscriptionPlan.Enterprise;
-            }
-            return tenant.PlanType;
-        }
-
-        return ParsePlan(tenant.Plan, SubscriptionPlan.Pro);
-    }
+    public SubscriptionPlan ResolveEffectivePlan(Tenant? tenant) => PlanEntitlementsRegistry.ResolveEffectivePlan(tenant);
 
     public BillingCycle ResolveEffectiveBillingCycle(Tenant? tenant)
     {
@@ -161,37 +71,7 @@ public class TenantPlanService : ITenantPlanService
     }
 
     public static SubscriptionPlan ParsePlan(object? rawPlan, SubscriptionPlan fallback = SubscriptionPlan.Pro)
-    {
-        if (rawPlan == null) return fallback;
-
-        if (rawPlan is JsonElement elem)
-        {
-            if (elem.ValueKind == JsonValueKind.Number && elem.TryGetInt32(out var num) && Enum.IsDefined(typeof(SubscriptionPlan), num))
-            {
-                return (SubscriptionPlan)num;
-            }
-            if (elem.ValueKind == JsonValueKind.String)
-            {
-                rawPlan = elem.GetString();
-            }
-        }
-
-        var text = rawPlan?.ToString()?.Trim();
-        if (string.IsNullOrWhiteSpace(text)) return fallback;
-
-        if (int.TryParse(text, out var parsedInt) && Enum.IsDefined(typeof(SubscriptionPlan), parsedInt))
-        {
-            return (SubscriptionPlan)parsedInt;
-        }
-
-        if (Enum.TryParse<SubscriptionPlan>(text, ignoreCase: true, out var parsedEnum) &&
-            Enum.IsDefined(typeof(SubscriptionPlan), parsedEnum))
-        {
-            return parsedEnum;
-        }
-
-        return fallback;
-    }
+        => PlanEntitlementsRegistry.ParsePlan(rawPlan, fallback);
 
     public static BillingCycle ParseBillingCycle(object? rawCycle, BillingCycle fallback = BillingCycle.Monthly)
     {
@@ -294,15 +174,16 @@ public class TenantPlanService : ITenantPlanService
 
     public async Task<FeatureCheckResult> CheckFeatureAccessAsync(Guid? tenantId, string featureKey, CancellationToken ct = default)
     {
-        var requiredPlan = GetRequiredPlanForFeature(featureKey);
+        var normalizedKey = PlanEntitlementsRegistry.NormalizeFeatureKey(featureKey);
+        var requiredPlan = PlanEntitlementsRegistry.GetRequiredPlan(normalizedKey);
 
         if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
         {
             return new FeatureCheckResult(
                 IsAllowed: true,
-                FeatureKey: featureKey,
+                FeatureKey: normalizedKey,
                 CurrentPlan: nameof(SubscriptionPlan.Enterprise),
-                RequiredPlan: requiredPlan.ToString());
+                RequiredPlan: PlanEntitlementsRegistry.ToCanonicalTierName(requiredPlan));
         }
 
         var tenant = await _context.Tenants
@@ -310,13 +191,13 @@ public class TenantPlanService : ITenantPlanService
             .FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct);
 
         var currentPlan = ResolveEffectivePlan(tenant);
-        var isAllowed = (int)currentPlan >= (int)requiredPlan;
+        var isAllowed = PlanEntitlementsRegistry.IsEntitled(currentPlan, normalizedKey);
 
         return new FeatureCheckResult(
             IsAllowed: isAllowed,
-            FeatureKey: featureKey,
-            CurrentPlan: currentPlan.ToString(),
-            RequiredPlan: requiredPlan.ToString());
+            FeatureKey: normalizedKey,
+            CurrentPlan: PlanEntitlementsRegistry.ToCanonicalTierName(currentPlan),
+            RequiredPlan: PlanEntitlementsRegistry.ToCanonicalTierName(requiredPlan));
     }
 
     public async Task<QuotaCheckResult> CheckUserQuotaAsync(Guid tenantId, CancellationToken ct = default)
@@ -335,12 +216,12 @@ public class TenantPlanService : ITenantPlanService
         if (quotas.MaxUsers.HasValue && activeUsersCount >= quotas.MaxUsers.Value)
         {
             var nextPlan = plan == SubscriptionPlan.Starter
-                ? nameof(SubscriptionPlan.Pro)
+                ? "Business"
                 : nameof(SubscriptionPlan.Enterprise);
 
             return new QuotaCheckResult(
                 IsAllowed: false,
-                ErrorCode: "ERR_PLAN_USER_LIMIT_REACHED",
+                ErrorCode: "ERR_PLAN_LIMIT_REACHED",
                 CurrentCount: activeUsersCount,
                 MaxAllowed: quotas.MaxUsers.Value,
                 RequiredPlan: nextPlan);
@@ -364,16 +245,12 @@ public class TenantPlanService : ITenantPlanService
 
         if (quotas.MaxWarehouses.HasValue && activeWarehousesCount >= quotas.MaxWarehouses.Value)
         {
-            var nextPlan = plan == SubscriptionPlan.Starter
-                ? nameof(SubscriptionPlan.Pro)
-                : nameof(SubscriptionPlan.Enterprise);
-
             return new QuotaCheckResult(
                 IsAllowed: false,
-                ErrorCode: "ERR_PLAN_WAREHOUSE_LIMIT_REACHED",
+                ErrorCode: "ERR_PLAN_LIMIT_REACHED",
                 CurrentCount: activeWarehousesCount,
                 MaxAllowed: quotas.MaxWarehouses.Value,
-                RequiredPlan: nextPlan);
+                RequiredPlan: nameof(SubscriptionPlan.Enterprise));
         }
 
         return new QuotaCheckResult(true, null, activeWarehousesCount, quotas.MaxWarehouses, null);
@@ -394,16 +271,12 @@ public class TenantPlanService : ITenantPlanService
 
         if (quotas.MaxBranches.HasValue && activeBranchesCount >= quotas.MaxBranches.Value)
         {
-            var nextPlan = plan == SubscriptionPlan.Starter
-                ? nameof(SubscriptionPlan.Pro)
-                : nameof(SubscriptionPlan.Enterprise);
-
             return new QuotaCheckResult(
                 IsAllowed: false,
-                ErrorCode: "ERR_PLAN_BRANCH_LIMIT_REACHED",
+                ErrorCode: "ERR_PLAN_LIMIT_REACHED",
                 CurrentCount: activeBranchesCount,
                 MaxAllowed: quotas.MaxBranches.Value,
-                RequiredPlan: nextPlan);
+                RequiredPlan: nameof(SubscriptionPlan.Enterprise));
         }
 
         return new QuotaCheckResult(true, null, activeBranchesCount, quotas.MaxBranches, null);
@@ -435,7 +308,7 @@ public class TenantPlanService : ITenantPlanService
         }
 
         tenant.PlanType = plan;
-        tenant.Plan = plan.ToString();
+        tenant.Plan = PlanEntitlementsRegistry.ToCanonicalTierName(plan);
         tenant.BillingCycleType = billingCycle;
         tenant.BillingCycle = billingCycle switch
         {
@@ -449,18 +322,7 @@ public class TenantPlanService : ITenantPlanService
             tenant.ExpiresAt = normalizedExpiry;
         }
 
-        tenant.MaxBranches = quotas.MaxBranches ?? 9999;
-        tenant.MaxUsers = quotas.MaxUsers ?? 9999;
-
-        var features = tenant.Features ?? BusinessPresetFactory.CreateFeatures(tenant.BusinessPreset);
-        features.MaxWarehouses = quotas.MaxWarehouses ?? 9999;
-        features.MultiWarehouse = plan != SubscriptionPlan.Starter;
-        features.EnableInstallments = plan != SubscriptionPlan.Starter;
-        features.EnableQuotations = plan != SubscriptionPlan.Starter;
-        features.EnablePriceLists = plan != SubscriptionPlan.Starter;
-        features.EnableMultiCurrency = plan != SubscriptionPlan.Starter;
-        tenant.Features = features;
-        tenant.UpdatedAt = DateTime.UtcNow;
+        PlanEntitlementsRegistry.ApplyPlanToTenant(tenant, plan, billingCycle, normalizedExpiry);
 
         await _context.SaveChangesAsync(ct);
 
@@ -469,7 +331,8 @@ public class TenantPlanService : ITenantPlanService
             try
             {
                 var db = _redis.GetDatabase();
-                await db.StringSetAsync($"tenant:{tenantId}:features", JsonSerializer.Serialize(features), TimeSpan.FromMinutes(30));
+                await db.StringSetAsync($"tenant:{tenantId}:features", JsonSerializer.Serialize(tenant.Features), TimeSpan.FromMinutes(30));
+                await db.KeyDeleteAsync($"tenant:{tenantId}:entitlements");
             }
             catch (Exception ex)
             {

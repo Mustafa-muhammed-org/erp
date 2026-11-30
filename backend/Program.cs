@@ -92,6 +92,7 @@ builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
 builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
 builder.Services.AddScoped<ITenantPlanService, TenantPlanService>();
+builder.Services.AddScoped<IFeatureGateService, FeatureGateService>();
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<IPriceListService, PriceListService>();
@@ -532,6 +533,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("28_treasury_account_details.sql");
                 RunScriptSafe("29_purchase_stock_schema_alignment.sql");
                 RunScriptSafe("30_cashier_shifts_and_automation.sql");
+                RunScriptSafe("31_plan_entitlements_and_ui_visibility.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -612,7 +614,8 @@ using (var scope = app.Services.CreateScope())
                         ADD COLUMN IF NOT EXISTS plan_type INT NOT NULL DEFAULT 2,
                         ADD COLUMN IF NOT EXISTS billing_cycle_type INT NOT NULL DEFAULT 1,
                         ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMPTZ NULL,
-                        ADD COLUMN IF NOT EXISTS last_backup_at TIMESTAMPTZ NULL;
+                        ADD COLUMN IF NOT EXISTS last_backup_at TIMESTAMPTZ NULL,
+                        ADD COLUMN IF NOT EXISTS ui_visibility_json jsonb NULL;
 
                     CREATE TABLE IF NOT EXISTS audit_logs (
                         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -289,9 +289,9 @@ function DashboardApp() {
   const [dueRecurringExpenses, setDueRecurringExpenses] = useState<RecurringExpenseRule[]>([]);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
   const { isFeatureEnabled } = useTenantFeatures();
-  const { plan: tenantPlan, canAccess, usage: planUsage, openUpgradeModal } = useTenantPlan();
-  const isSerialModuleEnabled = isFeatureEnabled('enableSerialNumbers') && canAccess('SerialTracking');
-  const isInstallmentsEnabled = isFeatureEnabled('enableInstallments') && canAccess('Installments');
+  const { plan: tenantPlan, canAccess, isFeatureVisible, usage: planUsage, openUpgradeModal } = useTenantPlan();
+  const isSerialModuleEnabled = isFeatureVisible('SerialTracking');
+  const isInstallmentsEnabled = isFeatureVisible('Installments');
 
   // Public Routes (Landing Page, Pricing Calculator, Self-Service Onboarding, Login, Digital Loyalty Wallet)
   const [publicCardToken, setPublicCardToken] = useState<string | null>(() => getPublicCardTokenFromUrl());
@@ -364,17 +364,19 @@ function DashboardApp() {
         setActiveNav(safeLanding);
       }
 
-      // Feature Flags Route Guard: Auto redirect if current screen's module is disabled
-      if (currentUser.features) {
-        if ((activeNav === 'Cloud POS' || activeNav === 'Shifts & Cash Drawer') && currentUser.features.enablePOS === false) {
+      // Feature Flags Route Guard: Auto redirect if current screen's module is not entitled on lower tiers
+      if (tenantPlan !== 'Enterprise' && currentUser.role !== 'PlatformSuperAdmin') {
+        if ((activeNav === 'Cloud POS' || activeNav === 'Shifts & Cash Drawer') && currentUser.features?.enablePOS === false) {
           setActiveNav('Sales Invoices');
-        } else if (activeNav === 'Installments' && currentUser.features.enableInstallments === false) {
+        } else if (activeNav === 'Installments' && !canAccess('Installments')) {
           setActiveNav('Sales Invoices');
-        } else if ((activeNav === 'Transfers & In-Transit' || activeNav === 'Warehouses & Racks' || activeNav === 'Dispatch Queue') && currentUser.features.multiWarehouse === false) {
+        } else if (activeNav === 'Transfers & In-Transit' && !canAccess('WarehouseTransfers')) {
+          setActiveNav('Inventory & Items');
+        } else if (activeNav === 'Dispatch Queue' && !canAccess('DispatchOrders')) {
           setActiveNav('Inventory & Items');
         }
 
-        if (currentUser.features.enableMultiCurrency === false && settings.multiCurrencyEnabled) {
+        if (!canAccess('MultiCurrency') && settings.multiCurrencyEnabled) {
           updateSetting('multiCurrencyEnabled', false);
         }
       }
@@ -745,7 +747,7 @@ function DashboardApp() {
   }) => {
     if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
       openUpgradeModal(
-        tenantPlan === 'Starter' ? 'Pro' : 'Enterprise',
+        'Enterprise',
         'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
         { current: warehouses.length, max: planUsage.maxWarehouses }
       );
@@ -2201,7 +2203,7 @@ function DashboardApp() {
               onQuickExpense={() => setIsQuickExpenseOpen(true)}
               onTransfer={() => {
                 if (!canAccess('WarehouseTransfers')) {
-                  openUpgradeModal('Pro', 'WarehouseTransfers');
+                  openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'WarehouseTransfers');
                   return;
                 }
                 setIsTransferModalOpen(true);
@@ -2256,7 +2258,7 @@ function DashboardApp() {
                   className="kpi-card kpi-card-green clickable"
                   onClick={() => {
                     if (!canAccess('PartnersAndProfitShare')) {
-                      openUpgradeModal('Pro', 'PartnersAndProfitShare');
+                      openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'PartnersAndProfitShare');
                       return;
                     }
                     setActiveNav('Partners & Profit Sharing');

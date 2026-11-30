@@ -21,21 +21,34 @@ public sealed class RequiresPlanFeatureAttribute : TypeFilterAttribute
     }
 }
 
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+public sealed class RequiresFeatureAttribute : TypeFilterAttribute
+{
+    public string FeatureKey { get; }
+
+    public RequiresFeatureAttribute(string featureKey)
+        : base(typeof(PlanFeatureGateFilter))
+    {
+        FeatureKey = featureKey;
+        Arguments = new object[] { featureKey };
+    }
+}
+
 public sealed class PlanFeatureGateFilter : IAsyncActionFilter
 {
     private readonly string _featureKey;
-    private readonly ITenantPlanService _planService;
+    private readonly IFeatureGateService _featureGateService;
     private readonly ITenantProvider _tenantProvider;
     private readonly AppDbContext _dbContext;
 
     public PlanFeatureGateFilter(
         string featureKey,
-        ITenantPlanService planService,
+        IFeatureGateService featureGateService,
         ITenantProvider tenantProvider,
         AppDbContext dbContext)
     {
         _featureKey = featureKey;
-        _planService = planService;
+        _featureGateService = featureGateService;
         _tenantProvider = tenantProvider;
         _dbContext = dbContext;
     }
@@ -51,16 +64,24 @@ public sealed class PlanFeatureGateFilter : IAsyncActionFilter
             return;
         }
 
-        var tenantId = _tenantProvider.CurrentTenantId;
+        Guid? tenantId = null;
+        var jwtTenantIdClaim = user.FindFirst("tenant_id")?.Value ?? user.FindFirst("TenantId")?.Value;
+        if (!string.IsNullOrWhiteSpace(jwtTenantIdClaim) && Guid.TryParse(jwtTenantIdClaim, out var parsedJwtTenantId))
+        {
+            tenantId = parsedJwtTenantId;
+        }
+        else if (_tenantProvider.CurrentTenantId.HasValue && _tenantProvider.CurrentTenantId.Value != Guid.Empty)
+        {
+            tenantId = _tenantProvider.CurrentTenantId;
+        }
+
         if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
         {
-            var tenantSlug = _tenantProvider.CurrentTenantSlug
-                ?? user.FindFirst("tenant_slug")?.Value
-                ?? context.HttpContext.Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+            var tenantSlug = user.FindFirst("tenant_slug")?.Value ?? _tenantProvider.CurrentTenantSlug;
 
             if (!string.IsNullOrWhiteSpace(tenantSlug))
             {
-                var slugLower = tenantSlug!.Trim().ToLowerInvariant();
+                var slugLower = tenantSlug.Trim().ToLowerInvariant();
                 var dbTenantId = await _dbContext.Tenants
                     .AsNoTracking()
                     .Where(t => t.Slug.ToLower() == slugLower)
@@ -73,7 +94,7 @@ public sealed class PlanFeatureGateFilter : IAsyncActionFilter
             }
         }
 
-        var check = await _planService.CheckFeatureAccessAsync(tenantId, _featureKey, context.HttpContext.RequestAborted);
+        var check = await _featureGateService.CheckFeatureEntitlementAsync(tenantId, _featureKey, context.HttpContext.RequestAborted);
         if (!check.IsAllowed)
         {
             context.Result = new ObjectResult(new

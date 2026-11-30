@@ -1199,6 +1199,9 @@ public class Tenant
     [Column("features_enabled", TypeName = "jsonb")]
     public string FeaturesEnabled { get; set; } = "{\"wms\": false, \"pos\": true}";
 
+    [Column("ui_visibility_json", TypeName = "jsonb")]
+    public Dictionary<string, bool>? UiVisibility { get; set; }
+
     [MaxLength(20)]
     [Column("billing_cycle")]
     public string BillingCycle { get; set; } = "yearly";

@@ -206,7 +206,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         requiredPermission: 'transfers.manage',
         requiredFeature: 'multiWarehouse',
         planFeature: 'WarehouseTransfers',
-        requiredPlan: 'Pro'
+        requiredPlan: 'Enterprise'
       },
       {
         id: 'Stock Counts',
@@ -272,7 +272,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         path: '/finance/partners',
         requiredPermission: 'finance.partners.manage',
         planFeature: 'PartnersAndProfitShare',
-        requiredPlan: 'Pro'
+        requiredPlan: 'Enterprise'
       }
     ]
   },
@@ -310,7 +310,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         path: '/admin/audit-logs',
         requiredPermission: 'settings.audit',
         planFeature: 'AuditLog',
-        requiredPlan: 'Pro'
+        requiredPlan: 'Enterprise'
       },
       {
         id: 'Settings',

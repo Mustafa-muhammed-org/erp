@@ -738,8 +738,8 @@ export function updateTenantPlan(
   }
 
   const nextMaxBranches = newPlan === 'Enterprise' ? 9999 : 1;
-  const nextMaxUsers = newPlan === 'Starter' ? 2 : newPlan === 'Pro' ? 6 : 9999;
-  const nextMaxWarehouses = newPlan === 'Starter' ? 1 : newPlan === 'Pro' ? 3 : 9999;
+  const nextMaxUsers = newPlan === 'Starter' ? 2 : newPlan === 'Pro' ? 5 : 9999;
+  const nextMaxWarehouses = newPlan === 'Enterprise' ? 9999 : 1;
 
   tenants[idx].plan = newPlan;
   tenants[idx].planType = newPlan === 'Starter' ? 1 : newPlan === 'Enterprise' ? 3 : 2;
@@ -756,15 +756,22 @@ export function updateTenantPlan(
     tenants[idx].features = {
       ...tenants[idx].features!,
       maxWarehouses: nextMaxWarehouses,
-      multiWarehouse: newPlan !== 'Starter',
+      multiWarehouse: newPlan === 'Enterprise',
       enableInstallments: newPlan !== 'Starter',
       enableMultiCurrency: newPlan !== 'Starter',
+      enableSerialNumbers: newPlan !== 'Starter',
+      enableQuotations: newPlan !== 'Starter',
+      enablePriceLists: newPlan !== 'Starter',
     };
   }
   saveStoredTenants(tenants);
 
-  // Persist to PostgreSQL backend asynchronously
-  void updateTenantSubscriptionApi(tenantId, newPlan, billingCycle, expiresAt);
+  // Persist to PostgreSQL backend and refresh entitlements
+  void updateTenantSubscriptionApi(tenantId, newPlan, billingCycle, expiresAt).then((ok) => {
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('zilox_subscription_updated', { detail: { tenantId, plan: newPlan } }));
+    }
+  });
 
   // Sync active session if it matches updated tenant
   if (typeof window !== 'undefined') {
