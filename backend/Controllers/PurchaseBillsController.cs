@@ -306,7 +306,7 @@ public class PurchaseBillsController : ControllerBase
                 return NotFound(new { errorCode = "ERR_SUPPLIER_NOT_FOUND" });
             }
 
-            Warehouse? warehouse = null;
+            ERP.Warehouse.Api.Models.Warehouse? warehouse = null;
             if (dto.TargetWarehouseId.HasValue && dto.TargetWarehouseId.Value != Guid.Empty)
             {
                 warehouse = await _context.Warehouses
@@ -326,12 +326,13 @@ public class PurchaseBillsController : ControllerBase
 
                 if (warehouse == null && tenantId.HasValue && whCodeLower == "wh-01")
                 {
-                    var tenantExists = await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId.Value);
+                    var resolvedTenantId = tenantId.Value;
+                    var tenantExists = await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == resolvedTenantId);
                     if (tenantExists)
                     {
                         var existingDefault = await _context.Warehouses
                             .IgnoreQueryFilters()
-                            .FirstOrDefaultAsync(w => w.TenantId == tenantId.Value && w.Code == "WH-01");
+                            .FirstOrDefaultAsync(w => w.TenantId == resolvedTenantId && w.Code == "WH-01");
                         if (existingDefault != null)
                         {
                             existingDefault.IsActive = true;
@@ -340,10 +341,10 @@ public class PurchaseBillsController : ControllerBase
                         }
                         else
                         {
-                            warehouse = new Warehouse
+                            warehouse = new ERP.Warehouse.Api.Models.Warehouse
                             {
                                 Id = Guid.NewGuid(),
-                                TenantId = tenantId.Value,
+                                TenantId = resolvedTenantId,
                                 Code = "WH-01",
                                 Name = "المستودع الرئيسي",
                                 Location = "بغداد",
