@@ -583,6 +583,27 @@ using (var scope = app.Services.CreateScope())
                 logger.LogWarning(ex, "Recurring expenses always-run DDL warning (non-fatal).");
             }
 
+            // Always ensure shift_configurations & cashier_shifts tables exist (runs regardless of DB init state)
+            try
+            {
+                string[] shiftScriptPaths =
+                {
+                    Path.Combine(AppContext.BaseDirectory, "database", "scripts", "30_cashier_shifts_and_automation.sql"),
+                    Path.Combine(AppContext.BaseDirectory, "..", "database", "scripts", "30_cashier_shifts_and_automation.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "database", "scripts", "30_cashier_shifts_and_automation.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "..", "database", "scripts", "30_cashier_shifts_and_automation.sql")
+                };
+                var shiftScriptPath = shiftScriptPaths.FirstOrDefault(File.Exists);
+                if (shiftScriptPath != null)
+                {
+                    ExecRaw(File.ReadAllText(shiftScriptPath));
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Cashier shifts always-run DDL warning (non-fatal).");
+            }
+
             // Always ensure tenant subscription & backup columns + immutable audit_logs exist
             try
             {

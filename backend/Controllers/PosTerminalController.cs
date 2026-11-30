@@ -350,24 +350,32 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var (actorId, actorName) = ResolveAuthenticatedActor();
-        if (request != null && !request.BranchId.HasValue)
+        try
         {
-            request.BranchId = ResolveAuthenticatedBranchId();
-        }
-
-        var res = await _shiftAutomation.OpenShiftManuallyAsync(tenantId.Value, request!, actorId, actorName, ct);
-        if (!res.Success)
-        {
-            return res.ErrorCode switch
+            var (actorId, actorName) = ResolveAuthenticatedActor();
+            if (request != null && !request.BranchId.HasValue)
             {
-                "ERR_SHIFT_ALREADY_OPEN" => Conflict(res),
-                "ERR_OUTSIDE_SHIFT_HOURS" => UnprocessableEntity(res),
-                _ => BadRequest(res)
-            };
-        }
+                request.BranchId = ResolveAuthenticatedBranchId();
+            }
 
-        return Ok(res);
+            var res = await _shiftAutomation.OpenShiftManuallyAsync(tenantId.Value, request!, actorId, actorName, ct);
+            if (!res.Success)
+            {
+                return res.ErrorCode switch
+                {
+                    "ERR_SHIFT_ALREADY_OPEN" => Conflict(res),
+                    "ERR_OUTSIDE_SHIFT_HOURS" => UnprocessableEntity(res),
+                    _ => BadRequest(res)
+                };
+            }
+
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to open cashier shift for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
@@ -500,19 +508,27 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var (_, actorName) = ResolveAuthenticatedActor();
-        var res = await _shiftAutomation.CloseShiftManuallyAsync(tenantId.Value, request, actorName, ct);
-        if (!res.Success)
+        try
         {
-            return res.ErrorCode switch
+            var (_, actorName) = ResolveAuthenticatedActor();
+            var res = await _shiftAutomation.CloseShiftManuallyAsync(tenantId.Value, request, actorName, ct);
+            if (!res.Success)
             {
-                "ERR_NO_ACTIVE_SHIFT" => NotFound(res),
-                "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
-                _ => BadRequest(res)
-            };
-        }
+                return res.ErrorCode switch
+                {
+                    "ERR_NO_ACTIVE_SHIFT" => NotFound(res),
+                    "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
+                    _ => BadRequest(res)
+                };
+            }
 
-        return Ok(res);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to close cashier shift for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
@@ -532,19 +548,27 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var (_, actorName) = ResolveAuthenticatedActor();
-        var res = await _shiftAutomation.ReconcileAutoClosedShiftAsync(tenantId.Value, shiftId, request, actorName, ct);
-        if (!res.Success)
+        try
         {
-            return res.ErrorCode switch
+            var (_, actorName) = ResolveAuthenticatedActor();
+            var res = await _shiftAutomation.ReconcileAutoClosedShiftAsync(tenantId.Value, shiftId, request, actorName, ct);
+            if (!res.Success)
             {
-                "ERR_SHIFT_NOT_FOUND" => NotFound(res),
-                "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
-                _ => BadRequest(res)
-            };
-        }
+                return res.ErrorCode switch
+                {
+                    "ERR_SHIFT_NOT_FOUND" => NotFound(res),
+                    "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
+                    _ => BadRequest(res)
+                };
+            }
 
-        return Ok(res);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reconcile shift {ShiftId} for tenant {TenantId}", shiftId, tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>

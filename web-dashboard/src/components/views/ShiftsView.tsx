@@ -305,8 +305,12 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
         saveStoredActiveShift(mappedActive);
         setActiveShift(mappedActive);
       } else {
-        saveStoredActiveShift(null);
-        setActiveShift(null);
+        const existingLocal = getStoredActiveShift();
+        const isServerManaged = Boolean(existingLocal?.id && /^SH-\d{8}-/i.test(existingLocal.id));
+        if (statusDto.configuration.shiftMode === 'Automatic' || isServerManaged) {
+          saveStoredActiveShift(null);
+          setActiveShift(null);
+        }
       }
 
       const mappedHistory = historyDtos.map(mapServerShiftToRecord);

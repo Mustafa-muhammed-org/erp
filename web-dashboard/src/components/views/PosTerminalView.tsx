@@ -394,7 +394,9 @@ export default function PosTerminalView({
           setActiveShift(mappedShift);
         } else {
           setShiftTrigger(null);
-          if (status.configuration.shiftMode === 'Automatic' || getStoredActiveShift()) {
+          const existingLocal = getStoredActiveShift();
+          const isServerManaged = Boolean(existingLocal?.id && /^SH-\d{8}-/i.test(existingLocal.id));
+          if (status.configuration.shiftMode === 'Automatic' || isServerManaged) {
             saveStoredActiveShift(null);
             setActiveShift(null);
           }

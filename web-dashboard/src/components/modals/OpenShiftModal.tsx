@@ -153,6 +153,7 @@ export default function OpenShiftModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedShift, setConfirmedShift] = useState<ConfirmedShiftSummary | null>(null);
   const [liveTimestamp, setLiveTimestamp] = useState<string>(() => formatShiftDateTime(new Date(), isAr));
+  const [requiresRelogin, setRequiresRelogin] = useState(false);
 
   // Initialize fresh modal state each time modal opens
   useEffect(() => {
@@ -168,6 +169,7 @@ export default function OpenShiftModal({
     setOpeningFloatDisplay('');
     setDenominationError(null);
     setTerminalError(null);
+    setRequiresRelogin(false);
     setIsSubmitting(false);
     setConfirmedShift(null);
     setLiveTimestamp(formatShiftDateTime(new Date(), isAr));
@@ -272,6 +274,7 @@ export default function OpenShiftModal({
       return;
     }
     setDenominationError(null);
+    setRequiresRelogin(false);
     setIsSubmitting(true);
 
     const now = new Date();
@@ -307,18 +310,34 @@ export default function OpenShiftModal({
       } else {
         const errBody = await response.json().catch(() => null);
         const code = errBody?.errorCode;
+        if (response.status === 401 || code === 'ERR_UNAUTHORIZED' || code === 'ERR_TENANT_REQUIRED') {
+          setRequiresRelogin(true);
+          setDenominationError(getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED'));
+          setIsSubmitting(false);
+          return;
+        }
+        if (response.status === 403 || code === 'ERR_FORBIDDEN_PERMISSION_DENIED') {
+          setDenominationError(getTranslation(lang, 'errors.ERR.SECURITY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+          setIsSubmitting(false);
+          return;
+        }
         if (code) {
-          const translated = getTranslation(lang, `errors.ERR.POS.${code}`, '');
-          setDenominationError(
-            translated && translated !== `errors.ERR.POS.${code}`
-              ? translated
-              : getTranslation(lang, 'shifts.errors.openFailed')
-          );
+          const domain = errBody?.domain || 'POS';
+          const domainMsg = getTranslation(lang, `errors.ERR.${domain}.${code}`, '');
+          const posMsg = getTranslation(lang, `errors.ERR.POS.${code}`, '');
+          const msg = (domainMsg && domainMsg !== `errors.ERR.${domain}.${code}`)
+            ? domainMsg
+            : (posMsg && posMsg !== `errors.ERR.POS.${code}`)
+            ? posMsg
+            : getTranslation(lang, 'shifts.errors.openFailed');
+          setDenominationError(msg);
           setIsSubmitting(false);
           return;
         }
         if (headers && 'Authorization' in headers) {
-          setDenominationError(getTranslation(lang, 'shifts.errors.openFailed'));
+          setDenominationError(
+            `${getTranslation(lang, 'shifts.errors.openFailed')} (HTTP ${response.status})`
+          );
           setIsSubmitting(false);
           return;
         }
@@ -652,10 +671,24 @@ export default function OpenShiftModal({
                 {denominationError ? (
                   <div
                     role="alert"
-                    className="mt-2 p-2.5 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-xs font-medium flex items-start gap-2"
+                    className="mt-2 p-2.5 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-xs font-medium flex flex-wrap items-center justify-between gap-2"
                   >
-                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                    <span>{denominationError}</span>
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                      <span>{denominationError}</span>
+                    </div>
+                    {requiresRelogin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          window.dispatchEvent(new CustomEvent('zilox_require_relogin'));
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-destructive text-destructive-foreground text-[11px] font-bold cursor-pointer border-0"
+                      >
+                        {getTranslation(lang, 'shifts.errors.reloginBtn')}
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <span className="block text-[11px] text-muted-foreground mt-1.5">
