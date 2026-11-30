@@ -9,19 +9,16 @@ import {
   ShieldCheck,
   Globe,
   Sun,
-  Moon,
-  Server,
-  Database,
-  CheckCircle2,
-  ExternalLink
+  Moon
 } from 'lucide-react';
 import { UserProfile } from '../types/rbac';
+import { getTranslation } from '../lib/i18n';
 
-export type SaasAdminTab = 
-  | 'tenants' 
+export type SaasAdminTab =
+  | 'tenants'
   | 'users'
-  | 'plans' 
-  | 'billing' 
+  | 'plans'
+  | 'billing'
   | 'health';
 
 interface SaasAdminLayoutProps {
@@ -48,124 +45,82 @@ export default function SaasAdminLayout({
   children
 }: SaasAdminLayoutProps) {
   const isAr = lang === 'ar';
+  const t = (key: string) => getTranslation(lang, `superAdmin.${key}`);
 
-  const navItems = [
+  const navItems: {
+    id: SaasAdminTab;
+    label: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+    badge?: string;
+  }[] = [
     {
-      id: 'tenants' as SaasAdminTab,
-      labelAr: 'المنشآت والشركات المشتركة',
-      labelEn: 'Tenant Organizations',
+      id: 'tenants',
+      label: t('nav.tenants'),
       icon: Building2,
-      badge: 'Core'
+      badge: t('nav.tenantsBadge')
     },
     {
-      id: 'users' as SaasAdminTab,
-      labelAr: 'كافة المستخدمين والحسابات',
-      labelEn: 'Users & Staff Accounts',
+      id: 'users',
+      label: t('nav.users'),
       icon: Users,
-      badge: 'Live'
+      badge: t('nav.usersBadge')
     },
     {
-      id: 'plans' as SaasAdminTab,
-      labelAr: 'الباقات وتراخيص الاستخدام',
-      labelEn: 'Plans & Subscriptions',
+      id: 'plans',
+      label: t('nav.plans'),
       icon: Layers
     },
     {
-      id: 'billing' as SaasAdminTab,
-      labelAr: 'إيرادات المنصة والتحصيل',
-      labelEn: 'Platform Revenue & Billing',
+      id: 'billing',
+      label: t('nav.billing'),
       icon: CircleDollarSign
     },
     {
-      id: 'health' as SaasAdminTab,
-      labelAr: 'صحة الخوادم وقواعد البيانات',
-      labelEn: 'Server & Database Health',
+      id: 'health',
+      label: t('nav.health'),
       icon: Activity,
-      badge: '99.9%'
+      badge: t('nav.healthBadge')
     }
   ];
 
+  const cleanAdminDisplayName = (currentUser.fullName || currentUser.username || '')
+    .replace(/\s*\([^)]*Owner[^)]*\)\s*/gi, '')
+    .replace(/\s*\([^)]*مالك[^)]*\)\s*/gi, '')
+    .trim();
+
+  const activeNavTitle =
+    navItems.find((n) => n.id === activeTab)?.label || t('nav.tenants');
+
   return (
-    <div 
-      className="min-h-screen flex bg-zinc-950 text-zinc-100"
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        backgroundColor: 'var(--background, #09090b)',
-        color: 'var(--foreground, #f4f4f5)',
-        direction: isAr ? 'rtl' : 'ltr',
-        fontFamily: "'Thmanyah Sans', system-ui, sans-serif"
-      }}
+    <div
+      dir={isAr ? 'rtl' : 'ltr'}
+      className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100"
+      style={{ fontFamily: "'Thmanyah Sans', system-ui, sans-serif" }}
     >
-      {/* SaaS Control Plane Sidebar */}
-      <aside 
-        style={{
-          width: '280px',
-          flexShrink: 0,
-          borderInlineEnd: '1px solid rgba(63, 63, 70, 0.4)',
-          backgroundColor: '#0c0c0e',
-          display: 'flex',
-          flexDirection: 'column',
-          zIndex: 30
-        }}
-      >
+      {/* 260px Clean Sidebar */}
+      <aside className="w-[260px] shrink-0 bg-white dark:bg-zinc-900 border-e border-slate-200 dark:border-zinc-800 flex flex-col z-30">
         {/* Brand Header */}
-        <div 
-          style={{
-            padding: '1.5rem 1.25rem',
-            borderBottom: '1px solid rgba(63, 63, 70, 0.35)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.85rem'
-          }}
-        >
-          <div 
-            style={{
-              width: '42px',
-              height: '42px',
-              borderRadius: '12px',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(82, 82, 91, 0.6)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#34d399',
-              boxShadow: '0 4px 12px rgba(0,0,0,0.5)'
-            }}
-          >
-            <ShieldCheck size={24} />
+        <div className="px-4 py-5 border-b border-slate-200 dark:border-zinc-800 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+            <ShieldCheck size={20} />
           </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <span style={{ fontSize: '1.05rem', fontWeight: 800, letterSpacing: '-0.02em', color: '#f4f4f5' }}>
-                ZiloX Platform
-              </span>
+          <div className="min-w-0">
+            <div className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 truncate">
+              {t('brand.title')}
             </div>
-            <div 
-              style={{
-                fontSize: '0.72rem',
-                color: '#34d399',
-                backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                padding: '2px 8px',
-                borderRadius: '4px',
-                display: 'inline-block',
-                marginTop: '3px',
-                fontWeight: 600,
-                border: '1px solid rgba(16, 185, 129, 0.3)'
-              }}
-            >
-              {isAr ? 'لوحة مالك المنصة' : 'SaaS Control Plane'}
-            </div>
+            <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800">
+              {t('brand.badge')}
+            </span>
           </div>
         </div>
 
-        {/* Navigation Items */}
-        <nav style={{ padding: '0.75rem 0.75rem', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-          <div style={{ padding: '0.35rem 0.65rem', fontSize: '0.72rem', fontWeight: 700, color: '#71717a', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            {isAr ? 'إدارة المنصة المركزية' : 'Platform Operations'}
+        {/* Navigation Links */}
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <div className="px-2.5 py-1.5 text-[11px] font-bold text-slate-400 dark:text-zinc-500">
+            {t('brand.navGroupTitle')}
           </div>
 
-          {navItems.map(item => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const isSelected = activeTab === item.id;
             return (
@@ -173,48 +128,30 @@ export default function SaasAdminLayout({
                 key={item.id}
                 type="button"
                 onClick={() => onTabChange(item.id)}
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0.75rem 0.9rem',
-                  borderRadius: '10px',
-                  border: isSelected ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid transparent',
-                  backgroundColor: isSelected ? 'rgba(16, 185, 129, 0.1)' : 'transparent',
-                  color: isSelected ? '#34d399' : '#a1a1aa',
-                  fontWeight: isSelected ? 700 : 500,
-                  fontSize: '0.88rem',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-                onMouseEnter={e => {
-                  if (!isSelected) {
-                    e.currentTarget.style.backgroundColor = 'rgba(39, 39, 42, 0.6)';
-                    e.currentTarget.style.color = '#f4f4f5';
-                  }
-                }}
-                onMouseLeave={e => {
-                  if (!isSelected) {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                    e.currentTarget.style.color = '#a1a1aa';
-                  }
-                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] transition-colors cursor-pointer text-start ${
+                  isSelected
+                    ? 'bg-blue-50 text-blue-700 font-bold border border-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800/70'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-medium border border-transparent dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100'
+                }`}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <Icon size={18} style={{ color: isSelected ? '#34d399' : '#71717a' }} />
-                  <span>{isAr ? item.labelAr : item.labelEn}</span>
-                </div>
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon
+                    size={17}
+                    className={
+                      isSelected
+                        ? 'text-blue-600 dark:text-blue-400 shrink-0'
+                        : 'text-slate-400 dark:text-zinc-500 shrink-0'
+                    }
+                  />
+                  <span className="truncate">{item.label}</span>
+                </span>
                 {item.badge && (
-                  <span 
-                    style={{
-                      fontSize: '0.7rem',
-                      padding: '2px 6px',
-                      borderRadius: '4px',
-                      backgroundColor: isSelected ? 'rgba(16, 185, 129, 0.2)' : 'rgba(39, 39, 42, 0.8)',
-                      color: isSelected ? '#34d399' : '#71717a',
-                      fontWeight: 700
-                    }}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                      isSelected
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                    }`}
                   >
                     {item.badge}
                   </span>
@@ -224,41 +161,19 @@ export default function SaasAdminLayout({
           })}
         </nav>
 
-        {/* SuperAdmin User Footer */}
-        <div 
-          style={{
-            padding: '1rem',
-            borderTop: '1px solid rgba(63, 63, 70, 0.35)',
-            backgroundColor: '#09090b',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.75rem'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <div 
-                style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '10px',
-                  backgroundColor: '#27272a',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontWeight: 800,
-                  color: '#f4f4f5',
-                  fontSize: '0.9rem'
-                }}
-              >
-                <ShieldCheck size={16} className="text-amber-400" />
+        {/* Bottom Profile Card */}
+        <div className="p-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/80">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 dark:bg-blue-950/60 dark:border-blue-800 dark:text-blue-300 flex items-center justify-center shrink-0 font-bold text-xs">
+                <ShieldCheck size={16} />
               </div>
-              <div>
-                <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#f4f4f5', lineHeight: 1.2 }}>
-                  {currentUser.fullName.replace(/\s*\(.*Owner.*\)\s*/i, '').trim()}
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 dark:text-zinc-100 truncate">
+                  {cleanAdminDisplayName}
                 </div>
-                <div style={{ fontSize: '0.72rem', color: '#34d399', marginTop: '2px', fontWeight: 600 }}>
-                  {isAr ? 'المدير العام للمنصة' : 'Platform Super Admin'}
+                <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 truncate">
+                  {t('brand.roleSubtitle')}
                 </div>
               </div>
             </div>
@@ -266,117 +181,55 @@ export default function SaasAdminLayout({
             <button
               type="button"
               onClick={onLogout}
-              title={isAr ? 'تسجيل الخروج' : 'Sign Out'}
-              style={{
-                background: 'none',
-                border: '1px solid rgba(63, 63, 70, 0.5)',
-                borderRadius: '8px',
-                padding: '0.5rem',
-                color: '#ef4444',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                transition: 'all 0.15s'
-              }}
-              onMouseEnter={e => e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.1)'}
-              onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
+              title={t('brand.logout')}
+              aria-label={t('brand.logout')}
+              className="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
             >
-              <LogOut size={16} />
+              <LogOut size={15} />
             </button>
           </div>
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        {/* Top Header Bar */}
-        <header 
-          style={{
-            height: '64px',
-            borderBottom: '1px solid rgba(63, 63, 70, 0.4)',
-            backgroundColor: 'rgba(12, 12, 14, 0.75)',
-            backdropFilter: 'blur(12px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 1.75rem',
-            position: 'sticky',
-            top: 0,
-            zIndex: 20
-          }}
-        >
-          {/* Breadcrumb / Active Status */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-            <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#f4f4f5' }}>
-              {activeTab === 'tenants' && (isAr ? 'المنشآت والشركات المشتركة' : 'Tenant Organizations')}
-              {activeTab === 'plans' && (isAr ? 'الباقات والتراخيص' : 'Plans & Quotas')}
-              {activeTab === 'billing' && (isAr ? 'إيرادات المنصة والتحصيل' : 'Revenue & Billing')}
-              {activeTab === 'health' && (isAr ? 'صحة الخوادم والبيانات' : 'Infrastructure Health')}
-            </span>
-
-            <span 
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                padding: '3px 8px',
-                borderRadius: '999px',
-                backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                border: '1px solid rgba(16, 185, 129, 0.3)',
-                fontSize: '0.74rem',
-                color: '#34d399',
-                fontWeight: 600
-              }}
-            >
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#10b981' }} />
-              {isAr ? 'الخوادم متصلة ومستقرة' : 'Cluster Healthy'}
+      {/* Main Viewport */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Sticky Top Header */}
+        <header className="h-16 bg-white/95 dark:bg-zinc-900/95 backdrop-blur border-b border-slate-200 dark:border-zinc-800 px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 truncate m-0">
+              {activeNavTitle}
+            </h1>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span>{t('brand.clusterHealthy')}</span>
             </span>
           </div>
 
-          {/* Controls: Lang, Theme */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onToggleLang}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                padding: '0.45rem 0.75rem',
-                borderRadius: '8px',
-                border: '1px solid rgba(63, 63, 70, 0.5)',
-                backgroundColor: 'rgba(24, 24, 27, 0.6)',
-                color: '#d4d4d8',
-                fontSize: '0.8rem',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700 text-xs font-semibold transition-colors cursor-pointer"
             >
               <Globe size={14} />
-              <span>{isAr ? 'English' : 'عربي'}</span>
+              <span>{t('brand.switchLang')}</span>
             </button>
 
             <button
               type="button"
               onClick={onToggleTheme}
-              style={{
-                padding: '0.45rem',
-                borderRadius: '8px',
-                border: '1px solid rgba(63, 63, 70, 0.5)',
-                backgroundColor: 'rgba(24, 24, 27, 0.6)',
-                color: '#d4d4d8',
-                cursor: 'pointer'
-              }}
-              title={isAr ? 'تبديل المظهر' : 'Toggle Theme'}
+              title={t('brand.toggleTheme')}
+              aria-label={t('brand.toggleTheme')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700 text-xs font-semibold transition-colors cursor-pointer"
             >
-              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              <span>{theme === 'dark' ? t('brand.lightMode') : t('brand.darkMode')}</span>
             </button>
           </div>
         </header>
 
-        {/* Content Body */}
-        <main style={{ flex: 1, padding: '1.75rem', overflowY: 'auto' }}>
+        {/* Scrollable Content */}
+        <main className="flex-1 p-6 overflow-y-auto">
           {children}
         </main>
       </div>

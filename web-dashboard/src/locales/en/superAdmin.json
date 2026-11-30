@@ -1,0 +1,287 @@
+{
+  "brand": {
+    "title": "ZiloX Platform",
+    "badge": "Central Platform Administration",
+    "roleSubtitle": "Platform Owner",
+    "navGroupTitle": "Control Plane",
+    "clusterHealthy": "System Connected & Healthy",
+    "logout": "Sign Out",
+    "toggleTheme": "Toggle Light/Dark Theme",
+    "lightMode": "Light",
+    "darkMode": "Dark",
+    "switchLang": "عربي"
+  },
+  "nav": {
+    "tenants": "Registered Organizations",
+    "tenantsBadge": "Core",
+    "users": "Global Users & Accounts",
+    "usersBadge": "Live",
+    "plans": "Plans & Entitlements",
+    "billing": "Revenue & Billing",
+    "health": "Server Health & Backups",
+    "healthBadge": "Online"
+  },
+  "impersonation": {
+    "bannerTitle": "Browsing tenant workspace as Platform Owner",
+    "returnBtn": "Return to Super Admin",
+    "enteredToast": "Signed in as tenant support for \"{name}\".",
+    "returnedToast": "Returned to Platform Super Admin dashboard."
+  },
+  "tenants": {
+    "title": "Registered Organizations",
+    "subtitle": "Manage subscriptions, tiers, quotas, and lifecycle across all tenants",
+    "kpis": {
+      "totalTenants": "Total Organizations",
+      "totalBranchesHint": "{count} active branches & warehouses",
+      "activeAndTrial": "Active & Trial",
+      "suspendedCount": "{count} suspended",
+      "expiringSoon": "Expiring Soon",
+      "expiringHint": "Within next 7 days",
+      "totalEmployees": "Total Employees",
+      "employeesHint": "Across active & trial organizations"
+    },
+    "filters": {
+      "searchPlaceholder": "Search by organization name, identifier, or owner...",
+      "allStatuses": "All Statuses",
+      "allPlans": "All Plans"
+    },
+    "actions": {
+      "refresh": "Refresh",
+      "addTenant": "Add Organization",
+      "impersonate": "Impersonate",
+      "renewOrChangePlan": "Renew / Change Plan",
+      "editQuotas": "Edit Quotas & Limits",
+      "resetOwnerPassword": "Reset Owner Password",
+      "suspend": "Suspend Organization",
+      "activate": "Activate Organization",
+      "delete": "Delete Organization",
+      "save": "Save Changes",
+      "cancel": "Cancel",
+      "confirmDelete": "Confirm Permanent Delete"
+    },
+    "status": {
+      "active": "Active",
+      "trial": "Trial",
+      "expired": "Expired",
+      "suspended": "Suspended"
+    },
+    "columns": {
+      "tenant": "Organization & Identifier",
+      "region": "Country & Currency",
+      "planExpiry": "Plan & Expiry",
+      "quotas": "Branches & Staff",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "labels": {
+      "expiresOn": "Expires",
+      "lifetime": "Lifetime",
+      "branchesUnit": "branches",
+      "usersUnit": "staff",
+      "unlimited": "Unlimited",
+      "emptyState": "No organizations match your current filter.",
+      "monthly": "Monthly",
+      "annual": "Annual"
+    },
+    "modals": {
+      "renewTitle": "Renew or Change Subscription Plan",
+      "renewPlanLabel": "Select Tier",
+      "renewCycleLabel": "Billing Cycle",
+      "renewStatusLabel": "Organization Status",
+      "renewExpiryLabel": "Expiry Date",
+      "quotasTitle": "Edit Organization Quotas",
+      "maxBranchesLabel": "Max Branches / Warehouses",
+      "maxUsersLabel": "Max Users",
+      "resetPwTitle": "Reset Organization Owner Password",
+      "resetPwDesc": "Enter a practical new password for the owner of \"{name}\" (minimum 6 characters).",
+      "newPasswordLabel": "New Password",
+      "deleteTitle": "Permanently Delete Organization",
+      "deleteWarning": "This permanently removes \"{name}\" and its users and records. Type the organization identifier to confirm:",
+      "confirmSlugPlaceholder": "Type identifier here"
+    },
+    "toasts": {
+      "planUpdated": "Subscription plan and entitlements updated.",
+      "quotasUpdated": "Organization quotas updated.",
+      "statusUpdated": "Organization status updated.",
+      "passwordReset": "Owner password reset successfully.",
+      "tenantDeleted": "Organization permanently deleted."
+    }
+  },
+  "users": {
+    "title": "Global Users & Accounts",
+    "subtitle": "Searchable directory of all accounts across registered organizations",
+    "kpis": {
+      "total": "Total Accounts",
+      "active": "Active Accounts",
+      "owners": "Organization Owners",
+      "cashiers": "Cashiers"
+    },
+    "filters": {
+      "searchPlaceholder": "Search by name, username, phone, or organization...",
+      "allTenants": "All Organizations",
+      "allRoles": "All Roles",
+      "allStatuses": "All Statuses",
+      "activeOnly": "Active Only",
+      "inactiveOnly": "Suspended Only"
+    },
+    "columns": {
+      "user": "User",
+      "usernamePhone": "Account & Phone",
+      "tenant": "Organization",
+      "role": "Role",
+      "status": "Status",
+      "lastLogin": "Last Login",
+      "actions": "Actions"
+    },
+    "roles": {
+      "PlatformSuperAdmin": "Platform Owner",
+      "SuperAdmin": "Tenant Owner",
+      "BranchManager": "Branch Manager",
+      "Accountant": "Accountant",
+      "Storekeeper": "Storekeeper",
+      "Cashier": "Cashier"
+    },
+    "status": {
+      "active": "Active",
+      "inactive": "Disabled"
+    },
+    "actions": {
+      "resetPassword": "Reset Password",
+      "disable": "Disable",
+      "enable": "Enable"
+    },
+    "modals": {
+      "resetPwTitle": "Reset User Password",
+      "resetPwDesc": "Set a new password for \"{name}\" (minimum 6 characters)."
+    },
+    "labels": {
+      "neverLoggedIn": "Never signed in",
+      "platformAccount": "Platform Control",
+      "emptyState": "No matching accounts found."
+    },
+    "toasts": {
+      "passwordReset": "Password updated successfully.",
+      "statusUpdated": "Account status updated."
+    }
+  },
+  "plans": {
+    "title": "Plans & Entitlements",
+    "subtitle": "Configure tier pricing, quotas, and included feature modules with live tenant sync",
+    "tierNames": {
+      "Starter": "Starter Plan",
+      "Business": "Business Plan",
+      "Enterprise": "Enterprise Plan"
+    },
+    "fields": {
+      "monthlyIqd": "Monthly Price (IQD)",
+      "annualIqd": "Annual Price (IQD)",
+      "monthlyUsd": "Monthly Price (USD)",
+      "annualUsd": "Annual Price (USD)",
+      "maxUsers": "Max Users",
+      "maxWarehouses": "Max Warehouses",
+      "maxBranches": "Max Branches",
+      "aiRequests": "Monthly AI Requests",
+      "includedFeatures": "Included Features",
+      "subscribers": "Subscribers"
+    },
+    "actions": {
+      "saveAndSync": "Save & Sync All Tenants",
+      "saving": "Saving & Syncing..."
+    },
+    "labels": {
+      "unlimitedPlaceholder": "0 = Unlimited",
+      "enterpriseLockedAll": "All platform features remain unlocked on Enterprise tier"
+    },
+    "toasts": {
+      "savedAndSynced": "Plan saved and synchronized across {count} tenants."
+    }
+  },
+  "billing": {
+    "title": "Platform Revenue & Billing",
+    "subtitle": "Track monthly subscription revenue, upcoming renewals, and payment receipts",
+    "kpis": {
+      "monthlyRevenue": "Monthly Revenue",
+      "activeSubscriptions": "Active Subscriptions",
+      "upcomingRenewals": "Upcoming Renewals"
+    },
+    "actions": {
+      "recordPayment": "Record Subscription Payment",
+      "submitPayment": "Save & Issue Receipt"
+    },
+    "columns": {
+      "tenant": "Organization",
+      "plan": "Plan",
+      "amount": "Amount",
+      "method": "Payment Method",
+      "date": "Date",
+      "receipt": "Receipt No."
+    },
+    "methods": {
+      "ZainCash": "ZainCash",
+      "QiCard": "QiCard",
+      "Cash": "Cash",
+      "BankTransfer": "Bank Transfer"
+    },
+    "modal": {
+      "title": "Record Subscription Payment",
+      "selectTenant": "Select Organization",
+      "planTier": "Plan Tier",
+      "cycle": "Billing Cycle",
+      "amount": "Amount Paid",
+      "currency": "Currency",
+      "method": "Payment Method",
+      "receipt": "Receipt Number (optional)",
+      "notes": "Notes",
+      "renewFlag": "Extend and activate organization subscription automatically"
+    },
+    "labels": {
+      "emptyPayments": "No subscription payments recorded yet.",
+      "upcomingTitle": "Due within 14 days"
+    },
+    "toasts": {
+      "paymentRecorded": "Subscription payment recorded successfully."
+    }
+  },
+  "health": {
+    "title": "Server Health & Backups",
+    "subtitle": "Live diagnostics for API runtime, PostgreSQL database, Redis cache, and platform backups",
+    "cards": {
+      "apiTitle": ".NET Core API Runtime",
+      "dbTitle": "PostgreSQL Database",
+      "redisTitle": "Redis Cache",
+      "storageTitle": "Data & Active Tenants"
+    },
+    "labels": {
+      "healthy": "Healthy",
+      "unhealthy": "Offline",
+      "notConfigured": "Not Configured",
+      "uptime": "Uptime",
+      "memory": "Working Memory",
+      "latency": "Latency",
+      "dbSize": "Database Size",
+      "activeTenants": "Active Tenants",
+      "totalUsers": "Total Users",
+      "minutes": "min",
+      "ms": "ms",
+      "mb": "MB"
+    },
+    "actions": {
+      "downloadFullBackup": "Download Full System Backup"
+    },
+    "toasts": {
+      "backupDownloaded": "Full system backup downloaded.",
+      "backupFailed": "Failed to export full system backup."
+    }
+  },
+  "errors": {
+    "ERR_FORBIDDEN_PERMISSION_DENIED": "This action requires Platform Owner privileges.",
+    "ERR_TENANT_NOT_FOUND": "The requested organization was not found.",
+    "ERR_USER_NOT_FOUND": "The requested user account was not found.",
+    "ERR_CONFIRMATION_SLUG_MISMATCH": "Confirmation identifier does not match this organization.",
+    "ERR_TENANT_DELETE_FAILED": "Could not delete this organization.",
+    "ERR_SUBSCRIPTION_UPDATE_FAILED": "Failed to update subscription tier or renewal.",
+    "ERR_INVALID_PAYMENT_PAYLOAD": "Please select an organization and enter an amount greater than 0.",
+    "ERR_PAYMENT_RECORD_FAILED": "Failed to record subscription payment.",
+    "ERR_LOAD_FAILED": "Failed to load data from server."
+  }
+}

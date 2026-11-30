@@ -26,7 +26,7 @@ export interface Tenant {
   activeBranchesCount: number;
   activeUsersCount: number;
   isActive: boolean;
-  status?: 'active' | 'trial' | 'pending' | 'suspended';
+  status?: 'active' | 'trial' | 'expired' | 'pending' | 'suspended';
   createdAt: string;
   adminFullName: string;
   adminUsername: string;
@@ -999,8 +999,15 @@ export async function fetchSuperAdminTenantsApi(): Promise<{
   metrics: {
     totalTenants: number;
     activeTenants: number;
+    activeCount: number;
+    trialCount: number;
+    expiredCount: number;
     suspendedTenants: number;
+    suspendedCount: number;
     expiringSoonTenants: number;
+    expiringSoonCount: number;
+    totalEmployees: number;
+    totalBranches: number;
   };
 }> {
   const token = getStoredJwtToken();
@@ -1008,18 +1015,23 @@ export async function fetchSuperAdminTenantsApi(): Promise<{
     throw new Error('ERR_TENANTS_FETCH_FAILED');
   }
 
-  const res = await fetch('/api/super-admin/tenants', {
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  const [listRes, summaryRes] = await Promise.all([
+    fetch('/api/super-admin/tenants', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    fetch('/api/super-admin/tenants/summary', {
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => null),
+  ]);
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => null);
+  if (!listRes.ok) {
+    const err = await listRes.json().catch(() => null);
     throw new Error(err?.errorCode || 'ERR_TENANTS_FETCH_FAILED');
   }
 
-  const json = await res.json();
+  const json = await listRes.json();
+  const summaryJson = summaryRes && summaryRes.ok ? await summaryRes.json().catch(() => null) : null;
+  const s = summaryJson?.summary || {};
   const rawList: any[] = Array.isArray(json?.tenants) ? json.tenants : [];
   const mapped: Tenant[] = rawList.map((t) => ({
     id: String(t.id),
@@ -1051,15 +1063,281 @@ export async function fetchSuperAdminTenantsApi(): Promise<{
   mapped.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   const m = json?.metrics || {};
+  const activeCount = Number(s.activeCount ?? m.activeCount ?? mapped.filter((x) => x.isActive && x.status !== 'trial').length);
+  const trialCount = Number(s.trialCount ?? m.trialCount ?? mapped.filter((x) => x.isActive && x.status === 'trial').length);
+  const expiredCount = Number(s.expiredCount ?? m.expiredCount ?? mapped.filter((x) => x.status === 'expired').length);
+  const suspendedCount = Number(s.suspendedCount ?? m.suspendedCount ?? mapped.filter((x) => !x.isActive).length);
+  const expiringSoonCount = Number(s.expiringSoonCount ?? m.expiringSoonCount ?? 0);
+
   return {
     tenants: mapped,
     metrics: {
-      totalTenants: Number(m.totalTenants ?? mapped.length),
-      activeTenants: Number(m.activeTenants ?? mapped.filter((x) => x.isActive).length),
-      suspendedTenants: Number(m.suspendedTenants ?? mapped.filter((x) => !x.isActive).length),
-      expiringSoonTenants: Number(m.expiringSoonTenants ?? 0),
+      totalTenants: Number(s.totalTenants ?? m.totalTenants ?? mapped.length),
+      activeTenants: Number(s.activeAndTrialCount ?? m.activeTenants ?? (activeCount + trialCount)),
+      activeCount,
+      trialCount,
+      expiredCount,
+      suspendedTenants: suspendedCount,
+      suspendedCount,
+      expiringSoonTenants: expiringSoonCount,
+      expiringSoonCount,
+      totalEmployees: Number(s.totalEmployees ?? m.totalEmployees ?? mapped.filter((x) => x.isActive).reduce((acc, x) => acc + (x.activeUsersCount || 0), 0)),
+      totalBranches: Number(s.totalBranches ?? m.totalBranches ?? mapped.filter((x) => x.isActive).reduce((acc, x) => acc + (x.activeBranchesCount || 0), 0)),
     },
   };
+}
+
+function getSuperAdminAuthHeaders(): Record<string, string> {
+  const token = getStoredJwtToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+export async function renewOrChangeTenantPlanApi(
+  tenantId: string,
+  payload: {
+    plan: 'Starter' | 'Business' | 'Enterprise' | 'Pro';
+    billingCycle: 'Monthly' | 'Annual' | 'Lifetime';
+    status: 'active' | 'trial' | 'suspended';
+    expiresAt?: string | null;
+  }
+): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/renew-or-change-plan`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_SUBSCRIPTION_UPDATE_FAILED' };
+}
+
+export async function updateTenantQuotasApi(
+  tenantId: string,
+  maxBranches: number,
+  maxUsers: number
+): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/quotas`, {
+    method: 'PATCH',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ maxBranches, maxUsers }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_SUBSCRIPTION_UPDATE_FAILED' };
+}
+
+export async function toggleTenantStatusApi(
+  tenantId: string
+): Promise<{ ok: boolean; isActive?: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/toggle-status`, {
+    method: 'PATCH',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, isActive: data?.isActive } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function resetTenantOwnerPasswordApi(
+  tenantId: string,
+  newPassword: string
+): Promise<{ ok: boolean; errorCode?: string; details?: { minLength?: number } }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/reset-owner-password`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ newPassword: normalizePracticalPassword(newPassword) }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_PASSWORD_TOO_SHORT', details: data?.details };
+}
+
+export async function deleteTenantApi(
+  tenantId: string,
+  confirmationSlug: string
+): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch(
+    `/api/super-admin/tenants/${encodeURIComponent(tenantId)}?confirmationSlug=${encodeURIComponent(confirmationSlug)}`,
+    {
+      method: 'DELETE',
+      headers: getSuperAdminAuthHeaders(),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_TENANT_DELETE_FAILED' };
+}
+
+export interface GlobalPlatformUserItem {
+  id: string;
+  fullName: string;
+  username: string;
+  rawUsername: string;
+  phone: string;
+  email: string;
+  role: string;
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  branchId: string;
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export async function fetchGlobalUsersApi(): Promise<{
+  summary: { totalUsers: number; activeUsers: number; ownersCount: number; cashiersCount: number };
+  users: GlobalPlatformUserItem[];
+}> {
+  const res = await fetch('/api/super-admin/users', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    summary: data?.summary || { totalUsers: 0, activeUsers: 0, ownersCount: 0, cashiersCount: 0 },
+    users: Array.isArray(data?.users) ? data.users : [],
+  };
+}
+
+export async function resetGlobalUserPasswordApi(
+  userId: string,
+  newPassword: string
+): Promise<{ ok: boolean; errorCode?: string; details?: { minLength?: number } }> {
+  const res = await fetch(`/api/super-admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ newPassword: normalizePracticalPassword(newPassword) }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_PASSWORD_TOO_SHORT', details: data?.details };
+}
+
+export async function toggleGlobalUserStatusApi(
+  userId: string
+): Promise<{ ok: boolean; isActive?: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/users/${encodeURIComponent(userId)}/toggle-status`, {
+    method: 'PATCH',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, isActive: data?.isActive } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export interface PlatformPlanConfigItem {
+  planKey: 'Starter' | 'Business' | 'Enterprise';
+  monthlyPriceIqd: number;
+  annualPriceIqd: number;
+  monthlyPriceUsd: number;
+  annualPriceUsd: number;
+  maxUsers: number | null;
+  maxWarehouses: number | null;
+  maxBranches: number | null;
+  monthlyAiRequests: number;
+  includedFeatures: string[];
+  subscribersCount: number;
+  updatedAt?: string;
+}
+
+export async function fetchPlatformPlansApi(): Promise<{
+  availableFeatureKeys: string[];
+  plans: PlatformPlanConfigItem[];
+}> {
+  const res = await fetch('/api/super-admin/plans', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    availableFeatureKeys: Array.isArray(data?.availableFeatureKeys) ? data.availableFeatureKeys : [],
+    plans: Array.isArray(data?.plans) ? data.plans : [],
+  };
+}
+
+export async function updatePlatformPlanApi(
+  planKey: string,
+  payload: Omit<PlatformPlanConfigItem, 'planKey' | 'subscribersCount' | 'updatedAt'>
+): Promise<{ ok: boolean; syncedTenantsCount?: number; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/plans/${encodeURIComponent(planKey)}`, {
+    method: 'PUT',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, syncedTenantsCount: data?.syncedTenantsCount ?? 0 } : { ok: false, errorCode: data?.errorCode || 'ERR_SUBSCRIPTION_UPDATE_FAILED' };
+}
+
+export interface PlatformBillingPaymentItem {
+  id: string;
+  tenantId: string;
+  tenantName: string;
+  planTier: string;
+  billingCycle: string;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  receiptNumber: string;
+  notes: string;
+  paidAt: string;
+  recordedBy: string;
+}
+
+export async function fetchBillingSummaryApi(): Promise<{
+  kpis: {
+    monthlyRevenueIqd: number;
+    monthlyRevenueUsd: number;
+    activeSubscriptionsCount: number;
+    upcomingRenewalsCount: number;
+  };
+  upcomingRenewals: Array<{ tenantId: string; tenantName: string; slug: string; planTier: string; expiresAt: string }>;
+  payments: PlatformBillingPaymentItem[];
+}> {
+  const res = await fetch('/api/super-admin/billing/summary', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    kpis: data?.kpis || { monthlyRevenueIqd: 0, monthlyRevenueUsd: 0, activeSubscriptionsCount: 0, upcomingRenewalsCount: 0 },
+    upcomingRenewals: Array.isArray(data?.upcomingRenewals) ? data.upcomingRenewals : [],
+    payments: Array.isArray(data?.payments) ? data.payments : [],
+  };
+}
+
+export async function recordBillingPaymentApi(payload: {
+  tenantId: string;
+  planTier: string;
+  billingCycle: string;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  receiptNumber?: string;
+  notes?: string;
+  renewTenantSubscription: boolean;
+}): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch('/api/super-admin/billing/payments', {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_PAYMENT_RECORD_FAILED' };
+}
+
+export interface PlatformSystemHealthData {
+  checkedAtUtc: string;
+  api: { status: string; uptimeSeconds: number; memoryMb: number; runtime: string };
+  database: { status: string; latencyMs: number; sizeBytes: number; provider: string };
+  redis: { status: string; configured: boolean; latencyMs: number };
+  metrics: { activeTenantsCount: number; totalTenantsCount: number; totalUsersCount: number };
+}
+
+export async function fetchSystemHealthApi(): Promise<PlatformSystemHealthData> {
+  const res = await fetch('/api/super-admin/system-health', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return data;
+}
+
+export async function exportPlatformBackupApi(): Promise<Blob> {
+  const token = getStoredJwtToken();
+  const res = await fetch('/api/super-admin/backup/export', {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error('ERR_LOAD_FAILED');
+  return await res.blob();
 }
 
 export async function createSuperAdminTenantApi(input: CreateTenantInput): Promise<{

@@ -534,6 +534,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("29_purchase_stock_schema_alignment.sql");
                 RunScriptSafe("30_cashier_shifts_and_automation.sql");
                 RunScriptSafe("31_plan_entitlements_and_ui_visibility.sql");
+                RunScriptSafe("32_superadmin_platform_billing_and_plans.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -616,6 +617,36 @@ using (var scope = app.Services.CreateScope())
                         ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMPTZ NULL,
                         ADD COLUMN IF NOT EXISTS last_backup_at TIMESTAMPTZ NULL,
                         ADD COLUMN IF NOT EXISTS ui_visibility_json jsonb NULL;
+
+                    CREATE TABLE IF NOT EXISTS platform_plan_configs (
+                        plan_key VARCHAR(30) PRIMARY KEY,
+                        monthly_price_iqd NUMERIC(18, 4) NOT NULL DEFAULT 0,
+                        annual_price_iqd NUMERIC(18, 4) NOT NULL DEFAULT 0,
+                        monthly_price_usd NUMERIC(18, 4) NOT NULL DEFAULT 0,
+                        annual_price_usd NUMERIC(18, 4) NOT NULL DEFAULT 0,
+                        max_users INT NULL,
+                        max_warehouses INT NULL,
+                        max_branches INT NULL,
+                        monthly_ai_requests INT NOT NULL DEFAULT 0,
+                        included_features_json jsonb NULL,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+
+                    CREATE TABLE IF NOT EXISTS platform_billing_payments (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        tenant_id UUID NOT NULL,
+                        tenant_name VARCHAR(200) NOT NULL,
+                        plan_tier VARCHAR(30) NOT NULL,
+                        billing_cycle VARCHAR(20) NOT NULL DEFAULT 'Monthly',
+                        amount NUMERIC(18, 4) NOT NULL,
+                        currency VARCHAR(10) NOT NULL DEFAULT 'IQD',
+                        payment_method VARCHAR(30) NOT NULL DEFAULT 'Cash',
+                        receipt_number VARCHAR(80) NOT NULL,
+                        notes VARCHAR(500) NULL,
+                        paid_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        recorded_by VARCHAR(150) NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
 
                     CREATE TABLE IF NOT EXISTS audit_logs (
                         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -1049,6 +1049,8 @@ public class AuthController : ControllerBase
         _ => null
     };
 
+    internal static UserProfileDto BuildDefaultUserProfile(UserRole role) => BuildUserProfile(role);
+
     private static UserProfileDto BuildUserProfile(UserRole role, UserAccountRecord? matchedAccount = null)
     {
         var profile = role switch
@@ -1208,7 +1210,7 @@ public class AuthController : ControllerBase
     }
 
 
-    private static string GenerateJwtToken(UserProfileDto user)
+    internal static string GenerateJwtToken(UserProfileDto user)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes("ZiloxEnterpriseSecretSigningKey2026_SecureKeyForJwtTokenAuth!!");
@@ -1480,9 +1482,19 @@ public class AuthController : ControllerBase
         });
     }
 
+    [Authorize]
     [HttpPost("superadmin/tenants/{id}/impersonate")]
     public async Task<ActionResult> ImpersonateTenant(string id, CancellationToken ct)
     {
+        var role = User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
+        if (!string.Equals(role, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED"
+            });
+        }
         if (_context != null)
         {
             var dbTenant = Guid.TryParse(id, out var parsedTenantGuid)

@@ -459,15 +459,29 @@ function DashboardApp() {
 
       if (currentUser?.role === 'PlatformSuperAdmin') {
         sessionStorage.setItem('zilox_impersonating_superadmin', JSON.stringify(currentUser));
+        const currentAdminToken =
+          localStorage.getItem('zilox_auth_token') ||
+          localStorage.getItem('logistock_erp_jwt_token') ||
+          localStorage.getItem('token') ||
+          '';
+        if (currentAdminToken) {
+          sessionStorage.setItem('zilox_impersonating_superadmin_token', currentAdminToken);
+        }
         setImpersonatingSuperAdminProfile(currentUser);
       }
 
       // Issue a live tenant-scoped JWT from backend when SuperAdmin impersonates
       try {
-        const res = await fetch(`/api/v1/auth/superadmin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
+        let res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
           method: 'POST',
           headers: getTenantAuthHeaders()
         });
+        if (res.status === 404) {
+          res = await fetch(`/api/v1/auth/superadmin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
+            method: 'POST',
+            headers: getTenantAuthHeaders()
+          });
+        }
         if (res.ok) {
           const data = await res.json().catch(() => null);
           const issuedToken = data?.token || data?.Token;
@@ -478,7 +492,7 @@ function DashboardApp() {
           if (data?.user?.tenantId) profile.tenantId = data.user.tenantId;
         }
       } catch {
-        // Fallback smoothly when backend is unreachable
+        // Offline demo fallback
       }
 
       setProducts([]);
@@ -494,11 +508,9 @@ function DashboardApp() {
       setTransactions(getStoredTransactions());
       setWarehouses(getStoredWarehouses());
       setActiveNav(profile.defaultRoute || 'Dashboard');
-      showToast(isAr 
-        ? `تم الدخول كعميل (Impersonation): مدير منشأة "${tenant.name}"` 
-        : `Impersonating: Admin of "${tenant.name}"`);
+      showToast(getTranslation(lang, 'superAdmin.impersonation.enteredToast').replace('{name}', tenant.name));
     } else {
-      showToast(isAr ? 'لا يوجد حساب مدير مسجل لهذه المنشأة' : 'No admin found for this tenant');
+      showToast(getTranslation(lang, 'superAdmin.errors.ERR_USER_NOT_FOUND'));
     }
   };
 
@@ -509,9 +521,15 @@ function DashboardApp() {
       setTransactions([]);
       setWarehouses([]);
 
+      const originalToken = sessionStorage.getItem('zilox_impersonating_superadmin_token');
+      if (originalToken) {
+        saveStoredJwtToken(originalToken);
+      }
+      sessionStorage.removeItem('zilox_impersonating_superadmin_token');
+      sessionStorage.removeItem('zilox_impersonating_superadmin');
+
       setCurrentUser(impersonatingSuperAdminProfile);
       saveStoredAuthSession(impersonatingSuperAdminProfile);
-      sessionStorage.removeItem('zilox_impersonating_superadmin');
       setImpersonatingSuperAdminProfile(null);
       // Reload isolated data for platform superadmin
       setProducts(getStoredProducts());
@@ -519,7 +537,7 @@ function DashboardApp() {
       setTransactions(getStoredTransactions());
       setWarehouses(getStoredWarehouses());
       setSaasAdminTab('tenants');
-      showToast(isAr ? 'تمت العودة إلى لوحة تحكم مالك المنصة (SaaS Super Admin)' : 'Returned to Platform Super Admin');
+      showToast(getTranslation(lang, 'superAdmin.impersonation.returnedToast'));
     }
   };
 
@@ -1833,44 +1851,25 @@ function DashboardApp() {
 
   return (
     <div className={`logistock-app ${lang === 'ar' ? 'rtl-layout' : ''}`}>
-      {/* Impersonation Banner */}
+      {/* Persistent Amber Impersonation Banner */}
       {impersonatingSuperAdminProfile && (
-        <div 
-          style={{
-            gridColumn: '1 / -1',
-            backgroundColor: '#0284c7',
-            color: '#ffffff',
-            padding: '0.5rem 1.5rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '0.85rem',
-            fontWeight: 700,
-            zIndex: 9999
-          }}
+        <div
+          role="status"
+          className="col-span-full bg-amber-400 dark:bg-amber-500 text-amber-950 border-b border-amber-500 px-5 py-2.5 flex items-center justify-between gap-3 text-xs font-bold z-[9999]"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span>{isAr ? 'وضع الدخول كعميل لتقديم الدعم الفني (Impersonation Mode):' : 'Impersonation Mode (Tech Support):'}</span>
-            <span style={{ backgroundColor: 'rgba(0,0,0,0.25)', padding: '2px 8px', borderRadius: '4px' }}>
-              {currentUser.tenantName || currentUser.tenantSlug || 'مؤسسة مصطفى'} (@{currentUser.tenantSlug || 'm'})
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">{getTranslation(lang, 'superAdmin.impersonation.bannerTitle')}</span>
+            <span className="px-2 py-0.5 rounded-md bg-amber-950/15 text-amber-950 font-extrabold shrink-0" dir="ltr">
+              {currentUser.tenantName || currentUser.tenantSlug} (@{currentUser.tenantSlug})
             </span>
           </div>
 
           <button
             type="button"
             onClick={handleReturnToPlatformSuperAdmin}
-            style={{
-              backgroundColor: '#ffffff',
-              color: '#0369a1',
-              border: 'none',
-              borderRadius: '6px',
-              padding: '0.35rem 0.85rem',
-              fontSize: '0.8rem',
-              fontWeight: 800,
-              cursor: 'pointer'
-            }}
+            className="px-3 py-1 rounded-lg bg-amber-950 text-amber-50 hover:bg-amber-900 text-xs font-bold transition-colors cursor-pointer shrink-0"
           >
-            {isAr ? '← إنهاء الجلسة والعودة للوحة المالك' : '← Exit to SaaS Super Admin'}
+            {getTranslation(lang, 'superAdmin.impersonation.returnBtn')}
           </button>
         </div>
       )}

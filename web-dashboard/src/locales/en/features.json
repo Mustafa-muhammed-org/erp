@@ -133,6 +133,50 @@
     "CreditLimits": {
       "title": "Customer Credit Ledger",
       "description": "Set customer credit limits and track receivable balances."
+    },
+    "CashAndCreditSales": {
+      "title": "Cash & Credit Sales",
+      "description": "Issue cash and credit sales invoices with receivable tracking."
+    },
+    "Returns": {
+      "title": "Sales & Purchase Returns",
+      "description": "Process customer and supplier returns with stock & ledger reversal."
+    },
+    "Purchases": {
+      "title": "Purchase Invoices",
+      "description": "Record supplier purchase bills and update inventory cost."
+    },
+    "Suppliers": {
+      "title": "Suppliers Directory",
+      "description": "Manage supplier profiles, payable ledgers, and settlements."
+    },
+    "BasicInventoryAndFifo": {
+      "title": "Core Inventory & FIFO",
+      "description": "Track stock quantities and cost layers using FIFO costing."
+    },
+    "SingleCashbox": {
+      "title": "Primary Treasury Cashbox",
+      "description": "Manage daily cash inflows and outflows in the primary register."
+    },
+    "Expenses": {
+      "title": "Daily Operating Expenses",
+      "description": "Record and categorize store expenses from cashbox or bank."
+    },
+    "Vouchers": {
+      "title": "Receipt & Payment Vouchers",
+      "description": "Issue customer receipt and supplier payment vouchers."
+    },
+    "SecurityAndCostMasking": {
+      "title": "Cost Price & Margin Masking",
+      "description": "Hide purchase cost and net margins from restricted roles."
+    },
+    "BasicReports": {
+      "title": "Core Sales & Treasury Reports",
+      "description": "Daily sales summaries, cashbox movements, and item totals."
+    },
+    "CashRounding250": {
+      "title": "IQD 250 Rounding",
+      "description": "Automatically round IQD cash totals to the nearest 250 IQD step."
     }
   }
 }

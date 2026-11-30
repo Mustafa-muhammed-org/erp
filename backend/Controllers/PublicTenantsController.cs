@@ -219,12 +219,13 @@ public class PublicTenantsController : ControllerBase
             // that the EF model doesn't know about, so EF can't order these inserts itself.
             await _dbContext.SaveChangesAsync();
 
-            // Create Default Main Warehouse
+            // Create Default Main Warehouse & Main Branch
             var warehouse = new ERP.Warehouse.Api.Models.Warehouse
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
                 Code = "WH-01",
+                Type = "STORE",
                 Name = "المستودع الرئيسي",
                 LocationAddress = "الفرع الرئيسي - الإدارة المركزية",
                 ManagerName = dto.AdminFullName.Trim(),

@@ -15,15 +15,21 @@ namespace ERP.Warehouse.Api.Controllers;
 public class SuperAdminTenantsController : ControllerBase
 {
     private readonly ITenantFeatureService _featureService;
+    private readonly IFeatureGateService _featureGateService;
+    private readonly ITenantPlanService _planService;
     private readonly AppDbContext _dbContext;
     private readonly ILogger<SuperAdminTenantsController> _logger;
 
     public SuperAdminTenantsController(
         ITenantFeatureService featureService,
+        IFeatureGateService featureGateService,
+        ITenantPlanService planService,
         AppDbContext dbContext,
         ILogger<SuperAdminTenantsController> logger)
     {
         _featureService = featureService;
+        _featureGateService = featureGateService;
+        _planService = planService;
         _dbContext = dbContext;
         _logger = logger;
     }
@@ -87,12 +93,17 @@ public class SuperAdminTenantsController : ControllerBase
         var items = tenants.Select(t =>
         {
             var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(t);
-            var isTrial = t.TrialEndsAt.HasValue && t.TrialEndsAt.Value > now && t.IsActive;
+            var effectiveCycle = _planService.ResolveEffectiveBillingCycle(t);
+            var expiresAt = t.SubscriptionExpiresAt ?? t.ExpiresAt;
+            var isTrial = t.IsActive && t.TrialEndsAt.HasValue && t.TrialEndsAt.Value > now;
+            var isExpired = t.IsActive && effectiveCycle != BillingCycle.Lifetime && expiresAt.HasValue && expiresAt.Value < now;
             var status = !t.IsActive
                 ? "suspended"
                 : isTrial
                     ? "trial"
-                    : "active";
+                    : isExpired
+                        ? "expired"
+                        : "active";
 
             ownerLookup.TryGetValue(t.Id, out var owner);
             var adminUsername = owner != null
@@ -109,9 +120,9 @@ public class SuperAdminTenantsController : ControllerBase
                 plan = effectivePlan.ToString(),
                 planTier = PlanEntitlementsRegistry.ToCanonicalTierName(effectivePlan),
                 planType = (int)effectivePlan,
-                billingCycle = t.BillingCycleType.ToString(),
-                billingCycleType = (int)t.BillingCycleType,
-                expiresAt = t.SubscriptionExpiresAt ?? t.ExpiresAt,
+                billingCycle = effectiveCycle.ToString(),
+                billingCycleType = (int)effectiveCycle,
+                expiresAt,
                 trialEndsAt = t.TrialEndsAt,
                 maxBranches = t.MaxBranches,
                 maxUsers = t.MaxUsers,
@@ -129,22 +140,121 @@ public class SuperAdminTenantsController : ControllerBase
             };
         }).ToList();
 
-        var total = items.Count;
-        var active = items.Count(x => x.isActive);
-        var suspended = total - active;
-        var expiringSoon = items.Count(x => x.isActive && x.expiresAt.HasValue && x.expiresAt.Value <= now.AddDays(7));
+        var totalTenants = items.Count;
+        var activeCount = items.Count(x => x.status == "active");
+        var trialCount = items.Count(x => x.status == "trial");
+        var suspendedCount = items.Count(x => x.status == "suspended");
+        var expiredCount = items.Count(x => x.status == "expired");
+        var expiringSoonCount = items.Count(x =>
+            x.isActive &&
+            x.billingCycle != nameof(BillingCycle.Lifetime) &&
+            x.expiresAt.HasValue &&
+            x.expiresAt.Value >= now &&
+            x.expiresAt.Value <= now.AddDays(7));
+        var totalEmployees = items.Where(x => x.isActive).Sum(x => x.activeUsersCount);
+        var totalBranches = items.Where(x => x.isActive).Sum(x => x.activeBranchesCount);
 
         return Ok(new
         {
             success = true,
             metrics = new
             {
-                totalTenants = total,
-                activeTenants = active,
-                suspendedTenants = suspended,
-                expiringSoonTenants = expiringSoon
+                totalTenants,
+                activeTenants = activeCount + trialCount,
+                activeCount,
+                trialCount,
+                expiredCount,
+                suspendedTenants = suspendedCount,
+                suspendedCount,
+                expiringSoonTenants = expiringSoonCount,
+                expiringSoonCount,
+                totalEmployees,
+                totalBranches
             },
             tenants = items
+        });
+    }
+
+    /// <summary>
+    /// GET /api/super-admin/tenants/summary
+    /// Authoritative aggregate KPI summary synchronized 1:1 with the tenants directory.
+    /// </summary>
+    [HttpGet("summary")]
+    public async Task<ActionResult> GetTenantsSummary(CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED"
+            });
+        }
+
+        var tenants = await _dbContext.Tenants.AsNoTracking().ToListAsync(ct);
+        var activeTenantIds = tenants.Where(t => t.IsActive).Select(t => t.Id).ToHashSet();
+
+        var totalEmployees = await _dbContext.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .CountAsync(u => u.TenantId != null && u.IsActive && activeTenantIds.Contains(u.TenantId.Value), ct);
+
+        var totalBranches = await _dbContext.Warehouses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .CountAsync(w => w.IsActive && w.TenantId != null && activeTenantIds.Contains(w.TenantId.Value), ct);
+
+        var now = DateTime.UtcNow;
+        var activeCount = 0;
+        var trialCount = 0;
+        var suspendedCount = 0;
+        var expiredCount = 0;
+        var expiringSoonCount = 0;
+
+        foreach (var t in tenants)
+        {
+            var cycle = _planService.ResolveEffectiveBillingCycle(t);
+            var expiresAt = t.SubscriptionExpiresAt ?? t.ExpiresAt;
+            if (!t.IsActive)
+            {
+                suspendedCount++;
+                continue;
+            }
+
+            if (t.TrialEndsAt.HasValue && t.TrialEndsAt.Value > now)
+            {
+                trialCount++;
+            }
+            else if (cycle != BillingCycle.Lifetime && expiresAt.HasValue && expiresAt.Value < now)
+            {
+                expiredCount++;
+            }
+            else
+            {
+                activeCount++;
+            }
+
+            if (cycle != BillingCycle.Lifetime && expiresAt.HasValue && expiresAt.Value >= now && expiresAt.Value <= now.AddDays(7))
+            {
+                expiringSoonCount++;
+            }
+        }
+
+        return Ok(new
+        {
+            success = true,
+            summary = new
+            {
+                totalTenants = tenants.Count,
+                activeCount,
+                trialCount,
+                activeAndTrialCount = activeCount + trialCount,
+                expiredCount,
+                suspendedCount,
+                expiringSoonCount,
+                totalEmployees,
+                totalBranches
+            }
         });
     }
 
@@ -275,6 +385,7 @@ public class SuperAdminTenantsController : ControllerBase
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
                 Code = "WH-01",
+                Type = "STORE",
                 Name = "المستودع الرئيسي",
                 LocationAddress = "الفرع الرئيسي",
                 ManagerName = request.AdminFullName.Trim(),
@@ -557,6 +668,358 @@ public class SuperAdminTenantsController : ControllerBase
 
         return Ok(ApiResponse<List<object>>.Ok(presets));
     }
+
+    /// <summary>
+    /// POST /api/super-admin/tenants/{id}/renew-or-change-plan
+    /// Atomically updates subscription tier, billing cycle, status (active/trial/suspended), and expiry date, syncing feature flags.
+    /// </summary>
+    [HttpPost("{id:guid}/renew-or-change-plan")]
+    public async Task<ActionResult> RenewOrChangePlan(
+        [FromRoute] Guid id,
+        [FromBody] RenewOrChangePlanRequestDto request,
+        CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (tenant == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
+        }
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var plan = PlanEntitlementsRegistry.ParsePlan(request?.Plan, tenant.PlanType);
+            var cycle = TenantPlanService.ParseBillingCycle(request?.BillingCycle, tenant.BillingCycleType);
+            DateTime? nextExpiry = cycle == BillingCycle.Lifetime
+                ? null
+                : request?.ExpiresAt ?? (cycle == BillingCycle.Annual
+                    ? DateTime.UtcNow.AddYears(1)
+                    : DateTime.UtcNow.AddMonths(1));
+
+            if (nextExpiry.HasValue && nextExpiry.Value.Kind != DateTimeKind.Utc)
+            {
+                nextExpiry = DateTime.SpecifyKind(nextExpiry.Value, DateTimeKind.Utc);
+            }
+
+            var requestedStatus = (request?.Status ?? string.Empty).Trim().ToLowerInvariant();
+            if (requestedStatus == "suspended")
+            {
+                tenant.IsActive = false;
+            }
+            else if (requestedStatus == "trial")
+            {
+                tenant.IsActive = true;
+                var trialUntil = nextExpiry ?? DateTime.UtcNow.AddDays(14);
+                tenant.TrialEndsAt = trialUntil;
+                nextExpiry = trialUntil;
+            }
+            else if (requestedStatus == "active")
+            {
+                tenant.IsActive = true;
+                tenant.TrialEndsAt = null;
+            }
+
+            PlanEntitlementsRegistry.ApplyPlanToTenant(tenant, plan, cycle, nextExpiry);
+            await _dbContext.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+
+            await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
+
+            return Ok(new
+            {
+                success = true,
+                tenant = new
+                {
+                    id = tenant.Id.ToString(),
+                    plan = plan.ToString(),
+                    planTier = PlanEntitlementsRegistry.ToCanonicalTierName(plan),
+                    billingCycle = cycle.ToString(),
+                    expiresAt = tenant.SubscriptionExpiresAt ?? tenant.ExpiresAt,
+                    trialEndsAt = tenant.TrialEndsAt,
+                    isActive = tenant.IsActive,
+                    maxBranches = tenant.MaxBranches,
+                    maxUsers = tenant.MaxUsers
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync(ct);
+            _logger.LogError(ex, "Failed updating plan/renewal for tenant {TenantId}", id);
+            return StatusCode(500, new { success = false, errorCode = "ERR_SUBSCRIPTION_UPDATE_FAILED" });
+        }
+    }
+
+    /// <summary>
+    /// PATCH /api/super-admin/tenants/{id}/quotas
+    /// Updates custom branch & user quotas on a tenant.
+    /// </summary>
+    [HttpPatch("{id:guid}/quotas")]
+    public async Task<ActionResult> UpdateTenantQuotas(
+        [FromRoute] Guid id,
+        [FromBody] UpdateTenantQuotasRequestDto request,
+        CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        if (request == null || request.MaxBranches < 1 || request.MaxUsers < 1)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD" });
+        }
+
+        var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (tenant == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
+        }
+
+        tenant.MaxBranches = request.MaxBranches;
+        tenant.MaxUsers = request.MaxUsers;
+        var updatedFeatures = tenant.Features?.Clone() ?? new CompanyFeatures();
+        updatedFeatures.MaxWarehouses = request.MaxBranches;
+        updatedFeatures.MultiWarehouse = request.MaxBranches > 1 || tenant.PlanType == SubscriptionPlan.Enterprise;
+        tenant.Features = updatedFeatures;
+        tenant.UpdatedAt = DateTime.UtcNow;
+
+        await _dbContext.SaveChangesAsync(ct);
+        await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, updatedFeatures);
+
+        return Ok(new
+        {
+            success = true,
+            maxBranches = tenant.MaxBranches,
+            maxUsers = tenant.MaxUsers
+        });
+    }
+
+    /// <summary>
+    /// PATCH /api/super-admin/tenants/{id}/toggle-status
+    /// Toggles tenant active vs suspended status immediately.
+    /// </summary>
+    [HttpPatch("{id:guid}/toggle-status")]
+    public async Task<ActionResult> ToggleTenantStatus([FromRoute] Guid id, CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (tenant == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
+        }
+
+        tenant.IsActive = !tenant.IsActive;
+        tenant.UpdatedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync(ct);
+        await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
+
+        return Ok(new
+        {
+            success = true,
+            isActive = tenant.IsActive
+        });
+    }
+
+    /// <summary>
+    /// POST /api/super-admin/tenants/{id}/reset-owner-password
+    /// Allows PlatformSuperAdmin to set a new practical password for the tenant's owner user.
+    /// </summary>
+    [HttpPost("{id:guid}/reset-owner-password")]
+    public async Task<ActionResult> ResetOwnerPassword(
+        [FromRoute] Guid id,
+        [FromBody] SuperAdminResetPasswordRequestDto request,
+        CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
+            request?.NewPassword,
+            AccountValidationHelper.DefaultMinPasswordLength);
+        if (!isPwValid)
+        {
+            return BadRequest(new { success = false, errorCode = pwErr, details = new { minLength = minLen } });
+        }
+
+        var owner = await _dbContext.Users
+            .IgnoreQueryFilters()
+            .Where(u => u.TenantId == id)
+            .OrderBy(u => u.Role == UserRole.SuperAdmin ? 0 : 1)
+            .ThenBy(u => u.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        if (owner == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
+        }
+
+        owner.PasswordHash = PasswordHasher.Hash(AccountValidationHelper.NormalizePassword(request!.NewPassword));
+        await _dbContext.SaveChangesAsync(ct);
+
+        return Ok(new
+        {
+            success = true,
+            userId = owner.Id,
+            username = owner.Username
+        });
+    }
+
+    /// <summary>
+    /// DELETE /api/super-admin/tenants/{id}
+    /// Safe ACID hard-delete of a tenant after confirming exact identifier slug match.
+    /// </summary>
+    [HttpDelete("{id:guid}")]
+    public async Task<ActionResult> DeleteTenant(
+        [FromRoute] Guid id,
+        [FromQuery] string? confirmationSlug,
+        CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (tenant == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
+        }
+
+        var cleanConfirm = (confirmationSlug ?? string.Empty).Trim().TrimStart('@').ToLowerInvariant();
+        if (!string.Equals(cleanConfirm, tenant.Slug.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_CONFIRMATION_SLUG_MISMATCH" });
+        }
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var users = await _dbContext.Users.IgnoreQueryFilters().Where(u => u.TenantId == id).ToListAsync(ct);
+            var userIds = users.Select(u => u.Id).ToList();
+            if (userIds.Count > 0)
+            {
+                var perms = await _dbContext.UserPermissions.Where(p => userIds.Contains(p.UserId)).ToListAsync(ct);
+                _dbContext.UserPermissions.RemoveRange(perms);
+            }
+
+            var staffUsers = await _dbContext.StaffUsers.IgnoreQueryFilters().Where(s => s.TenantId == id).ToListAsync(ct);
+            var cashBoxes = await _dbContext.CashBoxes.IgnoreQueryFilters().Where(c => c.TenantId == id).ToListAsync(ct);
+            var warehouses = await _dbContext.Warehouses.IgnoreQueryFilters().Where(w => w.TenantId == id).ToListAsync(ct);
+            var payments = await _dbContext.PlatformBillingPayments.Where(p => p.TenantId == id).ToListAsync(ct);
+
+            _dbContext.StaffUsers.RemoveRange(staffUsers);
+            _dbContext.Users.RemoveRange(users);
+            _dbContext.CashBoxes.RemoveRange(cashBoxes);
+            _dbContext.Warehouses.RemoveRange(warehouses);
+            _dbContext.PlatformBillingPayments.RemoveRange(payments);
+            _dbContext.Tenants.Remove(tenant);
+
+            await _dbContext.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+
+            await _featureGateService.InvalidateTenantCacheAsync(id, null);
+
+            return Ok(new { success = true });
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync(ct);
+            _logger.LogError(ex, "Failed deleting tenant {TenantId}", id);
+            return StatusCode(500, new { success = false, errorCode = "ERR_TENANT_DELETE_FAILED" });
+        }
+    }
+
+    /// <summary>
+    /// POST /api/super-admin/tenants/{id}/impersonate
+    /// Issues a tenant-scoped admin JWT exclusively for PlatformSuperAdmin tech support.
+    /// </summary>
+    [HttpPost("{id:guid}/impersonate")]
+    public async Task<ActionResult> ImpersonateTenant([FromRoute] Guid id, CancellationToken ct)
+    {
+        if (!IsCallerPlatformSuperAdmin())
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        var dbTenant = await _dbContext.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (dbTenant == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
+        }
+
+        if (!dbTenant.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_TENANT_SUSPENDED" });
+        }
+
+        var dbAdmin = await _dbContext.Users.IgnoreQueryFilters().AsNoTracking()
+            .Where(u => u.TenantId == dbTenant.Id)
+            .OrderBy(u => u.Role == UserRole.SuperAdmin ? 0 : 1)
+            .ThenBy(u => u.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        var dbProfile = AuthController.BuildDefaultUserProfile(dbAdmin?.Role ?? UserRole.SuperAdmin);
+        if (dbAdmin != null)
+        {
+            dbProfile.Id = dbAdmin.Id.ToString();
+            dbProfile.Username = dbAdmin.Username.Contains('@') ? dbAdmin.Username : $"{dbAdmin.Username}@{dbTenant.Slug}";
+            dbProfile.FullName = dbAdmin.FullName;
+            dbProfile.Email = dbAdmin.Email ?? $"{dbAdmin.Username}@{dbTenant.Slug}.zilox.com";
+            dbProfile.BranchId = dbAdmin.BranchId;
+            dbProfile.DefaultWarehouseId = dbAdmin.DefaultWarehouseId;
+        }
+        else
+        {
+            dbProfile.Username = $"admin@{dbTenant.Slug}";
+        }
+
+        dbProfile.TenantId = dbTenant.Id.ToString();
+        dbProfile.TenantSlug = dbTenant.Slug;
+        dbProfile.TenantName = dbTenant.Name;
+        var effectiveImpPlan = PlanEntitlementsRegistry.ResolveEffectivePlan(dbTenant);
+        dbProfile.BusinessPreset = dbTenant.BusinessPreset;
+        dbProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbTenant.BusinessPreset);
+        dbProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbTenant.Features, effectiveImpPlan);
+
+        var token = AuthController.GenerateJwtToken(dbProfile);
+        return Ok(new
+        {
+            success = true,
+            token,
+            user = dbProfile
+        });
+    }
+}
+
+public sealed class RenewOrChangePlanRequestDto
+{
+    public string? Plan { get; set; }
+    public string? BillingCycle { get; set; }
+    public string? Status { get; set; }
+    public DateTime? ExpiresAt { get; set; }
+}
+
+public sealed class UpdateTenantQuotasRequestDto
+{
+    public int MaxBranches { get; set; }
+    public int MaxUsers { get; set; }
+}
+
+public sealed class SuperAdminResetPasswordRequestDto
+{
+    public string NewPassword { get; set; } = string.Empty;
 }
 
 public sealed class CreateTenantAdminRequestDto

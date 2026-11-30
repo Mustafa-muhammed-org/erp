@@ -72,6 +72,8 @@ public class AppDbContext : DbContext
     public DbSet<TreasuryTransaction> TreasuryTransactions => Set<TreasuryTransaction>();
     public DbSet<ShiftConfiguration> ShiftConfigurations => Set<ShiftConfiguration>();
     public DbSet<CashierShift> CashierShifts => Set<CashierShift>();
+    public DbSet<PlatformPlanConfig> PlatformPlanConfigs => Set<PlatformPlanConfig>();
+    public DbSet<PlatformBillingPayment> PlatformBillingPayments => Set<PlatformBillingPayment>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -726,6 +728,28 @@ public class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(tt => tt.SupplierId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<PlatformPlanConfig>(entity =>
+        {
+            entity.Property(p => p.MonthlyPriceIqd).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.AnnualPriceIqd).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.MonthlyPriceUsd).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.AnnualPriceUsd).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.IncludedFeatures)
+                .HasConversion(
+                    v => v == null ? null : System.Text.Json.JsonSerializer.Serialize(v, (System.Text.Json.JsonSerializerOptions?)null),
+                    v => string.IsNullOrWhiteSpace(v)
+                        ? null
+                        : System.Text.Json.JsonSerializer.Deserialize<List<string>>(v, (System.Text.Json.JsonSerializerOptions?)null)
+                )
+                .HasColumnType("jsonb");
+        });
+
+        modelBuilder.Entity<PlatformBillingPayment>(entity =>
+        {
+            entity.HasIndex(p => new { p.TenantId, p.PaidAt });
+            entity.Property(p => p.Amount).HasColumnType("numeric(18, 4)");
         });
     }
 }

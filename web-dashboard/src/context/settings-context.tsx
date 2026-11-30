@@ -151,7 +151,7 @@ const COOKIE_PREFS_KEY = 'zilox_user_preferences';
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'ar',
-  theme: 'dark',
+  theme: 'light',
   defaultWarehouseId: 'WH-01',
   enableSoundAlerts: true,
   baseCurrency: 'IQD',

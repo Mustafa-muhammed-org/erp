@@ -47,6 +47,7 @@ export function resolveAuthErrorMessage(
   }
 
   const candidateKeys = [
+    `superAdmin.errors.${code}`,
     `auth.errors.${code}`,
     `errors.ERR.AUTH.${code}`,
     `errors.ERR.STAFF.${code}`,

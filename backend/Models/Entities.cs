@@ -3087,3 +3087,100 @@ public class CashierShift : ITenantEntity
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+[Table("platform_plan_configs")]
+public class PlatformPlanConfig
+{
+    [Key]
+    [MaxLength(30)]
+    [Column("plan_key")]
+    public string PlanKey { get; set; } = "Starter";
+
+    [Column("monthly_price_iqd", TypeName = "numeric(18, 4)")]
+    public decimal MonthlyPriceIqd { get; set; }
+
+    [Column("annual_price_iqd", TypeName = "numeric(18, 4)")]
+    public decimal AnnualPriceIqd { get; set; }
+
+    [Column("monthly_price_usd", TypeName = "numeric(18, 4)")]
+    public decimal MonthlyPriceUsd { get; set; }
+
+    [Column("annual_price_usd", TypeName = "numeric(18, 4)")]
+    public decimal AnnualPriceUsd { get; set; }
+
+    [Column("max_users")]
+    public int? MaxUsers { get; set; }
+
+    [Column("max_warehouses")]
+    public int? MaxWarehouses { get; set; }
+
+    [Column("max_branches")]
+    public int? MaxBranches { get; set; }
+
+    [Column("monthly_ai_requests")]
+    public int MonthlyAiRequests { get; set; }
+
+    [Column("included_features_json", TypeName = "jsonb")]
+    public List<string>? IncludedFeatures { get; set; }
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("platform_billing_payments")]
+public class PlatformBillingPayment
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid TenantId { get; set; }
+
+    [Required]
+    [MaxLength(200)]
+    [Column("tenant_name")]
+    public string TenantName { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(30)]
+    [Column("plan_tier")]
+    public string PlanTier { get; set; } = "Business";
+
+    [Required]
+    [MaxLength(20)]
+    [Column("billing_cycle")]
+    public string BillingCycle { get; set; } = "Monthly";
+
+    [Column("amount", TypeName = "numeric(18, 4)")]
+    public decimal Amount { get; set; }
+
+    [Required]
+    [MaxLength(10)]
+    [Column("currency")]
+    public string Currency { get; set; } = "IQD";
+
+    [Required]
+    [MaxLength(30)]
+    [Column("payment_method")]
+    public string PaymentMethod { get; set; } = "Cash";
+
+    [Required]
+    [MaxLength(80)]
+    [Column("receipt_number")]
+    public string ReceiptNumber { get; set; } = string.Empty;
+
+    [MaxLength(500)]
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("paid_at")]
+    public DateTime PaidAt { get; set; } = DateTime.UtcNow;
+
+    [MaxLength(150)]
+    [Column("recorded_by")]
+    public string? RecordedBy { get; set; }
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
