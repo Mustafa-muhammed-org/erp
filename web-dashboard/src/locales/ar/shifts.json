@@ -1,0 +1,79 @@
+{
+  "settings": {
+    "title": "إعدادات الورديات والكاشير",
+    "subtitle": "تحكم في آلية فتح وإغلاق ورديات نقاط البيع يدوياً أو وفق جدول زمني تلقائي يومي",
+    "modeLabel": "وضع تشغيل الورديات",
+    "manualTitle": "يدوي (Manual)",
+    "manualDesc": "الكاشير أو المدير يفتح ويغلق الوردية يدوياً مع جرد الصندوق عند الإغلاق.",
+    "automaticTitle": "تلقائي مجدول (Automatic)",
+    "automaticDesc": "يفتح النظام الوردية ويغلقها تلقائياً حسب أوقات الدوام المحددة بتوقيت بغداد.",
+    "openTimeLabel": "وقت الفتح التلقائي",
+    "closeTimeLabel": "وقت الغلق التلقائي",
+    "crossesMidnightBadge": "يمتد لليوم التالي",
+    "sameDayWindowBadge": "نفس اليوم",
+    "policyLabel": "سياسة الرصيد الافتتاحي التلقائي",
+    "policies": {
+      "CarryOverExpected": "ترحيل الرصيد المتوقع من الوردية السابقة",
+      "FixedFloat": "مبلغ ثابت بالدرج",
+      "Zero": "البدء من 0"
+    },
+    "fixedAmountLabel": "المبلغ الافتتاحي الثابت",
+    "allowOverrideLabel": "السماح بالتجاوز اليدوي للمدير",
+    "allowOverrideDesc": "يتيح للمدير فتح الوردية مبكراً أو إغلاقها يدوياً في أي وقت حتى أثناء تفعيل الجدولة التلقائية.",
+    "timezoneNote": "يتم احتساب أوقات الفتح والإغلاق التلقائي وفق توقيت المتجر المعتمد (Asia/Baghdad UTC+3).",
+    "saveBtn": "حفظ إعدادات الورديات",
+    "savingBtn": "جاري الحفظ...",
+    "savedToast": "تم حفظ إعدادات الورديات والكاشير وتطبيقها بنجاح.",
+    "loadError": "تعذر تحميل إعدادات الورديات من الخادم.",
+    "invalidScheduleClient": "وقت الفتح ووقت الغلق لا يمكن أن يكونا متطابقين، ويجب أن يكون المبلغ الثابت صفراً أو أكبر."
+  },
+  "pos": {
+    "autoActivePill": "وردية تلقائية • تغلق {time}",
+    "manualActivePill": "وردية يدوية مفتوحة",
+    "outsideHoursPill": "خارج أوقات الدوام المجدولة",
+    "closedPill": "الوردية مقفلة",
+    "openEarlyBtn": "فتح يدوي مبكر",
+    "openShiftBtn": "فتح وردية",
+    "manageShiftBtn": "تفاصيل / إغلاق"
+  },
+  "triggers": {
+    "ManualOpen": "فتح يدوي",
+    "AutoOpen": "فتح تلقائي",
+    "ManualClose": "إغلاق يدوي",
+    "AutoClose": "إغلاق تلقائي"
+  },
+  "statuses": {
+    "ACTIVE": "نشطة",
+    "CLOSED": "مغلقة ومعتمدة",
+    "AutoClosedPendingAudit": "إغلاق تلقائي — بانتظار الجرد"
+  },
+  "actions": {
+    "reconcileBtn": "مطابقة الجرد",
+    "closeEarlyBtn": "إغلاق يدوي الآن"
+  },
+  "reconcileModal": {
+    "title": "مطابقة جرد الوردية المغلقة تلقائياً",
+    "subtitle": "أدخل المبلغ الفعلي الموجود في الدرج لاعتماد الفارق (عجز / فائض) وإقفال التدقيق.",
+    "expectedCashLabel": "النقد المتوقع بالنظام",
+    "openingFloatLabel": "الرصيد الافتتاحي",
+    "cashSalesLabel": "مبيعات الكاش",
+    "expensesLabel": "المصاريف النثرية",
+    "actualCashLabel": "النقد الفعلي المعدود",
+    "varianceLabel": "الفارق المحسوب",
+    "notesLabel": "ملاحظات المطابقة (اختياري)",
+    "notesPlaceholder": "اذكر سبب العجز أو الفائض إن وُجد...",
+    "confirmBtn": "اعتماد ومطابقة الجرد",
+    "confirmingBtn": "جاري الاعتماد...",
+    "cancelBtn": "إلغاء",
+    "successToast": "تم اعتماد مطابقة الجرد وإقفال الوردية بنجاح.",
+    "matchedLabel": "متطابق تماماً",
+    "surplusLabel": "فائض بالدرج",
+    "shortageLabel": "عجز بالدرج"
+  },
+  "errors": {
+    "loadFailed": "تعذر تحميل بيانات الورديات من الخادم.",
+    "reconcileFailed": "تعذر اعتماد مطابقة الجرد على الخادم.",
+    "openFailed": "تعذر فتح الوردية على الخادم.",
+    "closeFailed": "تعذر إغلاق الوردية على الخادم."
+  }
+}

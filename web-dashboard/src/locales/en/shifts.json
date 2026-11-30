@@ -1,0 +1,79 @@
+{
+  "settings": {
+    "title": "Cashier Shifts & Automation Settings",
+    "subtitle": "Configure whether POS cashier shifts open and close manually or follow a daily automated schedule",
+    "modeLabel": "Shift Operation Mode",
+    "manualTitle": "Manual",
+    "manualDesc": "Cashier or manager opens and closes shifts manually with cash drawer counting on close.",
+    "automaticTitle": "Automatic Scheduled",
+    "automaticDesc": "System automatically opens and closes shifts daily according to your configured store hours.",
+    "openTimeLabel": "Auto Open Time",
+    "closeTimeLabel": "Auto Close Time",
+    "crossesMidnightBadge": "Extends to Next Day",
+    "sameDayWindowBadge": "Same Day Window",
+    "policyLabel": "Opening Balance Policy",
+    "policies": {
+      "CarryOverExpected": "Carry over previous shift expected cash",
+      "FixedFloat": "Fixed opening cash float",
+      "Zero": "Start from 0"
+    },
+    "fixedAmountLabel": "Fixed Opening Float Amount",
+    "allowOverrideLabel": "Allow Manager Manual Override",
+    "allowOverrideDesc": "Allows managers to open early or close shifts manually at any time even in Automatic mode.",
+    "timezoneNote": "Automatic shift open/close transitions evaluate in store timezone (Asia/Baghdad UTC+3).",
+    "saveBtn": "Save Shift Settings",
+    "savingBtn": "Saving...",
+    "savedToast": "Cashier shift configuration saved and applied successfully.",
+    "loadError": "Failed to load shift configuration from server.",
+    "invalidScheduleClient": "Open time and close time cannot be identical, and fixed float must be zero or greater."
+  },
+  "pos": {
+    "autoActivePill": "Auto Shift • Closes {time}",
+    "manualActivePill": "Manual Shift Open",
+    "outsideHoursPill": "Outside Scheduled Hours",
+    "closedPill": "Shift Closed",
+    "openEarlyBtn": "Early Manual Open",
+    "openShiftBtn": "Open Shift",
+    "manageShiftBtn": "Details / Close"
+  },
+  "triggers": {
+    "ManualOpen": "Manual Open",
+    "AutoOpen": "Auto Open",
+    "ManualClose": "Manual Close",
+    "AutoClose": "Auto Close"
+  },
+  "statuses": {
+    "ACTIVE": "Active",
+    "CLOSED": "Closed & Audited",
+    "AutoClosedPendingAudit": "Auto-Closed — Pending Audit"
+  },
+  "actions": {
+    "reconcileBtn": "Reconcile Audit",
+    "closeEarlyBtn": "Close Manually Now"
+  },
+  "reconcileModal": {
+    "title": "Reconcile Auto-Closed Shift Drawer",
+    "subtitle": "Enter the actual counted cash in the drawer to record any variance and finalize this shift audit.",
+    "expectedCashLabel": "System Expected Cash",
+    "openingFloatLabel": "Opening Float",
+    "cashSalesLabel": "Cash Sales",
+    "expensesLabel": "Petty Expenses",
+    "actualCashLabel": "Actual Counted Cash",
+    "varianceLabel": "Calculated Variance",
+    "notesLabel": "Reconciliation Notes (Optional)",
+    "notesPlaceholder": "Note any explanation for drawer variance...",
+    "confirmBtn": "Confirm Audit Reconciliation",
+    "confirmingBtn": "Confirming...",
+    "cancelBtn": "Cancel",
+    "successToast": "Shift cash reconciliation recorded successfully.",
+    "matchedLabel": "Exact Match",
+    "surplusLabel": "Drawer Surplus",
+    "shortageLabel": "Drawer Shortage"
+  },
+  "errors": {
+    "loadFailed": "Failed to load shift records from server.",
+    "reconcileFailed": "Failed to save shift reconciliation on server.",
+    "openFailed": "Failed to open cashier shift on server.",
+    "closeFailed": "Failed to close cashier shift on server."
+  }
+}

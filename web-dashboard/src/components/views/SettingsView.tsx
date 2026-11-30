@@ -56,6 +56,7 @@ import { getTranslation } from '../../lib/i18n';
 import { formatLatinDateTime } from '../../lib/formatters';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { getAuthToken } from '../../services/purchasesService';
+import ShiftAutomationSettingsCard from '../settings/ShiftAutomationSettingsCard';
 import {
   DEFAULT_LOYALTY_SETTINGS,
   getStoredLoyaltySettings,
@@ -1658,6 +1659,12 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               isAr={isAr}
             />
           </SectionCard>
+
+          {/* Card C2 — Dual-Mode Cashier Shifts & Automation */}
+          <ShiftAutomationSettingsCard
+            lang={isAr ? 'ar' : 'en'}
+            currencyCode={localSettings.baseCurrency || 'IQD'}
+          />
 
           {/* Card D — Electronic Scales */}
           <SectionCard

@@ -70,6 +70,8 @@ public class AppDbContext : DbContext
     public DbSet<PartnerTransaction> PartnerTransactions => Set<PartnerTransaction>();
     public DbSet<RecurringExpense> RecurringExpenses => Set<RecurringExpense>();
     public DbSet<TreasuryTransaction> TreasuryTransactions => Set<TreasuryTransaction>();
+    public DbSet<ShiftConfiguration> ShiftConfigurations => Set<ShiftConfiguration>();
+    public DbSet<CashierShift> CashierShifts => Set<CashierShift>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)

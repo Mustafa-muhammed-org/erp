@@ -129,9 +129,16 @@
     },
     "POS": {
       "INVALID_CURRENCY_DENOMINATION": "Invalid opening cash balance: must be 0 or greater and strictly divisible by 250 IQD (ERR_INVALID_CURRENCY_DENOMINATION).",
+      "ERR_INVALID_CURRENCY_DENOMINATION": "Invalid opening cash balance: must be 0 or greater and divisible by 250 IQD.",
       "ERR_CUSTOMER_REQUIRED_FOR_CREDIT": "Please select a registered customer for Credit checkout.",
       "ERR_CUSTOMER_REQUIRED_FOR_INSTALLMENT": "Please select a registered customer for Installment checkout.",
-      "ERR_INVALID_INSTALLMENT_TERMS": "Invalid installment terms: months must be >= 1 and down payment must be less than final total."
+      "ERR_INVALID_INSTALLMENT_TERMS": "Invalid installment terms: months must be >= 1 and down payment must be less than final total.",
+      "ERR_INVALID_SHIFT_SCHEDULE": "Invalid shift schedule or opening balance policy (open and close times must differ).",
+      "ERR_OUTSIDE_SHIFT_HOURS": "POS checkout or manual open is blocked outside scheduled shift hours.",
+      "ERR_SHIFT_ALREADY_OPEN": "An active cashier shift is already open; close it before opening another.",
+      "ERR_SHIFT_ALREADY_CLOSED": "This cashier shift has already been closed or reconciled.",
+      "ERR_SHIFT_NOT_FOUND": "Requested cashier shift was not found.",
+      "ERR_NO_ACTIVE_SHIFT": "No active cashier shift is open; please open a shift before completing checkout."
     },
     "LOYALTY": {
       "ERR_LOYALTY_CARD_NOT_FOUND": "Digital loyalty card was not found or is inactive.",

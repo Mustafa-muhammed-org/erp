@@ -1,0 +1,142 @@
+import { getTranslation } from '../lib/i18n';
+import { getAuthToken } from './purchasesService';
+import {
+  ActiveShiftStatusDto,
+  ReconcileShiftPayload,
+  ServerShiftRecordDto,
+  ShiftConfigurationDto,
+  UpdateShiftConfigurationPayload
+} from '../types/shifts';
+
+export class ShiftApiError extends Error {
+  errorCode: string;
+  domain: string;
+  status: number;
+  metadata?: Record<string, unknown>;
+
+  constructor(
+    errorCode: string,
+    domain = 'POS',
+    status = 400,
+    metadata?: Record<string, unknown>
+  ) {
+    super(errorCode);
+    this.errorCode = errorCode;
+    this.domain = domain;
+    this.status = status;
+    this.metadata = metadata;
+  }
+}
+
+function buildAuthHeaders(): HeadersInit {
+  const token = getAuthToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {})
+  };
+}
+
+async function parseApiResponse<T>(res: Response): Promise<T> {
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = json?.errorCode || 'ERR_UNKNOWN';
+    const domain = json?.domain || (res.status >= 500 ? 'COMMON' : 'POS');
+    throw new ShiftApiError(code, domain, res.status, json?.metadata);
+  }
+  if (json && typeof json === 'object' && 'success' in json) {
+    if (!json.success) {
+      throw new ShiftApiError(json.errorCode || 'ERR_UNKNOWN', json.domain || 'POS', res.status, json.metadata);
+    }
+    return json.data as T;
+  }
+  return json as T;
+}
+
+export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey = 'errors.ERR.COMMON.ERR_UNKNOWN'): string {
+  if (err instanceof ShiftApiError) {
+    const domainPath = `errors.ERR.${err.domain}.${err.errorCode}`;
+    const posPath = `errors.ERR.POS.${err.errorCode}`;
+    const direct = getTranslation(lang, domainPath, '');
+    if (direct && direct !== domainPath) return direct;
+    const posMsg = getTranslation(lang, posPath, '');
+    if (posMsg && posMsg !== posPath) return posMsg;
+  }
+  return getTranslation(lang, fallbackKey, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN'));
+}
+
+export async function fetchShiftConfiguration(): Promise<ShiftConfigurationDto> {
+  const res = await fetch('/api/pos/shifts/config', {
+    headers: buildAuthHeaders()
+  });
+  return parseApiResponse<ShiftConfigurationDto>(res);
+}
+
+export async function saveShiftConfiguration(
+  payload: UpdateShiftConfigurationPayload
+): Promise<ShiftConfigurationDto> {
+  const res = await fetch('/api/pos/shifts/config', {
+    method: 'PUT',
+    headers: buildAuthHeaders(),
+    body: JSON.stringify(payload)
+  });
+  return parseApiResponse<ShiftConfigurationDto>(res);
+}
+
+export async function fetchCurrentShiftStatus(): Promise<ActiveShiftStatusDto> {
+  const res = await fetch('/api/pos/shifts/current', {
+    headers: buildAuthHeaders()
+  });
+  return parseApiResponse<ActiveShiftStatusDto>(res);
+}
+
+export async function fetchShiftHistoryFromServer(page = 1, pageSize = 50): Promise<ServerShiftRecordDto[]> {
+  const res = await fetch(`/api/pos/shifts/history?page=${page}&pageSize=${pageSize}`, {
+    headers: buildAuthHeaders()
+  });
+  return parseApiResponse<ServerShiftRecordDto[]>(res);
+}
+
+export async function closeShiftOnServer(payload: {
+  shiftId: string;
+  cashierName: string;
+  terminalId: string;
+  openingFloat: number;
+  cashSales: number;
+  cardSales: number;
+  zainCashSales?: number;
+  qiCardSales?: number;
+  pettyExpenses?: number;
+  actualCash: number;
+  zReportNumber?: string;
+  openedAt?: string;
+  closedAt?: string;
+}): Promise<ServerShiftRecordDto> {
+  const res = await fetch('/api/pos/shifts/close', {
+    method: 'POST',
+    headers: buildAuthHeaders(),
+    body: JSON.stringify(payload)
+  });
+  return parseApiResponse<ServerShiftRecordDto>(res);
+}
+
+export async function reconcileShiftOnServer(
+  shiftEntityId: string,
+  payload: ReconcileShiftPayload
+): Promise<ServerShiftRecordDto> {
+  const res = await fetch(`/api/pos/shifts/${encodeURIComponent(shiftEntityId)}/reconcile`, {
+    method: 'POST',
+    headers: buildAuthHeaders(),
+    body: JSON.stringify(payload)
+  });
+  return parseApiResponse<ServerShiftRecordDto>(res);
+}
+
+export function formatShiftClockTime12h(hhmm: string): string {
+  const parts = (hhmm || '').split(':');
+  const h = Number(parts[0]);
+  const m = Number(parts[1] ?? 0);
+  if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(hour12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+}

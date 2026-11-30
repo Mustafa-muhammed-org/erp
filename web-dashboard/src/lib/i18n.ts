@@ -8,6 +8,8 @@ import arErrors from '../locales/ar/errors.json';
 import enErrors from '../locales/en/errors.json';
 import arAuditLog from '../locales/ar/auditLog.json';
 import enAuditLog from '../locales/en/auditLog.json';
+import arShifts from '../locales/ar/shifts.json';
+import enShifts from '../locales/en/shifts.json';
 
 export type Locale = 'ar' | 'en' | string;
 
@@ -17,14 +19,16 @@ export const MESSAGES: Record<string, Record<string, any>> = {
     common: arCommon,
     inventory: arInventory,
     errors: arErrors,
-    auditLog: arAuditLog
+    auditLog: arAuditLog,
+    shifts: arShifts
   },
   en: {
     ...enMessages,
     common: enCommon,
     inventory: enInventory,
     errors: enErrors,
-    auditLog: enAuditLog
+    auditLog: enAuditLog,
+    shifts: enShifts
   }
 };
 

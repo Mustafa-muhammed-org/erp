@@ -2904,3 +2904,183 @@ public class RecurringExpense : ITenantEntity
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+public static class ShiftAutomationModes
+{
+    public const string Manual = "Manual";
+    public const string Automatic = "Automatic";
+}
+
+public static class ShiftOpeningBalancePolicies
+{
+    public const string CarryOverExpected = "CarryOverExpected";
+    public const string FixedFloat = "FixedFloat";
+    public const string Zero = "Zero";
+}
+
+public static class ShiftTriggerTypes
+{
+    public const string Manual = "Manual";
+    public const string Automatic = "Automatic";
+}
+
+public static class CashierShiftStatuses
+{
+    public const string Active = "ACTIVE";
+    public const string Closed = "CLOSED";
+    public const string AutoClosedPendingAudit = "AutoClosedPendingAudit";
+}
+
+[Table("shift_configurations")]
+public class ShiftConfiguration : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Required]
+    [MaxLength(20)]
+    [Column("shift_mode")]
+    public string ShiftMode { get; set; } = ShiftAutomationModes.Manual;
+
+    [Column("auto_open_time", TypeName = "time")]
+    public TimeOnly AutoOpenTime { get; set; } = new TimeOnly(9, 0);
+
+    [Column("auto_close_time", TypeName = "time")]
+    public TimeOnly AutoCloseTime { get; set; } = new TimeOnly(23, 30);
+
+    [Required]
+    [MaxLength(30)]
+    [Column("auto_opening_balance_policy")]
+    public string AutoOpeningBalancePolicy { get; set; } = ShiftOpeningBalancePolicies.CarryOverExpected;
+
+    [Column("fixed_opening_amount", TypeName = "numeric(18, 4)")]
+    public decimal FixedOpeningAmount { get; set; } = 0m;
+
+    [Column("allow_manual_override")]
+    public bool AllowManualOverride { get; set; } = true;
+
+    [Required]
+    [MaxLength(64)]
+    [Column("timezone")]
+    public string Timezone { get; set; } = "Asia/Baghdad";
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+[Table("cashier_shifts")]
+public class CashierShift : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Required]
+    [MaxLength(64)]
+    [Column("shift_code")]
+    public string ShiftCode { get; set; } = string.Empty;
+
+    [MaxLength(64)]
+    [Column("z_report_number")]
+    public string? ZReportNumber { get; set; }
+
+    [MaxLength(100)]
+    [Column("cashier_id")]
+    public string? CashierId { get; set; }
+
+    [Required]
+    [MaxLength(200)]
+    [Column("cashier_name")]
+    public string CashierName { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(120)]
+    [Column("terminal_id")]
+    public string TerminalId { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(40)]
+    [Column("status")]
+    public string Status { get; set; } = CashierShiftStatuses.Active;
+
+    [Required]
+    [MaxLength(20)]
+    [Column("open_trigger")]
+    public string OpenTrigger { get; set; } = ShiftTriggerTypes.Manual;
+
+    [MaxLength(20)]
+    [Column("close_trigger")]
+    public string? CloseTrigger { get; set; }
+
+    [Column("scheduled_open_at")]
+    public DateTimeOffset? ScheduledOpenAt { get; set; }
+
+    [Column("scheduled_close_at")]
+    public DateTimeOffset? ScheduledCloseAt { get; set; }
+
+    [Column("opening_float", TypeName = "numeric(18, 4)")]
+    public decimal OpeningFloat { get; set; } = 0m;
+
+    [Column("cash_sales", TypeName = "numeric(18, 4)")]
+    public decimal CashSales { get; set; } = 0m;
+
+    [Column("card_sales", TypeName = "numeric(18, 4)")]
+    public decimal CardSales { get; set; } = 0m;
+
+    [Column("zain_cash_sales", TypeName = "numeric(18, 4)")]
+    public decimal ZainCashSales { get; set; } = 0m;
+
+    [Column("qi_card_sales", TypeName = "numeric(18, 4)")]
+    public decimal QiCardSales { get; set; } = 0m;
+
+    [Column("petty_expenses", TypeName = "numeric(18, 4)")]
+    public decimal PettyExpenses { get; set; } = 0m;
+
+    [Column("expected_cash", TypeName = "numeric(18, 4)")]
+    public decimal ExpectedCash { get; set; } = 0m;
+
+    [Column("actual_counted_cash", TypeName = "numeric(18, 4)")]
+    public decimal? ActualCountedCash { get; set; }
+
+    [Column("variance", TypeName = "numeric(18, 4)")]
+    public decimal? Variance { get; set; }
+
+    [MaxLength(200)]
+    [Column("reconciled_by")]
+    public string? ReconciledBy { get; set; }
+
+    [Column("reconciled_at")]
+    public DateTimeOffset? ReconciledAt { get; set; }
+
+    [MaxLength(500)]
+    [Column("reconciliation_notes")]
+    public string? ReconciliationNotes { get; set; }
+
+    [Column("opened_at")]
+    public DateTimeOffset OpenedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("closed_at")]
+    public DateTimeOffset? ClosedAt { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}

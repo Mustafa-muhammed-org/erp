@@ -42,6 +42,8 @@ import {
 import { useSettings, ScaleSettings } from '../../context/settings-context';
 import { toLatinDigits, formatLatinNumber, formatLatinDateTime } from '../../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { fetchCurrentShiftStatus, formatShiftClockTime12h } from '../../services/shiftService';
+import { ShiftConfigurationDto, ShiftTriggerType } from '../../types/shifts';
 import { resolveLatinDigitFromKeyboardEvent } from '../../utils/arabicNumeralConverter';
 import { usePermissions } from '../../hooks/usePermissions';
 import { Product, DiscountAuditLog, Warehouse, SalesInvoice } from '../../types/warehouse';
@@ -304,6 +306,9 @@ export default function PosTerminalView({
 
   // Shift & Cash Drawer Enforcement State
   const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
+  const [shiftConfig, setShiftConfig] = useState<ShiftConfigurationDto | null>(null);
+  const [shiftTrigger, setShiftTrigger] = useState<ShiftTriggerType | null>(null);
+  const [shiftBlockReason, setShiftBlockReason] = useState<string | null>(null);
   const [isOpenShiftModalOpen, setIsOpenShiftModalOpen] = useState(false);
   const [shiftTerminalId, setShiftTerminalId] = useState(isAr ? 'كاشير 1' : 'POS-01');
   const [shiftOpeningFloat, setShiftOpeningFloat] = useState<number>(0);
@@ -343,7 +348,7 @@ export default function PosTerminalView({
     }
   }, [isScaleEnabled, selectedCategory]);
 
-  // Listen for active shift updates across components & tabs
+  // Listen for active shift updates across components & tabs and sync live schedule status from server
   React.useEffect(() => {
     const handleShiftSync = () => {
       setActiveShift(getStoredActiveShift());
@@ -353,6 +358,57 @@ export default function PosTerminalView({
     return () => {
       window.removeEventListener('erp_active_shift_updated', handleShiftSync);
       window.removeEventListener('storage', handleShiftSync);
+    };
+  }, []);
+
+  useEffect(() => {
+    const token = getStoredJwtToken();
+    if (!token) return;
+
+    let cancelled = false;
+    const syncServerShiftStatus = async () => {
+      try {
+        const status = await fetchCurrentShiftStatus();
+        if (cancelled) return;
+        setShiftConfig(status.configuration);
+        setShiftBlockReason(status.blockReasonCode ?? null);
+
+        if (status.activeShift) {
+          setShiftTrigger(status.activeShift.openTrigger);
+          const mappedShift: ActiveShift = {
+            id: status.activeShift.id,
+            cashierName: status.activeShift.cashierName,
+            terminalId: status.activeShift.terminalId,
+            startTime: status.activeShift.startTime,
+            openedAt: status.activeShift.openedAt,
+            openingFloat: Number(status.activeShift.openingFloat) || 0,
+            cashSales: Number(status.activeShift.cashSales) || 0,
+            cardSales: Number(status.activeShift.cardSales) || 0,
+            zainCashSales: Number(status.activeShift.zainCashSales) || 0,
+            qiCardSales: Number(status.activeShift.qiCardSales) || 0,
+            expenses: Number(status.activeShift.pettyExpenses) || 0,
+            refunds: 0,
+            status: 'ACTIVE'
+          };
+          saveStoredActiveShift(mappedShift);
+          setActiveShift(mappedShift);
+        } else {
+          setShiftTrigger(null);
+          if (status.configuration.shiftMode === 'Automatic' || getStoredActiveShift()) {
+            saveStoredActiveShift(null);
+            setActiveShift(null);
+          }
+        }
+      } catch {
+        // Keep current state when offline or transient fetch issue occurs
+      }
+    };
+
+    void syncServerShiftStatus();
+    const intervalId = window.setInterval(syncServerShiftStatus, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
     };
   }, []);
 
@@ -931,10 +987,18 @@ export default function PosTerminalView({
     if (cart.length === 0 || grandTotal <= 0) return;
 
     if (!activeShift) {
+      if (shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS' && !shiftConfig.allowManualOverride) {
+        showPaymentToast(
+          getTranslation(lang, 'errors.ERR.POS.ERR_OUTSIDE_SHIFT_HOURS')
+        );
+        return;
+      }
       showPaymentToast(
-        getTranslation(lang, 'ui.invoiceTreasury.errNoActiveShift')
+        getTranslation(lang, 'errors.ERR.POS.ERR_NO_ACTIVE_SHIFT', getTranslation(lang, 'ui.invoiceTreasury.errNoActiveShift'))
       );
-      setIsOpenShiftModalOpen(true);
+      if (shiftConfig?.shiftMode !== 'Automatic' || shiftConfig.allowManualOverride) {
+        setIsOpenShiftModalOpen(true);
+      }
       return;
     }
 
@@ -1285,6 +1349,11 @@ export default function PosTerminalView({
               const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
               setSelectedWarehouseId(resolution.activeWarehouseId);
               saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
+            } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
+              setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
+              showPaymentToast(getTranslation(lang, 'errors.ERR.POS.ERR_OUTSIDE_SHIFT_HOURS'), 5000);
+            } else if (data.errorCode === 'ERR_NO_ACTIVE_SHIFT') {
+              showPaymentToast(getTranslation(lang, 'errors.ERR.POS.ERR_NO_ACTIVE_SHIFT'), 5000);
             }
           }
         }).catch(() => {
@@ -1418,71 +1487,52 @@ export default function PosTerminalView({
 
           {/* Active Shift Indicator & Quick Control */}
           {activeShift ? (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--badge-emerald-bg)',
-              border: '1px solid var(--badge-emerald-border)',
-              padding: '4px 10px',
-              borderRadius: '20px',
-              fontSize: '11px',
-              color: 'var(--badge-emerald-fg)',
-              fontWeight: 700
-            }}>
-              <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
-              <span>{isAr ? `وردية: ${activeShift.cashierName}` : `Shift: ${activeShift.cashierName}`}</span>
-              <span style={{ opacity: 0.85, fontSize: '10px' }}>({activeShift.terminalId})</span>
-              <span style={{ opacity: 0.85, fontSize: '10px', fontFamily: 'monospace' }}>• {activeShift.startTime}</span>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+              {(shiftConfig?.shiftMode === 'Automatic' || shiftTrigger === 'Automatic') && shiftConfig?.autoCloseTime ? (
+                <span>
+                  {getTranslation(lang, 'shifts.pos.autoActivePill').replace('{time}', '').trim()}{' '}
+                  <span dir="ltr" className="tabular-nums">
+                    {formatShiftClockTime12h(shiftConfig.autoCloseTime)}
+                  </span>
+                </span>
+              ) : (
+                <span>{getTranslation(lang, 'shifts.pos.manualActivePill')}</span>
+              )}
+              <span className="opacity-80 text-[10px]">({activeShift.terminalId})</span>
               {onNavigateToShifts && (
                 <button
                   type="button"
                   onClick={onNavigateToShifts}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--badge-emerald-fg)',
-                    fontSize: '10px',
-                    cursor: 'pointer',
-                    padding: '0 2px',
-                    textDecoration: 'underline'
-                  }}
+                  className="text-[10px] underline hover:opacity-80 cursor-pointer bg-transparent border-0 p-0 text-current font-bold"
                 >
-                  {isAr ? 'إغلاق الوردية' : 'Close Shift'}
+                  {getTranslation(lang, 'shifts.pos.manageShiftBtn')}
                 </button>
               )}
             </div>
           ) : (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--badge-red-bg)',
-              border: '1px solid var(--badge-red-border)',
-              padding: '4px 10px',
-              borderRadius: '20px',
-              fontSize: '11px',
-              color: 'var(--badge-red-fg)',
-              fontWeight: 700
-            }}>
+            <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold border ${
+              shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS'
+                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25'
+            }`}>
               <Lock size={12} />
-              <span>{isAr ? 'الوردية مقفلة' : 'Shift Closed'}</span>
-              <button
-                type="button"
-                onClick={() => setIsOpenShiftModalOpen(true)}
-                style={{
-                  background: '#be123c',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '4px',
-                  padding: '2px 8px',
-                  fontSize: '10px',
-                  cursor: 'pointer',
-                  fontWeight: 700
-                }}
-              >
-                {isAr ? 'فتح وردية' : 'Open'}
-              </button>
+              <span>
+                {shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS'
+                  ? getTranslation(lang, 'shifts.pos.outsideHoursPill')
+                  : getTranslation(lang, 'shifts.pos.closedPill')}
+              </span>
+              {(shiftConfig?.shiftMode !== 'Automatic' || shiftConfig.allowManualOverride) && (
+                <button
+                  type="button"
+                  onClick={() => setIsOpenShiftModalOpen(true)}
+                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer border-0"
+                >
+                  {shiftConfig?.shiftMode === 'Automatic'
+                    ? getTranslation(lang, 'shifts.pos.openEarlyBtn')
+                    : getTranslation(lang, 'shifts.pos.openShiftBtn')}
+                </button>
+              )}
             </div>
           )}
 

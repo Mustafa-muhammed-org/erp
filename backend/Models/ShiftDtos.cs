@@ -7,6 +7,7 @@ public class OpenShiftApiRequest
     public decimal OpeningFloat { get; set; }
     public string? CurrencyCode { get; set; }
     public DateTime? OpenedAt { get; set; }
+    public Guid? BranchId { get; set; }
 }
 
 public class CloseShiftApiRequest
@@ -24,6 +25,48 @@ public class CloseShiftApiRequest
     public string? ZReportNumber { get; set; }
     public DateTime? OpenedAt { get; set; }
     public DateTime? ClosedAt { get; set; }
+}
+
+public sealed record ReconcileShiftRequest(
+    decimal ActualCountedCash,
+    string? Notes
+);
+
+public sealed record UpdateShiftConfigurationRequest(
+    string ShiftMode,
+    string AutoOpenTime,
+    string AutoCloseTime,
+    string AutoOpeningBalancePolicy,
+    decimal FixedOpeningAmount,
+    bool AllowManualOverride,
+    Guid? BranchId = null,
+    string? Timezone = null
+);
+
+public class ShiftConfigurationDto
+{
+    public Guid? Id { get; set; }
+    public Guid? BranchId { get; set; }
+    public string ShiftMode { get; set; } = ShiftAutomationModes.Manual;
+    public string AutoOpenTime { get; set; } = "09:00";
+    public string AutoCloseTime { get; set; } = "23:30";
+    public string AutoOpeningBalancePolicy { get; set; } = ShiftOpeningBalancePolicies.CarryOverExpected;
+    public decimal FixedOpeningAmount { get; set; } = 0m;
+    public bool AllowManualOverride { get; set; } = true;
+    public string Timezone { get; set; } = "Asia/Baghdad";
+    public bool CrossesMidnight { get; set; }
+    public bool IsWithinScheduledWindow { get; set; }
+    public DateTimeOffset? CurrentWindowOpenAt { get; set; }
+    public DateTimeOffset? CurrentWindowCloseAt { get; set; }
+    public DateTimeOffset? UpdatedAt { get; set; }
+}
+
+public class ActiveShiftStatusDto
+{
+    public ShiftConfigurationDto Configuration { get; set; } = new();
+    public ShiftAuditRecordDto? ActiveShift { get; set; }
+    public bool CanProcessPosCheckout { get; set; }
+    public string? BlockReasonCode { get; set; }
 }
 
 public class ShiftInvoiceMovementDto
@@ -67,6 +110,7 @@ public class ShiftBreakdownSummaryDto
 public class ShiftAuditRecordDto
 {
     public string Id { get; set; } = string.Empty;
+    public Guid? ShiftEntityId { get; set; }
     public string ZReportNumber { get; set; } = string.Empty;
     public string CashierName { get; set; } = string.Empty;
     public string TerminalId { get; set; } = string.Empty;
@@ -83,6 +127,15 @@ public class ShiftAuditRecordDto
     public decimal PettyExpenses { get; set; }
     public decimal ExpectedCash { get; set; }
     public decimal ActualCash { get; set; }
+    public decimal? ActualCountedCash { get; set; }
     public decimal Difference { get; set; }
-    public string Status { get; set; } = "CLOSED";
+    public decimal? Variance { get; set; }
+    public string Status { get; set; } = CashierShiftStatuses.Closed;
+    public string OpenTrigger { get; set; } = ShiftTriggerTypes.Manual;
+    public string? CloseTrigger { get; set; }
+    public DateTimeOffset? ScheduledOpenAt { get; set; }
+    public DateTimeOffset? ScheduledCloseAt { get; set; }
+    public string? ReconciledBy { get; set; }
+    public DateTimeOffset? ReconciledAt { get; set; }
+    public string? ReconciliationNotes { get; set; }
 }

@@ -297,25 +297,39 @@ export default function OpenShiftModal({
       });
 
       if (response.ok) {
-        const data = await response.json().catch(() => null);
-        if (data?.id) resolvedShiftId = data.id;
-        if (data?.openedAt) resolvedOpenedAt = data.openedAt;
-        if (data?.openedAt) {
-          resolvedStartTime = formatShiftDateTime(new Date(data.openedAt), isAr);
+        const raw = await response.json().catch(() => null);
+        const shiftData = raw && typeof raw === 'object' && 'data' in raw ? raw.data : raw;
+        if (shiftData?.id) resolvedShiftId = shiftData.id;
+        if (shiftData?.openedAt) resolvedOpenedAt = shiftData.openedAt;
+        if (shiftData?.openedAt) {
+          resolvedStartTime = formatShiftDateTime(new Date(shiftData.openedAt), isAr);
         }
-      } else if (response.status === 400 || response.status === 422) {
+      } else {
         const errBody = await response.json().catch(() => null);
-        if (errBody?.errorCode === 'ERR_INVALID_CURRENCY_DENOMINATION') {
-          setDenominationError(tr('errInvalidDenomination'));
-        } else {
-          setDenominationError(errBody?.message || tr('errInvalidDenomination'));
+        const code = errBody?.errorCode;
+        if (code) {
+          const translated = getTranslation(lang, `errors.ERR.POS.${code}`, '');
+          setDenominationError(
+            translated && translated !== `errors.ERR.POS.${code}`
+              ? translated
+              : getTranslation(lang, 'shifts.errors.openFailed')
+          );
+          setIsSubmitting(false);
+          return;
         }
+        if (headers && 'Authorization' in headers) {
+          setDenominationError(getTranslation(lang, 'shifts.errors.openFailed'));
+          setIsSubmitting(false);
+          return;
+        }
+      }
+    } catch {
+      const headers = getTenantAuthHeaders();
+      if (headers && 'Authorization' in headers) {
+        setDenominationError(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
         setIsSubmitting(false);
         return;
       }
-      // Other non-validation statuses (e.g. 502/503/401 in local-only mode) fall back gracefully below
-    } catch {
-      // Offline-first fallback: proceed locally with generated shift ID
     }
 
     // Persist last used terminal per browser to prevent typos in future shifts

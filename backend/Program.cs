@@ -103,6 +103,8 @@ builder.Services.AddScoped<ILoyaltyRewardsService, LoyaltyRewardsService>();
 builder.Services.AddScoped<IPartnersService, PartnersService>();
 builder.Services.AddScoped<IRecurringExpenseService, RecurringExpenseService>();
 builder.Services.AddHostedService<RecurringExpenseBackgroundWorker>();
+builder.Services.AddScoped<IShiftAutomationService, ShiftAutomationService>();
+builder.Services.AddHostedService<ShiftSchedulerBackgroundService>();
 builder.Services.AddScoped<IInvoiceOcrService, GeminiInvoiceOcrService>();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddScoped<IProductImportService, ProductImportService>();
@@ -529,6 +531,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("21_treasury_vouchers_and_accounts.sql");
                 RunScriptSafe("28_treasury_account_details.sql");
                 RunScriptSafe("29_purchase_stock_schema_alignment.sql");
+                RunScriptSafe("30_cashier_shifts_and_automation.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

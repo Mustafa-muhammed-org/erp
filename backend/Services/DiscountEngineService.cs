@@ -14,6 +14,7 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly IDatabase? _redisDb;
     private readonly ILoyaltyService? _loyaltyService;
     private readonly IAuditLogService? _auditLogService;
+    private readonly IShiftAutomationService? _shiftAutomationService;
 
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
@@ -24,13 +25,15 @@ public class DiscountEngineService : IDiscountEngineService
         ILogger<DiscountEngineService> logger,
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
-        IAuditLogService? auditLogService = null)
+        IAuditLogService? auditLogService = null,
+        IShiftAutomationService? shiftAutomationService = null)
     {
         _context = context;
         _logger = logger;
         _redisDb = redis?.GetDatabase();
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
+        _shiftAutomationService = shiftAutomationService;
     }
 
     /// <summary>
@@ -307,7 +310,23 @@ public class DiscountEngineService : IDiscountEngineService
         }
 
         bool isPosSource = request.Source == InvoiceSource.POS;
-        if (string.IsNullOrWhiteSpace(request.ShiftId))
+        if (isPosSource && _shiftAutomationService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
+        {
+            var shiftRes = await _shiftAutomationService.EnsureActiveShiftForPosCheckoutAsync(
+                warehouse.TenantId.Value,
+                branchId: null,
+                requestedShiftId: request.ShiftId,
+                actorId: request.CashierId,
+                actorName: request.CashierName);
+
+            if (!shiftRes.Success || shiftRes.Data == null)
+            {
+                throw new ApplicationException(shiftRes.ErrorCode ?? "ERR_NO_ACTIVE_SHIFT");
+            }
+
+            request.ShiftId = shiftRes.Data.ShiftCode;
+        }
+        else if (string.IsNullOrWhiteSpace(request.ShiftId))
         {
             throw new ApplicationException("ERR_NO_ACTIVE_SHIFT");
         }
