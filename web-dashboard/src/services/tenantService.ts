@@ -1025,7 +1025,7 @@ export async function fetchSuperAdminTenantsApi(): Promise<{
 
   if (!listRes.ok) {
     const err = await listRes.json().catch(() => null);
-    throw new Error(err?.errorCode || 'ERR_TENANTS_FETCH_FAILED');
+    throw new Error(listRes.status === 401 ? 'ERR_SESSION_EXPIRED' : (err?.errorCode || 'ERR_TENANTS_FETCH_FAILED'));
   }
 
   const json = await listRes.json();

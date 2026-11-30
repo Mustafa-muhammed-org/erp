@@ -56,7 +56,7 @@ export function resolveAuthErrorMessage(
 
   for (const key of candidateKeys) {
     const translated = getTranslation(lang, key, '');
-    if (translated) {
+    if (translated && translated !== key) {
       return translated.replace(/\{minLength\}/g, String(minLength));
     }
   }
