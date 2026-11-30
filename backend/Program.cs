@@ -528,6 +528,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("27_warehouse_floor_layout_dimensions.sql");
                 RunScriptSafe("21_treasury_vouchers_and_accounts.sql");
                 RunScriptSafe("28_treasury_account_details.sql");
+                RunScriptSafe("29_purchase_stock_schema_alignment.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

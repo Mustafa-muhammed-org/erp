@@ -35,6 +35,7 @@ import {
 } from '../../services/storageService';
 import {
   fetchTreasuryAccounts,
+  fetchSuppliers,
   createPurchaseBill,
   formatPurchaseErrorMessage,
   TreasuryCashBoxOption
@@ -97,7 +98,7 @@ export default function PurchaseOcrReviewWorkspace({
   const isPdf = mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
 
   // Form State
-  const suppliers = useMemo(() => getStoredSuppliers(), []);
+  const [suppliers, setSuppliers] = useState(() => getStoredSuppliers());
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryCashBoxOption[]>([]);
   const nonBundleProducts = useMemo(() => products.filter(p => !p.isBundle), [products]);
 
@@ -111,10 +112,39 @@ export default function PurchaseOcrReviewWorkspace({
         return (accs.find(a => a.isPrimary) || accs[0])?.id || '';
       });
     });
+
+    fetchSuppliers().then(remoteSuppliers => {
+      if (!active || remoteSuppliers.length === 0) return;
+      setSuppliers(
+        remoteSuppliers.map(s => ({
+          id: s.id,
+          company: s.companyName,
+          contact: s.contactPerson || s.companyName,
+          phone: s.phone || '',
+          email: s.email || '',
+          country: s.country || '',
+          category: s.category || '',
+          rating: s.rating || 5.0,
+          activePOs: s.activePOs || 0,
+          currentBalance: s.currentBalance
+        }))
+      );
+      setSelectedSupplierId(prev => {
+        if (prev && remoteSuppliers.some(s => s.id === prev)) return prev;
+        if (extracted.supplierName) {
+          const match = remoteSuppliers.find(s =>
+            s.companyName.toLowerCase().includes(extracted.supplierName!.toLowerCase())
+          );
+          if (match) return match.id;
+        }
+        return remoteSuppliers[0]?.id || '';
+      });
+    });
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [extracted.supplierName]);
 
   const [createNewSupplier, setCreateNewSupplier] = useState<boolean>(
     !extracted.matchedSupplierId && Boolean(extracted.supplierName?.trim())
@@ -134,6 +164,17 @@ export default function PurchaseOcrReviewWorkspace({
   const [targetWarehouseId, setTargetWarehouseId] = useState<string>(
     warehouses[0]?.id || 'WH-01'
   );
+  useEffect(() => {
+    if (!warehouses || warehouses.length === 0) return;
+    const matched = warehouses.find(
+      w => w.id === targetWarehouseId || (w.code || '').toLowerCase() === targetWarehouseId.toLowerCase()
+    );
+    if (matched && matched.id !== targetWarehouseId) {
+      setTargetWarehouseId(matched.id);
+    } else if (!matched && warehouses[0]?.id) {
+      setTargetWarehouseId(warehouses[0].id);
+    }
+  }, [warehouses, targetWarehouseId]);
   const [currency, setCurrency] = useState<'IQD' | 'USD'>(
     extracted.currency?.toUpperCase() === 'USD' ? 'USD' : 'IQD'
   );
@@ -319,7 +360,10 @@ export default function PurchaseOcrReviewWorkspace({
 
   const resolveApiErrorText = (errCode?: string | null, fallbackMsg?: string | null) => {
     if (errCode) {
-      return getTranslation(lang, `ui.purchaseOcr.errors.${errCode}`, fallbackMsg || errCode);
+      const ocrSpecific = getTranslation(lang, `ui.purchaseOcr.errors.${errCode}`, '');
+      if (ocrSpecific) return ocrSpecific;
+      const localized = formatPurchaseErrorMessage({ errorCode: errCode, message: fallbackMsg }, lang);
+      if (localized) return localized;
     }
     return fallbackMsg || getTranslation(lang, 'ui.purchaseOcr.errors.ERR_OCR_EXTRACTION_FAILED');
   };
@@ -467,12 +511,17 @@ export default function PurchaseOcrReviewWorkspace({
         notes: `AI OCR Verified (${currency} • ${fileName})`
       };
 
+      const parsedInvoiceDate = invoiceDate ? new Date(invoiceDate) : new Date();
+      const isoInvoiceDate = Number.isNaN(parsedInvoiceDate.getTime())
+        ? new Date().toISOString()
+        : parsedInvoiceDate.toISOString();
+
       const txResult = await createPurchaseBill({
         supplierId: (!createNewSupplier && selectedSupplierId) ? selectedSupplierId : null,
         newSupplierName: createNewSupplier ? newSupplierName.trim() : null,
         newSupplierPhone: createNewSupplier ? newSupplierPhone.trim() : null,
         supplierRefNo: supplierInvoiceNumber.trim(),
-        invoiceDate: new Date(invoiceDate).toISOString(),
+        invoiceDate: isoInvoiceDate,
         targetWarehouseId: targetWh?.id || 'WH-01',
         warehouseName: localInvoice.warehouseName,
         paymentType: paymentTypeEnum,

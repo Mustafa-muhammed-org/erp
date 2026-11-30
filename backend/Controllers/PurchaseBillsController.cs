@@ -287,7 +287,7 @@ public class PurchaseBillsController : ControllerBase
                     {
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
-                        Code = $"SUP-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(100, 999)}",
+                        Code = $"SUP-{DateTime.UtcNow:yyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
                         CompanyName = trimmedSup,
                         ContactPerson = trimmedSup,
                         Phone = dto.NewSupplierPhone?.Trim(),
@@ -584,6 +584,7 @@ public class PurchaseBillsController : ControllerBase
 
                 // Stock Movement & Inventory Balance Update (Inbound_Purchase)
                 var stock = await _context.WarehouseStocks
+                    .IgnoreQueryFilters()
                     .FirstOrDefaultAsync(ws => ws.WarehouseId == warehouse.Id && ws.ProductId == targetProduct.Id);
 
                 if (stock == null)
@@ -600,6 +601,10 @@ public class PurchaseBillsController : ControllerBase
                 }
                 else
                 {
+                    if (!stock.TenantId.HasValue && tenantId.HasValue)
+                    {
+                        stock.TenantId = tenantId;
+                    }
                     stock.Quantity += effectiveQty;
                     stock.LastCountedAt = DateTime.UtcNow;
                 }
@@ -901,6 +906,7 @@ public class PurchaseBillsController : ControllerBase
             foreach (var item in bill.Items)
             {
                 var stock = await _context.WarehouseStocks
+                    .IgnoreQueryFilters()
                     .FirstOrDefaultAsync(ws => ws.WarehouseId == bill.TargetWarehouseId && ws.ProductId == item.ProductId);
 
                 if (stock == null || stock.Quantity < item.Quantity)
