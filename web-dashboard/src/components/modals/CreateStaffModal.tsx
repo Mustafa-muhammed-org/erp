@@ -6,6 +6,14 @@ import { createUserAccount } from '../../services/storageService';
 import { getRoleDefaultAvatar } from '../../services/avatarService';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
+import {
+  isValidPracticalUsername,
+  normalizePracticalPassword,
+  normalizePracticalUsername,
+  PRACTICAL_MIN_PASSWORD_LENGTH,
+  resolveAuthErrorMessage
+} from '../../lib/authValidation';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -19,23 +27,7 @@ import {
 } from '../ui/select';
 
 export function resolveStaffErrorMessage(errorCodeOrMsg: unknown, lang: 'ar' | 'en'): string {
-  const code = String(
-    (errorCodeOrMsg as { errorCode?: string; message?: string })?.errorCode ||
-    (errorCodeOrMsg as { message?: string })?.message ||
-    errorCodeOrMsg ||
-    'ERR_STAFF_CREATE_FAILED'
-  ).trim();
-
-  const keys = [
-    `errors.ERR.STAFF.${code}`,
-    `errors.ERR.AUTH.${code}`,
-    `errors.ERR.COMMON.${code}`
-  ];
-  for (const key of keys) {
-    const translated = getTranslation(lang, key, '');
-    if (translated) return translated;
-  }
-  return getTranslation(lang, 'errors.ERR.STAFF.ERR_STAFF_CREATE_FAILED');
+  return resolveAuthErrorMessage(errorCodeOrMsg, lang, 'ERR_STAFF_CREATE_FAILED');
 }
 
 export interface CreateStaffModalProps {
@@ -73,6 +65,13 @@ export default function CreateStaffModal({
   const [newEmail, setNewEmail] = useState('');
   const [newNotes, setNewNotes] = useState('');
   const [formError, setFormError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{
+    fullName?: string;
+    username?: string;
+    password?: string;
+    phone?: string;
+    email?: string;
+  }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Prevent browser password manager (Keychain / Chrome) from aggressively hijacking username input on mount
   const [isUsernameReadOnly, setIsUsernameReadOnly] = useState(true);
@@ -101,6 +100,7 @@ export default function CreateStaffModal({
     setNewEmail('');
     setNewNotes('');
     setFormError('');
+    setFieldErrors({});
     setIsUsernameReadOnly(true);
   };
 
@@ -110,9 +110,22 @@ export default function CreateStaffModal({
     onClose();
   };
 
-  const showValidationError = (code: string) => {
-    const msg = resolveStaffErrorMessage(code, lang);
+  const showValidationError = (
+    errorOrPayload: unknown,
+    targetField?: 'fullName' | 'username' | 'password' | 'phone' | 'email'
+  ) => {
+    const msg = resolveStaffErrorMessage(errorOrPayload, lang);
     setFormError(msg);
+    if (targetField) {
+      setFieldErrors(prev => ({ ...prev, [targetField]: msg }));
+    } else if (errorOrPayload && typeof errorOrPayload === 'object') {
+      const code = String((errorOrPayload as { errorCode?: string }).errorCode || '');
+      if (code.includes('USERNAME')) setFieldErrors(prev => ({ ...prev, username: msg }));
+      else if (code.includes('PASSWORD')) setFieldErrors(prev => ({ ...prev, password: msg }));
+      else if (code.includes('PHONE')) setFieldErrors(prev => ({ ...prev, phone: msg }));
+      else if (code.includes('EMAIL')) setFieldErrors(prev => ({ ...prev, email: msg }));
+      else if (code.includes('NAME')) setFieldErrors(prev => ({ ...prev, fullName: msg }));
+    }
     onError?.(msg);
   };
 
@@ -120,6 +133,7 @@ export default function CreateStaffModal({
     e.preventDefault();
     if (isSubmitting) return;
     setFormError('');
+    setFieldErrors({});
 
     if (newRole === 'SuperAdmin' || newRole === 'PlatformSuperAdmin') {
       showValidationError('ERR_FORBIDDEN_ROLE_ASSIGNMENT');
@@ -127,57 +141,60 @@ export default function CreateStaffModal({
     }
 
     const cleanFullName = newFullName.trim();
-    const rawUsername = newUsername.trim().toLowerCase();
-    const cleanUsername = rawUsername.replace(/[^a-z0-9_.]/g, '');
-    const cleanPassword = newPassword.trim();
+    const cleanUsername = normalizePracticalUsername(newUsername).toLowerCase();
+    const cleanPassword = normalizePracticalPassword(newPassword);
 
     if (!cleanFullName) {
-      showValidationError('ERR_STAFF_NAME_REQUIRED');
+      showValidationError('ERR_STAFF_NAME_REQUIRED', 'fullName');
       return;
     }
 
     if (!cleanUsername) {
-      showValidationError('ERR_STAFF_USERNAME_REQUIRED');
+      showValidationError('ERR_USERNAME_REQUIRED', 'username');
       return;
     }
 
-    if (cleanUsername.length < 2 || cleanUsername.length > 50) {
-      showValidationError('ERR_STAFF_USERNAME_INVALID');
+    if (!isValidPracticalUsername(cleanUsername)) {
+      showValidationError('ERR_INVALID_USERNAME', 'username');
       return;
     }
 
     if (!cleanPassword) {
-      showValidationError('ERR_STAFF_PASSWORD_REQUIRED');
+      showValidationError('ERR_STAFF_PASSWORD_REQUIRED', 'password');
       return;
     }
 
-    if (cleanPassword.length < 6) {
-      showValidationError('ERR_STAFF_PASSWORD_TOO_SHORT');
+    if (cleanPassword.length < PRACTICAL_MIN_PASSWORD_LENGTH) {
+      showValidationError(
+        { errorCode: 'ERR_PASSWORD_TOO_SHORT', details: { minLength: PRACTICAL_MIN_PASSWORD_LENGTH } },
+        'password'
+      );
       return;
     }
 
-    const cleanedPhone = newPhone.trim();
-    if (cleanedPhone && !/^[0-9+\s\-()]{4,20}$/.test(cleanedPhone)) {
-      showValidationError('ERR_STAFF_PHONE_INVALID');
+    const cleanedPhone = toLatinDigits(newPhone).trim();
+    if (cleanedPhone && !/^[0-9+\-\s()]{4,25}$/.test(cleanedPhone)) {
+      showValidationError('ERR_STAFF_PHONE_INVALID', 'phone');
       return;
     }
 
-    const cleanedEmail = newEmail.trim();
+    const cleanedEmail = toLatinDigits(newEmail).trim().toLowerCase();
     if (cleanedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
-      showValidationError('ERR_STAFF_EMAIL_INVALID');
+      showValidationError('ERR_STAFF_EMAIL_INVALID', 'email');
       return;
     }
 
     const tenantSlug = (currentUser.tenantSlug || '').toLowerCase();
-    const prefixedUsername = tenantSlug ? `${cleanUsername}@${tenantSlug}` : cleanUsername;
+    const prefixedUsername =
+      tenantSlug && !cleanUsername.includes('@') ? `${cleanUsername}@${tenantSlug}` : cleanUsername;
 
     if (
       existingUsers.some((u) => {
-        const uLower = u.username.toLowerCase();
+        const uLower = (u.username || '').toLowerCase();
         return uLower === cleanUsername || uLower === prefixedUsername;
       })
     ) {
-      showValidationError('ERR_USERNAME_ALREADY_EXISTS');
+      showValidationError('ERR_USERNAME_ALREADY_EXISTS', 'username');
       return;
     }
 
@@ -233,8 +250,7 @@ export default function CreateStaffModal({
 
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
-        const errCode = payload?.errorCode || 'ERR_STAFF_CREATE_FAILED';
-        showValidationError(errCode);
+        showValidationError(payload || 'ERR_STAFF_CREATE_FAILED');
         return;
       }
 
@@ -297,10 +313,16 @@ export default function CreateStaffModal({
             <Input
               autoComplete="new-password"
               value={newFullName}
-              onChange={(e) => setNewFullName(e.target.value)}
+              onChange={(e) => {
+                setNewFullName(e.target.value);
+                if (fieldErrors.fullName) setFieldErrors(prev => ({ ...prev, fullName: undefined }));
+              }}
               placeholder={t('fullNamePlaceholder')}
-              className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs"
+              className={`h-10 border bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs ${fieldErrors.fullName ? 'border-destructive' : 'border-border/80'}`}
             />
+            {fieldErrors.fullName && (
+              <p className="text-[11px] font-medium text-destructive m-0">{fieldErrors.fullName}</p>
+            )}
           </div>
 
           {/* Grid: Username & Password */}
@@ -323,12 +345,18 @@ export default function CreateStaffModal({
                 onFocus={() => setIsUsernameReadOnly(false)}
                 onClick={() => setIsUsernameReadOnly(false)}
                 value={newUsername}
-                onChange={(e) =>
-                  setNewUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, ''))
-                }
+                onChange={(e) => {
+                  setNewUsername(toLatinDigits(e.target.value));
+                  if (fieldErrors.username) setFieldErrors(prev => ({ ...prev, username: undefined }));
+                }}
                 placeholder={t('usernamePlaceholder')}
-                className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs"
+                className={`h-10 border bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs text-xs ${fieldErrors.username ? 'border-destructive' : 'border-border/80'}`}
               />
+              {fieldErrors.username ? (
+                <p className="text-[11px] font-medium text-destructive m-0">{fieldErrors.username}</p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground m-0">{getTranslation(lang, 'auth.hints.username')}</p>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -341,14 +369,16 @@ export default function CreateStaffModal({
                   name="staff_security_field"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
-                  data-no-digit-normalize="true"
                   data-lpignore="true"
                   data-1p-ignore="true"
                   data-form-type="other"
                   value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
+                  onChange={(e) => {
+                    setNewPassword(toLatinDigits(e.target.value));
+                    if (fieldErrors.password) setFieldErrors(prev => ({ ...prev, password: undefined }));
+                  }}
                   placeholder={t('passwordPlaceholder')}
-                  className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs pl-10"
+                  className={`h-10 border bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs pl-10 ${fieldErrors.password ? 'border-destructive' : 'border-border/80'}`}
                 />
                 <button
                   type="button"
@@ -360,6 +390,11 @@ export default function CreateStaffModal({
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
+              {fieldErrors.password ? (
+                <p className="text-[11px] font-medium text-destructive m-0">{fieldErrors.password}</p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground m-0">{getTranslation(lang, 'auth.hints.passwordMin6')}</p>
+              )}
             </div>
           </div>
 

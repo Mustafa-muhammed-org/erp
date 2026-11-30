@@ -24,12 +24,14 @@ import {
   Trash2,
   Layers,
   Check,
-  Sparkles
+  Sparkles,
+  RefreshCw
 } from 'lucide-react';
 import TenantFeaturePresetEditor from './TenantFeaturePresetEditor';
 import { 
   Tenant, 
   getStoredTenants, 
+  fetchSuperAdminTenantsApi,
   toggleTenantStatus, 
   updateTenantQuotas, 
   createNewTenant, 
@@ -38,6 +40,7 @@ import {
   updateTenantPlan,
   deleteTenant 
 } from '../../../services/tenantService';
+import { getStoredJwtToken } from '../../../lib/api-client';
 import { UserProfile, UserAccount } from '../../../types/rbac';
 import { getStoredUsers } from '../../../services/storageService';
 import { getTranslation } from '../../../lib/i18n';
@@ -58,9 +61,11 @@ interface TenantsManagementViewProps {
 export default function TenantsManagementView({ lang, onImpersonate }: TenantsManagementViewProps) {
   const isAr = lang === 'ar';
 
-  const [tenants, setTenants] = useState<Tenant[]>(() => getStoredTenants());
+  const [tenants, setTenants] = useState<Tenant[]>(() => (getStoredJwtToken() ? [] : getStoredTenants()));
+  const [isLoadingTenants, setIsLoadingTenants] = useState<boolean>(() => Boolean(getStoredJwtToken()));
+  const [tenantsLoadError, setTenantsLoadError] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'trial' | 'suspended'>('all');
   const [planFilter, setPlanFilter] = useState<string>('all');
 
   // Modals state
@@ -79,22 +84,66 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
 
   const [actionNotice, setActionNotice] = useState<{ message: string; type: 'success' | 'danger' } | null>(null);
 
-  const refreshTenants = () => {
-    setTenants(getStoredTenants());
-  };
+  const refreshTenants = React.useCallback(async () => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      setTenants(getStoredTenants());
+      setTenantsLoadError('');
+      setIsLoadingTenants(false);
+      return;
+    }
 
-  const metrics = useMemo(() => getPlatformMetrics(), [tenants]);
+    setIsLoadingTenants(true);
+    setTenantsLoadError('');
+    try {
+      const result = await fetchSuperAdminTenantsApi();
+      setTenants(result.tenants);
+    } catch (err: any) {
+      setTenantsLoadError(
+        getTranslation(lang, 'auth.tenantStatus.fetchError')
+      );
+      console.error('Failed to fetch super-admin tenants:', err);
+    } finally {
+      setIsLoadingTenants(false);
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    void refreshTenants();
+  }, [refreshTenants]);
+
+  const metrics = useMemo(() => {
+    if (getStoredJwtToken()) {
+      const now = Date.now();
+      return {
+        totalTenants: tenants.length,
+        activeTenants: tenants.filter((t) => t.isActive).length,
+        suspendedTenants: tenants.filter((t) => !t.isActive).length,
+        expiringSoonTenants: tenants.filter(
+          (t) => t.isActive && new Date(t.expiresAt).getTime() <= now + 7 * 86400000
+        ).length,
+        totalBranches: tenants.reduce((acc, t) => acc + (t.activeBranchesCount || 0), 0),
+        totalUsers: tenants.reduce((acc, t) => acc + (t.activeUsersCount || 0), 0),
+      };
+    }
+    return getPlatformMetrics();
+  }, [tenants]);
 
   const filteredTenants = useMemo(() => {
     return tenants.filter(t => {
-      const matchSearch = 
-        t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        t.slug.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        t.adminUsername.toLowerCase().includes(searchTerm.toLowerCase());
+      const q = searchTerm.trim().toLowerCase();
+      const matchSearch =
+        !q ||
+        t.name.toLowerCase().includes(q) ||
+        t.slug.toLowerCase().includes(q) ||
+        t.adminUsername.toLowerCase().includes(q) ||
+        (t.contactInfo || '').toLowerCase().includes(q);
 
-      const matchStatus = 
-        statusFilter === 'all' || 
+      const effectiveStatus = t.status || (t.isActive ? 'active' : 'suspended');
+      const matchStatus =
+        statusFilter === 'all' ||
         (statusFilter === 'active' && t.isActive) ||
+        (statusFilter === 'trial' && effectiveStatus === 'trial') ||
         (statusFilter === 'suspended' && !t.isActive);
 
       const matchPlan = planFilter === 'all' || t.plan === planFilter;
@@ -393,8 +442,9 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
             }}
           >
             <option value="all">{isAr ? 'كافة الحالات' : 'All Statuses'}</option>
-            <option value="active">{isAr ? 'النشطة فقط' : 'Active Only'}</option>
-            <option value="suspended">{isAr ? 'المعلقة فقط' : 'Suspended Only'}</option>
+            <option value="active">{getTranslation(lang, 'auth.tenantStatus.active')}</option>
+            <option value="trial">{getTranslation(lang, 'auth.tenantStatus.trial')}</option>
+            <option value="suspended">{getTranslation(lang, 'auth.tenantStatus.suspended')}</option>
           </select>
 
           {/* Plan Filter */}
@@ -419,27 +469,88 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
           </select>
         </div>
 
-        {/* Add Tenant Button */}
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg shadow-emerald-950/40"
+        {/* Actions: Refresh & Add Tenant */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <button
+            type="button"
+            onClick={() => void refreshTenants()}
+            disabled={isLoadingTenants}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              padding: '0.65rem 0.9rem',
+              borderRadius: '9px',
+              backgroundColor: 'rgba(24, 24, 27, 0.9)',
+              border: '1px solid rgba(63, 63, 70, 0.7)',
+              color: '#e4e4e7',
+              fontSize: '0.84rem',
+              cursor: 'pointer'
+            }}
+          >
+            <RefreshCw size={15} className={isLoadingTenants ? 'animate-spin' : ''} />
+            <span>{getTranslation(lang, 'auth.actions.retry')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddModal(true)}
+            className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg shadow-emerald-950/40"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.65rem 1.15rem',
+              borderRadius: '9px',
+              border: 'none',
+              fontSize: '0.88rem',
+              cursor: 'pointer',
+              transition: 'all 0.15s ease'
+            }}
+          >
+            <Plus size={16} />
+            <span>{isAr ? 'إضافة شركة / منشأة جديدة' : 'Add New Tenant'}</span>
+          </button>
+        </div>
+      </div>
+
+      {tenantsLoadError && (
+        <div
+          role="alert"
           style={{
+            padding: '0.9rem 1.25rem',
+            borderRadius: '10px',
+            backgroundColor: 'rgba(239, 68, 68, 0.14)',
+            border: '1px solid rgba(239, 68, 68, 0.4)',
+            color: '#fca5a5',
             display: 'flex',
             alignItems: 'center',
-            gap: '0.5rem',
-            padding: '0.65rem 1.15rem',
-            borderRadius: '9px',
-            border: 'none',
-            fontSize: '0.88rem',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            fontSize: '0.88rem'
           }}
         >
-          <Plus size={16} />
-          <span>{isAr ? 'إضافة شركة / منشأة جديدة' : 'Add New Tenant'}</span>
-        </button>
-      </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertTriangle size={17} />
+            <span>{tenantsLoadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshTenants()}
+            style={{
+              padding: '0.35rem 0.75rem',
+              borderRadius: '6px',
+              border: '1px solid rgba(252, 165, 165, 0.4)',
+              backgroundColor: 'transparent',
+              color: '#fecaca',
+              fontSize: '0.8rem',
+              cursor: 'pointer'
+            }}
+          >
+            {getTranslation(lang, 'auth.actions.retry')}
+          </button>
+        </div>
+      )}
 
       {/* Tenants Table */}
       <div 
@@ -591,18 +702,28 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
 
                       {/* Status Badge */}
                       <td style={{ padding: '1rem 1rem' }}>
-                        {t.isActive ? (
+                        {!t.isActive ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-500 border border-rose-500/20">
+                            <span className="inline-flex rounded-full h-2 w-2 bg-rose-500" />
+                            <span>{getTranslation(lang, 'auth.tenantStatus.suspended')}</span>
+                          </span>
+                        ) : t.status === 'pending' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                            <span className="inline-flex rounded-full h-2 w-2 bg-amber-400" />
+                            <span>{getTranslation(lang, 'auth.tenantStatus.pending')}</span>
+                          </span>
+                        ) : t.status === 'trial' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20">
+                            <span className="inline-flex rounded-full h-2 w-2 bg-sky-400" />
+                            <span>{getTranslation(lang, 'auth.tenantStatus.trial')}</span>
+                          </span>
+                        ) : (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
                             <span className="relative flex h-2 w-2">
                               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
                             </span>
-                            <span>{isAr ? 'نشط' : 'Active'}</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-500 border border-rose-500/20">
-                            <span className="inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                            <span>{isAr ? 'معلق' : 'Suspended'}</span>
+                            <span>{getTranslation(lang, 'auth.tenantStatus.active')}</span>
                           </span>
                         )}
                       </td>

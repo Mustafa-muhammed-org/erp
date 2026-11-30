@@ -14,6 +14,8 @@ import arPlans from '../locales/ar/plans.json';
 import enPlans from '../locales/en/plans.json';
 import arFeatures from '../locales/ar/features.json';
 import enFeatures from '../locales/en/features.json';
+import arAuth from '../locales/ar/auth.json';
+import enAuth from '../locales/en/auth.json';
 
 export type Locale = 'ar' | 'en' | string;
 
@@ -26,7 +28,8 @@ export const MESSAGES: Record<string, Record<string, any>> = {
     auditLog: arAuditLog,
     shifts: arShifts,
     plans: arPlans,
-    features: arFeatures
+    features: arFeatures,
+    auth: arAuth
   },
   en: {
     ...enMessages,
@@ -36,7 +39,8 @@ export const MESSAGES: Record<string, Record<string, any>> = {
     auditLog: enAuditLog,
     shifts: enShifts,
     plans: enPlans,
-    features: enFeatures
+    features: enFeatures,
+    auth: enAuth
   }
 };
 

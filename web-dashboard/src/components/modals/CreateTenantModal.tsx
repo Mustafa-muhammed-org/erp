@@ -18,7 +18,22 @@ import {
   Copy,
   Check
 } from 'lucide-react';
-import { CreateTenantInput, createNewTenant, Tenant } from '../../services/tenantService';
+import {
+  CreateTenantInput,
+  createNewTenant,
+  createSuperAdminTenantApi,
+  Tenant
+} from '../../services/tenantService';
+import { getStoredJwtToken } from '../../lib/api-client';
+import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
+import {
+  isValidPracticalUsername,
+  normalizePracticalPassword,
+  normalizePracticalUsername,
+  PRACTICAL_MIN_PASSWORD_LENGTH,
+  resolveAuthErrorMessage
+} from '../../lib/authValidation';
 
 interface CreateTenantModalProps {
   isOpen: boolean;
@@ -109,37 +124,66 @@ export default function CreateTenantModal({
     setTimeout(() => setCopiedPass(false), 2000);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
     if (!form.name.trim()) {
-      setError(isAr ? 'يرجى إدخال اسم المنشأة أو الشركة' : 'Please provide organization name');
+      setError(resolveAuthErrorMessage('ERR_COMPANY_NAME_REQUIRED', lang));
       return;
     }
 
-    const cleanSlug = form.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    if (!cleanSlug) {
-      setError(isAr ? 'يرجى إدخال رمز المنشأة المختصر (المعرّف)' : 'Please provide tenant slug identifier');
+    const cleanSlug = toLatinDigits(form.slug).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (!cleanSlug || cleanSlug.length < 2) {
+      setError(resolveAuthErrorMessage('ERR_INVALID_TENANT_SLUG', lang));
       return;
     }
 
-    if (!form.adminFullName.trim() || !form.adminUsername.trim()) {
-      setError(isAr ? 'يرجى إدخال بيانات حساب المدير كاملاً' : 'Please fill admin name and username');
+    if (!form.adminFullName.trim()) {
+      setError(resolveAuthErrorMessage('ERR_ADMIN_NAME_REQUIRED', lang));
       return;
     }
 
-    if (!form.adminPassword) {
-      setError(isAr ? 'يرجى تعيين كلمة مرور للمدير أو الضغط على [ توليد تلقائي ]' : 'Please set a password or generate one');
+    const cleanAdmin = normalizePracticalUsername(form.adminUsername).toLowerCase();
+    if (!cleanAdmin) {
+      setError(resolveAuthErrorMessage('ERR_USERNAME_REQUIRED', lang));
+      return;
+    }
+    if (!isValidPracticalUsername(cleanAdmin)) {
+      setError(resolveAuthErrorMessage('ERR_INVALID_USERNAME', lang));
       return;
     }
 
-    const res = createNewTenant({
+    const cleanPassword = normalizePracticalPassword(form.adminPassword);
+    if (!cleanPassword || cleanPassword.length < PRACTICAL_MIN_PASSWORD_LENGTH) {
+      setError(resolveAuthErrorMessage({ errorCode: 'ERR_PASSWORD_TOO_SHORT', details: { minLength: PRACTICAL_MIN_PASSWORD_LENGTH } }, lang));
+      return;
+    }
+
+    const payloadInput: CreateTenantInput = {
       ...form,
       slug: cleanSlug,
-      adminUsername: form.adminUsername.trim().toLowerCase().replace(/[^a-z0-9_.]/g, '')
-    });
+      contactInfo: toLatinDigits(form.contactInfo || '').trim(),
+      adminUsername: cleanAdmin,
+      adminPassword: cleanPassword
+    };
 
+    const token = getStoredJwtToken();
+    if (token) {
+      const apiRes = await createSuperAdminTenantApi(payloadInput);
+      if (!apiRes.success || !apiRes.tenant) {
+        setError(resolveAuthErrorMessage(apiRes, lang, 'ERR_TENANT_REGISTER_FAILED'));
+        return;
+      }
+      onSuccess(
+        apiRes.tenant,
+        getTranslation(lang, 'plans.superAdmin.allModulesAutoSynced')
+      );
+      onClose();
+      return;
+    }
+
+    const res = createNewTenant(payloadInput);
     if (!res.success) {
       setError(res.message);
       return;
@@ -610,12 +654,12 @@ export default function CreateTenantModal({
                     {isAr ? 'اسم المستخدم *' : 'Username *'}
                   </label>
                   <input
-                    dir="ltr"
+                    dir="auto"
                     type="text"
                     required
                     value={form.adminUsername}
-                    onChange={e => setForm({ ...form, adminUsername: e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, '') })}
-                    placeholder="admin"
+                    onChange={e => setForm({ ...form, adminUsername: toLatinDigits(e.target.value) })}
+                    placeholder="admin / 07701234567"
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',
@@ -625,11 +669,12 @@ export default function CreateTenantModal({
                       borderRadius: '6px',
                       color: '#f4f4f5',
                       fontSize: '0.86rem',
-                      fontFamily: 'monospace',
-                      textAlign: 'left',
                       outline: 'none'
                     }}
                   />
+                  <div style={{ fontSize: '0.7rem', color: '#a1a1aa', marginTop: '4px' }}>
+                    {getTranslation(lang, 'auth.hints.username')}
+                  </div>
                   {/* Realtime Scoped Username Preview */}
                   <div style={{ fontSize: '0.72rem', color: '#a1a1aa', marginTop: '4px', fontFamily: 'monospace' }}>
                     {isAr ? 'حساب الدخول سيكون:' : 'Full Login Identity:'}{' '}

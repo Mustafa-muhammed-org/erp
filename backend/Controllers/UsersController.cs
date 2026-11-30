@@ -186,16 +186,14 @@ public class UsersController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(dto.Username))
         {
-            return BadRequest(new { success = false, errorCode = "ERR_STAFF_USERNAME_REQUIRED" });
+            return BadRequest(new { success = false, errorCode = "ERR_USERNAME_REQUIRED" });
         }
 
-        var rawUsername = dto.Username.Trim().ToLowerInvariant();
-        var atIdx = rawUsername.IndexOf('@');
-        var cleanUsername = atIdx > 0 ? rawUsername[..atIdx].Trim() : rawUsername;
-        if (cleanUsername.Length < 2 || cleanUsername.Length > 50 ||
-            !System.Text.RegularExpressions.Regex.IsMatch(cleanUsername, @"^[a-z0-9_.]+$"))
+        var preCheckUsername = AccountValidationHelper.NormalizeUsername(dto.Username);
+        var (isPreValid, preErr) = AccountValidationHelper.ValidateUsername(preCheckUsername);
+        if (!isPreValid)
         {
-            return BadRequest(new { success = false, errorCode = "ERR_STAFF_USERNAME_INVALID" });
+            return BadRequest(new { success = false, errorCode = preErr });
         }
 
         if (string.IsNullOrWhiteSpace(dto.Password))
@@ -203,16 +201,32 @@ public class UsersController : ControllerBase
             return BadRequest(new { success = false, errorCode = "ERR_STAFF_PASSWORD_REQUIRED" });
         }
 
-        var cleanPassword = dto.Password.Trim();
-        if (cleanPassword.Length < 6)
+        var cleanPassword = AccountValidationHelper.NormalizePassword(dto.Password);
+        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
+            cleanPassword,
+            AccountValidationHelper.DefaultMinPasswordLength);
+        if (!isPwValid)
         {
-            return BadRequest(new { success = false, errorCode = "ERR_STAFF_PASSWORD_TOO_SHORT" });
+            return BadRequest(new
+            {
+                success = false,
+                errorCode = pwErr,
+                details = new { minLength = minLen }
+            });
         }
 
-        string? cleanEmail = string.IsNullOrWhiteSpace(dto.Email) ? null : dto.Email.Trim();
-        if (cleanEmail != null && !cleanEmail.Contains('@'))
+        string? cleanEmail = string.IsNullOrWhiteSpace(dto.Email)
+            ? null
+            : DigitNormalizer.ToLatinDigits(dto.Email).Trim().ToLowerInvariant();
+        if (cleanEmail != null && !System.Text.RegularExpressions.Regex.IsMatch(cleanEmail, @"^[^\s@]+@[^\s@]+\.[^\s@]+$"))
         {
             return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID" });
+        }
+
+        string? cleanPhone = AccountValidationHelper.NormalizePhone(dto.Phone);
+        if (!AccountValidationHelper.IsValidPhone(cleanPhone))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_PHONE_INVALID" });
         }
 
         if (dto.Role == UserRole.PlatformSuperAdmin || dto.Role == UserRole.SuperAdmin)
@@ -291,6 +305,22 @@ public class UsersController : ControllerBase
             });
         }
 
+        var cleanUsername = AccountValidationHelper.NormalizeUsername(dto.Username, targetTenant.Slug);
+        var (isUsernameValid, usernameErr) = AccountValidationHelper.ValidateUsername(cleanUsername);
+        if (!isUsernameValid)
+        {
+            return BadRequest(new { success = false, errorCode = usernameErr });
+        }
+
+        if (cleanEmail == null && cleanUsername.Contains('@'))
+        {
+            cleanEmail = cleanUsername;
+        }
+        if (cleanPhone == null && System.Text.RegularExpressions.Regex.IsMatch(cleanUsername, @"^[0-9+\-\s()]{6,25}$"))
+        {
+            cleanPhone = cleanUsername;
+        }
+
         var prefixedUsername = $"{cleanUsername}@{targetTenant.Slug.ToLowerInvariant()}";
         var usernameExists = await _context.Users
             .IgnoreQueryFilters()
@@ -301,6 +331,30 @@ public class UsersController : ControllerBase
         if (usernameExists)
         {
             return Conflict(new { success = false, errorCode = "ERR_USERNAME_ALREADY_EXISTS" });
+        }
+
+        if (cleanEmail != null)
+        {
+            var emailExists = await _context.Users
+                .IgnoreQueryFilters()
+                .AnyAsync(u => u.TenantId == targetTenant.Id && u.Email != null && u.Email.ToLower() == cleanEmail, ct);
+            if (emailExists)
+            {
+                return Conflict(new { success = false, errorCode = "ERR_PHONE_OR_EMAIL_ALREADY_EXISTS" });
+            }
+        }
+
+        if (cleanPhone != null)
+        {
+            var tenantPhones = await _context.Users
+                .IgnoreQueryFilters()
+                .Where(u => u.TenantId == targetTenant.Id && u.Phone != null && u.Phone != "")
+                .Select(u => u.Phone!)
+                .ToListAsync(ct);
+            if (tenantPhones.Any(p => AccountValidationHelper.PhonesMatch(p, cleanPhone)))
+            {
+                return Conflict(new { success = false, errorCode = "ERR_PHONE_OR_EMAIL_ALREADY_EXISTS" });
+            }
         }
 
         var requestedBranch = string.IsNullOrWhiteSpace(dto.BranchId) ? "WH-01" : dto.BranchId.Trim();
@@ -334,7 +388,6 @@ public class UsersController : ControllerBase
 
         var nowUtc = DateTime.UtcNow;
         var userId = Guid.NewGuid();
-        var cleanPhone = string.IsNullOrWhiteSpace(dto.Phone) ? null : dto.Phone.Trim();
         var avatarUrl = string.IsNullOrWhiteSpace(dto.AvatarUrl) ? GetRoleDefaultAvatar(dto.Role) : dto.AvatarUrl.Trim();
 
         await using var transaction = await _context.Database.BeginTransactionAsync(ct);

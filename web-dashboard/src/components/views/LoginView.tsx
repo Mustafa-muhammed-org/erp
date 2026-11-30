@@ -19,6 +19,8 @@ import { getStoredTenants, createDefaultFeaturesForPreset, isLocalOnlyTenant, sy
 import { getRoleDefaultNav } from '../../auth/login-handler';
 import { saveStoredJwtToken } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
+import { normalizePracticalPassword, resolveAuthErrorMessage } from '../../lib/authValidation';
 import { toast } from 'sonner';
 
 /**
@@ -81,17 +83,18 @@ export default function LoginView({
     setErrorMessage('');
     setIsLoading(true);
 
-    const cleanUser = username.trim().toLowerCase();
+    const cleanUser = toLatinDigits(username).trim().toLowerCase();
+    const cleanPassword = normalizePracticalPassword(password);
 
     if (!cleanUser) {
       setIsLoading(false);
-      setErrorMessage(isAr ? 'يرجى إدخال اسم المستخدم ورمز المنشأة.' : 'Please enter your username and company slug.');
+      setErrorMessage(getTranslation(lang, 'auth.errors.ERR_AUTH_IDENTIFIER_REQUIRED'));
       return;
     }
 
-    if (!password) {
+    if (!cleanPassword) {
       setIsLoading(false);
-      setErrorMessage(isAr ? 'يرجى إدخال كلمة المرور.' : 'Please enter your password.');
+      setErrorMessage(getTranslation(lang, 'auth.errors.ERR_AUTH_PASSWORD_REQUIRED'));
       return;
     }
 
@@ -100,7 +103,7 @@ export default function LoginView({
       const postLogin = () => fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: cleanUser, password })
+        body: JSON.stringify({ identifier: cleanUser, password: cleanPassword })
       });
 
       let apiRes = await postLogin();
@@ -154,16 +157,7 @@ export default function LoginView({
       } else if (!tenantSyncFailed && (apiRes.status === 401 || apiRes.status === 400 || apiRes.status === 403)) {
         const err = await apiRes.json().catch(() => ({}));
         setIsLoading(false);
-        const errCode = (err.errorCode || err.error_code) as string | undefined;
-        const locale = isAr ? 'ar' : 'en';
-        const fallbackMsg = isAr ? 'اسم المستخدم أو كلمة المرور غير صحيحة.' : 'Invalid username or password.';
-        if (errCode) {
-          // e.g. errCode = "ERR_INVALID_CREDENTIALS" → key "errors.ERR.AUTH.ERR_INVALID_CREDENTIALS"
-          const translated = getTranslation(locale, `errors.ERR.AUTH.${errCode}`);
-          setErrorMessage(translated !== `errors.ERR.AUTH.${errCode}` ? translated : (err.message || fallbackMsg));
-        } else {
-          setErrorMessage(err.message || fallbackMsg);
-        }
+        setErrorMessage(resolveAuthErrorMessage(err, lang, 'ERR_INVALID_CREDENTIALS'));
         return;
       }
     } catch {

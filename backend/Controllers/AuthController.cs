@@ -514,7 +514,9 @@ public class AuthController : ControllerBase
             var matchedCandidates = await FindUsersAcrossTenantsAsync(lowerInput, cleanInput, compactPhoneInput, ct);
             if (matchedCandidates.Count > 0)
             {
-                var verifiedUser = matchedCandidates.FirstOrDefault(u => PasswordHasher.Verify(request.Password, u.PasswordHash));
+                var verifiedUser = matchedCandidates.FirstOrDefault(u =>
+            PasswordHasher.Verify(request.Password, u.PasswordHash) ||
+            PasswordHasher.Verify(AccountValidationHelper.NormalizePassword(request.Password), u.PasswordHash));
                 if (verifiedUser != null)
                 {
                     return await AuthenticateDbUserAsync(verifiedUser, verifiedUser.Tenant, request.Password, ct);
@@ -722,7 +724,8 @@ public class AuthController : ControllerBase
             if (tenantError != null) return tenantError;
         }
 
-        if (!PasswordHasher.Verify(password, dbUser.PasswordHash))
+        var normalizedPw = AccountValidationHelper.NormalizePassword(password);
+        if (!PasswordHasher.Verify(password, dbUser.PasswordHash) && !PasswordHasher.Verify(normalizedPw, dbUser.PasswordHash))
         {
             return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
         }
@@ -982,13 +985,21 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = "لا يمكن إعادة تعيين كلمة مرور المالك الرئيسي إلا من خلال حسابه الشخصي." });
         }
 
-        if (string.IsNullOrWhiteSpace(dto.NewPassword) || dto.NewPassword.Length < 4)
+        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
+            dto.NewPassword,
+            AccountValidationHelper.DefaultMinPasswordLength);
+        if (!isPwValid)
         {
-            return BadRequest(new { message = "يجب أن تكون كلمة المرور 4 خانات على الأقل" });
+            return BadRequest(new
+            {
+                success = false,
+                errorCode = pwErr,
+                details = new { minLength = minLen }
+            });
         }
 
-        user.PasswordHash = dto.NewPassword;
-        return Ok(new { message = "تم إعادة تعيين كلمة المرور بنجاح" });
+        user.PasswordHash = AccountValidationHelper.NormalizePassword(dto.NewPassword);
+        return Ok(new { success = true });
     }
 
     [HttpDelete("users/{id}")]
@@ -1237,9 +1248,88 @@ public class AuthController : ControllerBase
     // SaaS Control Plane (SuperAdmin Endpoints)
     // =========================================================================
 
+    [Authorize]
     [HttpGet("superadmin/tenants")]
-    public ActionResult GetSuperAdminTenants()
+    public async Task<ActionResult> GetSuperAdminTenants(CancellationToken ct = default)
     {
+        var role = User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
+        if (!string.Equals(role, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
+        }
+
+        if (_context != null)
+        {
+            var dbTenants = await _context.Tenants
+                .AsNoTracking()
+                .OrderByDescending(t => t.CreatedAt)
+                .ToListAsync(ct);
+
+            var userCounts = await _context.Users
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(u => u.TenantId != null && u.IsActive)
+                .GroupBy(u => u.TenantId!.Value)
+                .Select(g => new { TenantId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.TenantId, x => x.Count, ct);
+
+            var branchCounts = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.IsActive && w.TenantId != null)
+                .GroupBy(w => w.TenantId!.Value)
+                .Select(g => new { TenantId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.TenantId, x => x.Count, ct);
+
+            var now = DateTime.UtcNow;
+            var dbItems = dbTenants.Select(t =>
+            {
+                var plan = PlanEntitlementsRegistry.ResolveEffectivePlan(t);
+                var status = !t.IsActive
+                    ? "suspended"
+                    : (t.TrialEndsAt.HasValue && t.TrialEndsAt.Value > now)
+                        ? "trial"
+                        : "active";
+                return new
+                {
+                    Id = t.Id.ToString(),
+                    t.Name,
+                    t.Slug,
+                    t.CountryCode,
+                    t.Currency,
+                    Plan = PlanEntitlementsRegistry.ToCanonicalTierName(plan),
+                    ExpiresAt = t.SubscriptionExpiresAt ?? t.ExpiresAt,
+                    t.MaxBranches,
+                    t.MaxUsers,
+                    t.IsActive,
+                    Status = status,
+                    t.CreatedAt,
+                    BusinessPreset = t.BusinessPreset.ToString(),
+                    BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(t.BusinessPreset),
+                    Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(t.Features, plan),
+                    ActiveBranchesCount = branchCounts.TryGetValue(t.Id, out var bc) ? bc : 0,
+                    ActiveUsersCount = userCounts.TryGetValue(t.Id, out var uc) ? uc : 0
+                };
+            }).ToList();
+
+            var dbTotal = dbItems.Count;
+            var dbActive = dbItems.Count(t => t.IsActive);
+            var dbSuspended = dbTotal - dbActive;
+            var dbExpiringSoon = dbItems.Count(t => t.IsActive && t.ExpiresAt.HasValue && t.ExpiresAt.Value <= now.AddDays(7));
+
+            return Ok(new
+            {
+                Metrics = new
+                {
+                    TotalTenants = dbTotal,
+                    ActiveTenants = dbActive,
+                    SuspendedTenants = dbSuspended,
+                    ExpiringSoonTenants = dbExpiringSoon
+                },
+                Tenants = dbItems
+            });
+        }
+
         var total = SupportedTenants.Count;
         var active = SupportedTenants.Count(t => t.IsActive);
         var suspended = total - active;
@@ -1257,6 +1347,7 @@ public class AuthController : ControllerBase
             t.MaxBranches,
             t.MaxUsers,
             t.IsActive,
+            Status = t.IsActive ? "active" : "suspended",
             BusinessPreset = t.BusinessPreset.ToString(),
             BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(t.BusinessPreset),
             Features = t.Features,

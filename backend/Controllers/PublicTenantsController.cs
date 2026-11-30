@@ -71,50 +71,102 @@ public class PublicTenantsController : ControllerBase
     /// default warehouse, cash box, and root administrator.
     /// </summary>
     [HttpPost("register")]
-    public async Task<ActionResult> RegisterSelfServiceTenant([FromBody] SelfServiceRegisterRequestDto dto)
+    public async Task<ActionResult> RegisterSelfServiceTenant([FromBody] SelfServiceRegisterRequestDto dto, CancellationToken ct = default)
     {
-        // 1. Validation
-        if (string.IsNullOrWhiteSpace(dto.CompanyName))
+        if (dto == null || string.IsNullOrWhiteSpace(dto.CompanyName))
         {
-            return BadRequest(new { success = false, errorCode = "ERR_COMPANY_NAME_REQUIRED", message = "اسم الشركة أو المتجر مطلوب." });
+            return BadRequest(new { success = false, errorCode = "ERR_COMPANY_NAME_REQUIRED" });
         }
 
-        var cleanSlug = (dto.Slug ?? string.Empty).Trim().ToLowerInvariant();
+        var cleanSlug = DigitNormalizer.ToLatinDigits(dto.Slug ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(cleanSlug) || !Regex.IsMatch(cleanSlug, @"^[a-z0-9_-]{2,30}$"))
         {
-            return BadRequest(new { success = false, errorCode = "ERR_INVALID_TENANT_SLUG", message = "رمز المنشأة المختصر (المعرّف) غير صالح. يجب أن يحتوي على أحرف إنجليزية وأرقام فقط." });
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_TENANT_SLUG" });
         }
 
         if (string.IsNullOrWhiteSpace(dto.AdminFullName))
         {
-            return BadRequest(new { success = false, errorCode = "ERR_ADMIN_NAME_REQUIRED", message = "الاسم الكامل للمدير مطلوب." });
+            return BadRequest(new { success = false, errorCode = "ERR_ADMIN_NAME_REQUIRED" });
         }
 
-        var cleanAdminUsername = (dto.AdminUsername ?? "admin").Trim().ToLowerInvariant().Replace(" ", "");
-        if (cleanAdminUsername.Contains('@'))
+        var cleanAdminUsername = AccountValidationHelper.NormalizeUsername(dto.AdminUsername, cleanSlug);
+        var (isUsernameValid, usernameErr) = AccountValidationHelper.ValidateUsername(cleanAdminUsername);
+        if (!isUsernameValid)
         {
-            cleanAdminUsername = cleanAdminUsername.Split('@')[0];
+            return BadRequest(new { success = false, errorCode = usernameErr });
         }
 
-        if (string.IsNullOrWhiteSpace(cleanAdminUsername))
+        var (isPasswordValid, passwordErr, minLen) = AccountValidationHelper.ValidatePassword(
+            dto.AdminPassword,
+            AccountValidationHelper.DefaultMinPasswordLength);
+        if (!isPasswordValid)
         {
-            cleanAdminUsername = "admin";
+            return BadRequest(new
+            {
+                success = false,
+                errorCode = passwordErr,
+                details = new { minLength = minLen }
+            });
         }
+        var normalizedPassword = AccountValidationHelper.NormalizePassword(dto.AdminPassword);
 
-        if (string.IsNullOrWhiteSpace(dto.AdminPassword) || dto.AdminPassword.Length < 4)
+        var rawContact = AccountValidationHelper.NormalizePhone(dto.ContactInfo);
+        var contactIsEmail = !string.IsNullOrWhiteSpace(rawContact) && rawContact.Contains('@');
+        string? explicitEmail = contactIsEmail
+            ? rawContact!.ToLowerInvariant()
+            : (cleanAdminUsername.Contains('@') ? cleanAdminUsername : null);
+        string? explicitPhone = !contactIsEmail && !string.IsNullOrWhiteSpace(rawContact)
+            ? rawContact
+            : (Regex.IsMatch(cleanAdminUsername, @"^[0-9+\-\s()]{6,25}$") ? cleanAdminUsername : null);
+
+        if (!string.IsNullOrWhiteSpace(explicitEmail) && !Regex.IsMatch(explicitEmail, @"^[^\s@]+@[^\s@]+\.[^\s@]+$"))
         {
-            return BadRequest(new { success = false, errorCode = "ERR_PASSWORD_TOO_SHORT", message = "كلمة المرور يجب ألا تقل عن 4 خانات." });
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID" });
         }
 
-        // 2. Global Uniqueness Check
-        var isSlugTaken = await _dbContext.Tenants.AnyAsync(t => t.Slug.ToLower() == cleanSlug);
+        if (!AccountValidationHelper.IsValidPhone(explicitPhone))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_PHONE_INVALID" });
+        }
+
+        // 2. Global Uniqueness Checks (Slug, Email, Phone)
+        var isSlugTaken = await _dbContext.Tenants.IgnoreQueryFilters().AnyAsync(t => t.Slug.ToLower() == cleanSlug, ct);
         if (isSlugTaken)
         {
-            return Conflict(new { success = false, errorCode = "ERR_TENANT_SLUG_TAKEN", message = $"رمز المنشأة المختصر (@{cleanSlug}) محجوز مسبقاً من قِبل منشأة أخرى. يرجى اختيار رمز بديل." });
+            return Conflict(new
+            {
+                success = false,
+                errorCode = "ERR_TENANT_SLUG_TAKEN",
+                details = new { slug = cleanSlug }
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(explicitEmail))
+        {
+            var emailExists = await _dbContext.Users
+                .IgnoreQueryFilters()
+                .AnyAsync(u => u.Email != null && u.Email.ToLower() == explicitEmail, ct);
+            if (emailExists)
+            {
+                return Conflict(new { success = false, errorCode = "ERR_PHONE_OR_EMAIL_ALREADY_EXISTS" });
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(explicitPhone))
+        {
+            var existingPhones = await _dbContext.Users
+                .IgnoreQueryFilters()
+                .Where(u => u.Phone != null && u.Phone != "")
+                .Select(u => u.Phone!)
+                .ToListAsync(ct);
+            if (existingPhones.Any(p => AccountValidationHelper.PhonesMatch(p, explicitPhone)))
+            {
+                return Conflict(new { success = false, errorCode = "ERR_PHONE_OR_EMAIL_ALREADY_EXISTS" });
+            }
         }
 
         // 3. Atomic Database Transaction Execution
-        await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
 
         try
         {
@@ -202,35 +254,36 @@ public class PublicTenantsController : ControllerBase
 
             await _dbContext.CashBoxes.AddAsync(cashBox);
 
-            // Create Root Administrator User (TenantOwner)
-            var fullUsername = $"{cleanAdminUsername}@{cleanSlug}";
-            var isEmail = !string.IsNullOrWhiteSpace(dto.ContactInfo) && dto.ContactInfo.Contains('@');
+            // Create Root Administrator User (TenantOwner - immediately active & login ready)
+            var displayUsername = cleanAdminUsername.Contains('@')
+                ? cleanAdminUsername
+                : $"{cleanAdminUsername}@{cleanSlug}";
 
             var user = new User
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
                 Username = cleanAdminUsername,
-                PasswordHash = PasswordHasher.Hash(dto.AdminPassword),
+                PasswordHash = PasswordHasher.Hash(normalizedPassword),
                 FullName = dto.AdminFullName.Trim(),
-                Email = isEmail ? dto.ContactInfo!.Trim() : $"{cleanAdminUsername}@{cleanSlug}.zilox.com",
-                Phone = !isEmail && !string.IsNullOrWhiteSpace(dto.ContactInfo) ? dto.ContactInfo.Trim() : "+964 770 000 0000",
+                Email = explicitEmail ?? $"{cleanAdminUsername.Replace(" ", "_")}@{cleanSlug}.zilox.com",
+                Phone = explicitPhone,
                 Role = UserRole.SuperAdmin,
                 BranchId = "WH-01",
                 DefaultWarehouseId = "WH-01",
                 IsActive = true,
                 CreatedAt = DateTime.UtcNow,
-                Notes = "حساب مالك المنشأة الأول المنشأ آلياً عبر بوابة التسجيل الذاتي"
+                Notes = "Tenant Owner created via Self-Service Registration"
             };
 
-            await _dbContext.Users.AddAsync(user);
+            await _dbContext.Users.AddAsync(user, ct);
 
             // Save and Commit Transaction
-            await _dbContext.SaveChangesAsync();
-            await transaction.CommitAsync();
+            await _dbContext.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
 
             _logger.LogInformation("Successfully provisioned tenant {TenantName} ({Slug}) with initial user {Username}",
-                tenant.Name, tenant.Slug, fullUsername);
+                tenant.Name, tenant.Slug, displayUsername);
 
             // Generate JWT Token for Immediate Frictionless Login
             var token = GenerateOnboardingToken(user, tenant);
@@ -238,7 +291,6 @@ public class PublicTenantsController : ControllerBase
             return Created(string.Empty, new
             {
                 success = true,
-                message = $"تهانينا! تم إنشاء بيئة منشأة \"{tenant.Name}\" بنجاح وبدء فترتك التجريبية لمدة 14 يوماً.",
                 tenant = new
                 {
                     tenant.Id,
@@ -247,17 +299,21 @@ public class PublicTenantsController : ControllerBase
                     tenant.CountryCode,
                     tenant.Currency,
                     tenant.Plan,
+                    tenant.PlanType,
                     tenant.MaxBranches,
                     tenant.MaxUsers,
                     tenant.TrialEndsAt,
+                    tenant.IsActive,
+                    tenant.CreatedAt,
                     Features = new { dto.WmsEnabled, dto.PosEnabled }
                 },
                 user = new
                 {
                     user.Id,
                     user.FullName,
-                    Username = fullUsername,
+                    Username = displayUsername,
                     user.Role,
+                    user.IsActive,
                     DefaultWarehouseId = "WH-01"
                 },
                 token,
@@ -266,13 +322,12 @@ public class PublicTenantsController : ControllerBase
         }
         catch (Exception ex)
         {
-            await transaction.RollbackAsync();
+            await transaction.RollbackAsync(ct);
             _logger.LogError(ex, "Failed to self-register tenant {Slug}", cleanSlug);
             return StatusCode(500, new
             {
                 success = false,
-                message = "حدث خطأ غير متوقع أثناء تهيئة المنشأة. يرجى المحاولة مرة أخرى أو التواصل مع الدعم الفني.",
-                error = ex.Message
+                errorCode = "ERR_TENANT_REGISTER_FAILED"
             });
         }
     }
