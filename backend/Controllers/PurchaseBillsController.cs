@@ -306,11 +306,59 @@ public class PurchaseBillsController : ControllerBase
                 return NotFound(new { errorCode = "ERR_SUPPLIER_NOT_FOUND" });
             }
 
-            var warehouse = await _context.Warehouses
-                .FirstOrDefaultAsync(w =>
-                    w.Id == dto.TargetWarehouseId &&
-                    w.IsActive &&
-                    (!tenantId.HasValue || w.TenantId == tenantId.Value));
+            Warehouse? warehouse = null;
+            if (dto.TargetWarehouseId.HasValue && dto.TargetWarehouseId.Value != Guid.Empty)
+            {
+                warehouse = await _context.Warehouses
+                    .FirstOrDefaultAsync(w =>
+                        w.Id == dto.TargetWarehouseId.Value &&
+                        w.IsActive &&
+                        (!tenantId.HasValue || w.TenantId == tenantId.Value));
+            }
+            else if (!string.IsNullOrWhiteSpace(dto.TargetWarehouseCode))
+            {
+                var whCodeLower = dto.TargetWarehouseCode.Trim().ToLowerInvariant();
+                warehouse = await _context.Warehouses
+                    .FirstOrDefaultAsync(w =>
+                        w.Code.ToLower() == whCodeLower &&
+                        w.IsActive &&
+                        (!tenantId.HasValue || w.TenantId == tenantId.Value));
+
+                if (warehouse == null && tenantId.HasValue && whCodeLower == "wh-01")
+                {
+                    var tenantExists = await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId.Value);
+                    if (tenantExists)
+                    {
+                        var existingDefault = await _context.Warehouses
+                            .IgnoreQueryFilters()
+                            .FirstOrDefaultAsync(w => w.TenantId == tenantId.Value && w.Code == "WH-01");
+                        if (existingDefault != null)
+                        {
+                            existingDefault.IsActive = true;
+                            existingDefault.UpdatedAt = DateTime.UtcNow;
+                            warehouse = existingDefault;
+                        }
+                        else
+                        {
+                            warehouse = new Warehouse
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantId.Value,
+                                Code = "WH-01",
+                                Name = "المستودع الرئيسي",
+                                Location = "بغداد",
+                                Type = "WAREHOUSE",
+                                StorageType = WarehouseStorageTypes.Standard,
+                                TotalCapacity = 10000m,
+                                IsActive = true,
+                                CreatedAt = DateTime.UtcNow,
+                                UpdatedAt = DateTime.UtcNow
+                            };
+                            _context.Warehouses.Add(warehouse);
+                        }
+                    }
+                }
+            }
             if (warehouse == null)
             {
                 await transaction.RollbackAsync();
@@ -374,7 +422,7 @@ public class PurchaseBillsController : ControllerBase
                 InvoiceDate = dto.InvoiceDate.Kind == DateTimeKind.Unspecified
                     ? DateTime.SpecifyKind(dto.InvoiceDate, DateTimeKind.Utc)
                     : dto.InvoiceDate.ToUniversalTime(),
-                TargetWarehouseId = dto.TargetWarehouseId,
+                TargetWarehouseId = warehouse.Id,
                 PaymentType = normalizedPaymentType,
                 PaymentTerms = normalizedPaymentType.ToUpperInvariant(),
                 Subtotal = Math.Round(dto.Subtotal, 4, MidpointRounding.AwayFromZero),
@@ -535,14 +583,14 @@ public class PurchaseBillsController : ControllerBase
 
                 // Stock Movement & Inventory Balance Update (Inbound_Purchase)
                 var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == dto.TargetWarehouseId && ws.ProductId == targetProduct.Id);
+                    .FirstOrDefaultAsync(ws => ws.WarehouseId == warehouse.Id && ws.ProductId == targetProduct.Id);
 
                 if (stock == null)
                 {
                     stock = new WarehouseStock
                     {
                         TenantId = tenantId,
-                        WarehouseId = dto.TargetWarehouseId,
+                        WarehouseId = warehouse.Id,
                         ProductId = targetProduct.Id,
                         Quantity = effectiveQty,
                         LastCountedAt = DateTime.UtcNow
@@ -562,7 +610,7 @@ public class PurchaseBillsController : ControllerBase
                     MovementNumber = $"MOV-IN-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
                     MovementType = "Inbound_Purchase",
                     FromWarehouseId = null,
-                    ToWarehouseId = dto.TargetWarehouseId,
+                    ToWarehouseId = warehouse.Id,
                     ReferenceNumber = purchaseBill.BillNumber,
                     Notes = $"{purchaseBill.BillNumber} | {dto.SupplierRefNo.Trim()} | {supplier.CompanyName}",
                     CreatedBy = actorName,
@@ -587,7 +635,7 @@ public class PurchaseBillsController : ControllerBase
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     ProductId = targetProduct.Id,
-                    WarehouseId = dto.TargetWarehouseId,
+                    WarehouseId = warehouse.Id,
                     PurchaseBillId = purchaseBill.Id,
                     BatchReference = purchaseBill.BillNumber,
                     BatchDate = purchaseBill.InvoiceDate,
@@ -643,7 +691,7 @@ public class PurchaseBillsController : ControllerBase
                             TenantId = tenantId,
                             SerialNumber = sn,
                             ProductId = targetProduct.Id,
-                            WarehouseId = dto.TargetWarehouseId,
+                            WarehouseId = warehouse.Id,
                             Status = "InStock",
                             PurchaseBillId = purchaseBill.Id,
                             PurchaseBillItemId = billItem.Id,

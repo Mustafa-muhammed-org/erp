@@ -5,6 +5,8 @@ import {
   createSupplier,
   getStoredPurchaseInvoices,
   saveStoredPurchaseInvoices,
+  getStoredWarehouses,
+  saveStoredWarehouses,
   getStoredTreasuryAccounts,
   getStoredTreasuryVouchers,
   saveStoredTreasuryVouchers,
@@ -22,6 +24,7 @@ import {
   PurchasePaymentTerm,
   PurchasePaymentType
 } from '../types/purchases';
+import { Warehouse, normalizeWarehouseStorageType } from '../types/warehouse';
 import { getTranslation } from '../lib/i18n';
 import { formatLatinDateTime } from '../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
@@ -234,72 +237,157 @@ export async function fetchTreasuryTransactions(): Promise<TreasuryTransactionRe
   return [];
 }
 
+export async function syncWarehousesFromServer(): Promise<Warehouse[] | null> {
+  const token = getAuthToken();
+  if (!token) return null;
+
+  const res = await fetch('/api/warehouses', {
+    headers: authHeaders()
+  });
+  if (!res.ok) return null;
+
+  const rows = await res.json().catch(() => null);
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  const localExisting = getStoredWarehouses();
+  const mapped: Warehouse[] = rows.map((w: any) => {
+    const id = String(w.id || '');
+    const code = String(w.code || id || 'WH-01');
+    const localMatch = localExisting.find(
+      lw => lw.id === id || (lw.code || '').toLowerCase() === code.toLowerCase()
+    );
+    const nameAr = String(w.nameAr || w.name || localMatch?.nameAr || 'المستودع الرئيسي');
+    const nameEn = String(w.nameEn || localMatch?.nameEn || w.name || nameAr);
+    return {
+      ...(localMatch || {}),
+      id,
+      code,
+      nameAr,
+      nameEn,
+      type: (w.type as Warehouse['type']) || localMatch?.type || 'WAREHOUSE',
+      country: localMatch?.country || 'العراق',
+      countryCode: String(w.countryCode || localMatch?.countryCode || 'IQ'),
+      city: String(w.location || localMatch?.city || 'بغداد'),
+      cityAr: String(w.location || localMatch?.cityAr || 'بغداد'),
+      cityEn: localMatch?.cityEn || String(w.location || 'Baghdad'),
+      timezone: String(w.timezone || localMatch?.timezone || 'Asia/Baghdad (UTC+3)'),
+      currency: String(w.currency || localMatch?.currency || 'IQD'),
+      storageType: normalizeWarehouseStorageType(w.storageType ?? localMatch?.storageType),
+      manager: String(w.manager ?? localMatch?.manager ?? ''),
+      phone: String(w.phone ?? localMatch?.phone ?? ''),
+      capacity: Number(w.totalCapacity ?? localMatch?.capacity ?? 10000),
+      occupied: Number(w.occupied ?? localMatch?.occupied ?? 0),
+      itemsCount: Number(w.itemsCount ?? localMatch?.itemsCount ?? 0),
+      status: w.isActive === false ? 'maintenance' : (localMatch?.status || 'active')
+    };
+  });
+
+  saveStoredWarehouses(mapped);
+  return mapped;
+}
+
+async function resolveWarehouseTarget(targetWarehouseId: string): Promise<{
+  targetWarehouseUuid: string | null;
+  targetWarehouseCode: string | null;
+}> {
+  const trimmed = (targetWarehouseId || '').trim();
+  if (isUuid(trimmed)) {
+    return { targetWarehouseUuid: trimmed, targetWarehouseCode: null };
+  }
+
+  try {
+    const synced = await syncWarehousesFromServer();
+    if (synced && synced.length > 0) {
+      const lower = trimmed.toLowerCase();
+      const matched =
+        synced.find(w => w.id === trimmed || w.code.toLowerCase() === lower) ||
+        synced.find(w => w.code.toLowerCase() === 'wh-01') ||
+        synced[0];
+      if (matched) {
+        return {
+          targetWarehouseUuid: isUuid(matched.id) ? matched.id : null,
+          targetWarehouseCode: matched.code || trimmed || 'WH-01'
+        };
+      }
+    }
+  } catch {
+    // Fall through with targetWarehouseCode so the backend resolves or auto-provisions WH-01
+  }
+
+  return {
+    targetWarehouseUuid: null,
+    targetWarehouseCode: trimmed || 'WH-01'
+  };
+}
+
 export async function fetchPurchaseBills(): Promise<PurchaseInvoice[]> {
   const token = getAuthToken();
   if (token) {
-    try {
-      const res = await fetch('/api/purchases', {
-        headers: authHeaders()
-      });
-      if (res.ok) {
-        const rows = await res.json().catch(() => null);
-        if (Array.isArray(rows)) {
-          return rows.map((b: any) => {
-            const pType = normalizePaymentType(b.paymentType || b.paymentTerms);
-            const pTerms = normalizePaymentTerm(b.paymentType || b.paymentTerms);
-            const items: PurchaseInvoiceItem[] = Array.isArray(b.items)
-              ? b.items.map((it: any) => ({
-                  id: String(it.id),
-                  productId: it.productId ? String(it.productId) : undefined,
-                  sku: String(it.itemSku || ''),
-                  barcode: String(it.itemBarcode || ''),
-                  nameAr: String(it.itemName || ''),
-                  nameEn: String(it.itemName || ''),
-                  uom: String(it.unitOfMeasure || 'قطعة'),
-                  quantity: Number(it.quantity) || 0,
-                  unitCost: Number(it.unitCost) || 0,
-                  currentSellingPrice: Number(it.sellingPrice) || 0,
-                  newSellingPrice: Number(it.sellingPrice) || 0,
-                  lineTotal: Number(it.lineTotal) || 0,
-                  isNewProduct: Boolean(it.isNewlyCreatedProduct)
-                }))
-              : [];
-            return {
-              id: String(b.id),
-              billNumber: String(b.billNumber),
-              supplierId: String(b.supplierId),
-              supplierName: String(b.supplierName || ''),
-              supplierRefNo: String(b.supplierRefNo || ''),
-              invoiceDate: String(b.invoiceDate || '').slice(0, 10),
-              warehouseId: String(b.targetWarehouseId || ''),
-              warehouseName: String(b.targetWarehouseName || ''),
-              paymentTerms: pTerms,
-              paymentType: pType,
-              items,
-              itemsCount: Number(b.totalQuantity ?? b.itemsCount ?? items.length) || 0,
-              subtotal: Number(b.subtotal) || 0,
-              discount: Number(b.discountAmount) || 0,
-              shippingCost: Number(b.shippingCost) || 0,
-              netTotal: Number(b.netTotal) || 0,
-              amountPaid: Number(b.paidAmount) || 0,
-              balanceDue: Number(b.remainingAmount ?? b.balanceDue) || 0,
-              remainingAmount: Number(b.remainingAmount ?? b.balanceDue) || 0,
-              cashAccountId: b.cashAccountId ? String(b.cashAccountId) : (b.treasuryAccountId || null),
-              cashAccountName: b.cashAccountName ?? null,
-              cashAccountCode: b.cashAccountCode ?? null,
-              paidFromAccount: b.cashAccountName || b.treasuryAccountId || undefined,
-              status: String(b.billStatus || 'POSTED').toUpperCase() === 'CANCELLED' ? 'CANCELLED' : 'POSTED',
-              cancelledAt: b.cancelledAt ?? null,
-              cancelReason: b.cancelReason ?? null,
-              createdAt: String(b.createdAt || new Date().toISOString()),
-              notes: b.notes ?? undefined
-            };
-          });
-        }
-      }
-    } catch {
-      // Fallback
+    const res = await fetch('/api/purchases', {
+      headers: authHeaders()
+    });
+    const payload = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(payload?.errorCode || 'ERR_PURCHASE_FETCH_FAILED');
     }
+    if (!Array.isArray(payload)) {
+      throw new Error('ERR_PURCHASE_FETCH_FAILED');
+    }
+
+    const mapped: PurchaseInvoice[] = payload.map((b: any) => {
+      const pType = normalizePaymentType(b.paymentType || b.paymentTerms);
+      const pTerms = normalizePaymentTerm(b.paymentType || b.paymentTerms);
+      const items: PurchaseInvoiceItem[] = Array.isArray(b.items)
+        ? b.items.map((it: any) => ({
+            id: String(it.id),
+            productId: it.productId ? String(it.productId) : undefined,
+            sku: String(it.itemSku || ''),
+            barcode: String(it.itemBarcode || ''),
+            nameAr: String(it.itemName || ''),
+            nameEn: String(it.itemName || ''),
+            uom: String(it.unitOfMeasure || 'قطعة'),
+            quantity: Number(it.quantity) || 0,
+            unitCost: Number(it.unitCost) || 0,
+            currentSellingPrice: Number(it.sellingPrice) || 0,
+            newSellingPrice: Number(it.sellingPrice) || 0,
+            lineTotal: Number(it.lineTotal) || 0,
+            isNewProduct: Boolean(it.isNewlyCreatedProduct)
+          }))
+        : [];
+      return {
+        id: String(b.id),
+        billNumber: String(b.billNumber),
+        supplierId: String(b.supplierId),
+        supplierName: String(b.supplierName || ''),
+        supplierRefNo: String(b.supplierRefNo || ''),
+        invoiceDate: String(b.invoiceDate || '').slice(0, 10),
+        warehouseId: String(b.targetWarehouseId || ''),
+        warehouseName: String(b.targetWarehouseName || ''),
+        paymentTerms: pTerms,
+        paymentType: pType,
+        items,
+        itemsCount: Number(b.totalQuantity ?? b.itemsCount ?? items.length) || 0,
+        subtotal: Number(b.subtotal) || 0,
+        discount: Number(b.discountAmount) || 0,
+        shippingCost: Number(b.shippingCost) || 0,
+        netTotal: Number(b.netTotal) || 0,
+        amountPaid: Number(b.paidAmount) || 0,
+        balanceDue: Number(b.remainingAmount ?? b.balanceDue) || 0,
+        remainingAmount: Number(b.remainingAmount ?? b.balanceDue) || 0,
+        cashAccountId: b.cashAccountId ? String(b.cashAccountId) : (b.treasuryAccountId || null),
+        cashAccountName: b.cashAccountName ?? null,
+        cashAccountCode: b.cashAccountCode ?? null,
+        paidFromAccount: b.cashAccountName || b.treasuryAccountId || undefined,
+        status: String(b.billStatus || 'POSTED').toUpperCase() === 'CANCELLED' ? 'CANCELLED' : 'POSTED',
+        cancelledAt: b.cancelledAt ?? null,
+        cancelReason: b.cancelReason ?? null,
+        createdAt: String(b.createdAt || new Date().toISOString()),
+        notes: b.notes ?? undefined
+      };
+    });
+
+    saveStoredPurchaseInvoices(mapped);
+    return mapped;
   }
   return getStoredPurchaseInvoices();
 }
@@ -308,9 +396,9 @@ export async function createPurchaseBill(
   input: CreatePurchaseBillApiInput
 ): Promise<PurchaseInvoiceTransactionResult> {
   const token = getAuthToken();
-  const canCallApi = Boolean(token && isUuid(input.targetWarehouseId));
 
-  if (canCallApi) {
+  if (token) {
+    const { targetWarehouseUuid, targetWarehouseCode } = await resolveWarehouseTarget(input.targetWarehouseId);
     const res = await fetch('/api/purchases', {
       method: 'POST',
       headers: authHeaders(),
@@ -320,7 +408,8 @@ export async function createPurchaseBill(
         newSupplierPhone: input.newSupplierPhone || null,
         supplierRefNo: input.supplierRefNo.trim(),
         invoiceDate: input.invoiceDate,
-        targetWarehouseId: input.targetWarehouseId,
+        targetWarehouseId: targetWarehouseUuid,
+        targetWarehouseCode,
         paymentType: input.paymentType,
         paymentTerms: input.paymentType.toUpperCase(),
         currency: input.currency || null,
@@ -361,6 +450,7 @@ export async function createPurchaseBill(
       ...input.localFallbackInvoice,
       id: String(json?.billId || input.localFallbackInvoice.id),
       billNumber: String(json?.billNumber || input.localFallbackInvoice.billNumber),
+      warehouseId: targetWarehouseUuid || input.targetWarehouseId,
       paymentType: normalizePaymentType(json?.paymentType || input.paymentType),
       paymentTerms: normalizePaymentTerm(json?.paymentType || input.paymentType),
       amountPaid: Number(json?.paidAmount ?? input.paidAmount),

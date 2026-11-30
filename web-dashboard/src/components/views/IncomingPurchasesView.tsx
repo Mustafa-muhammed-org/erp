@@ -15,7 +15,9 @@ import {
 import {
   fetchPurchaseBills,
   cancelPurchaseBill,
-  formatPurchaseErrorMessage
+  formatPurchaseErrorMessage,
+  getAuthToken,
+  isUuid
 } from '../../services/purchasesService';
 import CreatePurchaseInvoiceForm, { InitialPurchaseInvoicePrefill } from '../purchases/CreatePurchaseInvoiceForm';
 import PurchaseOcrUploadModal, { OcrReviewSessionData } from '../purchases/PurchaseOcrUploadModal';
@@ -78,7 +80,12 @@ export default function IncomingPurchasesView({
     }
   };
 
-  const [invoices, setInvoices] = useState<PurchaseInvoice[]>(() => getStoredPurchaseInvoices());
+  const [invoices, setInvoices] = useState<PurchaseInvoice[]>(() => {
+    const stored = getStoredPurchaseInvoices();
+    return getAuthToken() ? stored.filter(inv => isUuid(inv.id)) : stored;
+  });
+  const [isLoadingBills, setIsLoadingBills] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(() => !!prefillFromPO);
   const [isOcrModalOpen, setIsOcrModalOpen] = useState(false);
   const [ocrReviewSession, setOcrReviewSession] = useState<OcrReviewSessionData | null>(null);
@@ -90,9 +97,17 @@ export default function IncomingPurchasesView({
   const [isCancelling, setIsCancelling] = useState(false);
 
   const loadBills = useCallback(async () => {
-    const bills = await fetchPurchaseBills();
-    setInvoices(bills);
-  }, []);
+    setIsLoadingBills(true);
+    setLoadError(null);
+    try {
+      const bills = await fetchPurchaseBills();
+      setInvoices(bills);
+    } catch (err: any) {
+      setLoadError(formatPurchaseErrorMessage(err, lang));
+    } finally {
+      setIsLoadingBills(false);
+    }
+  }, [lang]);
 
   useEffect(() => {
     loadBills();
@@ -130,7 +145,7 @@ export default function IncomingPurchasesView({
   };
 
   const handleInvoiceCreated = (result: PurchaseInvoiceTransactionResult, sourcePoId?: string) => {
-    setInvoices(prev => [result.invoice, ...prev]);
+    setInvoices(prev => [result.invoice, ...prev.filter(it => it.id !== result.invoice.id)]);
     if (updateProductsState) updateProductsState(result.updatedProducts);
     if (updateTransactionsState) updateTransactionsState(prev => [...result.createdTransactions, ...prev]);
     
@@ -289,6 +304,23 @@ export default function IncomingPurchasesView({
           setOcrReviewSession(session);
         }}
       />
+
+      {loadError && (
+        <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs font-semibold flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadBills()}
+            disabled={isLoadingBills}
+            className="px-3 py-1.5 rounded-lg border border-destructive/30 bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            {getTranslation(lang, 'purchasesModule.retryLoadBtn')}
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards (Full Width Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 w-full">

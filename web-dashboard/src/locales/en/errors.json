@@ -104,6 +104,8 @@
       "ERR_INSUFFICIENT_STOCK_FOR_VOID": "Cannot cancel bill because current warehouse stock is lower than billed quantity.",
       "ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE": "Payment amount exceeds the supplier's current payable balance.",
       "ERR_PURCHASE_POST_FAILED": "Failed to post purchase invoice.",
+      "ERR_PURCHASE_FETCH_FAILED": "Failed to load purchase invoices from server.",
+      "INVALID_WAREHOUSE": "Selected warehouse is missing or inactive.",
       "ERR_PURCHASE_CANCEL_FAILED": "Failed to cancel purchase invoice and reverse entries.",
       "ERR_SUPPLIER_PAYMENT_FAILED": "Failed to record supplier payment voucher."
     },

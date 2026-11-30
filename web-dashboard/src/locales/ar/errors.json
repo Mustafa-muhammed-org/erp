@@ -104,6 +104,8 @@
       "ERR_INSUFFICIENT_STOCK_FOR_VOID": "لا يمكن إلغاء الفاتورة لأن الكمية المتوفرة حالياً في المستودع أقل من كمية الفاتورة.",
       "ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE": "المبلغ المدفوع يتجاوز إجمالي الدين المستحق لهذا المورد.",
       "ERR_PURCHASE_POST_FAILED": "تعذر حفظ واعتماد فاتورة الشراء.",
+      "ERR_PURCHASE_FETCH_FAILED": "تعذر تحميل فواتير الشراء من الخادم.",
+      "INVALID_WAREHOUSE": "المستودع المحدد غير موجود أو معطل.",
       "ERR_PURCHASE_CANCEL_FAILED": "تعذر إلغاء فاتورة الشراء وعكس قيودها.",
       "ERR_SUPPLIER_PAYMENT_FAILED": "تعذر تسجيل سند الدفع للمورد."
     },

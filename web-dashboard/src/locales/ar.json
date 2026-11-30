@@ -1835,7 +1835,8 @@
     "confirmCancelBtn": "تأكيد الإلغاء والعكس",
     "cancelledSuccessToast": "تم إلغاء الفاتورة وعكس المخزون واسترجاع المبلغ إلى الخزينة بنجاح.",
     "errSupplierRefRequired": "يرجى إدخال رقم قائمة التاجر الورقية (وصل المورد).",
-    "errItemsRequired": "يرجى إدخال مادة واحدة على الأقل ببيانات صحيحة."
+    "errItemsRequired": "يرجى إدخال مادة واحدة على الأقل ببيانات صحيحة.",
+    "retryLoadBtn": "إعادة المحاولة"
   },
   "suppliersModule": {
     "defaultCategory": "تجهيزات ومعدات إلكترونية",

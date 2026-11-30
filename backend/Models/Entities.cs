@@ -1081,7 +1081,7 @@ public record CreatePurchaseBillDto(
     Guid? SupplierId,
     string SupplierRefNo,
     DateTime InvoiceDate,
-    Guid TargetWarehouseId,
+    Guid? TargetWarehouseId,
     string PaymentTerms,
     decimal Subtotal,
     decimal DiscountAmount,
@@ -1097,7 +1097,8 @@ public record CreatePurchaseBillDto(
     string? Currency = null,
     string? PaymentType = null,
     decimal? RemainingAmount = null,
-    Guid? CashAccountId = null
+    Guid? CashAccountId = null,
+    string? TargetWarehouseCode = null
 );
 
 public record CancelPurchaseBillDto(

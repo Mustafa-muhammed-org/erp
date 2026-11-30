@@ -1835,7 +1835,8 @@
     "confirmCancelBtn": "Confirm Void & Refund",
     "cancelledSuccessToast": "Purchase invoice cancelled, stock reversed, and Treasury refunded.",
     "errSupplierRefRequired": "Please enter Supplier Ref / Bill number.",
-    "errItemsRequired": "Please enter at least one valid item."
+    "errItemsRequired": "Please enter at least one valid item.",
+    "retryLoadBtn": "Retry"
   },
   "suppliersModule": {
     "defaultCategory": "Electronics & Hardware",

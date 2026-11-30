@@ -177,6 +177,7 @@ import {
   recordLocalAuditLog
 } from './services/storageService';
 import { syncWarehouseToServer, warehouseApiRef, WarehouseSyncResult } from './services/warehouseSync';
+import { syncWarehousesFromServer } from './services/purchasesService';
 import './App.css';
 
 const DATE_RANGE_OPTIONS = [
@@ -877,12 +878,40 @@ function DashboardApp() {
           });
         });
       })
-      .catch(() => {});
+      .catch(err => {
+        console.warn('[Movements sync]', err);
+      });
 
     return () => {
       cancelled = true;
     };
   }, [currentUser?.username, settings.tenantCountryCode]);
+
+  // Synchronize warehouses with server UUIDs so purchases, shelves, and inventory operations reference real DB rows
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    const token = getStoredJwtToken();
+    if (!token) return;
+
+    syncWarehousesFromServer()
+      .then(synced => {
+        if (cancelled || !synced || synced.length === 0) return;
+        setWarehouses(synced);
+        setSelectedWarehouseId(prev => {
+          if (prev === 'ALL') return prev;
+          const match = synced.find(w => w.id === prev || w.code.toLowerCase() === prev.toLowerCase());
+          return match ? match.id : 'ALL';
+        });
+      })
+      .catch(err => {
+        console.warn('[Warehouses sync]', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.username]);
 
   useEffect(() => {
     saveStoredLang(lang);

@@ -89,6 +89,18 @@ export default function CreatePurchaseInvoiceForm({
   const [destinationWarehouseId, setDestinationWarehouseId] = useState<string>(
     () => initialData?.destinationWarehouseId || warehouses[0]?.id || 'WH-01'
   );
+
+  useEffect(() => {
+    if (!warehouses || warehouses.length === 0) return;
+    const matched = warehouses.find(
+      w => w.id === destinationWarehouseId || (w.code || '').toLowerCase() === destinationWarehouseId.toLowerCase()
+    );
+    if (matched && matched.id !== destinationWarehouseId) {
+      setDestinationWarehouseId(matched.id);
+    } else if (!matched && warehouses[0]?.id) {
+      setDestinationWarehouseId(warehouses[0].id);
+    }
+  }, [warehouses, destinationWarehouseId]);
   const [paymentTerms, setPaymentTerms] = useState<PurchasePaymentTerm>('cash');
   const [invoiceNotes, setInvoiceNotes] = useState(() => initialData?.notes || '');
 
