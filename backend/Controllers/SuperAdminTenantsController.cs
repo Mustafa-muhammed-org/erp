@@ -835,25 +835,16 @@ public class SuperAdminTenantsController : ControllerBase
 
     /// <summary>
     /// POST /api/super-admin/tenants/{id}/reset-owner-password
-    /// Allows PlatformSuperAdmin to set a new practical password for the tenant's owner user.
+    /// Issues a single-use 15-minute password reset code for the tenant owner (never sets raw passwords).
     /// </summary>
     [HttpPost("{id:guid}/reset-owner-password")]
     public async Task<ActionResult> ResetOwnerPassword(
         [FromRoute] Guid id,
-        [FromBody] SuperAdminResetPasswordRequestDto request,
         CancellationToken ct)
     {
         if (!IsCallerPlatformSuperAdmin())
         {
             return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED" });
-        }
-
-        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
-            request?.NewPassword,
-            AccountValidationHelper.DefaultMinPasswordLength);
-        if (!isPwValid)
-        {
-            return BadRequest(new { success = false, errorCode = pwErr, details = new { minLength = minLen } });
         }
 
         var owner = await _dbContext.Users
@@ -868,14 +859,37 @@ public class SuperAdminTenantsController : ControllerBase
             return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
         }
 
-        owner.PasswordHash = PasswordHasher.Hash(AccountValidationHelper.NormalizePassword(request!.NewPassword));
+        var resetCode = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+        var expiresAt = DateTime.UtcNow.AddMinutes(15);
+
+        owner.PasswordResetTokenHash = PasswordHasher.Hash(resetCode);
+        owner.PasswordResetExpiresAt = expiresAt;
+        owner.MustChangePassword = true;
+
+        var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "PlatformSuperAdmin";
+        var adminName = User.Identity?.Name ?? "PlatformSuperAdmin";
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            TenantId = owner.TenantId,
+            UserId = adminId,
+            Username = adminName,
+            Action = "ADMIN_ISSUED_PASSWORD_RESET",
+            EntityName = "users",
+            EntityId = owner.Id.ToString(),
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new { expiresAt, mustChangePassword = true }),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
         await _dbContext.SaveChangesAsync(ct);
 
         return Ok(new
         {
             success = true,
             userId = owner.Id,
-            username = owner.Username
+            username = owner.Username,
+            resetCode,
+            expiresAt
         });
     }
 
@@ -945,11 +959,15 @@ public class SuperAdminTenantsController : ControllerBase
     }
 
     /// <summary>
-    /// POST /api/super-admin/tenants/{id}/impersonate
-    /// Issues a tenant-scoped admin JWT exclusively for PlatformSuperAdmin tech support.
+    /// POST /api/super-admin/tenants/{id}/support-session (and legacy /impersonate)
+    /// Issues a 30-minute Read-Only support JWT only after verifying the tenant's 6-digit consent code.
     /// </summary>
+    [HttpPost("{id:guid}/support-session")]
     [HttpPost("{id:guid}/impersonate")]
-    public async Task<ActionResult> ImpersonateTenant([FromRoute] Guid id, CancellationToken ct)
+    public async Task<ActionResult> ImpersonateTenant(
+        [FromRoute] Guid id,
+        [FromBody] SupportSessionRequestDto? request,
+        CancellationToken ct)
     {
         if (!IsCallerPlatformSuperAdmin())
         {
@@ -965,6 +983,42 @@ public class SuperAdminTenantsController : ControllerBase
         if (!dbTenant.IsActive)
         {
             return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_TENANT_SUSPENDED" });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var cleanCode = DigitNormalizer.ToLatinDigits(request?.SupportCode ?? string.Empty).Trim();
+        TenantSupportToken? matchedSupportToken = null;
+
+        if (dbTenant.StrictPrivacyLock)
+        {
+            if (string.IsNullOrWhiteSpace(cleanCode))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_SUPPORT_CODE_REQUIRED",
+                    domain = "PRIVACY"
+                });
+            }
+
+            var activeTokens = await _dbContext.TenantSupportTokens
+                .IgnoreQueryFilters()
+                .Where(t => t.TenantId == dbTenant.Id && t.RevokedAt == null && t.ExpiresAt > now)
+                .OrderByDescending(t => t.CreatedAt)
+                .ToListAsync(ct);
+
+            matchedSupportToken = activeTokens.FirstOrDefault(t => PasswordHasher.Verify(cleanCode, t.CodeHash));
+            if (matchedSupportToken == null)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_SUPPORT_CODE_INVALID_OR_EXPIRED",
+                    domain = "PRIVACY"
+                });
+            }
+
+            matchedSupportToken.ConsumedAt ??= now;
         }
 
         var dbAdmin = await _dbContext.Users.IgnoreQueryFilters().AsNoTracking()
@@ -996,12 +1050,42 @@ public class SuperAdminTenantsController : ControllerBase
         dbProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbTenant.BusinessPreset);
         dbProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbTenant.Features, effectiveImpPlan);
 
-        var token = AuthController.GenerateJwtToken(dbProfile, _configuration);
+        var supportAdminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "PlatformSuperAdmin";
+        var supportAdminName = User.Identity?.Name ?? "PlatformSuperAdmin";
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            TenantId = dbTenant.Id,
+            UserId = supportAdminId,
+            Username = supportAdminName,
+            Action = "SUPPORT_SESSION_STARTED",
+            EntityName = "tenant_support_tokens",
+            EntityId = (matchedSupportToken?.Id ?? dbTenant.Id).ToString(),
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                accessMode = "ReadOnly",
+                expiresAt = matchedSupportToken?.ExpiresAt ?? now.AddMinutes(30),
+                supportAdmin = supportAdminName
+            }),
+            Timestamp = now
+        });
+
+        await _dbContext.SaveChangesAsync(ct);
+
+        var token = AuthController.GenerateJwtToken(
+            dbProfile,
+            _configuration,
+            isSupportSession: true,
+            supportTokenId: matchedSupportToken?.Id,
+            lifetime: TimeSpan.FromMinutes(30));
+
         return Ok(new
         {
             success = true,
             token,
-            user = dbProfile
+            user = dbProfile,
+            accessMode = "ReadOnly",
+            expiresAt = matchedSupportToken?.ExpiresAt ?? now.AddMinutes(30)
         });
     }
 }

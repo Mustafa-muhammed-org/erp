@@ -158,38 +158,21 @@ export default function PlatformUsersView({ lang }: PlatformUsersViewProps) {
     await loadUsers();
   };
 
+  const [issuedResetCode, setIssuedResetCode] = useState<{ resetCode: string; username?: string } | null>(null);
+
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
-    const cleanPw = toLatinDigits(newPassword).trim();
-    if (cleanPw.length < PRACTICAL_MIN_PASSWORD_LENGTH) {
-      toast.error(
-        resolveAuthErrorMessage(
-          { errorCode: 'ERR_PASSWORD_TOO_SHORT', details: { minLength: PRACTICAL_MIN_PASSWORD_LENGTH } },
-          lang
-        )
-      );
-      return;
-    }
 
     setIsSaving(true);
     try {
-      const token = getStoredJwtToken();
-      if (!token) {
-        toast.success(t('toasts.passwordReset'));
-        setResetTarget(null);
-        setNewPassword('');
-        return;
-      }
-
-      const res = await resetGlobalUserPasswordApi(resetTarget.id, cleanPw);
-      if (!res.ok) {
+      const res = await resetGlobalUserPasswordApi(resetTarget.id);
+      if (!res.ok || !res.resetCode) {
         toast.error(resolveAuthErrorMessage(res, lang));
         return;
       }
-      toast.success(t('toasts.passwordReset'));
-      setResetTarget(null);
-      setNewPassword('');
+      setIssuedResetCode({ resetCode: res.resetCode, username: res.username });
+      toast.success(getTranslation(lang, 'privacy.resetCodeIssued'));
     } finally {
       setIsSaving(false);
     }
@@ -453,11 +436,11 @@ export default function PlatformUsersView({ lang }: PlatformUsersViewProps) {
           <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
-                {t('modals.resetPwTitle')}
+                {getTranslation(lang, 'privacy.issueResetTitle')}
               </h3>
               <button
                 type="button"
-                onClick={() => setResetTarget(null)}
+                onClick={() => { setResetTarget(null); setIssuedResetCode(null); }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X size={16} />
@@ -465,44 +448,52 @@ export default function PlatformUsersView({ lang }: PlatformUsersViewProps) {
             </div>
 
             <p className="text-xs text-slate-500 dark:text-zinc-400 m-0">
-              {t('modals.resetPwDesc').replace('{name}', resetTarget.fullName)}
+              {getTranslation(lang, 'privacy.issueResetDesc').replace('{name}', resetTarget.fullName)}
             </p>
 
-            <form onSubmit={handleResetPassword} className="space-y-3 text-xs">
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  dir="ltr"
-                  required
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(toLatinDigits(e.target.value))}
-                  className="w-full h-9 ps-3 pe-9 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((p) => !p)}
-                  className="absolute top-1/2 -translate-y-1/2 end-2.5 text-slate-400 cursor-pointer"
-                >
-                  {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
+            {issuedResetCode ? (
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-center space-y-1">
+                  <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    {getTranslation(lang, 'privacy.oneTimeResetCodeLabel')}
+                  </div>
+                  <div className="text-2xl font-black font-mono tracking-widest text-emerald-900 dark:text-emerald-100 tabular-nums" dir="ltr">
+                    {issuedResetCode.resetCode}
+                  </div>
+                  <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    {getTranslation(lang, 'privacy.resetCodeValidityNote')}
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => { setResetTarget(null); setIssuedResetCode(null); }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'superAdmin.tenants.actions.cancel')}
+                  </button>
+                </div>
               </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setResetTarget(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
-                >
-                  {getTranslation(lang, 'superAdmin.tenants.actions.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
-                >
-                  {getTranslation(lang, 'superAdmin.tenants.actions.save')}
-                </button>
-              </div>
-            </form>
+            ) : (
+              <form onSubmit={handleResetPassword} className="space-y-3 text-xs">
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setResetTarget(null); setIssuedResetCode(null); }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'superAdmin.tenants.actions.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'privacy.issueResetBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

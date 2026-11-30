@@ -85,6 +85,7 @@ import { updateTenantFeatures } from '../../services/tenantService';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { toast } from 'sonner';
+import TenantPrivacyCard from './TenantPrivacyCard';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -1274,6 +1275,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               </button>
             </div>
           </SectionCard>
+
+          <TenantPrivacyCard lang={isAr ? 'ar' : 'en'} />
 
           {/* Danger Zone */}
           <div className="bg-red-50/40 dark:bg-red-950/10 rounded-xl border border-red-200/60 dark:border-red-800/30 p-5 space-y-4">

@@ -63,6 +63,7 @@ public class AppDbContext : DbContext
     public DbSet<PurchaseReturnItem> PurchaseReturnItems => Set<PurchaseReturnItem>();
     public DbSet<ProductSerial> ProductSerials => Set<ProductSerial>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<TenantSupportToken> TenantSupportTokens => Set<TenantSupportToken>();
     public DbSet<LoyaltySettings> LoyaltySettings => Set<LoyaltySettings>();
     public DbSet<LoyaltyTransaction> LoyaltyTransactions => Set<LoyaltyTransaction>();
     public DbSet<LoyaltyReward> LoyaltyRewards => Set<LoyaltyReward>();

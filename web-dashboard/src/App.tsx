@@ -421,7 +421,7 @@ function DashboardApp() {
     showToast(isAr ? 'تم تسجيل الخروج بنجاح' : 'Signed out successfully');
   };
 
-  const handleImpersonateTenant = async (tenant: Tenant) => {
+  const handleImpersonateTenant = async (tenant: Tenant, supportCode?: string): Promise<boolean> => {
     const allUsers: UserAccount[] = getAllStoredUsersMaster();
     const cleanSlug = tenant.slug.toLowerCase();
     let tenantUser = allUsers.find((u: UserAccount) => u.tenantSlug?.toLowerCase() === cleanSlug && (u.role === 'SuperAdmin' || u.role === 'BranchManager'))
@@ -470,29 +470,40 @@ function DashboardApp() {
         setImpersonatingSuperAdminProfile(currentUser);
       }
 
-      // Issue a live tenant-scoped JWT from backend when SuperAdmin impersonates
+      // Issue a live 30-minute Read-Only Support JWT from backend (Zero-Trust Consent Gate)
       try {
-        let res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
+        let res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenant.id)}/support-session`, {
           method: 'POST',
-          headers: getTenantAuthHeaders()
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({ supportCode: supportCode || '' })
         });
         if (res.status === 404) {
           res = await fetch(`/api/v1/auth/superadmin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
             method: 'POST',
-            headers: getTenantAuthHeaders()
+            headers: getTenantAuthHeaders(),
+            body: JSON.stringify({ supportCode: supportCode || '' })
           });
         }
-        if (res.ok) {
-          const data = await res.json().catch(() => null);
-          const issuedToken = data?.token || data?.Token;
-          if (issuedToken) {
-            saveStoredJwtToken(issuedToken);
-            profile.token = issuedToken;
-          }
-          if (data?.user?.tenantId) profile.tenantId = data.user.tenantId;
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          const code = data?.errorCode || 'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED';
+          const translated = getTranslation(lang, `errors.ERR.PRIVACY.${code}`, '')
+            || getTranslation(lang, `errors.ERR.AUTH.${code}`, '')
+            || getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          showToast(translated);
+          return false;
         }
+        const issuedToken = data?.token || data?.Token;
+        if (issuedToken) {
+          saveStoredJwtToken(issuedToken);
+          profile.token = issuedToken;
+        }
+        if (data?.user?.tenantId) profile.tenantId = data.user.tenantId;
+        profile.isSupportSession = true;
+        profile.supportAccessMode = data?.accessMode || 'ReadOnly';
       } catch {
-        // Offline demo fallback
+        showToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        return false;
       }
 
       setProducts([]);
@@ -509,8 +520,10 @@ function DashboardApp() {
       setWarehouses(getStoredWarehouses());
       setActiveNav(profile.defaultRoute || 'Dashboard');
       showToast(getTranslation(lang, 'superAdmin.impersonation.enteredToast').replace('{name}', tenant.name));
+      return true;
     } else {
       showToast(getTranslation(lang, 'superAdmin.errors.ERR_USER_NOT_FOUND'));
+      return false;
     }
   };
 

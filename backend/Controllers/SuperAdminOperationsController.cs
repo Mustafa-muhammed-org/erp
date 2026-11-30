@@ -112,32 +112,52 @@ public class SuperAdminOperationsController : ControllerBase
         });
     }
 
-    [HttpPost("users/{id:guid}/reset-password")]
+    [HttpPost("users/{userId:guid}/issue-reset-token")]
+    [HttpPost("users/{userId:guid}/reset-password")]
     public async Task<ActionResult> ResetGlobalUserPassword(
-        [FromRoute] Guid id,
-        [FromBody] SuperAdminResetPasswordRequestDto request,
+        [FromRoute] Guid userId,
         CancellationToken ct)
     {
         if (!IsCallerPlatformSuperAdmin()) return ForbiddenResult();
 
-        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
-            request?.NewPassword,
-            AccountValidationHelper.DefaultMinPasswordLength);
-        if (!isPwValid)
-        {
-            return BadRequest(new { success = false, errorCode = pwErr, details = new { minLength = minLen } });
-        }
-
-        var user = await _dbContext.Users.IgnoreQueryFilters().FirstOrDefaultAsync(u => u.Id == id, ct);
+        var user = await _dbContext.Users.IgnoreQueryFilters().FirstOrDefaultAsync(u => u.Id == userId, ct);
         if (user == null)
         {
             return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
         }
 
-        user.PasswordHash = PasswordHasher.Hash(AccountValidationHelper.NormalizePassword(request!.NewPassword));
+        var resetCode = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+        var expiresAt = DateTime.UtcNow.AddMinutes(15);
+
+        user.PasswordResetTokenHash = PasswordHasher.Hash(resetCode);
+        user.PasswordResetExpiresAt = expiresAt;
+        user.MustChangePassword = true;
+
+        var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "PlatformSuperAdmin";
+        var adminName = User.Identity?.Name ?? "PlatformSuperAdmin";
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            TenantId = user.TenantId,
+            UserId = adminId,
+            Username = adminName,
+            Action = "ADMIN_ISSUED_PASSWORD_RESET",
+            EntityName = "users",
+            EntityId = user.Id.ToString(),
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new { expiresAt, mustChangePassword = true }),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
         await _dbContext.SaveChangesAsync(ct);
 
-        return Ok(new { success = true, userId = user.Id.ToString() });
+        return Ok(new
+        {
+            success = true,
+            userId = user.Id.ToString(),
+            username = user.Username,
+            resetCode,
+            expiresAt
+        });
     }
 
     [HttpPatch("users/{id:guid}/toggle-status")]

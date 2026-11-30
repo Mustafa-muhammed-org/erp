@@ -511,9 +511,12 @@ public class AuthController : ControllerBase
             var matchedCandidates = await FindUsersAcrossTenantsAsync(lowerInput, cleanInput, compactPhoneInput, ct);
             if (matchedCandidates.Count > 0)
             {
+                var nowUtc = DateTime.UtcNow;
                 var verifiedUser = matchedCandidates.FirstOrDefault(u =>
-            PasswordHasher.Verify(request.Password, u.PasswordHash) ||
-            PasswordHasher.Verify(AccountValidationHelper.NormalizePassword(request.Password), u.PasswordHash));
+                    PasswordHasher.Verify(request.Password, u.PasswordHash) ||
+                    PasswordHasher.Verify(AccountValidationHelper.NormalizePassword(request.Password), u.PasswordHash) ||
+                    (!string.IsNullOrEmpty(u.PasswordResetTokenHash) && u.PasswordResetExpiresAt > nowUtc &&
+                     PasswordHasher.Verify(request.Password.Trim(), u.PasswordResetTokenHash)));
                 if (verifiedUser != null)
                 {
                     return await AuthenticateDbUserAsync(verifiedUser, verifiedUser.Tenant, request.Password, ct);
@@ -639,7 +642,12 @@ public class AuthController : ControllerBase
         var normalizedPw = AccountValidationHelper.NormalizePassword(password);
         var exactMatch = PasswordHasher.Verify(password, dbUser.PasswordHash);
         var normalizedMatch = !exactMatch && PasswordHasher.Verify(normalizedPw, dbUser.PasswordHash);
-        if (!exactMatch && !normalizedMatch)
+        var resetCodeMatch = !exactMatch && !normalizedMatch
+            && !string.IsNullOrEmpty(dbUser.PasswordResetTokenHash)
+            && dbUser.PasswordResetExpiresAt > DateTime.UtcNow
+            && PasswordHasher.Verify(password.Trim(), dbUser.PasswordResetTokenHash);
+
+        if (!exactMatch && !normalizedMatch && !resetCodeMatch)
         {
             return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
         }
@@ -647,6 +655,21 @@ public class AuthController : ControllerBase
         if (!dbUser.IsActive)
         {
             return StatusCode(403, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE" });
+        }
+
+        if (dbUser.MustChangePassword || resetCodeMatch)
+        {
+            var effectiveSlug = (dbTenant ?? dbUser.Tenant)?.Slug;
+            var fullIdentifier = !string.IsNullOrWhiteSpace(effectiveSlug) && !dbUser.Username.Contains('@')
+                ? $"{dbUser.Username}@{effectiveSlug}"
+                : dbUser.Username;
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                requiresPasswordChange = true,
+                errorCode = "ERR_PASSWORD_CHANGE_REQUIRED",
+                identifier = fullIdentifier
+            });
         }
 
         if (PasswordHasher.NeedsRehash(dbUser.PasswordHash))
@@ -1131,7 +1154,12 @@ public class AuthController : ControllerBase
 
     private string GenerateJwtToken(UserProfileDto user) => GenerateJwtToken(user, _configuration);
 
-    internal static string GenerateJwtToken(UserProfileDto user, IConfiguration configuration)
+    internal static string GenerateJwtToken(
+        UserProfileDto user,
+        IConfiguration configuration,
+        bool isSupportSession = false,
+        Guid? supportTokenId = null,
+        TimeSpan? lifetime = null)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var signingKey = JwtKeyHelper.CreateSymmetricKey(configuration);
@@ -1150,6 +1178,16 @@ public class AuthController : ControllerBase
             new("CanViewCostPrice", user.CanViewCostPrice.ToString().ToLower())
         };
 
+        if (isSupportSession)
+        {
+            claims.Add(new Claim("support_session", "true"));
+            claims.Add(new Claim("access_mode", "ReadOnly"));
+            if (supportTokenId.HasValue)
+            {
+                claims.Add(new Claim("support_token_id", supportTokenId.Value.ToString()));
+            }
+        }
+
         // Add each permission claim
         foreach (var perm in user.PermissionsList)
         {
@@ -1159,7 +1197,7 @@ public class AuthController : ControllerBase
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Subject = new ClaimsIdentity(claims),
-            Expires = DateTime.UtcNow.AddHours(8),
+            Expires = DateTime.UtcNow.Add(lifetime ?? TimeSpan.FromHours(8)),
             SigningCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256Signature)
         };
 
@@ -1403,9 +1441,98 @@ public class AuthController : ControllerBase
         });
     }
 
+    [AllowAnonymous]
+    [HttpPost("complete-password-reset")]
+    public async Task<ActionResult<LoginResponseDto>> CompletePasswordReset(
+        [FromBody] CompletePasswordResetRequestDto request,
+        CancellationToken ct)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.Identifier) || string.IsNullOrWhiteSpace(request.ResetCodeOrCurrentPassword))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
+        }
+
+        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
+            request.NewPassword,
+            AccountValidationHelper.DefaultMinPasswordLength);
+        if (!isPwValid)
+        {
+            return BadRequest(new { success = false, errorCode = pwErr, details = new { minLength = minLen } });
+        }
+
+        var cleanInput = DigitNormalizer.ToLatinDigits(request.Identifier).Trim();
+        var lowerInput = cleanInput.ToLowerInvariant();
+        var compactPhoneInput = NormalizePhoneDigits(cleanInput);
+
+        User? targetUser = null;
+        if (lowerInput.Contains('@'))
+        {
+            var atIndex = lowerInput.LastIndexOf('@');
+            var prefix = lowerInput[..atIndex].Trim();
+            var slugCandidate = lowerInput[(atIndex + 1)..].Trim();
+            var dbTenant = await _context.Tenants.IgnoreQueryFilters().AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Slug.ToLower() == slugCandidate, ct);
+            if (dbTenant != null)
+            {
+                targetUser = await FindTenantUserByIdentifierAsync(dbTenant.Id, prefix, lowerInput, cleanInput, compactPhoneInput, ct);
+            }
+        }
+
+        if (targetUser == null)
+        {
+            var candidates = await FindUsersAcrossTenantsAsync(lowerInput, cleanInput, compactPhoneInput, ct);
+            targetUser = candidates.FirstOrDefault();
+        }
+
+        if (targetUser == null || !targetUser.IsActive)
+        {
+            return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        var rawSecret = request.ResetCodeOrCurrentPassword.Trim();
+        bool verifiedByResetToken = !string.IsNullOrEmpty(targetUser.PasswordResetTokenHash)
+            && targetUser.PasswordResetExpiresAt > nowUtc
+            && PasswordHasher.Verify(rawSecret, targetUser.PasswordResetTokenHash);
+
+        bool verifiedByCurrentPassword = targetUser.MustChangePassword
+            && (PasswordHasher.Verify(request.ResetCodeOrCurrentPassword, targetUser.PasswordHash)
+                || PasswordHasher.Verify(AccountValidationHelper.NormalizePassword(request.ResetCodeOrCurrentPassword), targetUser.PasswordHash));
+
+        if (!verifiedByResetToken && !verifiedByCurrentPassword)
+        {
+            return Unauthorized(new { success = false, errorCode = "ERR_RESET_CODE_INVALID_OR_EXPIRED" });
+        }
+
+        var cleanNewPassword = AccountValidationHelper.NormalizePassword(request.NewPassword);
+        targetUser.PasswordHash = PasswordHasher.Hash(cleanNewPassword);
+        targetUser.MustChangePassword = false;
+        targetUser.PasswordResetTokenHash = null;
+        targetUser.PasswordResetExpiresAt = null;
+        targetUser.LastLoginAt = nowUtc;
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            TenantId = targetUser.TenantId,
+            UserId = targetUser.Id.ToString(),
+            Username = targetUser.Username,
+            Action = "USER_COMPLETED_PASSWORD_RESET",
+            EntityName = "users",
+            EntityId = targetUser.Id.ToString(),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+
+        return await AuthenticateDbUserAsync(targetUser, targetUser.Tenant, cleanNewPassword, ct);
+    }
+
     [Authorize]
     [HttpPost("superadmin/tenants/{id}/impersonate")]
-    public async Task<ActionResult> ImpersonateTenant(string id, CancellationToken ct)
+    public async Task<ActionResult> ImpersonateTenant(
+        string id,
+        [FromBody] SupportSessionRequestDto? request,
+        CancellationToken ct)
     {
         var role = User.FindFirst(ClaimTypes.Role)?.Value ?? User.FindFirst("role")?.Value;
         if (!string.Equals(role, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase))
@@ -1416,80 +1543,124 @@ public class AuthController : ControllerBase
                 errorCode = "ERR_FORBIDDEN_PERMISSION_DENIED"
             });
         }
-        if (_context != null)
+
+        var dbTenant = Guid.TryParse(id, out var parsedTenantGuid)
+            ? await _context.Tenants.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(t => t.Id == parsedTenantGuid, ct)
+            : await _context.Tenants.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(t => t.Slug.ToLower() == id.ToLower(), ct);
+
+        if (dbTenant == null)
         {
-            var dbTenant = Guid.TryParse(id, out var parsedTenantGuid)
-                ? await _context.Tenants.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(t => t.Id == parsedTenantGuid, ct)
-                : await _context.Tenants.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(t => t.Slug.ToLower() == id.ToLower(), ct);
+            return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
+        }
 
-            if (dbTenant != null)
+        var now = DateTimeOffset.UtcNow;
+        var cleanCode = DigitNormalizer.ToLatinDigits(request?.SupportCode ?? string.Empty).Trim();
+        TenantSupportToken? matchedSupportToken = null;
+
+        if (dbTenant.StrictPrivacyLock)
+        {
+            if (string.IsNullOrWhiteSpace(cleanCode))
             {
-                var dbAdmin = await _context.Users.IgnoreQueryFilters().AsNoTracking()
-                    .Where(u => u.TenantId == dbTenant.Id)
-                    .OrderBy(u => u.Role == UserRole.SuperAdmin ? 0 : 1)
-                    .FirstOrDefaultAsync(ct);
-
-                var dbProfile = BuildUserProfile(dbAdmin?.Role ?? UserRole.SuperAdmin);
-                if (dbAdmin != null)
+                return StatusCode(StatusCodes.Status403Forbidden, new
                 {
-                    dbProfile.Id = dbAdmin.Id.ToString();
-                    dbProfile.Username = $"{dbAdmin.Username}@{dbTenant.Slug}";
-                    dbProfile.FullName = dbAdmin.FullName;
-                    dbProfile.Email = dbAdmin.Email ?? $"{dbAdmin.Username}@{dbTenant.Slug}.zilox.com";
-                    dbProfile.BranchId = dbAdmin.BranchId;
-                    dbProfile.DefaultWarehouseId = dbAdmin.DefaultWarehouseId;
-                }
-                else
-                {
-                    dbProfile.Username = $"admin@{dbTenant.Slug}";
-                }
-
-                dbProfile.TenantId = dbTenant.Id.ToString();
-                dbProfile.TenantSlug = dbTenant.Slug;
-                dbProfile.TenantName = dbTenant.Name;
-                var effectiveImpPlan = PlanEntitlementsRegistry.ResolveEffectivePlan(dbTenant);
-                dbProfile.BusinessPreset = dbTenant.BusinessPreset;
-                dbProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbTenant.BusinessPreset);
-                dbProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbTenant.Features, effectiveImpPlan);
-
-                var dbToken = GenerateJwtToken(dbProfile);
-                return Ok(new
-                {
-                    Message = $"تم تسجيل الدخول كعميل (Impersonation) لحساب {dbProfile.FullName} بشركة {dbTenant.Name}",
-                    Token = dbToken,
-                    User = dbProfile
+                    success = false,
+                    errorCode = "ERR_SUPPORT_CODE_REQUIRED",
+                    domain = "PRIVACY"
                 });
             }
+
+            var activeTokens = await _context.TenantSupportTokens
+                .IgnoreQueryFilters()
+                .Where(t => t.TenantId == dbTenant.Id && t.RevokedAt == null && t.ExpiresAt > now)
+                .OrderByDescending(t => t.CreatedAt)
+                .ToListAsync(ct);
+
+            matchedSupportToken = activeTokens.FirstOrDefault(t => PasswordHasher.Verify(cleanCode, t.CodeHash));
+            if (matchedSupportToken == null)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_SUPPORT_CODE_INVALID_OR_EXPIRED",
+                    domain = "PRIVACY"
+                });
+            }
+
+            matchedSupportToken.ConsumedAt ??= now;
         }
 
-        var tenant = SupportedTenants.FirstOrDefault(t => t.Id == id || t.Slug.Equals(id, StringComparison.OrdinalIgnoreCase));
-        if (tenant == null)
+        var dbAdmin = await _context.Users.IgnoreQueryFilters().AsNoTracking()
+            .Where(u => u.TenantId == dbTenant.Id)
+            .OrderBy(u => u.Role == UserRole.SuperAdmin ? 0 : 1)
+            .FirstOrDefaultAsync(ct);
+
+        var dbProfile = BuildUserProfile(dbAdmin?.Role ?? UserRole.SuperAdmin);
+        if (dbAdmin != null)
         {
-            return NotFound(new { Message = "المنشأة غير موجودة." });
+            dbProfile.Id = dbAdmin.Id.ToString();
+            dbProfile.Username = $"{dbAdmin.Username}@{dbTenant.Slug}";
+            dbProfile.FullName = dbAdmin.FullName;
+            dbProfile.Email = dbAdmin.Email ?? $"{dbAdmin.Username}@{dbTenant.Slug}.zilox.com";
+            dbProfile.BranchId = dbAdmin.BranchId;
+            dbProfile.DefaultWarehouseId = dbAdmin.DefaultWarehouseId;
         }
-
-        var adminUser = EmployeeAccounts.FirstOrDefault(a => a.TenantSlug == tenant.Slug && a.Role == UserRole.SuperAdmin)
-            ?? EmployeeAccounts.FirstOrDefault(a => a.TenantSlug == tenant.Slug);
-
-        if (adminUser == null)
+        else
         {
-            return BadRequest(new { Message = "لا يوجد حساب مدير مسجل لهذه المنشأة." });
+            dbProfile.Username = $"admin@{dbTenant.Slug}";
         }
 
-        var profile = BuildUserProfile(adminUser.Role, adminUser);
-        profile.TenantId = tenant.Id;
-        profile.TenantSlug = tenant.Slug;
-        profile.TenantName = tenant.Name;
-        profile.BusinessPreset = tenant.BusinessPreset;
-        profile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(tenant.BusinessPreset);
-        profile.Features = tenant.Features ?? BusinessPresetFactory.CreateFeatures(tenant.BusinessPreset);
-        var token = GenerateJwtToken(profile);
+        dbProfile.TenantId = dbTenant.Id.ToString();
+        dbProfile.TenantSlug = dbTenant.Slug;
+        dbProfile.TenantName = dbTenant.Name;
+        var effectiveImpPlan = PlanEntitlementsRegistry.ResolveEffectivePlan(dbTenant);
+        dbProfile.BusinessPreset = dbTenant.BusinessPreset;
+        dbProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbTenant.BusinessPreset);
+        dbProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbTenant.Features, effectiveImpPlan);
+
+        var supportAdminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "PlatformSuperAdmin";
+        var supportAdminName = User.Identity?.Name ?? "PlatformSuperAdmin";
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            TenantId = dbTenant.Id,
+            UserId = supportAdminId,
+            Username = supportAdminName,
+            Action = "SUPPORT_SESSION_STARTED",
+            EntityName = "tenant_support_tokens",
+            EntityId = (matchedSupportToken?.Id ?? dbTenant.Id).ToString(),
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                accessMode = "ReadOnly",
+                expiresAt = matchedSupportToken?.ExpiresAt ?? now.AddMinutes(30),
+                supportAdmin = supportAdminName
+            }),
+            Timestamp = now
+        });
+
+        await _context.SaveChangesAsync(ct);
+
+        var dbToken = GenerateJwtToken(
+            dbProfile,
+            _configuration,
+            isSupportSession: true,
+            supportTokenId: matchedSupportToken?.Id,
+            lifetime: TimeSpan.FromMinutes(30));
 
         return Ok(new
         {
-            Message = $"تم تسجيل الدخول كعميل (Impersonation) لحساب {adminUser.FullName} بشركة {tenant.Name}",
-            Token = token,
-            User = profile
+            success = true,
+            token = dbToken,
+            user = dbProfile,
+            accessMode = "ReadOnly",
+            expiresAt = matchedSupportToken?.ExpiresAt ?? now.AddMinutes(30)
         });
     }
 }
+
+public sealed record SupportSessionRequestDto(string? SupportCode);
+
+public sealed record CompletePasswordResetRequestDto(
+    string Identifier,
+    string ResetCodeOrCurrentPassword,
+    string NewPassword
+);

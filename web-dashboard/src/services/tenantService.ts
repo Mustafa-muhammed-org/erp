@@ -1138,16 +1138,87 @@ export async function toggleTenantStatusApi(
 }
 
 export async function resetTenantOwnerPasswordApi(
-  tenantId: string,
-  newPassword: string
-): Promise<{ ok: boolean; errorCode?: string; details?: { minLength?: number } }> {
+  tenantId: string
+): Promise<{ ok: boolean; resetCode?: string; expiresAt?: string; username?: string; errorCode?: string }> {
   const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/reset-owner-password`, {
     method: 'POST',
     headers: getSuperAdminAuthHeaders(),
-    body: JSON.stringify({ newPassword: normalizePracticalPassword(newPassword) }),
   });
   const data = await res.json().catch(() => null);
-  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_PASSWORD_TOO_SHORT', details: data?.details };
+  return res.ok
+    ? { ok: true, resetCode: data?.resetCode, expiresAt: data?.expiresAt, username: data?.username }
+    : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function startSupportSessionApi(
+  tenantId: string,
+  supportCode: string
+): Promise<{
+  ok: boolean;
+  token?: string;
+  user?: any;
+  accessMode?: string;
+  expiresAt?: string;
+  errorCode?: string;
+}> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/support-session`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ supportCode: toLatinDigits(supportCode).trim() }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok
+    ? { ok: true, token: data?.token, user: data?.user, accessMode: data?.accessMode || 'ReadOnly', expiresAt: data?.expiresAt }
+    : { ok: false, errorCode: data?.errorCode || 'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED' };
+}
+
+export interface TenantPrivacyStatus {
+  strictPrivacyLock: boolean;
+  activeToken: {
+    id: string;
+    accessMode: string;
+    expiresAt: string;
+    createdAt: string;
+    isConsumed: boolean;
+  } | null;
+}
+
+export async function fetchPrivacyStatusApi(): Promise<TenantPrivacyStatus> {
+  const res = await fetch('/api/company/privacy', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    strictPrivacyLock: data?.strictPrivacyLock ?? true,
+    activeToken: data?.activeToken ?? null,
+  };
+}
+
+export async function updatePrivacyLockApi(strictPrivacyLock: boolean): Promise<{ ok: boolean; strictPrivacyLock?: boolean; errorCode?: string }> {
+  const res = await fetch('/api/company/privacy/lock', {
+    method: 'PUT',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ strictPrivacyLock }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, strictPrivacyLock: data?.strictPrivacyLock } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function generateSupportTokenApi(): Promise<{ ok: boolean; supportCode?: string; expiresAt?: string; errorCode?: string }> {
+  const res = await fetch('/api/company/privacy/support-token', {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, supportCode: data?.supportCode, expiresAt: data?.expiresAt } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function revokeSupportAccessApi(): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch('/api/company/privacy/revoke', {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
 }
 
 export async function deleteTenantApi(
@@ -1196,16 +1267,16 @@ export async function fetchGlobalUsersApi(): Promise<{
 }
 
 export async function resetGlobalUserPasswordApi(
-  userId: string,
-  newPassword: string
-): Promise<{ ok: boolean; errorCode?: string; details?: { minLength?: number } }> {
-  const res = await fetch(`/api/super-admin/users/${encodeURIComponent(userId)}/reset-password`, {
+  userId: string
+): Promise<{ ok: boolean; resetCode?: string; expiresAt?: string; username?: string; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/users/${encodeURIComponent(userId)}/issue-reset-token`, {
     method: 'POST',
     headers: getSuperAdminAuthHeaders(),
-    body: JSON.stringify({ newPassword: normalizePracticalPassword(newPassword) }),
   });
   const data = await res.json().catch(() => null);
-  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_PASSWORD_TOO_SHORT', details: data?.details };
+  return res.ok
+    ? { ok: true, resetCode: data?.resetCode, expiresAt: data?.expiresAt, username: data?.username }
+    : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
 }
 
 export async function toggleGlobalUserStatusApi(

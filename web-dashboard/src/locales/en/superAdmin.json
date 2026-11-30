@@ -48,7 +48,7 @@
     "actions": {
       "refresh": "Refresh",
       "addTenant": "Add Organization",
-      "impersonate": "Impersonate",
+      "impersonate": "Support Access",
       "renewOrChangePlan": "Renew / Change Plan",
       "editQuotas": "Edit Quotas & Limits",
       "resetOwnerPassword": "Reset Owner Password",
@@ -146,7 +146,7 @@
       "inactive": "Disabled"
     },
     "actions": {
-      "resetPassword": "Reset Password",
+      "resetPassword": "Issue Reset Code",
       "disable": "Disable",
       "enable": "Enable"
     },

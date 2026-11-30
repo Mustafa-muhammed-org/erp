@@ -227,6 +227,57 @@ else
 app.UseCors("AllowAll");
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Zero-Trust Read-Only Support Session Guard
+app.Use(async (context, next) =>
+{
+    var isSupportSession = string.Equals(context.User.FindFirst("support_session")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+    if (isSupportSession)
+    {
+        var tokenIdRaw = context.User.FindFirst("support_token_id")?.Value;
+        if (Guid.TryParse(tokenIdRaw, out var supportTokenId))
+        {
+            var db = context.RequestServices.GetRequiredService<AppDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            var stillActive = await db.TenantSupportTokens
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(t => t.Id == supportTokenId && t.RevokedAt == null && t.ExpiresAt > now);
+            if (!stillActive)
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    success = false,
+                    errorCode = "ERR_SUPPORT_CODE_INVALID_OR_EXPIRED",
+                    domain = "PRIVACY"
+                });
+                return;
+            }
+        }
+
+        var method = context.Request.Method;
+        var path = context.Request.Path.Value ?? string.Empty;
+        var isSafeMethod = HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method);
+        var isAllowedSupportMutation = path.EndsWith("/logout", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/company/privacy/revoke", StringComparison.OrdinalIgnoreCase);
+
+        if (!isSafeMethod && !isAllowedSupportMutation)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new
+            {
+                success = false,
+                errorCode = "ERR_SUPPORT_SESSION_READ_ONLY",
+                domain = "PRIVACY"
+            });
+            return;
+        }
+    }
+
+    await next();
+});
+
 app.MapControllers();
 
 // Health Check Endpoint for Desktop Host, Load Balancer & Render
@@ -538,6 +589,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("32_superadmin_platform_billing_and_plans.sql");
                 RunScriptSafe("33_vouchers_customer_supplier_ledger.sql");
                 RunScriptSafe("34_tenant_scoped_unique_indexes.sql");
+                RunScriptSafe("35_zero_trust_support_and_reset.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

@@ -261,6 +261,13 @@
       "ERR_UNKNOWN_FEATURE_KEY": "The requested feature key is not recognized.",
       "ERR_SUBSCRIPTION_UPDATE_FAILED": "Failed to update the organization subscription."
     },
+    "PRIVACY": {
+      "ERR_SUPPORT_CODE_REQUIRED": "Strict privacy lock is enabled — a 6-digit support consent code is required.",
+      "ERR_SUPPORT_CODE_INVALID_OR_EXPIRED": "The support code is invalid, expired, or has been revoked.",
+      "ERR_SUPPORT_SESSION_READ_ONLY": "Support session is Read-Only — modifications and mutations are blocked.",
+      "ERR_PASSWORD_CHANGE_REQUIRED": "You must set a new password before continuing.",
+      "ERR_RESET_CODE_INVALID_OR_EXPIRED": "The password reset code is invalid or has expired."
+    },
     "COMMON": {
       "ERR_UNKNOWN": "An unexpected error occurred while processing the request.",
       "ERR_NETWORK": "Could not reach the server. Please check your connection and try again."

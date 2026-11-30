@@ -1223,6 +1223,9 @@ public class Tenant
     [Column("is_active")]
     public bool IsActive { get; set; } = true;
 
+    [Column("strict_privacy_lock")]
+    public bool StrictPrivacyLock { get; set; } = true;
+
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -1567,6 +1570,52 @@ public class User : ITenantEntity
 
     [Column("notes")]
     public string? Notes { get; set; }
+
+    [Column("must_change_password")]
+    public bool MustChangePassword { get; set; } = false;
+
+    [MaxLength(255)]
+    [Column("password_reset_token_hash")]
+    public string? PasswordResetTokenHash { get; set; }
+
+    [Column("password_reset_expires_at")]
+    public DateTime? PasswordResetExpiresAt { get; set; }
+}
+
+[Table("tenant_support_tokens")]
+public class TenantSupportToken : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [MaxLength(255)]
+    [Column("code_hash")]
+    public string CodeHash { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(30)]
+    [Column("access_mode")]
+    public string AccessMode { get; set; } = "ReadOnly";
+
+    [Column("generated_by_user_id")]
+    public Guid GeneratedByUserId { get; set; }
+
+    [Column("expires_at")]
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    [Column("revoked_at")]
+    public DateTimeOffset? RevokedAt { get; set; }
+
+    [Column("consumed_at")]
+    public DateTimeOffset? ConsumedAt { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 [Table("warehouse_dispatch_orders")]

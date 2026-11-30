@@ -52,7 +52,7 @@ import {
 
 interface TenantsManagementViewProps {
   lang: 'ar' | 'en';
-  onImpersonate: (tenant: Tenant) => void;
+  onImpersonate: (tenant: Tenant, supportCode?: string) => Promise<boolean> | boolean | void;
 }
 
 function formatDateYYYYMMDD(raw?: string | null): string {
@@ -105,6 +105,9 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
 
   const [deleteTenantTarget, setDeleteTenantTarget] = useState<Tenant | null>(null);
   const [deleteConfirmSlug, setDeleteConfirmSlug] = useState('');
+  const [supportCodeTenant, setSupportCodeTenant] = useState<Tenant | null>(null);
+  const [supportCodeInput, setSupportCodeInput] = useState('');
+  const [issuedOwnerReset, setIssuedOwnerReset] = useState<{ resetCode: string; username?: string; expiresAt?: string } | null>(null);
 
   const refreshTenants = useCallback(async () => {
     const token = getStoredJwtToken();
@@ -277,35 +280,40 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
   const handleResetOwnerPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetPwTenant) return;
-    const cleanPw = toLatinDigits(newOwnerPassword).trim();
-    if (cleanPw.length < PRACTICAL_MIN_PASSWORD_LENGTH) {
-      toast.error(
-        resolveAuthErrorMessage(
-          { errorCode: 'ERR_PASSWORD_TOO_SHORT', details: { minLength: PRACTICAL_MIN_PASSWORD_LENGTH } },
-          lang
-        )
-      );
-      return;
-    }
 
     setIsSavingModal(true);
     try {
-      const token = getStoredJwtToken();
-      if (!token) {
-        toast.success(t('toasts.passwordReset'));
-        setResetPwTenant(null);
-        setNewOwnerPassword('');
-        return;
-      }
-
-      const res = await resetTenantOwnerPasswordApi(resetPwTenant.id, cleanPw);
-      if (!res.ok) {
+      const res = await resetTenantOwnerPasswordApi(resetPwTenant.id);
+      if (!res.ok || !res.resetCode) {
         toast.error(resolveAuthErrorMessage(res, lang));
         return;
       }
-      toast.success(t('toasts.passwordReset'));
-      setResetPwTenant(null);
-      setNewOwnerPassword('');
+      setIssuedOwnerReset({
+        resetCode: res.resetCode,
+        username: res.username,
+        expiresAt: res.expiresAt,
+      });
+      toast.success(getTranslation(lang, 'privacy.resetCodeIssued'));
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleSubmitSupportSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportCodeTenant) return;
+    const cleanCode = toLatinDigits(supportCodeInput).replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      toast.error(getTranslation(lang, 'errors.ERR.PRIVACY.ERR_SUPPORT_CODE_REQUIRED'));
+      return;
+    }
+    setIsSavingModal(true);
+    try {
+      const ok = await onImpersonate(supportCodeTenant, cleanCode);
+      if (ok !== false) {
+        setSupportCodeTenant(null);
+        setSupportCodeInput('');
+      }
     } finally {
       setIsSavingModal(false);
     }
@@ -660,7 +668,10 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
                           <button
                             type="button"
                             disabled={!tenant.isActive}
-                            onClick={() => onImpersonate(tenant)}
+                            onClick={() => {
+                              setSupportCodeTenant(tenant);
+                              setSupportCodeInput('');
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60 text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                           >
                             <LogIn size={13} />
@@ -929,17 +940,17 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
         </div>
       )}
 
-      {/* Reset Owner Password Modal */}
+      {/* Issue Owner Password Reset Code Modal */}
       {resetPwTenant && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
-                {t('modals.resetPwTitle')}
+                {getTranslation(lang, 'privacy.issueResetTitle')}
               </h3>
               <button
                 type="button"
-                onClick={() => setResetPwTenant(null)}
+                onClick={() => { setResetPwTenant(null); setIssuedOwnerReset(null); }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X size={16} />
@@ -947,37 +958,96 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
             </div>
 
             <p className="text-xs text-slate-500 dark:text-zinc-400 m-0">
-              {t('modals.resetPwDesc').replace('{name}', resetPwTenant.name)}
+              {getTranslation(lang, 'privacy.issueResetDesc').replace('{name}', resetPwTenant.name)}
             </p>
 
-            <form onSubmit={handleResetOwnerPassword} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                  {t('modals.newPasswordLabel')}
-                </label>
-                <div className="relative">
-                  <input
-                    type={showOwnerPassword ? 'text' : 'password'}
-                    dir="ltr"
-                    required
-                    value={newOwnerPassword}
-                    onChange={(e) => setNewOwnerPassword(toLatinDigits(e.target.value))}
-                    className="w-full h-9 ps-3 pe-9 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
-                  />
+            {issuedOwnerReset ? (
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-center space-y-1">
+                  <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    {getTranslation(lang, 'privacy.oneTimeResetCodeLabel')}
+                  </div>
+                  <div className="text-2xl font-black font-mono tracking-widest text-emerald-900 dark:text-emerald-100 tabular-nums" dir="ltr">
+                    {issuedOwnerReset.resetCode}
+                  </div>
+                  <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    {getTranslation(lang, 'privacy.resetCodeValidityNote')}
+                  </div>
+                </div>
+                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => setShowOwnerPassword((p) => !p)}
-                    className="absolute top-1/2 -translate-y-1/2 end-2.5 text-slate-400 cursor-pointer"
+                    onClick={() => { setResetPwTenant(null); setIssuedOwnerReset(null); }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
                   >
-                    {showOwnerPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {t('actions.cancel')}
                   </button>
                 </div>
               </div>
+            ) : (
+              <form onSubmit={handleResetOwnerPassword} className="space-y-3 text-xs">
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => { setResetPwTenant(null); setIssuedOwnerReset(null); }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                  >
+                    {t('actions.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingModal}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'privacy.issueResetBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
+      {/* Support Access Consent Code Gate Modal */}
+      {supportCodeTenant && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+                {getTranslation(lang, 'privacy.supportGateTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSupportCodeTenant(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 m-0">
+              {getTranslation(lang, 'privacy.supportGateDesc').replace('{name}', supportCodeTenant.name)}
+            </p>
+            <form onSubmit={handleSubmitSupportSession} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                  {getTranslation(lang, 'privacy.supportCodeInputLabel')}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  dir="ltr"
+                  required
+                  placeholder="000000"
+                  value={supportCodeInput}
+                  onChange={(e) => setSupportCodeInput(toLatinDigits(e.target.value).replace(/\D/g, '').slice(0, 6))}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 text-center text-lg font-mono font-black tracking-[0.35em] tabular-nums"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setResetPwTenant(null)}
+                  onClick={() => setSupportCodeTenant(null)}
                   className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
                 >
                   {t('actions.cancel')}
@@ -987,7 +1057,7 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
                   disabled={isSavingModal}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
                 >
-                  {t('actions.save')}
+                  {getTranslation(lang, 'privacy.enterSupportBtn')}
                 </button>
               </div>
             </form>

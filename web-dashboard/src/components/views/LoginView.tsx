@@ -77,6 +77,11 @@ export default function LoginView({
   const [isLoading, setIsLoading] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
+  const [requiresPasswordChange, setRequiresPasswordChange] = useState(false);
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetSecretUsed, setResetSecretUsed] = useState('');
+  const [newSelfPassword, setNewSelfPassword] = useState('');
+  const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,6 +162,13 @@ export default function LoginView({
       } else {
         const err = await apiRes.json().catch(() => ({}));
         setIsLoading(false);
+        if (err?.requiresPasswordChange || err?.errorCode === 'ERR_PASSWORD_CHANGE_REQUIRED') {
+          setResetIdentifier(err?.identifier || cleanUser);
+          setResetSecretUsed(cleanPassword);
+          setRequiresPasswordChange(true);
+          setErrorMessage('');
+          return;
+        }
         const fallbackCode = apiRes.status >= 500 ? 'ERR_INTERNAL_SERVER' : 'ERR_INVALID_CREDENTIALS';
         setErrorMessage(resolveAuthErrorMessage(err, lang, fallbackCode));
         return;
@@ -165,6 +177,56 @@ export default function LoginView({
       setIsLoading(false);
       setErrorMessage(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
       return;
+    }
+  };
+
+  const handleCompleteSelfPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+    const cleanNew = normalizePracticalPassword(newSelfPassword);
+    const cleanConfirm = normalizePracticalPassword(confirmSelfPassword);
+    if (cleanNew.length < 6) {
+      setErrorMessage(resolveAuthErrorMessage({ errorCode: 'ERR_PASSWORD_TOO_SHORT', details: { minLength: 6 } }, lang));
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setErrorMessage(getTranslation(lang, 'privacy.passwordMismatchError'));
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await fetch('/api/v1/auth/complete-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: resetIdentifier,
+          resetCodeOrCurrentPassword: resetSecretUsed,
+          newPassword: cleanNew
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.user) {
+        setErrorMessage(resolveAuthErrorMessage(data, lang, 'ERR_RESET_CODE_INVALID_OR_EXPIRED'));
+        return;
+      }
+      if (data.token) {
+        saveStoredJwtToken(data.token);
+      }
+      const resolvedPermissions = Array.isArray(data.user.permissions)
+        ? data.user.permissions
+        : (Array.isArray(data.user.permissionsList) ? data.user.permissionsList : []);
+      const serverProfile: UserProfile = {
+        ...data.user,
+        permissions: resolvedPermissions,
+        ...(data.token ? { token: data.token } : {}),
+        defaultRoute: getRoleDefaultNav(data.user.role)
+      };
+      onLoginSuccess(serverProfile, data.user);
+    } catch {
+      setErrorMessage(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -256,6 +318,55 @@ export default function LoginView({
           )}
 
           {/* Form */}
+          {requiresPasswordChange ? (
+            <form onSubmit={handleCompleteSelfPasswordReset} className="space-y-4" style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                {getTranslation(lang, 'privacy.mustChangePasswordNotice')}
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-300">
+                  {getTranslation(lang, 'privacy.newPasswordLabel')}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={newSelfPassword}
+                  onChange={e => setNewSelfPassword(toLatinDigits(e.target.value))}
+                  className="w-full h-11 px-3 rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-300">
+                  {getTranslation(lang, 'privacy.confirmPasswordLabel')}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={confirmSelfPassword}
+                  onChange={e => setConfirmSelfPassword(toLatinDigits(e.target.value))}
+                  className="w-full h-11 px-3 rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 text-sm"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setRequiresPasswordChange(false); setErrorMessage(''); }}
+                  className="px-4 h-11 rounded-xl border border-zinc-700 text-zinc-300 text-xs font-bold cursor-pointer"
+                >
+                  {isAr ? 'رجوع' : 'Back'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="flex-1 h-11 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold cursor-pointer"
+                >
+                  {getTranslation(lang, 'privacy.saveNewPasswordBtn')}
+                </button>
+              </div>
+            </form>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {/* Field 1: Username or Email */}
             <div className="space-y-1.5">
@@ -431,6 +542,7 @@ export default function LoginView({
               </span>
             </button>
           </form>
+          )}
 
           {/* Clean Return Link (Optional) */}
           {onNavigateToHome && (

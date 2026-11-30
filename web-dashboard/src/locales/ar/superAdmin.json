@@ -48,7 +48,7 @@
     "actions": {
       "refresh": "تحديث",
       "addTenant": "إضافة منشأة جديدة",
-      "impersonate": "دخول كعميل",
+      "impersonate": "دخول للدعم الفني",
       "renewOrChangePlan": "تجديد وتغيير الباقة",
       "editQuotas": "تعديل الحصص والحدود",
       "resetOwnerPassword": "تصفير كلمة مرور المدير",
@@ -146,7 +146,7 @@
       "inactive": "معطل"
     },
     "actions": {
-      "resetPassword": "تصفير كلمة المرور",
+      "resetPassword": "إصدار رمز استعادة كلمة المرور",
       "disable": "تعطيل",
       "enable": "تفعيل"
     },
