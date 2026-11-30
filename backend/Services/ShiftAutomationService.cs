@@ -454,14 +454,22 @@ public class ShiftAutomationService : IShiftAutomationService
 
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
 
-        var existingActive = await _context.CashierShifts
-            .FromSqlInterpolated($@"
-                SELECT * FROM cashier_shifts
-                WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
-                  AND ({branchId}::uuid IS NULL OR branch_id IS NULL OR branch_id = {branchId})
-                FOR UPDATE")
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(ct);
+        var existingActive = branchId.HasValue
+            ? await _context.CashierShifts
+                .FromSqlInterpolated($@"
+                    SELECT * FROM cashier_shifts
+                    WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
+                      AND (branch_id IS NULL OR branch_id = {branchId.Value})
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(ct)
+            : await _context.CashierShifts
+                .FromSqlInterpolated($@"
+                    SELECT * FROM cashier_shifts
+                    WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(ct);
 
         if (existingActive != null)
         {
@@ -846,16 +854,26 @@ public class ShiftAutomationService : IShiftAutomationService
 
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
 
-        var activeShift = await _context.CashierShifts
-            .FromSqlInterpolated($@"
-                SELECT * FROM cashier_shifts
-                WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
-                  AND ({branchId}::uuid IS NULL OR branch_id IS NULL OR branch_id = {branchId})
-                ORDER BY opened_at DESC
-                LIMIT 1
-                FOR UPDATE")
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(ct);
+        var activeShift = branchId.HasValue
+            ? await _context.CashierShifts
+                .FromSqlInterpolated($@"
+                    SELECT * FROM cashier_shifts
+                    WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
+                      AND (branch_id IS NULL OR branch_id = {branchId.Value})
+                    ORDER BY opened_at DESC
+                    LIMIT 1
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(ct)
+            : await _context.CashierShifts
+                .FromSqlInterpolated($@"
+                    SELECT * FROM cashier_shifts
+                    WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
+                    ORDER BY opened_at DESC
+                    LIMIT 1
+                    FOR UPDATE")
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(ct);
 
         // 1. Auto-close expired scheduled shifts cleanly inside the transaction
         if (activeShift != null && activeShift.OpenTrigger == ShiftTriggerTypes.Automatic)

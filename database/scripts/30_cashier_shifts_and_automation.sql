@@ -3,7 +3,7 @@
 
 CREATE TABLE IF NOT EXISTS shift_configurations (
     id uuid PRIMARY KEY,
-    tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    tenant_id uuid NOT NULL,
     branch_id uuid NULL,
     shift_mode varchar(20) NOT NULL DEFAULT 'Manual'
         CHECK (shift_mode IN ('Manual', 'Automatic')),
@@ -22,12 +22,17 @@ CREATE TABLE IF NOT EXISTS shift_configurations (
 CREATE INDEX IF NOT EXISTS ix_shift_configurations_tenant
     ON shift_configurations (tenant_id);
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_shift_configurations_tenant_default
+    ON shift_configurations (tenant_id)
+    WHERE branch_id IS NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_shift_configurations_tenant_branch
-    ON shift_configurations (tenant_id, COALESCE(branch_id, '00000000-0000-0000-0000-000000000000'::uuid));
+    ON shift_configurations (tenant_id, branch_id)
+    WHERE branch_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS cashier_shifts (
     id uuid PRIMARY KEY,
-    tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    tenant_id uuid NOT NULL,
     branch_id uuid NULL,
     shift_code varchar(64) NOT NULL,
     z_report_number varchar(64) NULL,
@@ -70,6 +75,10 @@ CREATE INDEX IF NOT EXISTS ix_cashier_shifts_tenant_status
 CREATE INDEX IF NOT EXISTS ix_cashier_shifts_tenant_branch_status
     ON cashier_shifts (tenant_id, branch_id, status);
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_cashier_shifts_one_active_per_scope
-    ON cashier_shifts (tenant_id, COALESCE(branch_id, '00000000-0000-0000-0000-000000000000'::uuid))
-    WHERE status = 'ACTIVE';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cashier_shifts_one_active_default
+    ON cashier_shifts (tenant_id)
+    WHERE status = 'ACTIVE' AND branch_id IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cashier_shifts_one_active_branch
+    ON cashier_shifts (tenant_id, branch_id)
+    WHERE status = 'ACTIVE' AND branch_id IS NOT NULL;

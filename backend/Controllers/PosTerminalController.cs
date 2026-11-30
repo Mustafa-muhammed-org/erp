@@ -258,8 +258,16 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ShiftConfigurationDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var res = await _shiftAutomation.GetConfigurationAsync(tenantId.Value, ResolveAuthenticatedBranchId(), ct);
-        return Ok(res);
+        try
+        {
+            var res = await _shiftAutomation.GetConfigurationAsync(tenantId.Value, ResolveAuthenticatedBranchId(), ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get shift configuration for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftConfigurationDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
@@ -278,19 +286,27 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ShiftConfigurationDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var (_, actorName) = ResolveAuthenticatedActor();
-        var effectiveBranchId = request?.BranchId ?? ResolveAuthenticatedBranchId();
-        var normalizedReq = request == null
-            ? null!
-            : request with { BranchId = effectiveBranchId };
-
-        var res = await _shiftAutomation.UpdateConfigurationAsync(tenantId.Value, normalizedReq, actorName, ct);
-        if (!res.Success)
+        try
         {
-            return BadRequest(res);
-        }
+            var (_, actorName) = ResolveAuthenticatedActor();
+            var effectiveBranchId = request?.BranchId ?? ResolveAuthenticatedBranchId();
+            var normalizedReq = request == null
+                ? null!
+                : request with { BranchId = effectiveBranchId };
 
-        return Ok(res);
+            var res = await _shiftAutomation.UpdateConfigurationAsync(tenantId.Value, normalizedReq, actorName, ct);
+            if (!res.Success)
+            {
+                return BadRequest(res);
+            }
+
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to update shift configuration for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftConfigurationDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
@@ -306,8 +322,16 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ActiveShiftStatusDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var res = await _shiftAutomation.GetActiveShiftStatusAsync(tenantId.Value, ResolveAuthenticatedBranchId(), ct);
-        return Ok(res);
+        try
+        {
+            var res = await _shiftAutomation.GetActiveShiftStatusAsync(tenantId.Value, ResolveAuthenticatedBranchId(), ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get current shift status for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ActiveShiftStatusDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
@@ -540,7 +564,15 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<List<ShiftAuditRecordDto>>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var res = await _shiftAutomation.GetShiftHistoryAsync(tenantId.Value, ResolveAuthenticatedBranchId(), page, pageSize, ct);
-        return Ok(res);
+        try
+        {
+            var res = await _shiftAutomation.GetShiftHistoryAsync(tenantId.Value, ResolveAuthenticatedBranchId(), page, pageSize, ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get shift history for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<List<ShiftAuditRecordDto>>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 }

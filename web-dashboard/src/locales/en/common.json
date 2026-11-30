@@ -16,6 +16,8 @@
     "delete": "Delete",
     "edit": "Edit",
     "search": "Search...",
-    "confirm": "Confirm"
+    "confirm": "Confirm",
+    "retry": "Retry",
+    "refresh": "Refresh"
   }
 }

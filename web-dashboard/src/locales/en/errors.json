@@ -138,7 +138,12 @@
       "ERR_SHIFT_ALREADY_OPEN": "An active cashier shift is already open; close it before opening another.",
       "ERR_SHIFT_ALREADY_CLOSED": "This cashier shift has already been closed or reconciled.",
       "ERR_SHIFT_NOT_FOUND": "Requested cashier shift was not found.",
-      "ERR_NO_ACTIVE_SHIFT": "No active cashier shift is open; please open a shift before completing checkout."
+      "ERR_NO_ACTIVE_SHIFT": "No active cashier shift is open; please open a shift before completing checkout.",
+      "ERR_SHIFT_SERVER_ERROR": "An internal error occurred in the shift service on the server."
+    },
+    "SECURITY": {
+      "ERR_FORBIDDEN_PERMISSION_DENIED": "You do not have the required permission to manage or view shifts.",
+      "ERR_UNAUTHORIZED": "Your session has expired or is unauthorized; please sign in again."
     },
     "LOYALTY": {
       "ERR_LOYALTY_CARD_NOT_FOUND": "Digital loyalty card was not found or is inactive.",

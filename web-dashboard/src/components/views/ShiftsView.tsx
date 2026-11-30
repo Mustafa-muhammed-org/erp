@@ -807,7 +807,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-foreground text-xs font-semibold cursor-pointer"
           >
             <RefreshCw size={13} />
-            <span>{getTranslation(lang, 'common.refresh', 'Refresh')}</span>
+            <span>{getTranslation(lang, 'common.actions.refresh')}</span>
           </button>
           {activeShift ? (
             <span style={{
@@ -863,7 +863,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             onClick={() => void refreshServerShifts()}
             className="px-2.5 py-1 rounded-lg border border-destructive/30 bg-background text-destructive text-[11px] font-bold cursor-pointer"
           >
-            {getTranslation(lang, 'common.retry', 'Retry')}
+            {getTranslation(lang, 'common.actions.retry')}
           </button>
         </div>
       )}

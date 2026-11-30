@@ -54,12 +54,23 @@ async function parseApiResponse<T>(res: Response): Promise<T> {
 
 export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey = 'errors.ERR.COMMON.ERR_UNKNOWN'): string {
   if (err instanceof ShiftApiError) {
-    const domainPath = `errors.ERR.${err.domain}.${err.errorCode}`;
-    const posPath = `errors.ERR.POS.${err.errorCode}`;
-    const direct = getTranslation(lang, domainPath, '');
-    if (direct && direct !== domainPath) return direct;
-    const posMsg = getTranslation(lang, posPath, '');
-    if (posMsg && posMsg !== posPath) return posMsg;
+    const candidates = [
+      `errors.ERR.${err.domain}.${err.errorCode}`,
+      `errors.ERR.POS.${err.errorCode}`,
+      `errors.ERR.AUTH.${err.errorCode}`,
+      `errors.ERR.SECURITY.${err.errorCode}`,
+      `errors.ERR.COMMON.${err.errorCode}`
+    ];
+    for (const pathKey of candidates) {
+      const msg = getTranslation(lang, pathKey, '');
+      if (msg && msg !== pathKey) return msg;
+    }
+    if (err.status === 401) {
+      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
+    }
+    if (err.status === 403) {
+      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_FORBIDDEN_PERMISSION_DENIED');
+    }
   }
   return getTranslation(lang, fallbackKey, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN'));
 }

@@ -96,6 +96,8 @@ public class PermissionAuthorizationFilter : IAsyncAuthorizationFilter
         return required switch
         {
             "pos.terminal.access" => userPerms.Contains("Permissions.Pos.Terminal.Access") || userPerms.Contains("pos.terminal"),
+            "pos.shifts.manage" => userPerms.Contains("shifts.manage") || userPerms.Contains("Permissions.Shifts.Manage") || userPerms.Contains("Permissions.POS.ShiftsManage"),
+            "system.settings.manage" => userPerms.Contains("settings.manage") || userPerms.Contains("Permissions.System.SettingsManage"),
             "inventory.items.view" => userPerms.Contains("inventory.view") || userPerms.Contains("Permissions.Inventory.View"),
             "inventory.items.create" or "inventory.items.edit" => userPerms.Contains("inventory.manage") || userPerms.Contains("Permissions.Inventory.Manage"),
             "inventory.items.delete" => userPerms.Contains("inventory.manage") || userPerms.Contains("Permissions.Inventory.Manage"),
