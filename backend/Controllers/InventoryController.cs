@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
@@ -37,6 +38,7 @@ public class StockTransferRequest
     public List<Guid>? SerialIds { get; set; }
 }
 
+[Authorize]
 [ApiController]
 [Route("api/[controller]")]
 public class InventoryController : ControllerBase
@@ -118,10 +120,9 @@ public class InventoryController : ControllerBase
             });
         }
 
-        // Resolve Tenant and User
+        // Resolve Tenant and User from JWT claims only
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value 
-                         ?? User.FindFirst("TenantId")?.Value 
-                         ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+                         ?? User.FindFirst("TenantId")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {

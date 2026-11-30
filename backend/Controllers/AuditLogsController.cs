@@ -102,8 +102,7 @@ public class AuditLogsController : ControllerBase
         if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
         {
             var tenantSlug = _tenantProvider.CurrentTenantSlug
-                ?? User.FindFirst("tenant_slug")?.Value
-                ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+                ?? User.FindFirst("tenant_slug")?.Value;
 
             if (!string.IsNullOrWhiteSpace(tenantSlug))
             {

@@ -193,6 +193,7 @@
       "ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE": "المبلغ المطلوب يتجاوز الرصيد المستحق للمورد.",
       "ERR_INVALID_VOUCHER_PARTY": "لا يمكن ربط السند بعميل ومورد في نفس الوقت.",
       "ERR_TREASURY_TRANSFER_FAILED": "تعذر تنفيذ التحويل بين الحسابات.",
+      "ERR_EXCHANGE_RATE_REQUIRED": "يرجى إدخال سعر صرف صحيح عند التحويل بين عملتين مختلفتين.",
       "ERR_TREASURY_ACCOUNT_NAME_REQUIRED": "اسم الحساب أو المحفظة مطلوب.",
       "ERR_INVALID_ACCOUNT_TYPE": "نوع الحساب المالي غير صالح.",
       "ERR_TREASURY_ACCOUNT_CODE_EXISTS": "رمز الحساب المالي مسجل مسبقاً.",

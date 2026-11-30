@@ -122,6 +122,7 @@ public class CreatePosInvoiceRequest
     public Guid? TreasuryAccountId { get; set; }
     public string PaymentMethod { get; set; } = "CASH"; // CASH, CREDIT, INSTALLMENT, CARD
     public decimal InvoiceDiscountAmount { get; set; } = 0.0000m;
+    public string? ManagerOverridePin { get; set; }
     public decimal RedeemPoints { get; set; } = 0.0000m;
     public PosInstallmentPlanRequest? InstallmentPlan { get; set; }
     public List<PosInvoiceItemRequest> Items { get; set; } = new();

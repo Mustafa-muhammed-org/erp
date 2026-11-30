@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
@@ -113,8 +114,7 @@ builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 
 // JWT Authentication Configuration
-var jwtSecret = "ZiloxEnterpriseSecretSigningKey2026_SecureKeyForJwtTokenAuth!!";
-var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
+var signingKey = JwtKeyHelper.CreateSymmetricKey(builder.Configuration);
 
 builder.Services.AddAuthentication(options =>
 {
@@ -138,6 +138,10 @@ builder.Services.AddAuthentication(options =>
 // Policy-Based Authorization (RBAC)
 builder.Services.AddAuthorization(options =>
 {
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+
     options.AddPolicy("Permissions.Dashboard.View", policy =>
         policy.RequireClaim("Permission", Permissions.DashboardView));
 
@@ -232,17 +236,15 @@ app.MapGet("/health", () => Results.Ok(new
     timestamp = DateTime.UtcNow, 
     service = "ZiloX ERP API",
     version = "2.0.0" 
-}));
+})).AllowAnonymous();
 
-// Config Status Endpoint — shows which env vars are loaded (no secrets exposed)
+// Config Status Endpoint — PlatformSuperAdmin only, no key prefixes exposed
 app.MapGet("/api/config/status", async (IConfiguration config, IHttpClientFactory httpFactory, bool? probe) =>
 {
     static string DescribeKey(string? k)
     {
         var t = k?.Trim();
-        if (string.IsNullOrWhiteSpace(t)) return "NOT SET";
-        if (t.Length <= 10) return $"SET (len={t.Length})";
-        return $"SET (len={t.Length}, {t[..6]}...{t[^4..]})";
+        return string.IsNullOrWhiteSpace(t) ? "NOT SET" : "SET";
     }
 
     var envGemini = Environment.GetEnvironmentVariable("GEMINI_API_KEY")?.Trim();
@@ -521,7 +523,6 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("14_loyalty_rewards_store_and_digital_wallet.sql");
                 RunScriptSafe("15_partners_and_profit_distribution.sql");
                 RunScriptSafe("16_recurring_operating_expenses.sql");
-                RunScriptSafe("17_remove_seeded_expense_categories.sql");
                 RunScriptSafe("18_recurring_budget_cap_and_treasury_ledger.sql");
                 RunScriptSafe("19_serial_warranty_lifecycle.sql");
                 RunScriptSafe("20_purchase_treasury_and_supplier_payments.sql");
@@ -536,6 +537,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("31_plan_entitlements_and_ui_visibility.sql");
                 RunScriptSafe("32_superadmin_platform_billing_and_plans.sql");
                 RunScriptSafe("33_vouchers_customer_supplier_ledger.sql");
+                RunScriptSafe("34_tenant_scoped_unique_indexes.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -749,37 +751,33 @@ using (var scope = app.Services.CreateScope())
 
                 if (totalUsers == 0)
                 {
-                    var defaultAdmin = new ERP.Warehouse.Api.Models.User
+                    var bootstrapPassword = Environment.GetEnvironmentVariable("PLATFORM_SUPERADMIN_PASSWORD")
+                        ?? builder.Configuration["Platform:SuperAdminPassword"];
+
+                    if (!string.IsNullOrWhiteSpace(bootstrapPassword))
                     {
-                        Id = Guid.Parse("00000000-0000-0000-0000-000000000001"),
-                        TenantId = null,
-                        Username = "superadmin",
-                        PasswordHash = ERP.Warehouse.Api.Services.PasswordHasher.Hash("123"),
-                        FullName = "المدير العام للمنصة (SaaS Platform Owner)",
-                        Email = "owner@zilox.cloud",
-                        Phone = "+9647700000000",
-                        Role = ERP.Warehouse.Api.Models.UserRole.PlatformSuperAdmin,
-                        BranchId = "PLATFORM",
-                        DefaultWarehouseId = "PLATFORM",
-                        IsActive = true,
-                        CreatedAt = DateTime.UtcNow
-                    };
-                    dbContext.Users.Add(defaultAdmin);
-                    dbContext.SaveChanges();
-                    logger.LogInformation("Fresh database detected (0 users). Seeded default platform admin account identifier: {Identifier}", defaultAdmin.Username);
-                }
-                else
-                {
-                    // Repair only corrupted placeholder seed literal if present from legacy SQL init, without touching any real user passwords
-                    var brokenSeedAdmin = dbContext.Users.IgnoreQueryFilters()
-                        .FirstOrDefault(u => u.TenantId == null
-                            && u.Username.ToLower() == "superadmin"
-                            && u.PasswordHash == "AQAAAAIAAYagAAAAEG3g1Vz5jXk...");
-                    if (brokenSeedAdmin != null)
-                    {
-                        brokenSeedAdmin.PasswordHash = ERP.Warehouse.Api.Services.PasswordHasher.Hash("123");
+                        var defaultAdmin = new ERP.Warehouse.Api.Models.User
+                        {
+                            Id = Guid.Parse("00000000-0000-0000-0000-000000000001"),
+                            TenantId = null,
+                            Username = "superadmin",
+                            PasswordHash = ERP.Warehouse.Api.Services.PasswordHasher.Hash(bootstrapPassword),
+                            FullName = "المدير العام للمنصة (SaaS Platform Owner)",
+                            Email = "owner@zilox.cloud",
+                            Phone = "+9647700000000",
+                            Role = ERP.Warehouse.Api.Models.UserRole.PlatformSuperAdmin,
+                            BranchId = "PLATFORM",
+                            DefaultWarehouseId = "PLATFORM",
+                            IsActive = true,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        dbContext.Users.Add(defaultAdmin);
                         dbContext.SaveChanges();
-                        logger.LogInformation("Repaired placeholder seed hash for platform admin identifier: {Identifier}", brokenSeedAdmin.Username);
+                        logger.LogInformation("Bootstrapped platform admin account from PLATFORM_SUPERADMIN_PASSWORD.");
+                    }
+                    else
+                    {
+                        logger.LogWarning("Database has 0 users and PLATFORM_SUPERADMIN_PASSWORD is not set. Platform admin was not seeded.");
                     }
                 }
             }

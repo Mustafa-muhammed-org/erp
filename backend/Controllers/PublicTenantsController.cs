@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -12,6 +13,7 @@ using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[AllowAnonymous]
 [ApiController]
 [Route("api/v1/public/tenants")]
 public class PublicTenantsController : ControllerBase
@@ -335,8 +337,7 @@ public class PublicTenantsController : ControllerBase
 
     private string GenerateOnboardingToken(User user, Tenant tenant)
     {
-        var jwtSecret = _configuration["Jwt:Secret"] ?? "ZiloxEnterpriseSecretSigningKey2026_SecureKeyForJwtTokenAuth!!";
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
+        var key = JwtKeyHelper.CreateSymmetricKey(_configuration);
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         var claims = new List<Claim>

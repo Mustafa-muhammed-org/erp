@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ERP.Warehouse.Api.Data;
@@ -23,6 +24,7 @@ public class UpsertWarehouseRequest
     public decimal? Capacity { get; set; }
 }
 
+[Authorize]
 [ApiController]
 [Route("api/v1/[controller]")]
 [Route("api/[controller]")]
@@ -46,8 +48,7 @@ public class WarehousesController : ControllerBase
     {
         // 1. Extract tenant_id from user claims
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value 
-                         ?? User.FindFirst("TenantId")?.Value 
-                         ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+                         ?? User.FindFirst("TenantId")?.Value;
 
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
@@ -171,7 +172,7 @@ public class WarehousesController : ControllerBase
     [HttpGet("{id}")]
     public async Task<ActionResult<object>> GetWarehouseById(string id)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+        var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
@@ -222,7 +223,7 @@ public class WarehousesController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<object>> CreateWarehouse([FromBody] ERP.Warehouse.Api.Models.Warehouse input)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+        var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
@@ -231,7 +232,7 @@ public class WarehousesController : ControllerBase
 
         if (!tenantGuid.HasValue)
         {
-            var tenantSlugClaim = User.FindFirst("tenant_slug")?.Value ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+            var tenantSlugClaim = User.FindFirst("tenant_slug")?.Value;
             if (!string.IsNullOrWhiteSpace(tenantSlugClaim))
             {
                 var matchedTenant = await _context.Tenants
@@ -299,7 +300,7 @@ public class WarehousesController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> DeleteWarehouse(string id)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+        var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
@@ -510,9 +511,7 @@ public class WarehousesController : ControllerBase
         {
             User.FindFirst("tenant_id")?.Value,
             User.FindFirst("TenantId")?.Value,
-            Request.Headers["X-Tenant-Id"].FirstOrDefault(),
-            User.FindFirst("tenant_slug")?.Value,
-            Request.Headers["X-Tenant-Slug"].FirstOrDefault()
+            User.FindFirst("tenant_slug")?.Value
         };
 
         foreach (var raw in candidates)

@@ -1,9 +1,11 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/company/settings")]
 [Route("api/v1/company/settings")]
@@ -29,11 +31,9 @@ public class CompanySettingsController : ControllerBase
     public async Task<ActionResult<ApiResponse<CompanySettingsResponseDto>>> GetSettings(CancellationToken ct)
     {
         var tenantIdStr = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            ?? User.FindFirst("TenantId")?.Value;
 
-        var tenantSlug = User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+        var tenantSlug = User.FindFirst("tenant_slug")?.Value;
 
         if (Guid.TryParse(tenantIdStr, out var tenantId))
         {
@@ -78,11 +78,9 @@ public class CompanySettingsController : ControllerBase
     public async Task<ActionResult<ApiResponse<CompanySettingsResponseDto>>> UpdateSettings([FromBody] UpdateFeaturesRequestDto request, CancellationToken ct)
     {
         var tenantIdStr = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            ?? User.FindFirst("TenantId")?.Value;
 
-        var tenantSlug = User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+        var tenantSlug = User.FindFirst("tenant_slug")?.Value;
 
         if (Guid.TryParse(tenantIdStr, out var tenantId))
         {

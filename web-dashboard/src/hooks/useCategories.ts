@@ -33,11 +33,11 @@ export function useCategories(tenantSlug?: string): UseCategoriesResult {
     setError(null);
 
     try {
-      // 1. Attempt dynamic API fetch from backend
+      const token = typeof window !== 'undefined' ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token')) : null;
       const response = await fetch('/api/pos/categories', {
         headers: {
           'Content-Type': 'application/json',
-          'X-Tenant-Slug': activeSlug
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
 

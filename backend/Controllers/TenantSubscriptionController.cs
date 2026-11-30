@@ -60,7 +60,7 @@ public class TenantSubscriptionController : ControllerBase
             return _tenantProvider.CurrentTenantId;
         }
 
-        var providerSlug = _tenantProvider.CurrentTenantSlug ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+        var providerSlug = _tenantProvider.CurrentTenantSlug;
         if (!string.IsNullOrWhiteSpace(providerSlug))
         {
             var slugLower = providerSlug.Trim().ToLowerInvariant();
@@ -206,8 +206,7 @@ public class TenantSubscriptionController : ControllerBase
     {
         var tenantId = _tenantProvider.CurrentTenantId;
         var tenantSlug = _tenantProvider.CurrentTenantSlug
-            ?? User.FindFirst("tenant_slug")?.Value
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+            ?? User.FindFirst("tenant_slug")?.Value;
 
         if ((!tenantId.HasValue || tenantId.Value == Guid.Empty) && !string.IsNullOrWhiteSpace(tenantSlug))
         {

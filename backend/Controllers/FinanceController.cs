@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ERP.Warehouse.Api.Data;
@@ -37,6 +38,7 @@ public class QuickExpenseResponse
     public DateTime CreatedAt { get; set; }
 }
 
+[Authorize]
 [ApiController]
 [Route("api/finance")]
 public class FinanceController : ControllerBase

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -29,6 +30,7 @@ public class AssignShelfItemsRequest
 
 public record ApiErrorResponse(bool Success, string ErrorCode, object? Details = null);
 
+[Authorize]
 [RequiresPlanFeature(PlanFeatureKeys.ShelvesOrganizer)]
 [ApiController]
 [Route("api/warehouses/{warehouseIdOrCode}/shelves")]
@@ -141,9 +143,7 @@ public class WarehouseShelvesController : ControllerBase
         {
             User.FindFirst("tenant_id")?.Value,
             User.FindFirst("TenantId")?.Value,
-            Request.Headers["X-Tenant-Id"].FirstOrDefault(),
-            User.FindFirst("tenant_slug")?.Value,
-            Request.Headers["X-Tenant-Slug"].FirstOrDefault()
+            User.FindFirst("tenant_slug")?.Value
         };
 
         foreach (var raw in candidates)

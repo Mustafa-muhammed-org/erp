@@ -19,19 +19,22 @@ public class SuperAdminTenantsController : ControllerBase
     private readonly ITenantPlanService _planService;
     private readonly AppDbContext _dbContext;
     private readonly ILogger<SuperAdminTenantsController> _logger;
+    private readonly IConfiguration _configuration;
 
     public SuperAdminTenantsController(
         ITenantFeatureService featureService,
         IFeatureGateService featureGateService,
         ITenantPlanService planService,
         AppDbContext dbContext,
-        ILogger<SuperAdminTenantsController> logger)
+        ILogger<SuperAdminTenantsController> logger,
+        IConfiguration configuration)
     {
         _featureService = featureService;
         _featureGateService = featureGateService;
         _planService = planService;
         _dbContext = dbContext;
         _logger = logger;
+        _configuration = configuration;
     }
 
     private bool IsCallerPlatformSuperAdmin()
@@ -993,7 +996,7 @@ public class SuperAdminTenantsController : ControllerBase
         dbProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbTenant.BusinessPreset);
         dbProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbTenant.Features, effectiveImpPlan);
 
-        var token = AuthController.GenerateJwtToken(dbProfile);
+        var token = AuthController.GenerateJwtToken(dbProfile, _configuration);
         return Ok(new
         {
             success = true,

@@ -63,32 +63,11 @@ export function getTenantAuthHeaders(): Record<string, string> {
     'Content-Type': 'application/json',
   };
 
-  try {
-    if (typeof window !== 'undefined') {
-      const token = getStoredJwtToken();
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-
-      for (const key of SESSION_STORAGE_KEYS) {
-        const rawSession = localStorage.getItem(key);
-        if (rawSession) {
-          const session = JSON.parse(rawSession);
-          if (session?.tenantSlug && !headers['X-Tenant-Slug']) {
-            headers['X-Tenant-Slug'] = session.tenantSlug;
-          }
-          if (session?.tenantId && !headers['X-Tenant-Id']) {
-            headers['X-Tenant-Id'] = session.tenantId;
-          }
-          if (session?.role === 'PlatformSuperAdmin') {
-            headers['X-Platform-SuperAdmin'] = 'true';
-          }
-          break;
-        }
-      }
+  if (typeof window !== 'undefined') {
+    const token = getStoredJwtToken();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
-  } catch {
-    // ignore
   }
 
   return headers;

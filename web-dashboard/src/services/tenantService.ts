@@ -733,7 +733,6 @@ export async function updateTenantSubscriptionApi(
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'X-Platform-SuperAdmin': 'true',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({

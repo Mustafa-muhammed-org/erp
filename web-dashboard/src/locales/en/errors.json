@@ -193,6 +193,7 @@
       "ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE": "Payment amount exceeds the supplier's outstanding balance.",
       "ERR_INVALID_VOUCHER_PARTY": "A voucher cannot be linked to both a customer and a supplier simultaneously.",
       "ERR_TREASURY_TRANSFER_FAILED": "Failed to complete internal transfer.",
+      "ERR_EXCHANGE_RATE_REQUIRED": "A valid exchange rate is required when transferring between different currencies.",
       "ERR_TREASURY_ACCOUNT_NAME_REQUIRED": "Account or wallet name is required.",
       "ERR_INVALID_ACCOUNT_TYPE": "Invalid Treasury account type.",
       "ERR_TREASURY_ACCOUNT_CODE_EXISTS": "Treasury account code already exists.",

@@ -298,46 +298,81 @@ public class PurchaseReturnService : IPurchaseReturnService
                 }
             }
 
-            // 2. Adjust Supplier Ledger & Current Balance
-            var supplier = await _context.Suppliers.FindAsync(pReturn.SupplierId);
-            if (supplier != null)
-            {
-                var previousBalance = supplier.CurrentBalance;
-                supplier.CurrentBalance -= pReturn.TotalAmount; // Reduce payable or add credit
-                supplier.UpdatedAt = DateTime.UtcNow;
+            // 2. Single Financial Effect: Either Cash Refund into Treasury OR Reduce Supplier Payable (never both)
+            var supplierName = pReturn.Supplier?.CompanyName
+                ?? await _context.Suppliers.AsNoTracking().Where(s => s.Id == pReturn.SupplierId).Select(s => s.CompanyName).FirstOrDefaultAsync();
 
-                _context.SupplierLedgers.Add(new SupplierLedger
-                {
-                    SupplierId = supplier.Id,
-                    TransactionType = "PURCHASE_RETURN",
-                    ReferenceId = pReturn.Id,
-                    ReferenceNumber = pReturn.ReturnNumber,
-                    Debit = pReturn.TotalAmount, // المدين يقلل من رصيد المورد الدائن
-                    Credit = 0.00m,
-                    RunningBalance = supplier.CurrentBalance,
-                    Notes = $"مردودات مشتريات عن الفاتورة {pReturn.OriginalBillNumber}",
-                    CreatedAt = DateTime.UtcNow
-                });
-            }
-
-            // 3. Cash Drawer Deposit if CASH_REFUND
             if (pReturn.RefundMethod == "CASH_REFUND")
             {
                 CashBox? cashBox = null;
                 if (pReturn.CashBoxId.HasValue)
                 {
-                    cashBox = await _context.CashBoxes.FindAsync(pReturn.CashBoxId.Value);
+                    cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {pReturn.CashBoxId.Value} AND is_active = true FOR UPDATE")
+                        .FirstOrDefaultAsync();
                 }
                 else
                 {
-                    cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive);
+                    var boxId = await _context.CashBoxes
+                        .Where(cb => cb.IsActive)
+                        .OrderByDescending(cb => cb.IsDefaultPos)
+                        .ThenBy(cb => cb.Code)
+                        .Select(cb => (Guid?)cb.Id)
+                        .FirstOrDefaultAsync();
+                    if (boxId.HasValue)
+                    {
+                        cashBox = await _context.CashBoxes
+                            .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {boxId.Value} FOR UPDATE")
+                            .FirstOrDefaultAsync();
+                    }
                 }
 
                 if (cashBox != null)
                 {
-                    cashBox.CurrentBalance += pReturn.TotalAmount;
+                    cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + pReturn.TotalAmount, 4, MidpointRounding.AwayFromZero);
                     cashBox.UpdatedAt = DateTime.UtcNow;
                     pReturn.CashBoxId = cashBox.Id;
+
+                    _context.TreasuryTransactions.Add(new TreasuryTransaction
+                    {
+                        TenantId = _context.CurrentTenantId,
+                        CashBoxId = cashBox.Id,
+                        SupplierId = pReturn.SupplierId,
+                        TransactionType = "RECEIPT",
+                        Amount = pReturn.TotalAmount,
+                        BalanceAfter = cashBox.CurrentBalance,
+                        ReferenceNumber = pReturn.ReturnNumber,
+                        PartyName = supplierName,
+                        VoucherDate = DateTimeOffset.UtcNow,
+                        Notes = $"استرداد نقدي لمردودات مشتريات {pReturn.OriginalBillNumber} ({pReturn.ReturnNumber})",
+                        CreatedBy = approvedBy ?? "Manager",
+                        CreatedAt = DateTimeOffset.UtcNow
+                    });
+                }
+            }
+            else
+            {
+                var supplier = await _context.Suppliers
+                    .FromSqlInterpolated($@"SELECT * FROM suppliers WHERE id = {pReturn.SupplierId} FOR UPDATE")
+                    .FirstOrDefaultAsync();
+                if (supplier != null)
+                {
+                    supplier.CurrentBalance = Math.Round(supplier.CurrentBalance - pReturn.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                    supplier.UpdatedAt = DateTime.UtcNow;
+
+                    _context.SupplierLedgers.Add(new SupplierLedger
+                    {
+                        TenantId = _context.CurrentTenantId,
+                        SupplierId = supplier.Id,
+                        TransactionType = "PURCHASE_RETURN",
+                        ReferenceId = pReturn.Id,
+                        ReferenceNumber = pReturn.ReturnNumber,
+                        Debit = pReturn.TotalAmount, // المدين يقلل من رصيد المورد الدائن
+                        Credit = 0.00m,
+                        RunningBalance = supplier.CurrentBalance,
+                        Notes = $"مردودات مشتريات عن الفاتورة {pReturn.OriginalBillNumber}",
+                        CreatedAt = DateTime.UtcNow
+                    });
                 }
             }
 
@@ -363,7 +398,7 @@ public class PurchaseReturnService : IPurchaseReturnService
                 {
                     Status = "COMPLETED",
                     TotalAmount = pReturn.TotalAmount,
-                    Supplier = supplier?.CompanyName,
+                    Supplier = supplierName,
                     Warehouse = pReturn.Warehouse?.Name
                 }),
                 Timestamp = DateTimeOffset.UtcNow

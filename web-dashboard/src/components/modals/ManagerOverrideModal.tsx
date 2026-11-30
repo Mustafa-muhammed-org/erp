@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ManagerOverrideApproval } from '../../types/warehouse';
 import { ModalBackdropPortal } from '../ui/dialog';
+import { getTenantAuthHeaders } from '../../lib/api-client';
 
 interface ManagerOverrideModalProps {
   isOpen: boolean;
@@ -94,58 +95,45 @@ export default function ManagerOverrideModal({
     }
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      // Validation rules:
-      // PIN 1234 -> Supervisor (Ahmed Al-Shammari) - max 15%
-      // PIN 8899 -> Admin (Fahad Al-Tamimi) - unlimited
-      if (pinToTest === '1234') {
-        if (discountPercentCalculated > 15.0) {
-          setErrorMsg(isAr 
-            ? 'الخصم المطلوب يتجاوز الصلاحية المسموحة لهذه المادة' 
-            : 'Requested discount exceeds authorized limit for this item');
-          setIsSubmitting(false);
+    fetch('/api/pos/discounts/manager-override', {
+      method: 'POST',
+      headers: getTenantAuthHeaders(),
+      body: JSON.stringify({
+        managerPin: pinToTest,
+        cashierId: 'CASHIER',
+        productId: '00000000-0000-0000-0000-000000000000',
+        discountType: discountType === 'PERCENT' ? 'PERCENT' : 'FIXED',
+        discountValue: discountValue,
+        reason: productName
+      })
+    })
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setErrorMsg(data?.errorMessage || (isAr ? 'رمز المشرف غير صالح أو غير مصرح له بالاعتماد' : 'Invalid manager PIN or unauthorized'));
           pinInputRef.current?.focus();
           return;
         }
-
         const approval: ManagerOverrideApproval = {
-          managerId: 'MGR-04',
-          managerName: isAr ? 'أحمد الشمري (مشرف الفرع)' : 'Ahmed Al-Shammari (Supervisor)',
-          token: `OVR-${Date.now().toString().slice(-6)}`,
+          managerId: data.managerId || 'MGR',
+          managerName: data.managerName || (isAr ? 'المشرف المعتمد' : 'Authorized Supervisor'),
+          token: data.approvalToken || `OVR-${Date.now().toString().slice(-6)}`,
           approvedAt: new Date().toISOString()
         };
         onApprove(approval);
-        setIsSubmitting(false);
-      } else if (pinToTest === '8899') {
-        const approval: ManagerOverrideApproval = {
-          managerId: 'ADM-01',
-          managerName: isAr ? 'مدير النظام المعتمد' : 'Authorized System Admin',
-          token: `OVR-${Date.now().toString().slice(-6)}`,
-          approvedAt: new Date().toISOString()
-        };
-        onApprove(approval);
-        setIsSubmitting(false);
-      } else {
-        setErrorMsg(isAr ? 'رمز المشرف غير صالح أو غير مصرح له بالاعتماد' : 'Invalid manager PIN or unauthorized');
-        setIsSubmitting(false);
+      })
+      .catch(() => {
+        setErrorMsg(isAr ? 'تعذر الاتصال بالخادم للتحقق من رمز المشرف.' : 'Unable to reach server to verify manager PIN.');
         pinInputRef.current?.focus();
-      }
-    }, 250);
+      })
+      .finally(() => {
+        setIsSubmitting(false);
+      });
   };
 
   const handleRemoteRequest = () => {
-    setIsRemoteRequested(true);
-    setErrorMsg('');
-    // Simulate push notification dispatch to supervisor tablet/phone
-    setTimeout(() => {
-      const approval: ManagerOverrideApproval = {
-        managerId: 'MGR-REMOTE',
-        managerName: isAr ? 'اعتماد عن بعد (المشرف العام)' : 'Remote Approval (General Supervisor)',
-        token: `OVR-REM-${Date.now().toString().slice(-6)}`,
-        approvedAt: new Date().toISOString()
-      };
-      onApprove(approval);
-    }, 2000);
+    setIsRemoteRequested(false);
+    setErrorMsg(isAr ? 'الاعتماد عن بعد غير مفعل — يرجى إدخال رمز المشرف مباشرة.' : 'Remote approval is not configured — please enter supervisor PIN directly.');
   };
 
   return (

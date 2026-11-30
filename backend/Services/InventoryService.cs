@@ -33,10 +33,13 @@ public class InventoryService : IInventoryService
 
     public async Task<Product?> GetProductByBarcodeAsync(string barcode)
     {
-        // 1. Check Redis Cache
-        if (_cache != null)
+        var tenantId = _context.CurrentTenantId;
+        var cacheKey = tenantId.HasValue ? $"erp:{tenantId.Value}:barcode:{barcode}" : null;
+
+        // 1. Check Redis Cache (strictly tenant-scoped)
+        if (_cache != null && cacheKey != null)
         {
-            var cached = await _cache.StringGetAsync($"product:barcode:{barcode}");
+            var cached = await _cache.StringGetAsync(cacheKey);
             if (!cached.IsNullOrEmpty)
             {
                 return JsonSerializer.Deserialize<Product>(cached!);
@@ -50,10 +53,10 @@ public class InventoryService : IInventoryService
             .FirstOrDefaultAsync(p => p.Barcode == barcode);
 
         // 3. Cache Result in Redis (10 minutes TTL)
-        if (product != null && _cache != null)
+        if (product != null && _cache != null && cacheKey != null)
         {
             await _cache.StringSetAsync(
-                $"product:barcode:{barcode}",
+                cacheKey,
                 JsonSerializer.Serialize(product),
                 TimeSpan.FromMinutes(10)
             );

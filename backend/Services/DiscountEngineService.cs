@@ -364,6 +364,10 @@ public class DiscountEngineService : IDiscountEngineService
 
         foreach (var itemReq in request.Items)
         {
+            if (itemReq.Quantity <= 0)
+            {
+                throw new ApplicationException("ERR_INVALID_QUANTITY: يجب أن تكون الكمية المطلوبة أكبر من صفر.");
+            }
             if (!catalogProducts.TryGetValue(itemReq.ProductId, out var product))
             {
                 throw new ApplicationException($"المنتج برقم ({itemReq.ProductId}) غير متوفر في الدليل.");
@@ -438,17 +442,19 @@ public class DiscountEngineService : IDiscountEngineService
         using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            // 1. Pre-flight Strict Stock Verification for ALL aggregated physical items & bundle components
-            // Never checks physical stock on the bundle record itself (IsBundle == true)
-            foreach (var kvp in aggregatedPhysicalDemand)
+            // 1. Pre-flight Strict Stock Verification with Row-Level Lock (FOR UPDATE, sorted by ProductId to avoid deadlocks)
+            foreach (var kvp in aggregatedPhysicalDemand.OrderBy(k => k.Key))
             {
                 var physProductId = kvp.Key;
                 var (physName, physSku, totalRequiredQty) = kvp.Value;
 
                 var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == fulfillmentWarehouseId && ws.ProductId == physProductId);
+                    .FromSqlInterpolated($@"SELECT * FROM warehouse_stock
+                        WHERE warehouse_id = {fulfillmentWarehouseId} AND product_id = {physProductId}
+                        FOR UPDATE")
+                    .FirstOrDefaultAsync();
 
-                var availableQty = stock != null ? Math.Max(0, stock.Quantity - stock.ReservedQuantity) : 0;
+                var availableQty = stock != null ? (stock.Quantity - stock.ReservedQuantity) : 0;
                 if (stock == null || availableQty < totalRequiredQty)
                 {
                     var skuLabel = string.IsNullOrWhiteSpace(physSku) ? "" : $" - {physSku}";
@@ -456,7 +462,7 @@ public class DiscountEngineService : IDiscountEngineService
                 }
             }
 
-            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
             var salesInvoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
@@ -762,7 +768,27 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.CustomerName = resolvedCustomer.Name;
 
             var subtotalAfterItemDiscounts = Math.Max(0m, calculatedSubtotal - calculatedTotalDiscount);
-            var invoiceLevelDiscount = Math.Max(0m, request.InvoiceDiscountAmount);
+            if (request.InvoiceDiscountAmount < 0m)
+            {
+                throw new ApplicationException("ERR_INVALID_DISCOUNT: قيمة الخصم على الفاتورة لا يمكن أن تكون سالبة.");
+            }
+            if (request.InvoiceDiscountAmount > subtotalAfterItemDiscounts)
+            {
+                throw new ApplicationException("ERR_DISCOUNT_EXCEEDS_TOTAL: قيمة الخصم على الفاتورة تتجاوز صافي الفاتورة.");
+            }
+            var invoiceLevelDiscount = request.InvoiceDiscountAmount;
+            if (invoiceLevelDiscount > 0m && subtotalAfterItemDiscounts > 0m)
+            {
+                var invoiceDiscountPercent = (invoiceLevelDiscount / subtotalAfterItemDiscounts) * 100m;
+                if (invoiceDiscountPercent > 10.0m)
+                {
+                    var approver = await ValidateStaffPinAsync(request.ManagerOverridePin ?? string.Empty);
+                    if (approver == null || invoiceDiscountPercent > approver.MaxDiscountPercent)
+                    {
+                        throw new ApplicationException("ERR_DISCOUNT_REQUIRES_OVERRIDE: نسبة الخصم على الفاتورة تتجاوز حد الكاشير وتحتاج موافقة المشرف.");
+                    }
+                }
+            }
             var maxLoyaltyRedemptionCap = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount);
             var actorName = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : request.CashierId;
 
@@ -1051,40 +1077,12 @@ public class DiscountEngineService : IDiscountEngineService
             }
         }
 
-        // 2. Fallback Built-in Supervisor & Admin PINs for rapid deployment & testing
-        if (cleanPin == "1234" || cleanPin == "9999")
-        {
-            return new StaffUser
-            {
-                StaffCode = "MGR-04",
-                FullName = "أحمد الشمري (مشرف الفرع)",
-                Role = StaffRole.Supervisor,
-                MaxDiscountPercent = 15.0m
-            };
-        }
-
-        if (cleanPin == "8899")
-        {
-            return new StaffUser
-            {
-                StaffCode = "ADM-01",
-                FullName = "فهد التميمي (مدير النظام)",
-                Role = StaffRole.Admin,
-                MaxDiscountPercent = 100.0m
-            };
-        }
-
         return null;
     }
 
     private static bool VerifyPin(string rawPin, string storedHash)
     {
-        if (string.IsNullOrWhiteSpace(storedHash)) return false;
-        if (string.Equals(rawPin, storedHash, StringComparison.Ordinal)) return true; // Plaintext support
-
-        using var sha256 = SHA256.Create();
-        var hashed = Convert.ToHexString(sha256.ComputeHash(Encoding.UTF8.GetBytes(rawPin)));
-        return string.Equals(hashed, storedHash, StringComparison.OrdinalIgnoreCase);
+        return PasswordHasher.Verify(rawPin, storedHash);
     }
 
     /// <summary>
@@ -1152,8 +1150,9 @@ public class DiscountEngineService : IDiscountEngineService
         try
         {
             var order = await _context.WarehouseDispatchOrders
+                .FromSqlInterpolated($@"SELECT * FROM warehouse_dispatch_orders WHERE id = {dispatchOrderId} FOR UPDATE")
                 .Include(o => o.Warehouse)
-                .FirstOrDefaultAsync(o => o.Id == dispatchOrderId);
+                .FirstOrDefaultAsync();
 
             if (order == null)
             {
@@ -1167,21 +1166,14 @@ public class DiscountEngineService : IDiscountEngineService
 
             if (order.Status == "FULFILLED")
             {
-                return new ApproveDispatchOrderResponse
-                {
-                    Success = true,
-                    DispatchOrderId = order.Id,
-                    InvoiceId = order.InvoiceId,
-                    InvoiceNumber = order.InvoiceNumber,
-                    Message = "تم صرف وتسليم هذا الطلب مسبقاً."
-                };
+                throw new ApplicationException("ERR_ALREADY_APPROVED: تم صرف وتسليم هذا الطلب مسبقاً.");
             }
 
             // Parse items snapshot to deduct stock
             var itemsDoc = System.Text.Json.JsonDocument.Parse(order.ItemsSnapshot);
             var movement = new StockMovement
             {
-                MovementNumber = $"MOV-DISP-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                MovementNumber = $"MOV-DISP-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
                 MovementType = "Warehouse Dispatch Release",
                 FromWarehouseId = order.WarehouseId,
                 ToWarehouseId = null,
@@ -1192,20 +1184,32 @@ public class DiscountEngineService : IDiscountEngineService
                 Items = new List<StockMovementItem>()
             };
 
-            foreach (var elem in itemsDoc.RootElement.EnumerateArray())
+            var dispatchLines = itemsDoc.RootElement.EnumerateArray()
+                .Select(elem => (ProductId: elem.GetProperty("productId").GetGuid(), Quantity: elem.GetProperty("quantity").GetInt32()))
+                .OrderBy(l => l.ProductId)
+                .ToList();
+
+            foreach (var (productId, quantity) in dispatchLines)
             {
-                var productId = elem.GetProperty("productId").GetGuid();
-                var quantity = elem.GetProperty("quantity").GetInt32();
+                if (quantity <= 0)
+                {
+                    throw new ApplicationException("ERR_INVALID_QUANTITY: كمية الصرف يجب أن تكون أكبر من صفر.");
+                }
 
                 var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == order.WarehouseId && ws.ProductId == productId);
+                    .FromSqlInterpolated($@"SELECT * FROM warehouse_stock
+                        WHERE warehouse_id = {order.WarehouseId} AND product_id = {productId}
+                        FOR UPDATE")
+                    .FirstOrDefaultAsync();
 
-                if (stock != null)
+                if (stock == null || stock.Quantity < quantity)
                 {
-                    stock.ReservedQuantity = Math.Max(0, stock.ReservedQuantity - quantity);
-                    stock.Quantity = Math.Max(0, stock.Quantity - quantity);
-                    stock.LastCountedAt = DateTime.UtcNow;
+                    throw new ApplicationException($"ERR_INSUFFICIENT_STOCK: الرصيد المتاح غير كافٍ لصرف المادة ({productId}).");
                 }
+
+                stock.ReservedQuantity = Math.Max(0, stock.ReservedQuantity - quantity);
+                stock.Quantity -= quantity;
+                stock.LastCountedAt = DateTime.UtcNow;
 
                 var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId);
                 movement.Items.Add(new StockMovementItem
@@ -1352,15 +1356,26 @@ public class DiscountEngineService : IDiscountEngineService
             CashBox? cashBox = null;
             if (request.TreasuryAccountId.HasValue && request.TreasuryAccountId.Value != Guid.Empty)
             {
-                cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb =>
-                    cb.Id == request.TreasuryAccountId.Value && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+                cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {request.TreasuryAccountId.Value} AND is_active = true FOR UPDATE")
+                    .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
             }
-            cashBox ??= await _context.CashBoxes
-                .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                .OrderByDescending(cb => cb.IsDefaultPos)
-                .ThenByDescending(cb => cb.AccountType == "Cashbox")
-                .ThenBy(cb => cb.Code)
-                .FirstOrDefaultAsync();
+            if (cashBox == null)
+            {
+                var defaultBoxId = await _context.CashBoxes
+                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+                    .OrderByDescending(cb => cb.IsDefaultPos)
+                    .ThenByDescending(cb => cb.AccountType == "Cashbox")
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync();
+                if (defaultBoxId.HasValue)
+                {
+                    cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
+                        .FirstOrDefaultAsync();
+                }
+            }
 
             if (cashBox != null && finalTotal > 0m)
             {
@@ -1372,6 +1387,7 @@ public class DiscountEngineService : IDiscountEngineService
                 {
                     TenantId = tenantId,
                     CashBoxId = cashBox.Id,
+                    CustomerId = customer.Id,
                     TransactionType = "RECEIPT",
                     Amount = finalTotal,
                     BalanceAfter = cashBox.CurrentBalance,
@@ -1386,20 +1402,33 @@ public class DiscountEngineService : IDiscountEngineService
             return;
         }
 
-        if (methodNorm is "CARD" or "CREDIT_CARD")
+        if (methodNorm is "CARD" or "CREDIT_CARD" or "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET" or "DIGITAL_WALLET")
         {
+            bool isWallet = methodNorm is "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET" or "DIGITAL_WALLET";
             CashBox? bankAccount = null;
             if (request.TreasuryAccountId.HasValue && request.TreasuryAccountId.Value != Guid.Empty)
             {
-                bankAccount = await _context.CashBoxes.FirstOrDefaultAsync(cb =>
-                    cb.Id == request.TreasuryAccountId.Value && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+                bankAccount = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {request.TreasuryAccountId.Value} AND is_active = true FOR UPDATE")
+                    .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
             }
-            bankAccount ??= await _context.CashBoxes
-                .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                .OrderByDescending(cb => cb.IsDefaultPos)
-                .ThenByDescending(cb => cb.AccountType == "BankAccount")
-                .ThenBy(cb => cb.Code)
-                .FirstOrDefaultAsync();
+            if (bankAccount == null)
+            {
+                var preferredType = isWallet ? "DigitalWallet" : "BankAccount";
+                var defaultBankId = await _context.CashBoxes
+                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+                    .OrderByDescending(cb => cb.AccountType == preferredType)
+                    .ThenByDescending(cb => cb.IsDefaultPos)
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync();
+                if (defaultBankId.HasValue)
+                {
+                    bankAccount = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBankId.Value} FOR UPDATE")
+                        .FirstOrDefaultAsync();
+                }
+            }
 
             if (bankAccount != null && finalTotal > 0m)
             {
@@ -1411,13 +1440,14 @@ public class DiscountEngineService : IDiscountEngineService
                 {
                     TenantId = tenantId,
                     CashBoxId = bankAccount.Id,
+                    CustomerId = customer.Id,
                     TransactionType = "RECEIPT",
                     Amount = finalTotal,
                     BalanceAfter = bankAccount.CurrentBalance,
                     ReferenceNumber = salesInvoice.InvoiceNumber,
                     PartyName = customer.Name,
                     VoucherDate = DateTimeOffset.UtcNow,
-                    Notes = salesInvoice.InvoiceNumber,
+                    Notes = $"{salesInvoice.InvoiceNumber} ({methodNorm})",
                     CreatedBy = actor,
                     CreatedAt = DateTimeOffset.UtcNow
                 });
@@ -1431,13 +1461,32 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 throw new ApplicationException("ERR_CUSTOMER_REQUIRED_FOR_CREDIT");
             }
-            if (customer.CreditLimit > 0m && customer.CurrentBalance + finalTotal > customer.CreditLimit)
+
+            var lockedCustomer = await _context.Customers
+                .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {customer.Id} FOR UPDATE")
+                .FirstOrDefaultAsync() ?? customer;
+
+            if (lockedCustomer.CreditLimit > 0m && lockedCustomer.CurrentBalance + finalTotal > lockedCustomer.CreditLimit)
             {
                 throw new ApplicationException("ERR_CREDIT_LIMIT_EXCEEDED");
             }
 
-            customer.CurrentBalance = Math.Round(customer.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-            customer.UpdatedAt = DateTime.UtcNow;
+            lockedCustomer.CurrentBalance = Math.Round(lockedCustomer.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
+            lockedCustomer.UpdatedAt = DateTime.UtcNow;
+
+            _context.CustomerLedgers.Add(new CustomerLedger
+            {
+                TenantId = tenantId,
+                CustomerId = lockedCustomer.Id,
+                TransactionType = "CREDIT_INVOICE",
+                ReferenceId = salesInvoice.Id,
+                ReferenceNumber = salesInvoice.InvoiceNumber,
+                Debit = finalTotal,
+                Credit = 0m,
+                RunningBalance = lockedCustomer.CurrentBalance,
+                Notes = $"فاتورة مبيعات آجلة {salesInvoice.InvoiceNumber}",
+                CreatedAt = DateTime.UtcNow
+            });
             return;
         }
 

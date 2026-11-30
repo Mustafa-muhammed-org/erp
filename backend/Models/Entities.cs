@@ -1427,7 +1427,8 @@ public record TreasuryTransferRequestDto(
     decimal Amount,
     string? Reference = null,
     string? Notes = null,
-    DateTimeOffset? VoucherDate = null
+    DateTimeOffset? VoucherDate = null,
+    decimal? ExchangeRate = null
 );
 
 public record CreateTreasuryAccountDto(

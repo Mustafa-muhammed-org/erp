@@ -140,14 +140,10 @@ export default function CreateInvoiceModal({
     let isMounted = true;
     const fetchTenantWarehouses = async () => {
       try {
-        const session = getStoredAuthSession();
         const token = typeof window !== 'undefined' ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token')) : null;
         const headers: Record<string, string> = {};
         if (token) {
           headers['Authorization'] = `Bearer ${token}`;
-        }
-        if (session?.tenantSlug) {
-          headers['X-Tenant-Id'] = session.tenantSlug;
         }
 
         const res = await fetch('/api/v1/warehouses', { headers });

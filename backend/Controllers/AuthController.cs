@@ -16,10 +16,12 @@ namespace ERP.Warehouse.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly IConfiguration _configuration;
 
-    public AuthController(AppDbContext context)
+    public AuthController(AppDbContext context, IConfiguration configuration)
     {
         _context = context;
+        _configuration = configuration;
     }
     private static readonly List<NavigationPermissionItemDto> FullNavigationSchema = new()
     {
@@ -53,19 +55,17 @@ public class AuthController : ControllerBase
     [HttpGet("profile")]
     [HttpGet("me")]
     [HttpGet("/api/auth/profile")]
+    [Authorize]
     [HttpGet("/api/auth/me")]
     public async Task<ActionResult<UserProfileDto>> GetCurrentUserProfile()
     {
         var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value 
-            ?? User.FindFirst("sub")?.Value 
-            ?? Request.Headers["X-User-Id"].FirstOrDefault();
+            ?? User.FindFirst("sub")?.Value;
             
         var currentTenantId = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            ?? User.FindFirst("TenantId")?.Value;
             
-        var currentTenantSlug = User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+        var currentTenantSlug = User.FindFirst("tenant_slug")?.Value;
 
         // 1. Strict Query in EF Core scoped to UserId and TenantId (IgnoreQueryFilters so global tenant filter cannot hide self/platform profile)
         if (_context != null && !string.IsNullOrWhiteSpace(currentUserId) && Guid.TryParse(currentUserId, out var parsedUserId))
@@ -466,19 +466,16 @@ public class AuthController : ControllerBase
                     return StatusCode(403, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE" });
                 }
 
+                if (PasswordHasher.NeedsRehash(platformDbUser.PasswordHash))
+                {
+                    platformDbUser.PasswordHash = PasswordHasher.Hash(request.Password);
+                }
                 platformDbUser.LastLoginAt = DateTime.UtcNow;
                 await _context!.SaveChangesAsync(ct);
                 return Ok(BuildPlatformSuperAdminLoginResponse(platformDbUser));
             }
-            else
-            {
-                if (request.Password != "123")
-                {
-                    return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
-                }
 
-                return Ok(BuildPlatformSuperAdminLoginResponse(null));
-            }
+            return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
         }
 
         // 1. Database-backed Authentication (PostgreSQL EF Core, bypassing multi-tenant global filter safely)
@@ -533,92 +530,7 @@ public class AuthController : ControllerBase
             }
         }
 
-        // 2. In-Memory Tenant-Scoped Accounts Fallback (supports username@slug, full email, phone, or unique username)
-        string fallbackUserPart = lowerInput;
-        string? fallbackSlugPart = null;
-
-        if (lowerInput.Contains('@'))
-        {
-            var atIdx = lowerInput.LastIndexOf('@');
-            fallbackUserPart = lowerInput[..atIdx].Trim();
-            fallbackSlugPart = lowerInput[(atIdx + 1)..].Trim();
-        }
-
-        TenantRecord? tenant = null;
-        if (!string.IsNullOrEmpty(fallbackSlugPart))
-        {
-            tenant = SupportedTenants.FirstOrDefault(t => t.Slug.ToLowerInvariant() == fallbackSlugPart);
-            if (tenant != null && !tenant.IsActive)
-            {
-                return StatusCode(403, new { success = false, errorCode = "ERR_TENANT_SUSPENDED" });
-            }
-        }
-
-        var matchedAccount = EmployeeAccounts.FirstOrDefault(u =>
-            (tenant == null || u.TenantSlug.ToLowerInvariant() == tenant.Slug.ToLowerInvariant()) &&
-            (u.Username.ToLowerInvariant() == lowerInput ||
-             u.Username.ToLowerInvariant() == fallbackUserPart ||
-             u.Username.Split('@')[0].ToLowerInvariant() == fallbackUserPart ||
-             (!string.IsNullOrWhiteSpace(u.Email) && u.Email.ToLowerInvariant() == lowerInput) ||
-             PhonesMatch(u.Phone, compactPhoneInput)));
-
-        if (matchedAccount == null || !PasswordHasher.Verify(request.Password, matchedAccount.PasswordHash))
-        {
-            return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
-        }
-
-        tenant ??= SupportedTenants.FirstOrDefault(t => t.Slug.ToLowerInvariant() == matchedAccount.TenantSlug.ToLowerInvariant());
-        if (tenant != null && !tenant.IsActive)
-        {
-            return StatusCode(403, new { success = false, errorCode = "ERR_TENANT_SUSPENDED" });
-        }
-
-        if (!matchedAccount.IsActive)
-        {
-            return StatusCode(403, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE" });
-        }
-
-        matchedAccount.LastLoginAt = DateTime.UtcNow;
-
-        var targetRole = matchedAccount.Role;
-        var inMemoryProfile = BuildUserProfile(targetRole, matchedAccount);
-        inMemoryProfile.TenantId = tenant?.Id ?? matchedAccount.TenantId;
-        inMemoryProfile.TenantSlug = tenant?.Slug ?? matchedAccount.TenantSlug;
-        inMemoryProfile.TenantName = tenant?.Name ?? matchedAccount.TenantName;
-        inMemoryProfile.DefaultWarehouseId = matchedAccount.DefaultWarehouseId;
-        var baseUsername = matchedAccount.Username.Split('@')[0].ToLowerInvariant();
-        inMemoryProfile.Username = $"{baseUsername}@{inMemoryProfile.TenantSlug}";
-        if (tenant != null)
-        {
-            inMemoryProfile.BusinessPreset = tenant.BusinessPreset;
-            inMemoryProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(tenant.BusinessPreset);
-            inMemoryProfile.Features = tenant.Features ?? BusinessPresetFactory.CreateFeatures(tenant.BusinessPreset);
-        }
-
-        var inMemoryToken = GenerateJwtToken(inMemoryProfile);
-
-        var permittedInMemoryNav = FullNavigationSchema
-            .Where(item => inMemoryProfile.PermissionsList.Contains(item.RequiredPermission))
-            .Select(item => new NavigationPermissionItemDto
-            {
-                Id = item.Id,
-                TitleAr = item.TitleAr,
-                TitleEn = item.TitleEn,
-                Path = item.Path,
-                RequiredPermission = item.RequiredPermission,
-                Group = item.Group,
-                Badge = item.Badge,
-                IsAllowed = true
-            })
-            .ToList();
-
-        return Ok(new LoginResponseDto
-        {
-            Token = inMemoryToken,
-            ExpiresAt = DateTime.UtcNow.AddHours(8),
-            User = inMemoryProfile,
-            PermittedNavigation = permittedInMemoryNav
-        });
+        return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
     }
 
     private ActionResult? ValidateTenantStatus(Tenant dbTenant)
@@ -725,7 +637,9 @@ public class AuthController : ControllerBase
         }
 
         var normalizedPw = AccountValidationHelper.NormalizePassword(password);
-        if (!PasswordHasher.Verify(password, dbUser.PasswordHash) && !PasswordHasher.Verify(normalizedPw, dbUser.PasswordHash))
+        var exactMatch = PasswordHasher.Verify(password, dbUser.PasswordHash);
+        var normalizedMatch = !exactMatch && PasswordHasher.Verify(normalizedPw, dbUser.PasswordHash);
+        if (!exactMatch && !normalizedMatch)
         {
             return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
         }
@@ -733,6 +647,11 @@ public class AuthController : ControllerBase
         if (!dbUser.IsActive)
         {
             return StatusCode(403, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE" });
+        }
+
+        if (PasswordHasher.NeedsRehash(dbUser.PasswordHash))
+        {
+            dbUser.PasswordHash = PasswordHasher.Hash(exactMatch ? password : normalizedPw);
         }
 
         dbUser.LastLoginAt = DateTime.UtcNow;
@@ -1210,10 +1129,12 @@ public class AuthController : ControllerBase
     }
 
 
-    internal static string GenerateJwtToken(UserProfileDto user)
+    private string GenerateJwtToken(UserProfileDto user) => GenerateJwtToken(user, _configuration);
+
+    internal static string GenerateJwtToken(UserProfileDto user, IConfiguration configuration)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
-        var key = Encoding.UTF8.GetBytes("ZiloxEnterpriseSecretSigningKey2026_SecureKeyForJwtTokenAuth!!");
+        var signingKey = JwtKeyHelper.CreateSymmetricKey(configuration);
 
         var claims = new List<Claim>
         {
@@ -1239,7 +1160,7 @@ public class AuthController : ControllerBase
         {
             Subject = new ClaimsIdentity(claims),
             Expires = DateTime.UtcNow.AddHours(8),
-            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
+            SigningCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256Signature)
         };
 
         var token = tokenHandler.CreateToken(tokenDescriptor);

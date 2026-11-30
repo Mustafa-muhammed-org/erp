@@ -16,6 +16,8 @@ import { Product, Warehouse } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 import { getStoredWarehouses, getStoredProducts } from '../../services/storageService';
 import { getTranslation } from '../../lib/i18n';
+import { getTenantAuthHeaders } from '../../lib/api-client';
+import { toast } from 'sonner';
 
 export interface StockAuditItem {
   rowKey: string;
@@ -271,18 +273,33 @@ export default function StockCountsView({
     }));
 
     try {
-      await fetch('/api/v1/inventory/reconciliation/commit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          warehouseId: selectedWarehouseId,
-          operator: operatorName,
-          items: reconciliationPayload,
-          reconciledAt: new Date().toISOString()
-        })
-      }).catch(() => null);
+      const headers = getTenantAuthHeaders();
+      for (const item of reconciliationPayload) {
+        if (item.delta === 0) continue;
+        const res = await fetch('/api/inventory/adjustments', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            productId: item.productId,
+            warehouseId: item.warehouseId,
+            adjustmentType: item.delta > 0 ? 'SURPLUS' : 'DEFICIT',
+            quantity: Math.abs(item.delta),
+            reason: `Stock Count Reconciliation (${operatorName})`,
+            notes: `Book: ${item.bookQuantity}, Actual: ${item.actualQuantity}`
+          })
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          const errCode = errBody?.errorCode || 'ERR_RECONCILE_FAILED';
+          toast.error(getTranslation(lang, `errors.ERR.INVENTORY.${errCode}`, isAr ? 'فشل اعتماد تسوية الجرد على الخادم.' : 'Failed to commit stock reconciliation to server.'));
+          setIsSubmitting(false);
+          return;
+        }
+      }
     } catch {
-      // Proceed with live state update
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      setIsSubmitting(false);
+      return;
     }
 
     if (onBulkReconcileStock) {

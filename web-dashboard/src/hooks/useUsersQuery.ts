@@ -41,9 +41,6 @@ export function useUsersQuery(explicitSlug?: string): UseUsersQueryResult {
 
     try {
       const headers = getTenantAuthHeaders();
-      if (explicitSlug) {
-        headers['X-Tenant-Slug'] = tenantSlug;
-      }
       const response = await fetch('/api/v1/users', {
         method: 'GET',
         headers

@@ -244,7 +244,7 @@ public class SalesReturnService : ISalesReturnService
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : (invoice.CashierName ?? "System");
 
             var rmaNumber = string.IsNullOrWhiteSpace(request.RmaNumber)
-                ? $"RMA-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(1000, 9999)}"
+                ? $"RMA-{DateTime.UtcNow:yyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}"
                 : request.RmaNumber.Trim();
 
             var rmaRecord = new RmaReturnRequest
@@ -274,6 +274,7 @@ public class SalesReturnService : ISalesReturnService
             if (shouldRestockNow)
             {
                 await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, effectiveActor);
+                await ApplyReturnFinancialEffectAsync(rmaRecord, invoice, effectiveActor);
                 if (_loyaltyService != null)
                 {
                     var returnedUnitCost = CalculateReturnedUnitCost(returnedProduct, invoiceItem);
@@ -433,6 +434,7 @@ public class SalesReturnService : ISalesReturnService
             rmaRecord.WarehouseId = targetWarehouse.Id;
 
             await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, effectiveActor);
+            await ApplyReturnFinancialEffectAsync(rmaRecord, rmaRecord.Invoice, effectiveActor);
 
             decimal reversedPoints = 0m;
             if (_loyaltyService != null && rmaRecord.Invoice != null && invoiceItem != null)
@@ -469,6 +471,99 @@ public class SalesReturnService : ISalesReturnService
         {
             await ReleaseItemLocksAsync(acquiredLocks);
         }
+    }
+
+    private async Task ApplyReturnFinancialEffectAsync(
+        RmaReturnRequest rmaRecord,
+        SalesInvoice? invoice,
+        string actorName)
+    {
+        var refundAmount = Math.Round(rmaRecord.RefundAmount, 4, MidpointRounding.AwayFromZero);
+        if (refundAmount <= 0m) return;
+
+        var tenantId = invoice?.TenantId ?? _context.CurrentTenantId;
+        var methodNorm = (invoice?.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
+        bool isCreditOrInstallment = methodNorm is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT";
+
+        if (isCreditOrInstallment && invoice?.CustomerId != null && invoice.CustomerId.Value != Guid.Empty)
+        {
+            var customer = await _context.Customers
+                .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {invoice.CustomerId.Value} FOR UPDATE")
+                .FirstOrDefaultAsync();
+
+            if (customer != null)
+            {
+                customer.CurrentBalance = Math.Round(customer.CurrentBalance - refundAmount, 4, MidpointRounding.AwayFromZero);
+                customer.UpdatedAt = DateTime.UtcNow;
+
+                _context.CustomerLedgers.Add(new CustomerLedger
+                {
+                    TenantId = tenantId,
+                    CustomerId = customer.Id,
+                    TransactionType = "SALES_RETURN",
+                    ReferenceId = rmaRecord.Id,
+                    ReferenceNumber = rmaRecord.RmaNumber,
+                    Debit = 0m,
+                    Credit = refundAmount,
+                    RunningBalance = customer.CurrentBalance,
+                    Notes = $"مرتجع مبيعات فاتورة {rmaRecord.InvoiceNumber} — {rmaRecord.RmaNumber}",
+                    CreatedAt = DateTime.UtcNow
+                });
+                return;
+            }
+        }
+
+        CashBox? cashBox = null;
+        if (invoice?.TreasuryAccountId != null && invoice.TreasuryAccountId.Value != Guid.Empty)
+        {
+            cashBox = await _context.CashBoxes
+                .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {invoice.TreasuryAccountId.Value} AND is_active = true FOR UPDATE")
+                .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
+        }
+
+        if (cashBox == null)
+        {
+            var defaultBoxId = await _context.CashBoxes
+                .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+                .OrderByDescending(cb => cb.IsDefaultPos)
+                .ThenByDescending(cb => cb.AccountType == "Cashbox")
+                .ThenBy(cb => cb.Code)
+                .Select(cb => (Guid?)cb.Id)
+                .FirstOrDefaultAsync();
+
+            if (defaultBoxId.HasValue)
+            {
+                cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
+                    .FirstOrDefaultAsync();
+            }
+        }
+
+        if (cashBox == null) return;
+
+        if (cashBox.CurrentBalance < refundAmount)
+        {
+            throw new ApplicationException("ERR_INSUFFICIENT_TREASURY_BALANCE");
+        }
+
+        cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - refundAmount, 4, MidpointRounding.AwayFromZero);
+        cashBox.UpdatedAt = DateTime.UtcNow;
+
+        _context.TreasuryTransactions.Add(new TreasuryTransaction
+        {
+            TenantId = tenantId,
+            CashBoxId = cashBox.Id,
+            CustomerId = invoice?.CustomerId,
+            TransactionType = "PAYMENT",
+            Amount = refundAmount,
+            BalanceAfter = cashBox.CurrentBalance,
+            ReferenceNumber = rmaRecord.RmaNumber,
+            PartyName = rmaRecord.CustomerName,
+            VoucherDate = DateTimeOffset.UtcNow,
+            Notes = $"استرداد مرتجع مبيعات {rmaRecord.InvoiceNumber} ({rmaRecord.RmaNumber})",
+            CreatedBy = actorName,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
     }
 
     private async Task ApplyAtomicRestockAsync(

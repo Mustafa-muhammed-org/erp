@@ -220,8 +220,6 @@ export const TenantPlanProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
       };
-      if (session.tenantId) headers['X-Tenant-Id'] = session.tenantId;
-      if (session.tenantSlug) headers['X-Tenant-Slug'] = session.tenantSlug;
 
       let res = await fetch('/api/tenant/entitlements', { headers });
       if (res.status === 404) {

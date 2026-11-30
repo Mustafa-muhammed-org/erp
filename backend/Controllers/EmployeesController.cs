@@ -13,6 +13,7 @@ using ERP.Warehouse.Api.Models;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/v1/employees")]
 public class EmployeesController : ControllerBase

@@ -41,9 +41,10 @@ public sealed class PayInstallmentCommandHandler
         try
         {
             var item = await _context.InstallmentScheduleItems
+                .FromSqlInterpolated($@"SELECT * FROM installment_schedule_items WHERE id = {cmd.ScheduleItemId} FOR UPDATE")
                 .Include(s => s.Contract)
                 .ThenInclude(c => c!.Schedules)
-                .FirstOrDefaultAsync(s => s.Id == cmd.ScheduleItemId, ct);
+                .FirstOrDefaultAsync(ct);
 
             if (item == null)
             {
@@ -74,7 +75,7 @@ public sealed class PayInstallmentCommandHandler
             item.CashierShiftId = cmd.CashierShiftId;
             item.PaymentMethod = cmd.PaymentMethod;
             item.Notes = cmd.Notes;
-            item.ReceiptVoucherNumber = $"REC-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            item.ReceiptVoucherNumber = $"REC-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
 
             if (item.PaidAmount >= item.Amount)
             {
@@ -86,28 +87,95 @@ public sealed class PayInstallmentCommandHandler
                 item.Status = InstallmentScheduleStatus.PartiallyPaid;
             }
 
-            // Update parent contract remaining balance
+            Customer? lockedCustomer = null;
             if (item.Contract != null)
             {
                 item.Contract.RemainingAmount = Math.Max(0, item.Contract.RemainingAmount - cmd.PaidAmount);
                 item.Contract.UpdatedAt = DateTime.UtcNow;
 
-                // Check if ALL schedules in contract are completely paid
                 bool allPaid = item.Contract.Schedules.All(s => s.Status == InstallmentScheduleStatus.Paid);
                 if (allPaid)
                 {
                     item.Contract.Status = InstallmentContractStatus.Completed;
+                    if (item.Contract.InvoiceId != Guid.Empty)
+                    {
+                        var linkedInvoice = await _context.SalesInvoices
+                            .FirstOrDefaultAsync(i => i.Id == item.Contract.InvoiceId, ct);
+                        if (linkedInvoice != null)
+                        {
+                            linkedInvoice.PaymentStatus = "PAID";
+                        }
+                    }
+                }
+
+                if (item.Contract.CustomerId != Guid.Empty)
+                {
+                    lockedCustomer = await _context.Customers
+                        .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {item.Contract.CustomerId} FOR UPDATE")
+                        .FirstOrDefaultAsync(ct);
+                    if (lockedCustomer != null)
+                    {
+                        lockedCustomer.CurrentBalance = Math.Round(lockedCustomer.CurrentBalance - cmd.PaidAmount, 4, MidpointRounding.AwayFromZero);
+                        lockedCustomer.UpdatedAt = DateTime.UtcNow;
+
+                        _context.CustomerLedgers.Add(new CustomerLedger
+                        {
+                            TenantId = item.Contract.TenantId ?? _context.CurrentTenantId,
+                            CustomerId = lockedCustomer.Id,
+                            TransactionType = "INSTALLMENT_PAYMENT",
+                            ReferenceId = item.Id,
+                            ReferenceNumber = item.ReceiptVoucherNumber,
+                            Debit = 0m,
+                            Credit = cmd.PaidAmount,
+                            RunningBalance = lockedCustomer.CurrentBalance,
+                            Notes = $"تسديد قسط #{item.InstallmentNumber} — {item.ReceiptVoucherNumber}",
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
                 }
             }
 
-            // Register Cash Flow into Active Cash Box
-            var activeCashBox = await _context.CashBoxes
-                .FirstOrDefaultAsync(cb => cb.IsActive, ct);
-
-            if (activeCashBox != null && cmd.PaymentMethod.ToUpperInvariant() == "CASH")
+            // Register Cash/Card/Wallet Flow into Active Treasury Account with FOR UPDATE lock + TreasuryTransaction
+            var methodNorm = (cmd.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
+            if (methodNorm is "CASH" or "CARD" or "CREDIT_CARD" or "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET")
             {
-                activeCashBox.CurrentBalance += cmd.PaidAmount;
-                activeCashBox.UpdatedAt = DateTime.UtcNow;
+                var preferredType = methodNorm == "CASH" ? "Cashbox" : (methodNorm is "CARD" or "CREDIT_CARD" ? "BankAccount" : "DigitalWallet");
+                var boxId = await _context.CashBoxes
+                    .Where(cb => cb.IsActive)
+                    .OrderByDescending(cb => cb.AccountType == preferredType)
+                    .ThenByDescending(cb => cb.IsDefaultPos)
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync(ct);
+
+                if (boxId.HasValue)
+                {
+                    var activeCashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {boxId.Value} FOR UPDATE")
+                        .FirstOrDefaultAsync(ct);
+
+                    if (activeCashBox != null)
+                    {
+                        activeCashBox.CurrentBalance = Math.Round(activeCashBox.CurrentBalance + cmd.PaidAmount, 4, MidpointRounding.AwayFromZero);
+                        activeCashBox.UpdatedAt = DateTime.UtcNow;
+
+                        _context.TreasuryTransactions.Add(new TreasuryTransaction
+                        {
+                            TenantId = item.Contract?.TenantId ?? _context.CurrentTenantId,
+                            CashBoxId = activeCashBox.Id,
+                            CustomerId = lockedCustomer?.Id,
+                            TransactionType = "RECEIPT",
+                            Amount = cmd.PaidAmount,
+                            BalanceAfter = activeCashBox.CurrentBalance,
+                            ReferenceNumber = item.ReceiptVoucherNumber,
+                            PartyName = lockedCustomer?.Name ?? item.Contract?.CustomerName,
+                            VoucherDate = DateTimeOffset.UtcNow,
+                            Notes = $"تسديد قسط ({methodNorm}) — {item.ReceiptVoucherNumber}",
+                            CreatedBy = "InstallmentPayment",
+                            CreatedAt = DateTimeOffset.UtcNow
+                        });
+                    }
+                }
             }
 
             await _context.SaveChangesAsync(ct);

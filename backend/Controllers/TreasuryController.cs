@@ -630,22 +630,28 @@ public class TreasuryController : ControllerBase
         await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            var source = await _context.CashBoxes
-                .FirstOrDefaultAsync(cb =>
-                    cb.Id == dto.FromAccountId &&
-                    cb.IsActive &&
-                    (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-
-            var dest = await _context.CashBoxes
-                .FirstOrDefaultAsync(cb =>
-                    cb.Id == dto.ToAccountId &&
-                    cb.IsActive &&
-                    (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+            var orderedIds = new[] { dto.FromAccountId, dto.ToAccountId }.OrderBy(id => id).ToArray();
+            var first = await LockActiveCashBoxAsync(orderedIds[0], tenantId);
+            var second = await LockActiveCashBoxAsync(orderedIds[1], tenantId);
+            var source = first?.Id == dto.FromAccountId ? first : second;
+            var dest = first?.Id == dto.ToAccountId ? first : second;
 
             if (source == null || dest == null)
             {
                 await transaction.RollbackAsync();
                 return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
+            }
+
+            bool sameCurrency = string.Equals(source.Currency, dest.Currency, StringComparison.OrdinalIgnoreCase);
+            decimal effectiveRate = 1m;
+            if (!sameCurrency)
+            {
+                if (!dto.ExchangeRate.HasValue || dto.ExchangeRate.Value <= 0m)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { errorCode = "ERR_EXCHANGE_RATE_REQUIRED" });
+                }
+                effectiveRate = dto.ExchangeRate.Value;
             }
 
             if (source.CurrentBalance < roundedAmount)
@@ -661,15 +667,16 @@ public class TreasuryController : ControllerBase
 
             var prevSourceBal = source.CurrentBalance;
             var prevDestBal = dest.CurrentBalance;
+            var convertedAmount = Math.Round(roundedAmount * effectiveRate, 4, MidpointRounding.AwayFromZero);
 
             source.CurrentBalance = Math.Round(source.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             source.UpdatedAt = DateTime.UtcNow;
 
-            dest.CurrentBalance = Math.Round(dest.CurrentBalance + roundedAmount, 4, MidpointRounding.AwayFromZero);
+            dest.CurrentBalance = Math.Round(dest.CurrentBalance + convertedAmount, 4, MidpointRounding.AwayFromZero);
             dest.UpdatedAt = DateTime.UtcNow;
 
             var transferGroupId = Guid.NewGuid();
-            var transferRef = $"TR-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            var transferRef = $"TR-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
             var voucherDate = dto.VoucherDate?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
             var combinedNotes = BuildVoucherNotes(dto.Reference, dto.Notes);
 
@@ -685,7 +692,7 @@ public class TreasuryController : ControllerBase
                 PartyName = dest.Name,
                 TransferGroupId = transferGroupId,
                 VoucherDate = voucherDate,
-                Notes = combinedNotes,
+                Notes = sameCurrency ? combinedNotes : $"{combinedNotes} [FX {source.Currency}->{dest.Currency} @ {effectiveRate}]".Trim(),
                 CreatedBy = actor,
                 CreatedAt = DateTimeOffset.UtcNow
             });
@@ -696,13 +703,13 @@ public class TreasuryController : ControllerBase
                 TenantId = tenantId,
                 CashBoxId = dest.Id,
                 TransactionType = "TRANSFER_IN",
-                Amount = roundedAmount,
+                Amount = convertedAmount,
                 BalanceAfter = dest.CurrentBalance,
                 ReferenceNumber = transferRef,
                 PartyName = source.Name,
                 TransferGroupId = transferGroupId,
                 VoucherDate = voucherDate,
-                Notes = combinedNotes,
+                Notes = sameCurrency ? combinedNotes : $"{combinedNotes} [FX {source.Currency}->{dest.Currency} @ {effectiveRate}]".Trim(),
                 CreatedBy = actor,
                 CreatedAt = DateTimeOffset.UtcNow
             });

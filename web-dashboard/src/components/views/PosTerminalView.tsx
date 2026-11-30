@@ -975,7 +975,7 @@ export default function PosTerminalView({
     };
   }, [cart, exchangeRate, settings, isIraqTenant, currencySymbol, redeemPoints, loyaltySettings, isWalkInCustomer, products, storedBundles]);
 
-  const handleCheckout = (
+  const handleCheckout = async (
     method: 'CASH' | 'CREDIT' | 'CARD' | 'INSTALLMENT' | string,
     installmentData?: {
       downPayment: number;
@@ -1278,46 +1278,22 @@ export default function PosTerminalView({
         }
       };
 
-      setLastCompletedOrder(orderData);
-      setShowReceiptModal(true);
-      setCart([]);
-      setStockError(null);
-      setCustomersList(latestCustomers);
-      const checkoutCustomerId = selectedCustomerId;
-      const checkoutCustomerName = resolvedInputCustomerName;
-      setSelectedCustomerId(undefined);
-      setPosCustomerName('');
-      setRedeemPoints(0);
-      setCustomerErrorHighlight(false);
-      const warehouseLabel = isAr ? selectedWarehouse.nameAr : (selectedWarehouse.nameEn || selectedWarehouse.nameAr);
-      showPaymentToast(
-        isWarehouseDispatch
-          ? (isAr ? `تم تسجيل طلب التجهيز وإرساله لأمين المخزن (${targetWhLabel}) بنجاح!` : `Dispatch order queued for warehouse keeper at (${targetWhLabel})!`)
-          : t('posMessages.saleSuccess', isAr
-            ? `تم إتمام عملية البيع وخصم الكميات من مستودع (${warehouseLabel}) وتوثيق حركة الصرف بنجاح!`
-            : `Sale completed & stock deducted from (${warehouseLabel})!`),
-        4000
-      );
+      // 4. Server-First Checkout: Confirm with Backend API BEFORE showing receipt or clearing cart
+      const headers = getTenantAuthHeaders();
+      if (tenantCountryCode) headers['X-Tenant-Country'] = tenantCountryCode;
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-      // 4. Background Async API Call to Backend (if online)
+      let apiRes: Response;
       try {
-        const headers = getTenantAuthHeaders();
-        if (tenantCountryCode) headers['X-Tenant-Country'] = tenantCountryCode;
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-        if (matchedCustomer && matchedCustomer.loyaltyCardToken) {
-          syncCustomersToBackend([matchedCustomer]).catch(() => { });
-        }
-
-        fetch('/api/pos/invoices', {
+        apiRes = await fetch('/api/pos/invoices', {
           method: 'POST',
           headers,
           body: JSON.stringify({
             warehouseId: selectedWarehouse.id,
             dispenseMode,
             targetWarehouseId: targetWh.id,
-            customerId: uuidRegex.test(checkoutCustomerId || '') ? checkoutCustomerId : null,
-            customerName: checkoutCustomerName || null,
+            customerId: uuidRegex.test(selectedCustomerId || '') ? selectedCustomerId : null,
+            customerName: resolvedInputCustomerName || null,
             shiftId: activeShift.id,
             cashierId: activeShift.terminalId,
             cashierName: effectiveCashierName,
@@ -1343,25 +1319,56 @@ export default function PosTerminalView({
               };
             })
           })
-        }).then(async res => {
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            if (data.errorCode === 'INVALID_WAREHOUSE') {
-              clearStoredSelectedWarehouseId();
-              const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
-              setSelectedWarehouseId(resolution.activeWarehouseId);
-              saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-            } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
-              setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
-              showPaymentToast(getTranslation(lang, 'errors.ERR.POS.ERR_OUTSIDE_SHIFT_HOURS'), 5000);
-            } else if (data.errorCode === 'ERR_NO_ACTIVE_SHIFT') {
-              showPaymentToast(getTranslation(lang, 'errors.ERR.POS.ERR_NO_ACTIVE_SHIFT'), 5000);
-            }
-          }
-        }).catch(() => {
-          // Handled safely locally
         });
-      } catch { }
+      } catch {
+        const netMsg = getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+        setStockError(netMsg);
+        showPaymentToast(netMsg, 5000);
+        return;
+      }
+
+      if (!apiRes.ok) {
+        const data = await apiRes.json().catch(() => ({}));
+        if (data.errorCode === 'INVALID_WAREHOUSE') {
+          clearStoredSelectedWarehouseId();
+          const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
+          setSelectedWarehouseId(resolution.activeWarehouseId);
+          saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
+        } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
+          setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
+        }
+        const errMsg =
+          (data.errorCode && getTranslation(lang, `errors.ERR.POS.${data.errorCode}`, '')) ||
+          data.message ||
+          getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+        setStockError(errMsg);
+        showPaymentToast(errMsg, 5000);
+        return;
+      }
+
+      const serverInvoiceData = await apiRes.json().catch(() => null);
+      if (serverInvoiceData?.invoiceNumber) {
+        orderData.orderNumber = serverInvoiceData.invoiceNumber;
+      }
+
+      setLastCompletedOrder(orderData);
+      setShowReceiptModal(true);
+      setCart([]);
+      setStockError(null);
+      setCustomersList(latestCustomers);
+      setSelectedCustomerId(undefined);
+      setPosCustomerName('');
+      setRedeemPoints(0);
+      setCustomerErrorHighlight(false);
+      const warehouseLabel = isAr ? selectedWarehouse.nameAr : (selectedWarehouse.nameEn || selectedWarehouse.nameAr);
+      showPaymentToast(
+        isWarehouseDispatch
+          ? (isAr ? `تم تسجيل طلب التجهيز وإرساله لأمين المخزن (${targetWhLabel}) بنجاح!` : `Dispatch order queued for warehouse keeper at (${targetWhLabel})!`)
+          : t('posMessages.saleSuccess', isAr
+            ? `تم إتمام عملية البيع وخصم الكميات من مستودع (${warehouseLabel}) وتوثيق حركة الصرف بنجاح!`
+            : `Sale completed & stock deducted from (${warehouseLabel})!`),
+        4000
+      );
 
     } catch (err: any) {
       if (err.message?.includes('ERR_NO_ACTIVE_SHIFT')) {

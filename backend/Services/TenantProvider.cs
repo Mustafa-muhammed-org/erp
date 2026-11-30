@@ -32,29 +32,13 @@ public class TenantProvider : ITenantProvider
             var httpContext = _httpContextAccessor.HttpContext;
             if (httpContext == null) return null;
 
-            // 1. Try JWT User Claims
+            // Identity comes strictly from validated JWT claims — never from request headers.
             var claimTenantId = httpContext.User.FindFirst("tenant_id")?.Value 
                 ?? httpContext.User.FindFirst("TenantId")?.Value;
             
             if (!string.IsNullOrWhiteSpace(claimTenantId) && Guid.TryParse(claimTenantId, out var parsedClaimId))
             {
                 return parsedClaimId;
-            }
-
-            // 2. Try Request Headers (X-Tenant-Id)
-            if (httpContext.Request.Headers.TryGetValue("X-Tenant-Id", out var headerTenantId))
-            {
-                if (Guid.TryParse(headerTenantId.ToString(), out var parsedHeaderId))
-                {
-                    return parsedHeaderId;
-                }
-            }
-
-            // 3. Try Request Headers (X-Tenant-Slug)
-            var slug = CurrentTenantSlug;
-            if (!string.IsNullOrWhiteSpace(slug) && KnownTenantSlugMap.TryGetValue(slug, out var mappedId))
-            {
-                return mappedId;
             }
 
             return null;
@@ -75,12 +59,6 @@ public class TenantProvider : ITenantProvider
             
             if (!string.IsNullOrWhiteSpace(claimSlug)) return claimSlug.ToLowerInvariant();
 
-            if (httpContext.Request.Headers.TryGetValue("X-Tenant-Slug", out var headerSlug))
-            {
-                var s = headerSlug.ToString().Trim().ToLowerInvariant();
-                if (!string.IsNullOrEmpty(s)) return s;
-            }
-
             return null;
         }
     }
@@ -94,8 +72,7 @@ public class TenantProvider : ITenantProvider
 
             return httpContext.User.IsInRole("PlatformSuperAdmin") 
                 || httpContext.User.HasClaim(ClaimTypes.Role, "PlatformSuperAdmin")
-                || httpContext.User.HasClaim("role", "PlatformSuperAdmin")
-                || httpContext.Request.Headers["X-Platform-SuperAdmin"] == "true";
+                || httpContext.User.HasClaim("role", "PlatformSuperAdmin");
         }
     }
 
