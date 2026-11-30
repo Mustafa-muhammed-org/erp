@@ -53,6 +53,7 @@ import {
   fetchCurrentShiftStatus,
   fetchShiftHistoryFromServer,
   formatShiftClockTime12h,
+  isShiftAuthError,
   resolveShiftErrorMessage
 } from '../../services/shiftService';
 import { ServerShiftRecordDto, ShiftConfigurationDto } from '../../types/shifts';
@@ -182,6 +183,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const [shiftBlockReason, setShiftBlockReason] = useState<string | null>(null);
   const [reconcilingShift, setReconcilingShift] = useState<ServerShiftRecordDto | null>(null);
   const [serverError, setServerError] = useState('');
+  const [isServerAuthError, setIsServerAuthError] = useState(false);
   const [isClosingShift, setIsClosingShift] = useState(false);
 
   // Active Shift Breakdown Drawer / Table State
@@ -274,6 +276,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const refreshServerShifts = React.useCallback(async () => {
     if (!getAuthToken()) return;
     setServerError('');
+    setIsServerAuthError(false);
     try {
       const [statusDto, historyDtos] = await Promise.all([
         fetchCurrentShiftStatus(),
@@ -310,6 +313,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       setPastShifts(mappedHistory);
       saveStoredPastShifts(mappedHistory);
     } catch (err) {
+      setIsServerAuthError(isShiftAuthError(err));
       setServerError(resolveShiftErrorMessage(lang, err, 'shifts.errors.loadFailed'));
     }
   }, [lang, mapServerShiftToRecord]);
@@ -853,18 +857,29 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       </div>
 
       {serverError && (
-        <div role="alert" className="mb-4 p-3 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive text-xs font-semibold flex items-center justify-between gap-3">
+        <div role="alert" className="mb-4 p-3 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive text-xs font-semibold flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <AlertTriangle size={16} className="shrink-0" />
             <span>{serverError}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => void refreshServerShifts()}
-            className="px-2.5 py-1 rounded-lg border border-destructive/30 bg-background text-destructive text-[11px] font-bold cursor-pointer"
-          >
-            {getTranslation(lang, 'common.actions.retry')}
-          </button>
+          <div className="flex items-center gap-2">
+            {isServerAuthError && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('zilox_require_relogin'))}
+                className="px-3 py-1 rounded-lg bg-destructive text-destructive-foreground text-[11px] font-bold cursor-pointer border-0"
+              >
+                {getTranslation(lang, 'shifts.errors.reloginBtn')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void refreshServerShifts()}
+              className="px-2.5 py-1 rounded-lg border border-destructive/30 bg-background text-destructive text-[11px] font-bold cursor-pointer"
+            >
+              {getTranslation(lang, 'common.actions.retry')}
+            </button>
+          </div>
         </div>
       )}
 

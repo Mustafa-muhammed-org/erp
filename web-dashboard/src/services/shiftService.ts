@@ -39,8 +39,19 @@ function buildAuthHeaders(): HeadersInit {
 async function parseApiResponse<T>(res: Response): Promise<T> {
   const json = await res.json().catch(() => null);
   if (!res.ok) {
-    const code = json?.errorCode || 'ERR_UNKNOWN';
-    const domain = json?.domain || (res.status >= 500 ? 'COMMON' : 'POS');
+    const defaultCode =
+      res.status === 401
+        ? 'ERR_UNAUTHORIZED'
+        : res.status === 403
+        ? 'ERR_FORBIDDEN_PERMISSION_DENIED'
+        : res.status === 404
+        ? 'ERR_ENDPOINT_NOT_FOUND'
+        : res.status >= 500
+        ? 'ERR_SHIFT_SERVER_ERROR'
+        : 'ERR_UNKNOWN';
+    const defaultDomain = res.status === 401 || res.status === 403 ? 'SECURITY' : 'POS';
+    const code = json?.errorCode || defaultCode;
+    const domain = json?.domain || defaultDomain;
     throw new ShiftApiError(code, domain, res.status, json?.metadata);
   }
   if (json && typeof json === 'object' && 'success' in json) {
@@ -52,8 +63,18 @@ async function parseApiResponse<T>(res: Response): Promise<T> {
   return json as T;
 }
 
+export function isShiftAuthError(err: unknown): boolean {
+  return err instanceof ShiftApiError && (err.status === 401 || err.errorCode === 'ERR_UNAUTHORIZED' || err.errorCode === 'ERR_TENANT_REQUIRED');
+}
+
 export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey = 'errors.ERR.COMMON.ERR_UNKNOWN'): string {
   if (err instanceof ShiftApiError) {
+    if (err.status === 401 || err.errorCode === 'ERR_UNAUTHORIZED') {
+      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
+    }
+    if (err.status === 403 || err.errorCode === 'ERR_FORBIDDEN_PERMISSION_DENIED') {
+      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_FORBIDDEN_PERMISSION_DENIED');
+    }
     const candidates = [
       `errors.ERR.${err.domain}.${err.errorCode}`,
       `errors.ERR.POS.${err.errorCode}`,
@@ -63,13 +84,11 @@ export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey
     ];
     for (const pathKey of candidates) {
       const msg = getTranslation(lang, pathKey, '');
-      if (msg && msg !== pathKey) return msg;
-    }
-    if (err.status === 401) {
-      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
-    }
-    if (err.status === 403) {
-      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_FORBIDDEN_PERMISSION_DENIED');
+      if (msg && msg !== pathKey) {
+        return err.status >= 500 || err.status === 404
+          ? `${msg} (HTTP ${err.status})`
+          : msg;
+      }
     }
   }
   return getTranslation(lang, fallbackKey, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN'));

@@ -74,6 +74,7 @@
     "loadFailed": "Failed to load shift records from server.",
     "reconcileFailed": "Failed to save shift reconciliation on server.",
     "openFailed": "Failed to open cashier shift on server.",
-    "closeFailed": "Failed to close cashier shift on server."
+    "closeFailed": "Failed to close cashier shift on server.",
+    "reloginBtn": "Sign In Again"
   }
 }
