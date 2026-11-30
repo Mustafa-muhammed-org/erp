@@ -331,7 +331,7 @@ app.MapGet("/api/config/status", async (IConfiguration config, IHttpClientFactor
         config_Gemini_ApiKey = DescribeKey(cfgGemini),
         probe = probeResult
     });
-}).AllowAnonymous();
+}).RequireAuthorization(p => p.RequireRole("PlatformSuperAdmin"));
 
 // Fallback to index.html for React SPA Routes (e.g. /dashboard, /inventory, /pos)
 app.MapFallback(async context =>
@@ -357,7 +357,7 @@ app.MapFallback(async context =>
         context.Response.ContentType = "text/html; charset=utf-8";
         await context.Response.WriteAsync("<h1>ZiloX ERP API is Running</h1><p>Frontend assets are being prepared. Access <a href='/swagger'>Swagger API Documentation</a> or <a href='/health'>Health Check</a>.</p>");
     }
-});
+}).AllowAnonymous();
 
 // Automatic Database Schema Bootstrap on Startup
 using (var scope = app.Services.CreateScope())
