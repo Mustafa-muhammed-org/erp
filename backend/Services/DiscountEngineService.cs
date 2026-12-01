@@ -817,7 +817,8 @@ public class DiscountEngineService : IDiscountEngineService
                     invoiceLevelDiscount,
                     maxRedeemableCurrencyCap: maxLoyaltyRedemptionCap,
                     requestedRedeemPoints: request.RedeemPoints,
-                    actorName: actorName)
+                    actorName: actorName,
+                    customerLoyaltyPin: request.CustomerLoyaltyPin)
                 : new CheckoutLoyaltyResult(0m, 0m, 0m, Math.Max(0m, calculatedLineProfits - invoiceLevelDiscount), resolvedCustomer.LoyaltyPointsBalance);
 
             salesInvoice.Subtotal = calculatedSubtotal;

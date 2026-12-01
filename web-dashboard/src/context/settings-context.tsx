@@ -71,6 +71,7 @@ export interface LoyaltySettings {
   logoUrl?: string;
   brandColorHex?: string;
   welcomeBonusPoints?: number;
+  requirePinOnPosRedemption?: boolean;
 }
 
 export interface UserSettings {

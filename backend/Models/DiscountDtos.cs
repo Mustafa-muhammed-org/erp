@@ -124,6 +124,7 @@ public class CreatePosInvoiceRequest
     public decimal InvoiceDiscountAmount { get; set; } = 0.0000m;
     public string? ManagerOverridePin { get; set; }
     public decimal RedeemPoints { get; set; } = 0.0000m;
+    public string? CustomerLoyaltyPin { get; set; }
     public PosInstallmentPlanRequest? InstallmentPlan { get; set; }
     public List<PosInvoiceItemRequest> Items { get; set; } = new();
 }

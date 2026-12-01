@@ -693,6 +693,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("34_tenant_scoped_unique_indexes.sql");
                 RunScriptSafe("35_zero_trust_support_and_reset.sql");
                 RunScriptSafe("36_white_label_loyalty_pwa.sql");
+                RunScriptSafe("37_loyalty_pin_security.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

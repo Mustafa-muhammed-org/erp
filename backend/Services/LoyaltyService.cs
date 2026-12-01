@@ -19,6 +19,7 @@ public interface ILoyaltyService
     Task<CustomerLoyaltySummaryDto?> GetCustomerLoyaltySummaryAsync(Guid customerId, CancellationToken ct = default);
     Task<List<LoyaltyTransactionDto>> GetTransactionsAsync(Guid? customerId = null, int limit = 100, CancellationToken ct = default);
     Task<LoyaltyTransactionDto> AdjustPointsManuallyAsync(LoyaltyManualAdjustmentDto request, string actorName, CancellationToken ct = default);
+    Task ResetCustomerLoyaltyPinAsync(Guid customerId, string? temporaryPin, string actorName, CancellationToken ct = default);
 
     Task<CheckoutLoyaltyResult> ApplyCheckoutLoyaltyInTransactionAsync(
         Customer customer,
@@ -28,6 +29,7 @@ public interface ILoyaltyService
         decimal maxRedeemableCurrencyCap,
         decimal requestedRedeemPoints,
         string actorName,
+        string? customerLoyaltyPin = null,
         CancellationToken ct = default);
 
     Task<decimal> ReversePointsForReturnInTransactionAsync(
@@ -123,6 +125,7 @@ public class LoyaltyService : ILoyaltyService
                 LogoUrl = string.IsNullOrWhiteSpace(request.LogoUrl) ? tenant?.LogoUrl : request.LogoUrl.Trim(),
                 BrandColorHex = normalizedBrandHex,
                 WelcomeBonusPoints = request.WelcomeBonusPoints ?? 10,
+                RequirePinOnPosRedemption = request.RequirePinOnPosRedemption ?? true,
                 UpdatedBy = actorName,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -142,6 +145,10 @@ public class LoyaltyService : ILoyaltyService
             existing.LogoUrl = request.LogoUrl != null ? (string.IsNullOrWhiteSpace(request.LogoUrl) ? null : request.LogoUrl.Trim()) : existing.LogoUrl;
             existing.BrandColorHex = normalizedBrandHex;
             existing.WelcomeBonusPoints = request.WelcomeBonusPoints ?? existing.WelcomeBonusPoints;
+            if (request.RequirePinOnPosRedemption.HasValue)
+            {
+                existing.RequirePinOnPosRedemption = request.RequirePinOnPosRedemption.Value;
+            }
             existing.UpdatedBy = actorName;
             existing.UpdatedAt = now;
         }
@@ -276,6 +283,7 @@ public class LoyaltyService : ILoyaltyService
         decimal maxRedeemableCurrencyCap,
         decimal requestedRedeemPoints,
         string actorName,
+        string? customerLoyaltyPin = null,
         CancellationToken ct = default)
     {
         var settings = await GetEffectiveSettingsEntityAsync(ct);
@@ -295,6 +303,22 @@ public class LoyaltyService : ILoyaltyService
             if (isWalkIn)
             {
                 throw new ApplicationException("ERR_LOYALTY_WALKIN_NOT_ALLOWED");
+            }
+            if (settings.RequirePinOnPosRedemption && !string.IsNullOrEmpty(customer.LoyaltyPinHash))
+            {
+                if (customer.LoyaltyPinLockedUntil.HasValue && customer.LoyaltyPinLockedUntil.Value > DateTimeOffset.UtcNow)
+                {
+                    throw new ApplicationException("ERR_LOYALTY_PIN_LOCKED");
+                }
+                var normalizedPin = NormalizeWesternDigits(customerLoyaltyPin);
+                if (string.IsNullOrWhiteSpace(normalizedPin))
+                {
+                    throw new ApplicationException("ERR_LOYALTY_PIN_REQUIRED");
+                }
+                if (normalizedPin.Length != 4 || !PasswordHasher.Verify(normalizedPin, customer.LoyaltyPinHash))
+                {
+                    throw new ApplicationException("ERR_INVALID_LOYALTY_PIN");
+                }
             }
             if (customer.LoyaltyPointsBalance < settings.MinRedeemablePoints)
             {
@@ -525,8 +549,69 @@ public class LoyaltyService : ILoyaltyService
         LogoUrl = entity.LogoUrl,
         BrandColorHex = string.IsNullOrWhiteSpace(entity.BrandColorHex) ? "#2563EB" : entity.BrandColorHex,
         WelcomeBonusPoints = entity.WelcomeBonusPoints,
+        RequirePinOnPosRedemption = entity.RequirePinOnPosRedemption,
         UpdatedAt = entity.UpdatedAt
     };
+
+    public async Task ResetCustomerLoyaltyPinAsync(
+        Guid customerId,
+        string? temporaryPin,
+        string actorName,
+        CancellationToken ct = default)
+    {
+        var customer = await _context.Customers
+            .FirstOrDefaultAsync(c => c.Id == customerId && c.IsActive, ct)
+            ?? throw new ApplicationException("ERR_CUSTOMER_NOT_FOUND");
+
+        if (customer.IsDefaultCashCustomer)
+        {
+            throw new ApplicationException("ERR_LOYALTY_WALKIN_NOT_ALLOWED");
+        }
+
+        var normalizedTempPin = NormalizeWesternDigits(temporaryPin);
+        if (!string.IsNullOrWhiteSpace(temporaryPin) && (normalizedTempPin.Length != 4 || !normalizedTempPin.All(char.IsDigit)))
+        {
+            throw new ApplicationException("ERR_INVALID_PIN_FORMAT");
+        }
+
+        customer.LoyaltyPinHash = string.IsNullOrEmpty(normalizedTempPin)
+            ? null
+            : PasswordHasher.Hash(normalizedTempPin);
+        customer.LoyaltyFailedPinAttempts = 0;
+        customer.LoyaltyPinLockedUntil = null;
+        customer.UpdatedAt = DateTime.UtcNow;
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            Id = Guid.NewGuid(),
+            TenantId = customer.TenantId ?? _tenantProvider.CurrentTenantId,
+            UserId = actorName,
+            Username = actorName,
+            Action = "LOYALTY_PIN_RESET",
+            EntityName = "Customer",
+            EntityId = customer.Id.ToString(),
+            NewValues = string.IsNullOrEmpty(normalizedTempPin)
+                ? $"Cleared loyalty PIN for customer {customer.Name}"
+                : $"Set temporary loyalty PIN for customer {customer.Name}",
+            Timestamp = DateTime.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+    }
+
+    private static string NormalizeWesternDigits(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return string.Empty;
+        Span<char> buf = stackalloc char[input.Length];
+        int len = 0;
+        foreach (var ch in input.Trim())
+        {
+            if (ch >= '0' && ch <= '9') { buf[len++] = ch; }
+            else if (ch >= '\u0660' && ch <= '\u0669') { buf[len++] = (char)('0' + (ch - '\u0660')); }
+            else if (ch >= '\u06F0' && ch <= '\u06F9') { buf[len++] = (char)('0' + (ch - '\u06F0')); }
+        }
+        return new string(buf[..len]);
+    }
 
     private static string? NormalizeHexColor(string? raw)
     {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Award, Gift, Check, X, Sparkles } from 'lucide-react';
+import { Award, Gift, Check, X, Sparkles, KeyRound } from 'lucide-react';
 import { getTranslation } from '../lib/i18n';
 import {
   LoyaltySettingsConfig,
@@ -15,6 +15,8 @@ export interface LoyaltyCheckoutWidgetProps {
   appliedRedeemPoints: number;
   appliedDiscountAmount: number;
   onApplyRedeemPoints: (points: number) => void;
+  customerLoyaltyPin?: string;
+  onCustomerLoyaltyPinChange?: (pin: string) => void;
   estimatedEarnedPoints?: number;
   formatMoney: (amount: number) => string;
   compact?: boolean;
@@ -29,6 +31,8 @@ export default function LoyaltyCheckoutWidget({
   appliedRedeemPoints,
   appliedDiscountAmount,
   onApplyRedeemPoints,
+  customerLoyaltyPin = '',
+  onCustomerLoyaltyPinChange,
   estimatedEarnedPoints = 0,
   formatMoney,
   compact = false
@@ -117,6 +121,7 @@ export default function LoyaltyCheckoutWidget({
               type="button"
               onClick={() => {
                 onApplyRedeemPoints(0);
+                onCustomerLoyaltyPinChange?.('');
                 setRedeemInput('');
                 setValidationError(null);
               }}
@@ -145,13 +150,40 @@ export default function LoyaltyCheckoutWidget({
 
       {/* Applied Discount Strip or Threshold Hint */}
       {appliedRedeemPoints > 0 ? (
-        <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
-          <span className="tabular-nums">
-            {tr('redeemDiscountApplied').replace('{points}', appliedRedeemPoints.toLocaleString('en-US'))}
-          </span>
-          <span className="font-mono font-bold tabular-nums" dir="ltr">
-            -{formatMoney(appliedDiscountAmount)}
-          </span>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
+            <span className="tabular-nums">
+              {tr('redeemDiscountApplied').replace('{points}', appliedRedeemPoints.toLocaleString('en-US'))}
+            </span>
+            <span className="font-mono font-bold tabular-nums" dir="ltr">
+              -{formatMoney(appliedDiscountAmount)}
+            </span>
+          </div>
+          {loyaltySettings.requirePinOnPosRedemption !== false && onCustomerLoyaltyPinChange && (
+            <div className="flex items-center gap-2 bg-background border border-amber-500/35 rounded-lg px-2.5 py-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="text-[11px] font-semibold text-foreground shrink-0">
+                {tr('posCustomerPinLabel')}
+              </span>
+              <input
+                type="password"
+                inputMode="numeric"
+                dir="ltr"
+                maxLength={4}
+                value={customerLoyaltyPin}
+                onChange={(e) => {
+                  const western = e.target.value
+                    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+                    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0))
+                    .replace(/\D/g, '')
+                    .slice(0, 4);
+                  onCustomerLoyaltyPinChange(western);
+                }}
+                placeholder="••••"
+                className="w-20 h-7 px-2 rounded-md border border-border bg-muted/40 text-center text-xs font-mono font-bold tracking-widest focus:outline-none focus:ring-1 focus:ring-amber-500"
+              />
+            </div>
+          )}
         </div>
       ) : availablePoints > 0 && availablePoints < minThreshold ? (
         <div className="text-[10.5px] text-muted-foreground tabular-nums">

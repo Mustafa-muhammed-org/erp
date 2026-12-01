@@ -100,4 +100,25 @@ public class LoyaltyController : ControllerBase
             return BadRequest(new { errorCode });
         }
     }
+
+    [HttpPost("customers/{customerId:guid}/reset-pin")]
+    public async Task<IActionResult> ResetCustomerPin(
+        [FromRoute] Guid customerId,
+        [FromBody] ResetCustomerLoyaltyPinRequestDto? request,
+        CancellationToken ct)
+    {
+        try
+        {
+            await _loyaltyService.ResetCustomerLoyaltyPinAsync(customerId, request?.TemporaryPin, CurrentActorName, ct);
+            return Ok(new { success = true });
+        }
+        catch (ApplicationException ex)
+        {
+            var code = ex.Message.Contains("ERR_INVALID_PIN_FORMAT") ? "ERR_INVALID_PIN_FORMAT"
+                : ex.Message.Contains("ERR_LOYALTY_WALKIN_NOT_ALLOWED") ? "ERR_LOYALTY_WALKIN_NOT_ALLOWED"
+                : ex.Message.Contains("ERR_CUSTOMER_NOT_FOUND") ? "ERR_CUSTOMER_NOT_FOUND"
+                : "ERR_LOYALTY_PIN_RESET_FAILED";
+            return BadRequest(new { errorCode = code });
+        }
+    }
 }

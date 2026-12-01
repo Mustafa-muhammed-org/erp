@@ -502,6 +502,7 @@ export default function PosTerminalView({
   const [customersList, setCustomersList] = useState<any[]>(() => getStoredCustomers());
   const [customerErrorHighlight, setCustomerErrorHighlight] = useState<boolean>(false);
   const [redeemPoints, setRedeemPoints] = useState<number>(0);
+  const [customerLoyaltyPin, setCustomerLoyaltyPin] = useState<string>('');
 
   const loyaltySettings = useMemo(() => settings.loyaltySettings || getStoredLoyaltySettings(), [settings.loyaltySettings]);
   const selectedCustomerObj = useMemo(() => {
@@ -1296,6 +1297,7 @@ export default function PosTerminalView({
             cashierName: effectiveCashierName,
             paymentMethod: method,
             redeemPoints,
+            customerLoyaltyPin: customerLoyaltyPin || undefined,
             items: cart.map(it => {
               const resolved = resolveCartItemPricing(it);
               const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
@@ -2148,6 +2150,8 @@ export default function PosTerminalView({
               appliedRedeemPoints={redeemPoints}
               appliedDiscountAmount={loyaltyDiscountAmount}
               onApplyRedeemPoints={setRedeemPoints}
+              customerLoyaltyPin={customerLoyaltyPin}
+              onCustomerLoyaltyPinChange={setCustomerLoyaltyPin}
               estimatedEarnedPoints={estimatedEarnedPoints}
               formatMoney={formatMoney}
               compact

@@ -2834,6 +2834,7 @@ export interface LoyaltySettingsConfig {
   logoUrl?: string;
   brandColorHex?: string;
   welcomeBonusPoints?: number;
+  requirePinOnPosRedemption?: boolean;
 }
 
 export type LoyaltyTransactionType = 'Earned' | 'Redeemed' | 'ReversedOnReturn' | 'ManualAdjustment';
@@ -2863,7 +2864,8 @@ export const DEFAULT_LOYALTY_SETTINGS: LoyaltySettingsConfig = {
   currencyValuePerUnit: 1000,
   minRedeemablePoints: 500,
   brandColorHex: '#2563EB',
-  welcomeBonusPoints: 10
+  welcomeBonusPoints: 10,
+  requirePinOnPosRedemption: true
 };
 
 export function getStoredLoyaltySettings(): LoyaltySettingsConfig {

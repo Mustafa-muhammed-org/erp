@@ -1865,6 +1865,16 @@ public class Customer : ITenantEntity
     [Column("loyalty_card_token")]
     public string? LoyaltyCardToken { get; set; }
 
+    [MaxLength(255)]
+    [Column("loyalty_pin_hash")]
+    public string? LoyaltyPinHash { get; set; }
+
+    [Column("loyalty_failed_pin_attempts")]
+    public int LoyaltyFailedPinAttempts { get; set; } = 0;
+
+    [Column("loyalty_pin_locked_until")]
+    public DateTimeOffset? LoyaltyPinLockedUntil { get; set; }
+
     [MaxLength(40)]
     [Column("normalized_phone")]
     public string? NormalizedPhone { get; set; }
@@ -2713,6 +2723,9 @@ public class LoyaltySettings : ITenantEntity
 
     [Column("welcome_bonus_points")]
     public int WelcomeBonusPoints { get; set; } = 10;
+
+    [Column("require_pin_on_pos_redemption")]
+    public bool RequirePinOnPosRedemption { get; set; } = true;
 
     [MaxLength(150)]
     [Column("updated_by")]

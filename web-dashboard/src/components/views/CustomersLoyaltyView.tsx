@@ -40,6 +40,7 @@ import {
   ArrowDownRight,
   ArrowDownLeft,
   RotateCcw,
+  KeyRound,
   Gift,
   QrCode,
   FileText,
@@ -307,6 +308,40 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
     }
   };
 
+  const [resettingPinId, setResettingPinId] = useState<string | null>(null);
+  const [pinResetFeedback, setPinResetFeedback] = useState<string | null>(null);
+
+  const handleResetCustomerPin = async (customer: CustomerRecord) => {
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+      : null;
+    if (!token || !customer?.id) return;
+    setResettingPinId(customer.id);
+    setPinResetFeedback(null);
+    try {
+      const res = await fetch(`/api/loyalty/customers/${encodeURIComponent(customer.id)}/reset-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({})
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code = json?.errorCode || 'ERR_LOYALTY_PIN_RESET_FAILED';
+        setPinResetFeedback(getTranslation(lang, `errors.${code}`) || code);
+        return;
+      }
+      setPinResetFeedback(lTr('pinResetSuccessToast').replace('{name}', customer.name));
+      setTimeout(() => setPinResetFeedback(null), 4000);
+    } catch {
+      setPinResetFeedback(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setResettingPinId(null);
+    }
+  };
+
   const handleOpenCustomerHistory = (customerId: string) => {
     setHistoryCustomerFilter(customerId);
     setActiveTab('history');
@@ -457,6 +492,13 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       </div>
 
       {/* Sub-navigation Tabs */}
+      {pinResetFeedback && (
+        <div className="mb-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+          <CheckCircle2 size={15} />
+          <span>{pinResetFeedback}</span>
+        </div>
+      )}
+
       <div className="flex gap-1 border-b border-border mb-4">
         <button
           type="button"
@@ -670,6 +712,18 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                                 onClick={() => setDigitalCardTarget(c)}
                               >
                                 <QrCode size={13} />
+                              </button>
+                            )}
+                            {!c.isDefaultCashCustomer && (
+                              <button
+                                type="button"
+                                disabled={resettingPinId === c.id}
+                                className="btn-clean-secondary"
+                                style={{ padding: '4px 10px', fontSize: '11px' }}
+                                onClick={() => handleResetCustomerPin(c)}
+                              >
+                                <KeyRound size={13} />
+                                <span>{lTr('resetPinBtn')}</span>
                               </button>
                             )}
                             {!c.isDefaultCashCustomer && (

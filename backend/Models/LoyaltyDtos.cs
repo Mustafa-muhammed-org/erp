@@ -13,6 +13,7 @@ public class LoyaltySettingsDto
     public string? LogoUrl { get; set; }
     public string BrandColorHex { get; set; } = "#2563EB";
     public int WelcomeBonusPoints { get; set; } = 10;
+    public bool RequirePinOnPosRedemption { get; set; } = true;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
@@ -29,6 +30,7 @@ public class UpdateLoyaltySettingsRequestDto
     public string? LogoUrl { get; set; }
     public string? BrandColorHex { get; set; }
     public int? WelcomeBonusPoints { get; set; }
+    public bool? RequirePinOnPosRedemption { get; set; }
 }
 
 public class LoyaltyTransactionDto
@@ -227,5 +229,30 @@ public class PublicLoyaltyCustomerCardResponseDto
     public string BrandColorHex { get; set; } = "#2563EB";
     public string AppDisplayName { get; set; } = string.Empty;
     public string PublicSlug { get; set; } = string.Empty;
+    public string SessionToken { get; set; } = string.Empty;
     public PublicLoyaltyCardDto Card { get; set; } = new();
+}
+
+public class CheckPhoneRequestDto
+{
+    public string Phone { get; set; } = string.Empty;
+}
+
+public class CheckPhoneResponseDto
+{
+    public bool Exists { get; set; }
+    public bool HasPin { get; set; }
+    public string? CustomerFirstName { get; set; }
+}
+
+public class VerifyOrRegisterPinRequestDto
+{
+    public string Phone { get; set; } = string.Empty;
+    public string Pin { get; set; } = string.Empty;
+    public string? Name { get; set; }
+}
+
+public class ResetCustomerLoyaltyPinRequestDto
+{
+    public string? TemporaryPin { get; set; }
 }

@@ -397,6 +397,11 @@
     "unitLabel": "pcs"
   },
   "errors": {
+    "ERR_LOYALTY_PIN_LOCKED": "Card temporarily locked for 15 minutes due to too many failed PIN attempts.",
+    "ERR_INVALID_LOYALTY_PIN": "Incorrect 4-digit loyalty PIN.",
+    "ERR_INVALID_PIN_FORMAT": "PIN must be exactly 4 digits (0-9).",
+    "ERR_LOYALTY_PIN_REQUIRED": "Customer's 4-digit loyalty PIN is required to redeem points.",
+    "ERR_LOYALTY_PIN_RESET_FAILED": "Failed to reset customer loyalty PIN.",
     "ERR_LOYALTY_PORTAL_NOT_FOUND": "This store's loyalty portal was not found.",
     "ERR_LOYALTY_DISABLED": "This store's loyalty program is currently paused.",
     "ERR_INVALID_PHONE_NUMBER": "Please enter a valid Iraqi phone number starting with 07.",
@@ -863,8 +868,14 @@
       "noHistoryTitle": "No Loyalty Transactions Yet",
       "noHistoryDesc": "Entries will appear automatically when registered customers earn profit points, redeem points, or return items.",
       "adjustPointsBtn": "Adjust Points",
+      "posCustomerPinLabel": "Customer PIN (4 digits)",
+      "requirePinOnPosLabel": "Require Customer PIN on POS Redemption",
+      "requirePinOnPosDesc": "Cashier must verify the customer's 4-digit PIN before redeeming points (earning points never requires a PIN)",
+      "resetPinBtn": "Reset PIN",
+      "pinResetSuccessToast": "Loyalty PIN cleared for {name}. They can set a new PIN on next login.",
       "reversedOnReturnToast": "Automatically reversed -{points} loyalty points on sales return.",
       "whiteLabel": {
+        "createPinCardTitle": "Protect Your Loyalty Card",
         "settingsSectionTitle": "White-Label Customer Loyalty App (PWA)",
         "settingsSectionDesc": "Customers install a branded loyalty app showing only your store name, logo, and brand color.",
         "copyCustomerLink": "Copy Customer Link",
@@ -988,6 +999,11 @@
       "errSellingPriceRequired": "Please enter a valid manual selling price greater than 0 for all items.",
       "errPaidAmountInvalid": "Paid amount must be between 0 and the net grand total.",
       "errors": {
+    "ERR_LOYALTY_PIN_LOCKED": "Card temporarily locked for 15 minutes due to too many failed PIN attempts.",
+    "ERR_INVALID_LOYALTY_PIN": "Incorrect 4-digit loyalty PIN.",
+    "ERR_INVALID_PIN_FORMAT": "PIN must be exactly 4 digits (0-9).",
+    "ERR_LOYALTY_PIN_REQUIRED": "Customer's 4-digit loyalty PIN is required to redeem points.",
+    "ERR_LOYALTY_PIN_RESET_FAILED": "Failed to reset customer loyalty PIN.",
     "ERR_LOYALTY_PORTAL_NOT_FOUND": "This store's loyalty portal was not found.",
     "ERR_LOYALTY_DISABLED": "This store's loyalty program is currently paused.",
     "ERR_INVALID_PHONE_NUMBER": "Please enter a valid Iraqi phone number starting with 07.",
@@ -1409,6 +1425,14 @@
       "validationError": "Please enter a title and a points cost greater than zero"
     },
     "digitalWallet": {
+      "welcomeBackName": "Welcome back, {name}",
+      "enterPinTitle": "Verify Your Identity",
+      "enterFourDigitPinPrompt": "Enter your 4-digit PIN",
+      "createFourDigitPinPrompt": "Create a 4-digit PIN to protect your points",
+      "forgotPinCashierHint": "Forgot PIN? Ask the store cashier to reset it",
+      "continueBtn": "Continue",
+      "changePhoneBtn": "Change Phone Number",
+      "remainingAttemptsLabel": "Remaining attempts: {count}",
       "cardModalBtn": "Digital Loyalty Card",
       "modalTitle": "Customer Digital Loyalty Card",
       "modalSubtitle": "Scan QR code or share wallet link so the customer can track points & redeem rewards",

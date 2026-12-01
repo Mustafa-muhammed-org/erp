@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -6,6 +6,7 @@ import {
   Award,
   CheckCircle2,
   Gift,
+  KeyRound,
   Languages,
   LogOut,
   Moon,
@@ -52,6 +53,12 @@ interface PublicStoreLoyaltyPortalProps {
   slug: string;
 }
 
+function toWesternDigits(input: string): string {
+  return input
+    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0));
+}
+
 export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPortalProps) {
   const { effectiveLanguage, setLocale, effectiveTheme, setTheme } = useSettings();
   const lang: 'ar' | 'en' = effectiveLanguage === 'ar' ? 'ar' : 'en';
@@ -67,7 +74,11 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
 
   const [phoneInput, setPhoneInput] = useState('');
   const [nameInput, setNameInput] = useState('');
-  const [needsNameToJoin, setNeedsNameToJoin] = useState(false);
+  const [authStep, setAuthStep] = useState<'phone' | 'pin' | 'register'>('phone');
+  const [customerExists, setCustomerExists] = useState(false);
+  const [customerFirstName, setCustomerFirstName] = useState<string | null>(null);
+  const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '']);
+  const pinInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const [isJoining, setIsJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
 
@@ -85,7 +96,7 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
   const [showIosGuide, setShowIosGuide] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
 
-  const storageKey = `wl_loyalty_token_${slug.toLowerCase()}`;
+  const storageKey = `wl_loyalty_session_${slug.toLowerCase()}`;
   const brandColor = portal?.brandColorHex || '#2563EB';
   const appTitle = portal?.appDisplayName || portal?.storeName || '';
 
@@ -136,10 +147,10 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     };
   }, [slug]);
 
-  // Restore saved member card token for this store if present
+  // Restore saved member session token for this store if present
   useEffect(() => {
     if (!portal || typeof window === 'undefined') return;
-    const savedToken = sessionStorage.getItem(storageKey);
+    const savedToken = localStorage.getItem(storageKey);
     if (!savedToken) return;
     fetchPublicLoyaltyCard(savedToken)
       .then((c) => {
@@ -151,7 +162,7 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
         }
       })
       .catch(() => {
-        sessionStorage.removeItem(storageKey);
+        localStorage.removeItem(storageKey);
       });
   }, [portal, storageKey]);
 
@@ -204,42 +215,80 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     setTimeout(() => setActionToast(null), 4000);
   };
 
-  const handleLookupOrJoin = async (e: React.FormEvent) => {
+  const handleCheckPhone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phoneInput.trim()) return;
+    const cleanedPhone = toWesternDigits(phoneInput).trim();
+    if (!cleanedPhone) return;
     setIsJoining(true);
     setJoinError(null);
 
     try {
-      const res = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/lookup-or-join`, {
+      const res = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/check-phone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cleanedPhone })
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        const code = json?.errorCode || 'ERR_INVALID_PHONE_NUMBER';
+        setJoinError(getTranslation(lang, `errors.${code}`) || code);
+        return;
+      }
+
+      const data = json.data as { exists: boolean; hasPin: boolean; customerFirstName?: string };
+      setCustomerExists(Boolean(data.exists));
+      setCustomerFirstName(data.customerFirstName || null);
+      setPinDigits(['', '', '', '']);
+      setAuthStep(data.exists && data.hasPin ? 'pin' : 'register');
+      setTimeout(() => pinInputRefs.current[0]?.focus(), 50);
+    } catch {
+      setJoinError(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsJoining(false);
+    }
+  };
+
+  const handleVerifyOrRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pin = toWesternDigits(pinDigits.join('')).trim();
+    if (pin.length !== 4) {
+      setJoinError(getTranslation(lang, 'errors.ERR_INVALID_PIN_FORMAT'));
+      return;
+    }
+
+    setIsJoining(true);
+    setJoinError(null);
+    try {
+      const res = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/verify-or-register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          phone: phoneInput.trim(),
-          name: needsNameToJoin ? nameInput.trim() : undefined
+          phone: toWesternDigits(phoneInput).trim(),
+          pin,
+          name: authStep === 'register' && !customerExists ? nameInput.trim() : undefined
         })
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
         const code = json?.errorCode || 'ERR_LOYALTY_PORTAL_JOIN_FAILED';
-        if (code === 'ERR_LOYALTY_NAME_REQUIRED_FOR_JOIN') {
-          setNeedsNameToJoin(true);
-          setJoinError(wlTr('enterNameToJoinHint'));
-        } else {
-          setJoinError(getTranslation(lang, `errors.${code}`) || code);
+        let msg = getTranslation(lang, `errors.${code}`) || code;
+        if (code === 'ERR_INVALID_LOYALTY_PIN' && typeof json?.metadata?.remainingAttempts === 'number') {
+          msg = `${msg} (${dwTr('remainingAttemptsLabel').replace('{count}', formatLatinNumber(json.metadata.remainingAttempts))})`;
         }
+        setJoinError(msg);
         return;
       }
 
       const data = json.data;
       setCard(data.card);
       setCurrencyEquivalent(Number(data.currencyEquivalent) || 0);
-      setNeedsNameToJoin(false);
+      setAuthStep('phone');
       if (data.isNewMember && Number(data.welcomeBonusGranted) > 0) {
         setWelcomeGrantedBanner(Number(data.welcomeBonusGranted));
       }
-      if (data.card?.loyaltyCardToken && typeof window !== 'undefined') {
-        sessionStorage.setItem(storageKey, data.card.loyaltyCardToken);
+      const token = data.sessionToken || data.card?.loyaltyCardToken;
+      if (token && typeof window !== 'undefined') {
+        localStorage.setItem(storageKey, token);
       }
     } catch {
       setJoinError(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
@@ -248,15 +297,41 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     }
   };
 
+  const handlePinDigitChange = (index: number, rawValue: string) => {
+    const western = toWesternDigits(rawValue).replace(/\D/g, '');
+    if (western.length > 1) {
+      const next = ['', '', '', ''];
+      for (let i = 0; i < 4; i++) next[i] = western[i] || '';
+      setPinDigits(next);
+      const focusIdx = Math.min(3, western.length - 1);
+      pinInputRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...pinDigits];
+    next[index] = western;
+    setPinDigits(next);
+    if (western && index < 3) {
+      pinInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handlePinKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !pinDigits[index] && index > 0) {
+      pinInputRefs.current[index - 1]?.focus();
+    }
+  };
+
   const handleLogoutMember = () => {
     if (typeof window !== 'undefined') {
-      sessionStorage.removeItem(storageKey);
+      localStorage.removeItem(storageKey);
     }
     setCard(null);
     setWelcomeGrantedBanner(0);
     setPhoneInput('');
     setNameInput('');
-    setNeedsNameToJoin(false);
+    setPinDigits(['', '', '', '']);
+    setAuthStep('phone');
+    setJoinError(null);
   };
 
   const handleInstallApp = async () => {
@@ -474,79 +549,148 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
             <p className="text-xs text-muted-foreground">{wlTr('programPausedDesc')}</p>
           </div>
         ) : !card ? (
-          /* Phone Lookup / Join Form */
+          /* Two-Step Secure Phone + 4-Digit PIN Login / Registration */
           <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-4">
             <div className="text-center space-y-1.5">
               <div
                 className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-white shadow-sm"
                 style={{ backgroundColor: brandColor }}
               >
-                <Award className="w-6 h-6" />
+                {authStep === 'phone' ? <Award className="w-6 h-6" /> : <KeyRound className="w-6 h-6" />}
               </div>
-              <h2 className="text-base font-bold text-foreground">{wlTr('joinCardTitle')}</h2>
+              <h2 className="text-base font-bold text-foreground">
+                {authStep === 'phone'
+                  ? wlTr('joinCardTitle')
+                  : authStep === 'pin'
+                    ? (customerFirstName
+                        ? dwTr('welcomeBackName').replace('{name}', customerFirstName)
+                        : dwTr('enterPinTitle'))
+                    : wlTr('createPinCardTitle')}
+              </h2>
               <p className="text-xs text-muted-foreground">
-                {portal.welcomeBonusPoints > 0
-                  ? wlTr('joinCardSubtitleWithBonus').replace('{points}', formatLatinNumber(portal.welcomeBonusPoints))
-                  : wlTr('joinCardSubtitle')}
+                {authStep === 'phone'
+                  ? (portal.welcomeBonusPoints > 0
+                      ? wlTr('joinCardSubtitleWithBonus').replace('{points}', formatLatinNumber(portal.welcomeBonusPoints))
+                      : wlTr('joinCardSubtitle'))
+                  : authStep === 'pin'
+                    ? dwTr('enterFourDigitPinPrompt')
+                    : dwTr('createFourDigitPinPrompt')}
               </p>
             </div>
 
-            <form onSubmit={handleLookupOrJoin} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-foreground mb-1">
-                  {wlTr('phoneLabel')}
-                </label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-muted-foreground absolute top-1/2 -translate-y-1/2 start-3" />
-                  <input
-                    type="tel"
-                    dir="ltr"
-                    required
-                    placeholder="0770 000 0000"
-                    value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
-                    className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-border bg-background text-sm font-mono focus:outline-none focus:ring-2"
-                    style={{ ['--tw-ring-color' as any]: brandColor }}
-                  />
-                </div>
-              </div>
-
-              {needsNameToJoin && (
+            {authStep === 'phone' ? (
+              <form onSubmit={handleCheckPhone} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-foreground mb-1">
-                    {wlTr('fullNameLabel')}
+                    {wlTr('phoneLabel')}
                   </label>
                   <div className="relative">
-                    <UserPlus className="w-4 h-4 text-muted-foreground absolute top-1/2 -translate-y-1/2 start-3" />
+                    <Phone className="w-4 h-4 text-muted-foreground absolute top-1/2 -translate-y-1/2 start-3" />
                     <input
-                      type="text"
+                      type="tel"
+                      dir="ltr"
                       required
-                      placeholder={wlTr('fullNamePlaceholder')}
-                      value={nameInput}
-                      onChange={(e) => setNameInput(e.target.value)}
-                      className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2"
+                      placeholder="0770 000 0000"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(toWesternDigits(e.target.value))}
+                      className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-border bg-background text-sm font-mono focus:outline-none focus:ring-2"
+                      style={{ ['--tw-ring-color' as any]: brandColor }}
                     />
                   </div>
                 </div>
-              )}
 
-              {joinError && (
-                <p className="text-xs font-medium text-red-600 dark:text-red-400 m-0">{joinError}</p>
-              )}
+                {joinError && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400 m-0">{joinError}</p>
+                )}
 
-              <button
-                type="submit"
-                disabled={isJoining}
-                className="w-full py-2.5 rounded-xl text-sm font-bold text-white shadow-sm disabled:opacity-60 transition-opacity"
-                style={{ backgroundColor: brandColor }}
-              >
-                {isJoining
-                  ? wlTr('checking')
-                  : needsNameToJoin
-                    ? wlTr('createMyCardButton')
-                    : wlTr('viewMyPointsButton')}
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={isJoining}
+                  className="w-full py-2.5 rounded-xl text-sm font-bold text-white shadow-sm disabled:opacity-60 transition-opacity"
+                  style={{ backgroundColor: brandColor }}
+                >
+                  {isJoining ? wlTr('checking') : dwTr('continueBtn')}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyOrRegister} className="space-y-4">
+                {authStep === 'register' && !customerExists && (
+                  <div>
+                    <label className="block text-xs font-semibold text-foreground mb-1">
+                      {wlTr('fullNameLabel')}
+                    </label>
+                    <div className="relative">
+                      <UserPlus className="w-4 h-4 text-muted-foreground absolute top-1/2 -translate-y-1/2 start-3" />
+                      <input
+                        type="text"
+                        required
+                        placeholder={wlTr('fullNamePlaceholder')}
+                        value={nameInput}
+                        onChange={(e) => setNameInput(e.target.value)}
+                        className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-foreground text-center">
+                    {authStep === 'pin' ? dwTr('enterFourDigitPinPrompt') : dwTr('createFourDigitPinPrompt')}
+                  </label>
+                  <div dir="ltr" className="flex items-center justify-center gap-2.5">
+                    {pinDigits.map((digit, idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => { pinInputRefs.current[idx] = el; }}
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={digit}
+                        onChange={(e) => handlePinDigitChange(idx, e.target.value)}
+                        onKeyDown={(e) => handlePinKeyDown(idx, e)}
+                        className="w-12 h-13 text-center text-lg font-mono font-bold rounded-xl border border-border bg-background focus:outline-none focus:ring-2"
+                        style={{ ['--tw-ring-color' as any]: brandColor }}
+                      />
+                    ))}
+                  </div>
+                  {authStep === 'pin' && (
+                    <p className="text-[11px] text-muted-foreground text-center m-0 pt-1">
+                      {dwTr('forgotPinCashierHint')}
+                    </p>
+                  )}
+                </div>
+
+                {joinError && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400 text-center m-0">{joinError}</p>
+                )}
+
+                <div className="space-y-2">
+                  <button
+                    type="submit"
+                    disabled={isJoining}
+                    className="w-full py-2.5 rounded-xl text-sm font-bold text-white shadow-sm disabled:opacity-60 transition-opacity"
+                    style={{ backgroundColor: brandColor }}
+                  >
+                    {isJoining
+                      ? wlTr('checking')
+                      : authStep === 'pin'
+                        ? wlTr('viewMyPointsButton')
+                        : wlTr('createMyCardButton')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthStep('phone');
+                      setPinDigits(['', '', '', '']);
+                      setJoinError(null);
+                    }}
+                    className="w-full py-2 rounded-xl border border-border text-xs font-semibold text-muted-foreground hover:bg-muted"
+                  >
+                    {dwTr('changePhoneBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         ) : (
           /* Authenticated Customer Digital Card */

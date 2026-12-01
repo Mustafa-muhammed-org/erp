@@ -422,7 +422,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             appDisplayName: remote.appDisplayName ?? undefined,
             logoUrl: remote.logoUrl ?? undefined,
             brandColorHex: remote.brandColorHex || '#2563EB',
-            welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10
+            welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+            requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true
           };
           setLoyaltyForm(synced);
           saveStoredLoyaltySettings(synced);
@@ -1954,6 +1955,14 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                 description={lTr('enabledDesc')}
                 checked={loyaltyForm.isLoyaltyEnabled}
                 onToggle={() => setLoyaltyForm(prev => ({ ...prev, isLoyaltyEnabled: !prev.isLoyaltyEnabled }))}
+                isAr={isAr}
+              />
+
+              <SwitchRow
+                title={lTr('requirePinOnPosLabel')}
+                description={lTr('requirePinOnPosDesc')}
+                checked={loyaltyForm.requirePinOnPosRedemption !== false}
+                onToggle={() => setLoyaltyForm(prev => ({ ...prev, requirePinOnPosRedemption: prev.requirePinOnPosRedemption === false }))}
                 isAr={isAr}
               />
 

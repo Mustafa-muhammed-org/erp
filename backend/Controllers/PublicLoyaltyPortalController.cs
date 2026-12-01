@@ -200,6 +200,201 @@ public class PublicLoyaltyPortalController : ControllerBase
         return File(pngBytes, "image/png");
     }
 
+    [HttpPost("{slug}/check-phone")]
+    public async Task<ActionResult<ApiResponse<CheckPhoneResponseDto>>> CheckPhone(
+        [FromRoute] string slug,
+        [FromBody] CheckPhoneRequestDto request,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveStoreBySlugAsync(slug, ct);
+        if (resolved == null)
+        {
+            return NotFound(ApiResponse<CheckPhoneResponseDto>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+        if (!resolved.Settings.IsLoyaltyEnabled)
+        {
+            return BadRequest(ApiResponse<CheckPhoneResponseDto>.Fail("ERR_LOYALTY_DISABLED", "LOYALTY"));
+        }
+
+        var normalizedPhone = NormalizeIraqPhone(request.Phone);
+        if (string.IsNullOrWhiteSpace(normalizedPhone))
+        {
+            return BadRequest(ApiResponse<CheckPhoneResponseDto>.Fail("ERR_INVALID_PHONE_NUMBER", "LOYALTY"));
+        }
+
+        var tenantId = resolved.Tenant.Id;
+        var customer = await _context.Customers
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c =>
+                c.TenantId == tenantId &&
+                c.IsActive &&
+                !c.IsDefaultCashCustomer &&
+                c.Phone != null &&
+                (c.Phone == normalizedPhone || c.NormalizedPhone == normalizedPhone), ct);
+
+        var firstName = customer?.Name?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return Ok(ApiResponse<CheckPhoneResponseDto>.Ok(new CheckPhoneResponseDto
+        {
+            Exists = customer != null,
+            HasPin = customer != null && !string.IsNullOrEmpty(customer.LoyaltyPinHash),
+            CustomerFirstName = firstName
+        }));
+    }
+
+    [HttpPost("{slug}/verify-or-register")]
+    public async Task<ActionResult<ApiResponse<PublicLoyaltyCustomerCardResponseDto>>> VerifyOrRegister(
+        [FromRoute] string slug,
+        [FromBody] VerifyOrRegisterPinRequestDto request,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveStoreBySlugAsync(slug, ct);
+        if (resolved == null)
+        {
+            return NotFound(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+        if (!resolved.Settings.IsLoyaltyEnabled)
+        {
+            return BadRequest(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_DISABLED", "LOYALTY"));
+        }
+
+        var normalizedPhone = NormalizeIraqPhone(request.Phone);
+        if (string.IsNullOrWhiteSpace(normalizedPhone))
+        {
+            return BadRequest(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_INVALID_PHONE_NUMBER", "LOYALTY"));
+        }
+
+        var normalizedPin = NormalizeWesternDigits(request.Pin);
+        if (normalizedPin.Length != 4 || !normalizedPin.All(char.IsAsciiDigit))
+        {
+            return BadRequest(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_INVALID_PIN_FORMAT", "LOYALTY"));
+        }
+
+        var tenantId = resolved.Tenant.Id;
+        var customer = await _context.Customers
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(c =>
+                c.TenantId == tenantId &&
+                c.IsActive &&
+                !c.IsDefaultCashCustomer &&
+                c.Phone != null &&
+                (c.Phone == normalizedPhone || c.NormalizedPhone == normalizedPhone), ct);
+
+        if (customer != null && !string.IsNullOrEmpty(customer.LoyaltyPinHash))
+        {
+            var nowOffset = DateTimeOffset.UtcNow;
+            if (customer.LoyaltyPinLockedUntil.HasValue && customer.LoyaltyPinLockedUntil.Value > nowOffset)
+            {
+                return StatusCode(429, ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_PIN_LOCKED", "LOYALTY"));
+            }
+
+            if (!PasswordHasher.Verify(normalizedPin, customer.LoyaltyPinHash))
+            {
+                customer.LoyaltyFailedPinAttempts += 1;
+                if (customer.LoyaltyFailedPinAttempts >= 5)
+                {
+                    customer.LoyaltyPinLockedUntil = nowOffset.AddMinutes(15);
+                }
+                customer.UpdatedAt = DateTime.UtcNow;
+                await _context.SaveChangesAsync(ct);
+
+                var remaining = Math.Max(0, 5 - customer.LoyaltyFailedPinAttempts);
+                return Unauthorized(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail(
+                    "ERR_INVALID_LOYALTY_PIN",
+                    "LOYALTY",
+                    new Dictionary<string, object> { ["remainingAttempts"] = remaining }));
+            }
+
+            customer.LoyaltyFailedPinAttempts = 0;
+            customer.LoyaltyPinLockedUntil = null;
+            customer.LoyaltyCardToken ??= LoyaltyTokenHelper.GenerateUrlSafeCardToken();
+            customer.LoyaltyMemberCode ??= $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}";
+            customer.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync(ct);
+
+            var existingResponse = await BuildCustomerCardResponseAsync(resolved, customer, false, 0, ct);
+            return Ok(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Ok(existingResponse));
+        }
+
+        var isNewMember = false;
+        var welcomeGranted = 0;
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        try
+        {
+            if (customer == null)
+            {
+                var trimmedName = request.Name?.Trim();
+                if (string.IsNullOrWhiteSpace(trimmedName))
+                {
+                    await tx.RollbackAsync(ct);
+                    return BadRequest(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_NAME_REQUIRED_FOR_JOIN", "LOYALTY"));
+                }
+
+                isNewMember = true;
+                var now = DateTime.UtcNow;
+                welcomeGranted = Math.Max(0, resolved.Settings.WelcomeBonusPoints);
+                customer = new Customer
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId,
+                    Code = $"CUS-{DateTime.UtcNow:yyyyMMdd}-{RandomNumberGenerator.GetInt32(1000, 9999)}",
+                    Name = trimmedName,
+                    Phone = normalizedPhone,
+                    NormalizedPhone = normalizedPhone,
+                    LoyaltyPointsBalance = welcomeGranted,
+                    LoyaltyMemberCode = $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}",
+                    LoyaltyCardToken = LoyaltyTokenHelper.GenerateUrlSafeCardToken(),
+                    LoyaltyPinHash = PasswordHasher.Hash(normalizedPin),
+                    LoyaltyFailedPinAttempts = 0,
+                    IsActive = true,
+                    IsDefaultCashCustomer = false,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                _context.Customers.Add(customer);
+
+                if (welcomeGranted > 0)
+                {
+                    _context.LoyaltyTransactions.Add(new LoyaltyTransaction
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        CustomerId = customer.Id,
+                        Type = LoyaltyTransactionTypes.WelcomeBonus,
+                        PointsChange = welcomeGranted,
+                        ProfitBasis = 0m,
+                        BalanceAfter = welcomeGranted,
+                        Notes = "Welcome bonus on loyalty portal join",
+                        CreatedBy = "CustomerPortal",
+                        CreatedAt = now
+                    });
+                }
+            }
+            else
+            {
+                // Legacy customer without PIN: set their new 4-digit PIN
+                customer.LoyaltyPinHash = PasswordHasher.Hash(normalizedPin);
+                customer.LoyaltyFailedPinAttempts = 0;
+                customer.LoyaltyPinLockedUntil = null;
+                customer.LoyaltyCardToken ??= LoyaltyTokenHelper.GenerateUrlSafeCardToken();
+                customer.LoyaltyMemberCode ??= $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}";
+                customer.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _context.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            await tx.RollbackAsync(ct);
+            _logger.LogError(ex, "Error during verify-or-register for slug {Slug}", slug);
+            return StatusCode(500, ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_PORTAL_JOIN_FAILED", "LOYALTY"));
+        }
+
+        var response = await BuildCustomerCardResponseAsync(resolved, customer, isNewMember, welcomeGranted, ct);
+        return Ok(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Ok(response));
+    }
+
     [HttpPost("{slug}/lookup-or-join")]
     public async Task<ActionResult<ApiResponse<PublicLoyaltyCustomerCardResponseDto>>> LookupOrJoin(
         [FromRoute] string slug,
@@ -376,6 +571,7 @@ public class PublicLoyaltyPortalController : ControllerBase
             BrandColorHex = resolved.BrandColorHex,
             AppDisplayName = resolved.AppDisplayName,
             PublicSlug = resolved.EffectiveSlug,
+            SessionToken = customer.LoyaltyCardToken ?? string.Empty,
             Card = new PublicLoyaltyCardDto
             {
                 StoreName = resolved.Tenant.Name,
@@ -394,10 +590,119 @@ public class PublicLoyaltyPortalController : ControllerBase
         return Ok(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Ok(response));
     }
 
-    private static string NormalizeIraqPhone(string? raw)
+    private async Task<PublicLoyaltyCustomerCardResponseDto> BuildCustomerCardResponseAsync(
+        ResolvedStoreLoyalty resolved,
+        Customer customer,
+        bool isNewMember,
+        int welcomeGranted,
+        CancellationToken ct)
+    {
+        var tenantId = resolved.Tenant.Id;
+        var recentTxs = await _context.LoyaltyTransactions
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(lt => lt.TenantId == tenantId && lt.CustomerId == customer.Id)
+            .OrderByDescending(lt => lt.CreatedAt)
+            .Take(20)
+            .Select(lt => new PublicLoyaltyTransactionDto
+            {
+                Id = lt.Id,
+                Type = lt.Type,
+                PointsChange = lt.PointsChange,
+                BalanceAfter = lt.BalanceAfter,
+                Notes = lt.Notes,
+                CreatedAt = lt.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        var activeVouchers = await _context.LoyaltyRedemptionVouchers
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(r => r.Reward)
+            .Where(r => r.TenantId == tenantId && r.CustomerId == customer.Id && r.Status == LoyaltyRedemptionStatuses.PendingPickup)
+            .OrderByDescending(r => r.CreatedAt)
+            .Select(r => new PublicLoyaltyVoucherDto
+            {
+                Id = r.Id,
+                VoucherCode = r.VoucherCode,
+                Status = r.Status,
+                PointsSpent = r.PointsSpent,
+                RewardId = r.RewardId,
+                RewardTitle = r.Reward != null ? r.Reward.Title : string.Empty,
+                RewardImageUrl = r.Reward != null ? r.Reward.ImageUrl : null,
+                CreatedAt = r.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        var rewards = await _context.LoyaltyRewards
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(r => r.TenantId == tenantId && r.IsActive)
+            .OrderBy(r => r.DisplayOrder)
+            .ThenBy(r => r.PointsCost)
+            .Select(r => new PublicLoyaltyRewardItemDto
+            {
+                Id = r.Id,
+                Title = r.Title,
+                Description = r.Description,
+                ImageUrl = r.ImageUrl,
+                PointsCost = r.PointsCost,
+                InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
+                    .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == tenantId && ws.ProductId == r.ProductId.Value)
+                    .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
+            })
+            .ToListAsync(ct);
+
+        var currencyEquivalent = resolved.Settings.PointsRedemptionUnit > 0m
+            ? Math.Round((customer.LoyaltyPointsBalance / resolved.Settings.PointsRedemptionUnit) * resolved.Settings.CurrencyValuePerUnit, 4)
+            : 0m;
+
+        return new PublicLoyaltyCustomerCardResponseDto
+        {
+            IsNewMember = isNewMember,
+            WelcomeBonusGranted = welcomeGranted,
+            CurrencyEquivalent = Math.Max(0m, currencyEquivalent),
+            MinRedeemablePoints = resolved.Settings.MinRedeemablePoints,
+            PointsRedemptionUnit = resolved.Settings.PointsRedemptionUnit,
+            CurrencyValuePerUnit = resolved.Settings.CurrencyValuePerUnit,
+            BrandColorHex = resolved.BrandColorHex,
+            AppDisplayName = resolved.AppDisplayName,
+            PublicSlug = resolved.EffectiveSlug,
+            SessionToken = customer.LoyaltyCardToken ?? string.Empty,
+            Card = new PublicLoyaltyCardDto
+            {
+                StoreName = resolved.Tenant.Name,
+                StoreLogo = resolved.LogoUrl,
+                CustomerName = customer.Name,
+                LoyaltyMemberCode = customer.LoyaltyMemberCode ?? string.Empty,
+                LoyaltyCardToken = customer.LoyaltyCardToken ?? string.Empty,
+                LoyaltyPointsBalance = customer.LoyaltyPointsBalance,
+                IsLoyaltyEnabled = resolved.Settings.IsLoyaltyEnabled,
+                RecentTransactions = recentTxs,
+                ActiveVouchers = activeVouchers,
+                Rewards = rewards
+            }
+        };
+    }
+
+    private static string NormalizeWesternDigits(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-        var digits = new string(raw.Where(char.IsDigit).ToArray());
+        Span<char> buf = stackalloc char[raw.Length];
+        int len = 0;
+        foreach (var ch in raw.Trim())
+        {
+            if (ch >= '0' && ch <= '9') { buf[len++] = ch; }
+            else if (ch >= '\u0660' && ch <= '\u0669') { buf[len++] = (char)('0' + (ch - '\u0660')); }
+            else if (ch >= '\u06F0' && ch <= '\u06F9') { buf[len++] = (char)('0' + (ch - '\u06F0')); }
+        }
+        return new string(buf[..len]);
+    }
+
+    private static string NormalizeIraqPhone(string? raw)
+    {
+        var digits = NormalizeWesternDigits(raw);
+        if (string.IsNullOrEmpty(digits)) return string.Empty;
         if (digits.StartsWith("00964") && digits.Length >= 15)
         {
             digits = "0" + digits[5..];
