@@ -599,6 +599,10 @@ public class SalesInvoice : ITenantEntity
     [Column("payment_method")]
     public string PaymentMethod { get; set; } = "CASH";
 
+    [MaxLength(150)]
+    [Column("created_by")]
+    public string CreatedBy { get; set; } = "System";
+
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

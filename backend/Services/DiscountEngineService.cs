@@ -475,6 +475,7 @@ public class DiscountEngineService : IDiscountEngineService
                 Source = isPosSource ? nameof(InvoiceSource.POS) : nameof(InvoiceSource.StandardInvoice),
                 PaymentMethod = request.PaymentMethod,
                 PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
+                CreatedBy = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : (string.IsNullOrWhiteSpace(request.CashierId) ? "System" : request.CashierId),
                 CreatedAt = DateTime.UtcNow
             };
 

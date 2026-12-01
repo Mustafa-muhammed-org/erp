@@ -6,3 +6,6 @@ ALTER TABLE customers
 
 ALTER TABLE loyalty_settings
     ADD COLUMN IF NOT EXISTS require_pin_on_pos_redemption BOOLEAN NOT NULL DEFAULT TRUE;
+
+ALTER TABLE sales_invoices
+    ALTER COLUMN created_by SET DEFAULT 'System';
