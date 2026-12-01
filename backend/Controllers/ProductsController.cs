@@ -284,6 +284,21 @@ public class ProductsController : ControllerBase
             }
         }
 
+        _auditLogService.QueueLog(
+            action: "PRODUCT_CREATE",
+            entityName: "products",
+            entityId: product.Sku,
+            oldValues: null,
+            newValues: new
+            {
+                sku = product.Sku,
+                name = product.Name,
+                costPrice = product.CostPrice,
+                sellingPrice = product.SellingPrice,
+                openingQty = dto.InitialStock ?? 0
+            },
+            tenantIdOverride: product.TenantId);
+
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
         return CreatedAtAction(nameof(GetProducts), new { id = product.Id }, product);
@@ -399,6 +414,14 @@ public class ProductsController : ControllerBase
         {
             return NotFound(new { success = false, errorCode = "ERR_PRODUCT_NOT_FOUND", message = "الصنف غير موجود" });
         }
+
+        _auditLogService.QueueLog(
+            action: "PRODUCT_DELETE",
+            entityName: "products",
+            entityId: product.Sku,
+            oldValues: new { sku = product.Sku, name = product.Name, sellingPrice = product.SellingPrice },
+            newValues: null,
+            tenantIdOverride: product.TenantId);
 
         _context.Products.Remove(product);
         await _context.SaveChangesAsync();

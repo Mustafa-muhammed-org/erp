@@ -153,6 +153,26 @@ public class LoyaltyService : ILoyaltyService
             existing.UpdatedAt = now;
         }
 
+        _context.AuditLogs.Add(new AuditLog
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantId,
+            UserId = actorName,
+            Username = actorName,
+            Action = "LOYALTY_SETTINGS_UPDATE",
+            EntityName = "loyalty_settings",
+            EntityId = existing.PublicSlug ?? existing.Id.ToString(),
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                isLoyaltyEnabled = existing.IsLoyaltyEnabled,
+                profitUnitAmount = existing.ProfitUnitAmount,
+                pointsEarnedPerUnit = existing.PointsEarnedPerUnit,
+                publicSlug = existing.PublicSlug,
+                requirePinOnPosRedemption = existing.RequirePinOnPosRedemption
+            }),
+            Timestamp = now
+        });
+
         await _context.SaveChangesAsync(ct);
         return MapSettingsToDto(existing);
     }

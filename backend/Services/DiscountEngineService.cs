@@ -891,6 +891,26 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 var auditTenantId = salesInvoice.TenantId ?? _context.CurrentTenantId;
 
+                _auditLogService.QueueLog(
+                    action: "POS_SALE",
+                    entityName: "sales_invoices",
+                    entityId: salesInvoice.InvoiceNumber,
+                    oldValues: null,
+                    newValues: new
+                    {
+                        invoiceNumber = salesInvoice.InvoiceNumber,
+                        paymentMethod = salesInvoice.PaymentMethod,
+                        totalAmount = salesInvoice.TotalAmount,
+                        itemsCount = invoiceItems.Count,
+                        customerName = salesInvoice.CustomerName,
+                        loyaltyPointsEarned = salesInvoice.LoyaltyPointsEarned,
+                        loyaltyPointsRedeemed = salesInvoice.LoyaltyPointsRedeemed,
+                        shiftId = salesInvoice.ShiftId
+                    },
+                    tenantIdOverride: auditTenantId,
+                    userIdOverride: request.CashierId,
+                    usernameOverride: actorName);
+
                 foreach (var ov in manualOverrideAuditItems)
                 {
                     _auditLogService.QueueLog(

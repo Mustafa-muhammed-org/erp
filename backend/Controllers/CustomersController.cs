@@ -226,6 +226,24 @@ public class CustomersController : ControllerBase
         };
 
         _context.Customers.Add(customer);
+        _context.AuditLogs.Add(new AuditLog
+        {
+            Id = Guid.NewGuid(),
+            TenantId = customer.TenantId,
+            UserId = User.Identity?.Name ?? "System",
+            Username = User.Identity?.Name ?? "System",
+            Action = "CUSTOMER_CREATE",
+            EntityName = "customers",
+            EntityId = customer.Code,
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                code = customer.Code,
+                name = customer.Name,
+                phone = customer.Phone,
+                creditLimit = customer.CreditLimit
+            }),
+            Timestamp = now
+        });
         await _context.SaveChangesAsync();
 
         return Ok(new
