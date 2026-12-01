@@ -46,11 +46,13 @@ public class LoyaltyService : ILoyaltyService
 {
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IWebPushService? _webPushService;
 
-    public LoyaltyService(AppDbContext context, ITenantProvider tenantProvider)
+    public LoyaltyService(AppDbContext context, ITenantProvider tenantProvider, IWebPushService? webPushService = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
+        _webPushService = webPushService;
     }
 
     public async Task<LoyaltySettingsDto> GetSettingsAsync(CancellationToken ct = default)
@@ -688,6 +690,25 @@ public class LoyaltyService : ILoyaltyService
         });
 
         await _context.SaveChangesAsync(ct);
+
+        if (_webPushService != null && _webPushService.IsConfigured)
+        {
+            var subs = await _context.LoyaltyPushSubscriptions
+                .IgnoreQueryFilters()
+                .Where(s => s.TenantId == tenantId && s.IsActive && (!note.CustomerId.HasValue || s.CustomerId == note.CustomerId))
+                .ToListAsync(ct);
+
+            if (subs.Count > 0)
+            {
+                var targetUrl = $"/l/{Uri.EscapeDataString(effectiveSlug)}";
+                foreach (var sub in subs)
+                {
+                    await _webPushService.SendAsync(sub, note.Title, note.Body, targetUrl, ct);
+                }
+                await _context.SaveChangesAsync(ct);
+            }
+        }
+
         return new LoyaltyNotificationDto
         {
             Id = note.Id,

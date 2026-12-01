@@ -17,13 +17,16 @@ public class PublicLoyaltyPortalController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILogger<PublicLoyaltyPortalController> _logger;
+    private readonly IWebPushService? _webPushService;
 
     public PublicLoyaltyPortalController(
         AppDbContext context,
-        ILogger<PublicLoyaltyPortalController> logger)
+        ILogger<PublicLoyaltyPortalController> logger,
+        IWebPushService? webPushService = null)
     {
         _context = context;
         _logger = logger;
+        _webPushService = webPushService;
     }
 
     private sealed record ResolvedStoreLoyalty(Tenant Tenant, LoyaltySettings Settings, string EffectiveSlug, string AppDisplayName, string BrandColorHex, string? LogoUrl);
@@ -200,6 +203,16 @@ public class PublicLoyaltyPortalController : ControllerBase
         return File(pngBytes, "image/png");
     }
 
+    [HttpGet("{slug}/vapid-public-key")]
+    public IActionResult GetVapidPublicKey([FromRoute] string slug)
+    {
+        return Ok(new
+        {
+            configured = _webPushService?.IsConfigured ?? false,
+            publicKey = _webPushService?.PublicKey
+        });
+    }
+
     [HttpPost("{slug}/push-subscribe")]
     public async Task<ActionResult<ApiResponse<object>>> SubscribePush(
         [FromRoute] string slug,
@@ -341,6 +354,20 @@ public class PublicLoyaltyPortalController : ControllerBase
         };
         _context.LoyaltyNotifications.Add(note);
         await _context.SaveChangesAsync(ct);
+
+        if (_webPushService != null && _webPushService.IsConfigured)
+        {
+            var subs = await _context.LoyaltyPushSubscriptions
+                .IgnoreQueryFilters()
+                .Where(s => s.TenantId == resolved.Tenant.Id && s.IsActive && (customerId == null || s.CustomerId == customerId))
+                .ToListAsync(ct);
+            var url = $"/l/{Uri.EscapeDataString(resolved.EffectiveSlug)}";
+            foreach (var sub in subs)
+            {
+                await _webPushService.SendAsync(sub, note.Title, note.Body, url, ct);
+            }
+            if (subs.Count > 0) await _context.SaveChangesAsync(ct);
+        }
 
         return Ok(ApiResponse<LoyaltyNotificationDto>.Ok(new LoyaltyNotificationDto
         {

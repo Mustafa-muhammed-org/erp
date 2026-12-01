@@ -101,6 +101,7 @@ builder.Services.AddScoped<IPurchaseReturnService, PurchaseReturnService>();
 builder.Services.AddScoped<ISerialTrackingService, SerialTrackingService>();
 builder.Services.AddScoped<ISalesReturnService, SalesReturnService>();
 builder.Services.AddScoped<ILoyaltyService, LoyaltyService>();
+builder.Services.AddHttpClient<IWebPushService, WebPushService>();
 builder.Services.AddScoped<ILoyaltyRewardsService, LoyaltyRewardsService>();
 builder.Services.AddScoped<IPartnersService, PartnersService>();
 builder.Services.AddScoped<IRecurringExpenseService, RecurringExpenseService>();

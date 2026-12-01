@@ -420,10 +420,24 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.register('/sw.js').catch(() => null);
         if (reg && 'pushManager' in reg) {
-          const existingSub = await reg.pushManager.getSubscription().catch(() => null);
-          if (existingSub) {
-            const raw = existingSub.toJSON();
-            endpoint = existingSub.endpoint;
+          await navigator.serviceWorker.ready.catch(() => null);
+          let activeSub = await reg.pushManager.getSubscription().catch(() => null);
+          if (!activeSub) {
+            const vapidRes = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/vapid-public-key`).catch(() => null);
+            const vapidJson = vapidRes?.ok ? await vapidRes.json().catch(() => null) : null;
+            if (vapidJson?.publicKey) {
+              const pad = '='.repeat((4 - (vapidJson.publicKey.length % 4)) % 4);
+              const b64 = (vapidJson.publicKey + pad).replace(/-/g, '+').replace(/_/g, '/');
+              const rawKey = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+              activeSub = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: rawKey
+              }).catch(() => null);
+            }
+          }
+          if (activeSub) {
+            const raw = activeSub.toJSON();
+            endpoint = activeSub.endpoint;
             p256dh = raw.keys?.p256dh;
             auth = raw.keys?.auth;
           }
