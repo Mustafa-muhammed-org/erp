@@ -261,11 +261,13 @@ export const TenantPlanProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     window.addEventListener('zilox_query_invalidate', handleSync);
     window.addEventListener('zilox_features_updated', handleSync);
     window.addEventListener('storage', handleSync);
+    window.addEventListener('focus', handleSync);
     return () => {
       window.removeEventListener('zilox_subscription_updated', handleSync);
       window.removeEventListener('zilox_query_invalidate', handleSync);
       window.removeEventListener('zilox_features_updated', handleSync);
       window.removeEventListener('storage', handleSync);
+      window.removeEventListener('focus', handleSync);
     };
   }, [refreshSubscription]);
 
@@ -298,11 +300,12 @@ export const TenantPlanProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const isFeatureVisible = useCallback(
     (featureKey: PlanFeatureKey): boolean => {
+      if (plan === 'Enterprise') return true;
       if (!isEntitled(featureKey)) return false;
       const item = entitlements[featureKey];
       return item ? item.enabled !== false : true;
     },
-    [entitlements, isEntitled]
+    [entitlements, isEntitled, plan]
   );
 
   const canAccess = useCallback(

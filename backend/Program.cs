@@ -94,6 +94,7 @@ builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
 builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
 builder.Services.AddScoped<ITenantPlanService, TenantPlanService>();
 builder.Services.AddScoped<IFeatureGateService, FeatureGateService>();
+builder.Services.AddScoped<IPlanEntitlementResolver, PlanEntitlementResolver>();
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<IPriceListService, PriceListService>();

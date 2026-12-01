@@ -100,7 +100,7 @@ public sealed class PlanFeatureGateFilter : IAsyncActionFilter
             context.Result = new ObjectResult(new
             {
                 success = false,
-                errorCode = "ERR_PLAN_FEATURE_LOCKED",
+                errorCode = "ERR_FEATURE_NOT_INCLUDED_IN_PLAN",
                 details = new
                 {
                     featureKey = check.FeatureKey,

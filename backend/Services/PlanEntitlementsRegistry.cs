@@ -159,12 +159,20 @@ public static class PlanEntitlementsRegistry
         return featureKey.Trim() switch
         {
             var k when k.Equals("FloorPlan", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.FloorPlan2D,
+            var k when k.Equals(PlanFeatureKeys.Warehouse2DLayout, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.FloorPlan2D,
             var k when k.Equals("Shelves", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.ShelvesOrganizer,
             var k when k.Equals("AiScanner", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.AiInvoiceScanner,
             var k when k.Equals("Workshop", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.MaintenanceWorkshop,
             var k when k.Equals("WhatsApp", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.WhatsAppSharing,
             var k when k.Equals("Partners", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.PartnersAndProfitShare,
+            var k when k.Equals(PlanFeatureKeys.PartnerProfitSharing, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.PartnersAndProfitShare,
             var k when k.Equals("Commissions", StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.SalesRepCommissions,
+            var k when k.Equals(PlanFeatureKeys.CustomerLoyalty, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.LoyaltyPoints,
+            var k when k.Equals(PlanFeatureKeys.LoyaltyPushNotifications, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.LoyaltyPoints,
+            var k when k.Equals(PlanFeatureKeys.InstallmentSales, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.Installments,
+            var k when k.Equals(PlanFeatureKeys.FullAuditLog, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.AuditLog,
+            var k when k.Equals(PlanFeatureKeys.AdvancedReports, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.OfficialExportReports,
+            var k when k.Equals(PlanFeatureKeys.ThermalAndA4Printing, StringComparison.OrdinalIgnoreCase) => PlanFeatureKeys.Pos,
             _ => featureKey.Trim()
         };
     }
@@ -294,7 +302,12 @@ public static class PlanEntitlementsRegistry
         tenant.MaxUsers = quotas.MaxUsers ?? 9999;
         tenant.Features = SyncCompanyFeaturesForPlan(tenant.Features, plan);
 
-        if (tenant.UiVisibility != null && tenant.UiVisibility.Count > 0)
+        if (plan == SubscriptionPlan.Enterprise)
+        {
+            // Enterprise unlocks 100% of features unconditionally; clear any leftover UI visibility locks
+            tenant.UiVisibility = new Dictionary<string, bool>(StringComparer.Ordinal);
+        }
+        else if (tenant.UiVisibility != null && tenant.UiVisibility.Count > 0)
         {
             var cleaned = new Dictionary<string, bool>(StringComparer.Ordinal);
             foreach (var kv in tenant.UiVisibility)

@@ -40,6 +40,7 @@ public class UserProfileDto
     public BusinessPreset BusinessPreset { get; set; } = BusinessPreset.Custom;
     public string BusinessPresetName { get; set; } = string.Empty;
     public CompanyFeatures Features { get; set; } = new();
+    public AuthEntitlementsDto? Entitlements { get; set; }
 }
 
 public class NavigationPermissionItemDto

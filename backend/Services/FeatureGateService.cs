@@ -72,7 +72,9 @@ public class FeatureGateService : IFeatureGateService
         {
             var requiredPlan = PlanEntitlementsRegistry.GetRequiredPlan(key);
             var entitled = PlanEntitlementsRegistry.IsEntitled(plan, key);
-            var enabled = entitled && (visibility.TryGetValue(key, out var visiblePref) ? visiblePref : true);
+            var enabled = plan == SubscriptionPlan.Enterprise
+                ? true
+                : entitled && (visibility.TryGetValue(key, out var visiblePref) ? visiblePref : true);
 
             featureMap[key] = new FeatureEntitlementItemDto(
                 Entitled: entitled,

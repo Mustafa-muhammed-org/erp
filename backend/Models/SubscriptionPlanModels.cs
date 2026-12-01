@@ -7,6 +7,13 @@ public enum SubscriptionPlan
     Enterprise = 3
 }
 
+public enum PlanTier
+{
+    Starter = 1,
+    Business = 2,
+    Enterprise = 3
+}
+
 public enum BillingCycle
 {
     Monthly = 1,
@@ -63,6 +70,16 @@ public static class PlanFeatureKeys
     public const string OfficialExportReports = "OfficialExportReports";
     public const string SelfServiceBackup = "SelfServiceBackup";
 
+    // Canonical Feature Key Aliases (normalized by IPlanEntitlementResolver)
+    public const string Warehouse2DLayout = "Warehouse2DLayout";
+    public const string CustomerLoyalty = "CustomerLoyalty";
+    public const string LoyaltyPushNotifications = "LoyaltyPushNotifications";
+    public const string InstallmentSales = "InstallmentSales";
+    public const string PartnerProfitSharing = "PartnerProfitSharing";
+    public const string FullAuditLog = "FullAuditLog";
+    public const string AdvancedReports = "AdvancedReports";
+    public const string ThermalAndA4Printing = "ThermalAndA4Printing";
+
     public static readonly string[] AllKeys =
     {
         Pos,
@@ -114,6 +131,18 @@ public sealed record PlanQuotasDto(
     int? MaxWarehouses,
     int? MaxUsers,
     int MonthlyAiRequests
+);
+
+public sealed record AuthQuotasDto(
+    int MaxBranches,
+    int MaxUsers,
+    int MaxWarehouses
+);
+
+public sealed record AuthEntitlementsDto(
+    string PlanTier,
+    Dictionary<string, bool> Features,
+    AuthQuotasDto Quotas
 );
 
 public class TenantSubscriptionUsageDto

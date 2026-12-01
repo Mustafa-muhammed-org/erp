@@ -17,11 +17,16 @@ public class AuthController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly IConfiguration _configuration;
+    private readonly IPlanEntitlementResolver? _entitlementResolver;
 
-    public AuthController(AppDbContext context, IConfiguration configuration)
+    public AuthController(
+        AppDbContext context,
+        IConfiguration configuration,
+        IPlanEntitlementResolver? entitlementResolver = null)
     {
         _context = context;
         _configuration = configuration;
+        _entitlementResolver = entitlementResolver;
     }
     private static readonly List<NavigationPermissionItemDto> FullNavigationSchema = new()
     {
@@ -101,6 +106,7 @@ public class AuthController : ControllerBase
                     profile.BusinessPreset = dbUser.Tenant.BusinessPreset;
                     profile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbUser.Tenant.BusinessPreset);
                     profile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbUser.Tenant.Features, effectivePlan);
+                    profile.Entitlements = (_entitlementResolver ?? new PlanEntitlementResolver(_context)).ResolveForTenant(dbUser.Tenant);
                 }
                 return Ok(profile);
             }
