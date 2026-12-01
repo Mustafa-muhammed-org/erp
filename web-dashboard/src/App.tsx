@@ -915,7 +915,8 @@ function DashboardApp() {
         console.warn('[Movements sync]', err);
       });
 
-    fetch('/api/products', { headers })
+    const canReadProductCost = currentUser?.role !== 'Cashier' && currentUser?.role !== 'Storekeeper';
+    fetch(`/api/products${canReadProductCost ? '?includeCost=true' : ''}`, { headers })
       .then(res => (res.ok ? res.json() : null))
       .then((rows: any[] | null) => {
         if (cancelled || !Array.isArray(rows)) return;
