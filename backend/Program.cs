@@ -384,6 +384,57 @@ app.MapFallback(async context =>
 
     if (File.Exists(indexPath))
     {
+        if (path.StartsWith("/l/", StringComparison.OrdinalIgnoreCase))
+        {
+            var rawSlug = path[3..].Trim('/').Split('/')[0];
+            if (!string.IsNullOrWhiteSpace(rawSlug) && !rawSlug.Contains('.'))
+            {
+                var cleanSlug = Uri.UnescapeDataString(rawSlug).Trim().ToLowerInvariant();
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var ls = await db.LoyaltySettings.IgnoreQueryFilters().AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.PublicSlug != null && x.PublicSlug.ToLower() == cleanSlug);
+                var tenant = ls?.TenantId != null
+                    ? await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == ls.TenantId.Value && t.IsActive)
+                    : await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Slug.ToLower() == cleanSlug && t.IsActive);
+
+                if (tenant != null)
+                {
+                    if (ls == null)
+                    {
+                        ls = await db.LoyaltySettings.IgnoreQueryFilters().AsNoTracking()
+                            .FirstOrDefaultAsync(x => x.TenantId == tenant.Id);
+                    }
+                    var appName = !string.IsNullOrWhiteSpace(ls?.AppDisplayName)
+                        ? ls!.AppDisplayName!
+                        : (tenant.Name.Length <= 14 ? tenant.Name : tenant.Name[..14].TrimEnd());
+                    var brandHex = !string.IsNullOrWhiteSpace(ls?.BrandColorHex) ? ls!.BrandColorHex : "#2563EB";
+                    var effectiveSlug = !string.IsNullOrWhiteSpace(ls?.PublicSlug) ? ls!.PublicSlug! : tenant.Slug;
+                    var encodedSlug = Uri.EscapeDataString(effectiveSlug);
+                    var safeTitle = System.Net.WebUtility.HtmlEncode(appName);
+                    var safeHex = System.Net.WebUtility.HtmlEncode(brandHex);
+
+                    var html = await File.ReadAllTextAsync(indexPath);
+                    html = System.Text.RegularExpressions.Regex.Replace(
+                        html,
+                        @"<title>.*?</title>",
+                        $"<title>{safeTitle}</title>",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+
+                    var pwaMeta = $"\n    <link rel=\"manifest\" href=\"/api/public/loyalty/{encodedSlug}/manifest.webmanifest\" />"
+                        + $"\n    <link rel=\"apple-touch-icon\" href=\"/api/public/loyalty/{encodedSlug}/icon/192\" />"
+                        + $"\n    <meta name=\"apple-mobile-web-app-capable\" content=\"yes\" />"
+                        + $"\n    <meta name=\"apple-mobile-web-app-title\" content=\"{safeTitle}\" />"
+                        + $"\n    <meta name=\"theme-color\" content=\"{safeHex}\" />";
+
+                    html = html.Replace("</head>", pwaMeta + "\n  </head>", StringComparison.OrdinalIgnoreCase);
+                    context.Response.ContentType = "text/html; charset=utf-8";
+                    await context.Response.WriteAsync(html);
+                    return;
+                }
+            }
+        }
+
         context.Response.ContentType = "text/html; charset=utf-8";
         await context.Response.SendFileAsync(indexPath);
     }
@@ -625,6 +676,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("33_vouchers_customer_supplier_ledger.sql");
                 RunScriptSafe("34_tenant_scoped_unique_indexes.sql");
                 RunScriptSafe("35_zero_trust_support_and_reset.sql");
+                RunScriptSafe("36_white_label_loyalty_pwa.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

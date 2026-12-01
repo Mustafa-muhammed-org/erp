@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import LoyaltyWhiteLabelBrandingPanel from '../LoyaltyWhiteLabelBrandingPanel';
 import {
   Settings,
   Building2,
@@ -416,7 +417,12 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
             pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
             currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
-            minRedeemablePoints: Number(remote.minRedeemablePoints) || 500
+            minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+            publicSlug: remote.publicSlug ?? undefined,
+            appDisplayName: remote.appDisplayName ?? undefined,
+            logoUrl: remote.logoUrl ?? undefined,
+            brandColorHex: remote.brandColorHex || '#2563EB',
+            welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10
           };
           setLoyaltyForm(synced);
           saveStoredLoyaltySettings(synced);
@@ -438,25 +444,46 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     }
 
     setIsSavingLoyalty(true);
+    const uiLang = effectiveLanguage === 'en' ? 'en' : 'ar';
     try {
-      saveStoredLoyaltySettings(loyaltyForm);
-      await updateSetting('loyaltySettings', loyaltyForm);
-
       const token = typeof window !== 'undefined'
         ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
         : null;
+
+      let savedSettings = loyaltyForm;
       if (token) {
-        await fetch('/api/loyalty/settings', {
+        const res = await fetch('/api/loyalty/settings', {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`
           },
           body: JSON.stringify(loyaltyForm)
-        }).catch(() => {});
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
+          toast.error(getTranslation(uiLang, `errors.${code}`) || getTranslation(uiLang, 'ui.loyalty.invalidConfigError'));
+          return;
+        }
+        if (json && typeof json.profitUnitAmount === 'number') {
+          savedSettings = {
+            ...loyaltyForm,
+            publicSlug: json.publicSlug ?? loyaltyForm.publicSlug,
+            appDisplayName: json.appDisplayName ?? loyaltyForm.appDisplayName,
+            logoUrl: json.logoUrl ?? loyaltyForm.logoUrl,
+            brandColorHex: json.brandColorHex || loyaltyForm.brandColorHex || '#2563EB',
+            welcomeBonusPoints: typeof json.welcomeBonusPoints === 'number' ? json.welcomeBonusPoints : loyaltyForm.welcomeBonusPoints
+          };
+          setLoyaltyForm(savedSettings);
+        }
       }
 
-      toast.success(getTranslation(effectiveLanguage === 'en' ? 'en' : 'ar', 'ui.loyalty.saveSuccessToast'));
+      saveStoredLoyaltySettings(savedSettings);
+      await updateSetting('loyaltySettings', savedSettings);
+      toast.success(getTranslation(uiLang, 'ui.loyalty.saveSuccessToast'));
+    } catch {
+      toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));
     } finally {
       setIsSavingLoyalty(false);
     }
@@ -2014,6 +2041,14 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                     .replace('{min}', minPts.toLocaleString('en-US'))}
                 </p>
               </div>
+
+              {/* White-Label Customer App Branding & QR Poster */}
+              <LoyaltyWhiteLabelBrandingPanel
+                lang={uiLang}
+                storeName={settings.organizationName || 'Store'}
+                loyaltyForm={loyaltyForm}
+                onChange={setLoyaltyForm}
+              />
 
               <div className="flex justify-end pt-1">
                 <button

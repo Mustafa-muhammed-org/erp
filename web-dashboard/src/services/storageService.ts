@@ -2829,6 +2829,11 @@ export interface LoyaltySettingsConfig {
   pointsRedemptionUnit: number;
   currencyValuePerUnit: number;
   minRedeemablePoints: number;
+  publicSlug?: string;
+  appDisplayName?: string;
+  logoUrl?: string;
+  brandColorHex?: string;
+  welcomeBonusPoints?: number;
 }
 
 export type LoyaltyTransactionType = 'Earned' | 'Redeemed' | 'ReversedOnReturn' | 'ManualAdjustment';
@@ -2856,7 +2861,9 @@ export const DEFAULT_LOYALTY_SETTINGS: LoyaltySettingsConfig = {
   pointsEarnedPerUnit: 10,
   pointsRedemptionUnit: 100,
   currencyValuePerUnit: 1000,
-  minRedeemablePoints: 500
+  minRedeemablePoints: 500,
+  brandColorHex: '#2563EB',
+  welcomeBonusPoints: 10
 };
 
 export function getStoredLoyaltySettings(): LoyaltySettingsConfig {

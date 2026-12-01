@@ -2658,6 +2658,7 @@ public static class LoyaltyTransactionTypes
     public const string ReversedOnReturn = "ReversedOnReturn";
     public const string ManualAdjustment = "ManualAdjustment";
     public const string Refunded = "Refunded";
+    public const string WelcomeBonus = "WelcomeBonus";
 }
 
 public static class LoyaltyRedemptionStatuses
@@ -2694,6 +2695,24 @@ public class LoyaltySettings : ITenantEntity
 
     [Column("min_redeemable_points", TypeName = "numeric(18, 4)")]
     public decimal MinRedeemablePoints { get; set; } = 500.0000m;
+
+    [MaxLength(80)]
+    [Column("public_slug")]
+    public string? PublicSlug { get; set; }
+
+    [MaxLength(14)]
+    [Column("app_display_name")]
+    public string? AppDisplayName { get; set; }
+
+    [Column("logo_url")]
+    public string? LogoUrl { get; set; }
+
+    [MaxLength(16)]
+    [Column("brand_color_hex")]
+    public string BrandColorHex { get; set; } = "#2563EB";
+
+    [Column("welcome_bonus_points")]
+    public int WelcomeBonusPoints { get; set; } = 10;
 
     [MaxLength(150)]
     [Column("updated_by")]

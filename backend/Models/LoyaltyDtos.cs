@@ -8,6 +8,11 @@ public class LoyaltySettingsDto
     public decimal PointsRedemptionUnit { get; set; } = 100.0000m;
     public decimal CurrencyValuePerUnit { get; set; } = 1000.0000m;
     public decimal MinRedeemablePoints { get; set; } = 500.0000m;
+    public string? PublicSlug { get; set; }
+    public string? AppDisplayName { get; set; }
+    public string? LogoUrl { get; set; }
+    public string BrandColorHex { get; set; } = "#2563EB";
+    public int WelcomeBonusPoints { get; set; } = 10;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
@@ -19,6 +24,11 @@ public class UpdateLoyaltySettingsRequestDto
     public decimal PointsRedemptionUnit { get; set; }
     public decimal CurrencyValuePerUnit { get; set; }
     public decimal MinRedeemablePoints { get; set; }
+    public string? PublicSlug { get; set; }
+    public string? AppDisplayName { get; set; }
+    public string? LogoUrl { get; set; }
+    public string? BrandColorHex { get; set; }
+    public int? WelcomeBonusPoints { get; set; }
 }
 
 public class LoyaltyTransactionDto
@@ -181,4 +191,41 @@ public class ClaimPosVoucherRequestDto
     public string? ShiftId { get; set; }
     public Guid? WarehouseId { get; set; }
     public string? ActorName { get; set; }
+}
+
+public class PublicLoyaltyPortalDto
+{
+    public string PublicSlug { get; set; } = string.Empty;
+    public string StoreName { get; set; } = string.Empty;
+    public string AppDisplayName { get; set; } = string.Empty;
+    public string? LogoUrl { get; set; }
+    public string BrandColorHex { get; set; } = "#2563EB";
+    public bool IsEnabled { get; set; }
+    public int WelcomeBonusPoints { get; set; }
+    public decimal MinRedeemablePoints { get; set; }
+    public decimal PointsRedemptionUnit { get; set; }
+    public decimal CurrencyValuePerUnit { get; set; }
+    public decimal ProfitUnitAmount { get; set; }
+    public decimal PointsEarnedPerUnit { get; set; }
+    public List<PublicLoyaltyRewardItemDto> Rewards { get; set; } = new();
+}
+
+public class PublicLoyaltyLookupOrJoinRequestDto
+{
+    public string Phone { get; set; } = string.Empty;
+    public string? Name { get; set; }
+}
+
+public class PublicLoyaltyCustomerCardResponseDto
+{
+    public bool IsNewMember { get; set; }
+    public int WelcomeBonusGranted { get; set; }
+    public decimal CurrencyEquivalent { get; set; }
+    public decimal MinRedeemablePoints { get; set; }
+    public decimal PointsRedemptionUnit { get; set; }
+    public decimal CurrencyValuePerUnit { get; set; }
+    public string BrandColorHex { get; set; } = "#2563EB";
+    public string AppDisplayName { get; set; } = string.Empty;
+    public string PublicSlug { get; set; } = string.Empty;
+    public PublicLoyaltyCardDto Card { get; set; } = new();
 }

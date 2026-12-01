@@ -53,7 +53,27 @@ public class LoyaltyService : ILoyaltyService
     public async Task<LoyaltySettingsDto> GetSettingsAsync(CancellationToken ct = default)
     {
         var entity = await GetEffectiveSettingsEntityAsync(ct);
-        return MapSettingsToDto(entity);
+        var dto = MapSettingsToDto(entity);
+        if (string.IsNullOrWhiteSpace(dto.PublicSlug) || string.IsNullOrWhiteSpace(dto.AppDisplayName))
+        {
+            var tenantId = _tenantProvider.CurrentTenantId;
+            var tenant = tenantId.HasValue
+                ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
+                : null;
+            if (string.IsNullOrWhiteSpace(dto.PublicSlug))
+            {
+                dto.PublicSlug = BuildSlugCandidate(tenant?.Slug, tenant?.Name) ?? "store-loyalty";
+            }
+            if (string.IsNullOrWhiteSpace(dto.AppDisplayName))
+            {
+                dto.AppDisplayName = NormalizeAppDisplayName(null, tenant?.Name ?? "Store");
+            }
+            if (string.IsNullOrWhiteSpace(dto.LogoUrl) && !string.IsNullOrWhiteSpace(tenant?.LogoUrl))
+            {
+                dto.LogoUrl = tenant.LogoUrl;
+            }
+        }
+        return dto;
     }
 
     public async Task<LoyaltySettingsDto> UpdateSettingsAsync(
@@ -63,12 +83,25 @@ public class LoyaltyService : ILoyaltyService
     {
         if (request.ProfitUnitAmount <= 0m || request.PointsEarnedPerUnit < 0m ||
             request.PointsRedemptionUnit <= 0m || request.CurrencyValuePerUnit < 0m ||
-            request.MinRedeemablePoints < 0m)
+            request.MinRedeemablePoints < 0m || (request.WelcomeBonusPoints ?? 10) < 0)
+        {
+            throw new ApplicationException("ERR_INVALID_LOYALTY_CONFIG");
+        }
+
+        var normalizedBrandHex = NormalizeHexColor(request.BrandColorHex);
+        if (normalizedBrandHex == null)
         {
             throw new ApplicationException("ERR_INVALID_LOYALTY_CONFIG");
         }
 
         var tenantId = _tenantProvider.CurrentTenantId;
+        var tenant = tenantId.HasValue
+            ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
+            : null;
+
+        var normalizedSlug = await ResolveUniqueSlugAsync(request.PublicSlug, tenant?.Slug, tenant?.Name, tenantId, ct);
+        var displayName = NormalizeAppDisplayName(request.AppDisplayName, tenant?.Name ?? "Loyalty");
+
         var existing = await _context.LoyaltySettings
             .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
 
@@ -85,6 +118,11 @@ public class LoyaltyService : ILoyaltyService
                 PointsRedemptionUnit = request.PointsRedemptionUnit,
                 CurrencyValuePerUnit = request.CurrencyValuePerUnit,
                 MinRedeemablePoints = request.MinRedeemablePoints,
+                PublicSlug = normalizedSlug,
+                AppDisplayName = displayName,
+                LogoUrl = string.IsNullOrWhiteSpace(request.LogoUrl) ? tenant?.LogoUrl : request.LogoUrl.Trim(),
+                BrandColorHex = normalizedBrandHex,
+                WelcomeBonusPoints = request.WelcomeBonusPoints ?? 10,
                 UpdatedBy = actorName,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -99,6 +137,11 @@ public class LoyaltyService : ILoyaltyService
             existing.PointsRedemptionUnit = request.PointsRedemptionUnit;
             existing.CurrencyValuePerUnit = request.CurrencyValuePerUnit;
             existing.MinRedeemablePoints = request.MinRedeemablePoints;
+            existing.PublicSlug = normalizedSlug;
+            existing.AppDisplayName = displayName;
+            existing.LogoUrl = request.LogoUrl != null ? (string.IsNullOrWhiteSpace(request.LogoUrl) ? null : request.LogoUrl.Trim()) : existing.LogoUrl;
+            existing.BrandColorHex = normalizedBrandHex;
+            existing.WelcomeBonusPoints = request.WelcomeBonusPoints ?? existing.WelcomeBonusPoints;
             existing.UpdatedBy = actorName;
             existing.UpdatedAt = now;
         }
@@ -477,6 +520,67 @@ public class LoyaltyService : ILoyaltyService
         PointsRedemptionUnit = entity.PointsRedemptionUnit,
         CurrencyValuePerUnit = entity.CurrencyValuePerUnit,
         MinRedeemablePoints = entity.MinRedeemablePoints,
+        PublicSlug = entity.PublicSlug,
+        AppDisplayName = entity.AppDisplayName,
+        LogoUrl = entity.LogoUrl,
+        BrandColorHex = string.IsNullOrWhiteSpace(entity.BrandColorHex) ? "#2563EB" : entity.BrandColorHex,
+        WelcomeBonusPoints = entity.WelcomeBonusPoints,
         UpdatedAt = entity.UpdatedAt
     };
+
+    private static string? NormalizeHexColor(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "#2563EB";
+        var trimmed = raw.Trim();
+        if (!trimmed.StartsWith('#')) trimmed = "#" + trimmed;
+        if (trimmed.Length != 7) return null;
+        for (int i = 1; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            var isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex) return null;
+        }
+        return trimmed.ToUpperInvariant();
+    }
+
+    private static string NormalizeAppDisplayName(string? raw, string fallbackStoreName)
+    {
+        var source = string.IsNullOrWhiteSpace(raw) ? fallbackStoreName : raw.Trim();
+        if (string.IsNullOrWhiteSpace(source)) source = "Loyalty";
+        return source.Length <= 14 ? source : source[..14].TrimEnd();
+    }
+
+    private static string? BuildSlugCandidate(string? requestedSlug, string? fallback)
+    {
+        var raw = !string.IsNullOrWhiteSpace(requestedSlug) ? requestedSlug : fallback;
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var chars = raw.Trim().ToLowerInvariant()
+            .Select(ch => (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ? ch : '-')
+            .ToArray();
+        var collapsed = System.Text.RegularExpressions.Regex.Replace(new string(chars), "-+", "-").Trim('-');
+        if (collapsed.Length > 64) collapsed = collapsed[..64].Trim('-');
+        return string.IsNullOrWhiteSpace(collapsed) ? null : collapsed;
+    }
+
+    private async Task<string> ResolveUniqueSlugAsync(
+        string? requestedSlug,
+        string? tenantSlug,
+        string? tenantName,
+        Guid? tenantId,
+        CancellationToken ct)
+    {
+        var baseSlug = BuildSlugCandidate(requestedSlug, tenantSlug)
+            ?? BuildSlugCandidate(tenantName, null)
+            ?? $"store-{tenantId?.ToString("N")[..6] ?? "main"}";
+
+        var candidate = baseSlug;
+        var suffix = 2;
+        while (await _context.LoyaltySettings.AsNoTracking()
+            .AnyAsync(ls => ls.PublicSlug == candidate && ls.TenantId != tenantId, ct))
+        {
+            candidate = $"{baseSlug}-{suffix}";
+            suffix++;
+        }
+        return candidate;
+    }
 }

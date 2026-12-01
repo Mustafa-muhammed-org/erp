@@ -129,6 +129,7 @@ import PriceListsView from './components/views/PriceListsView';
 import PurchaseReturnsView from './components/views/PurchaseReturnsView';
 import SerialTrackingView from './components/views/SerialTrackingView';
 import PublicLoyaltyCardPage from './components/views/PublicLoyaltyCardPage';
+import PublicStoreLoyaltyPortal from './components/views/PublicStoreLoyaltyPortal';
 import SaasAdminLayout, { SaasAdminTab } from './layouts/SaasAdminLayout';
 import TenantsManagementView from './components/views/superadmin/TenantsManagementView';
 import PlatformUsersView from './components/views/superadmin/PlatformUsersView';
@@ -235,6 +236,19 @@ function getPublicCardTokenFromUrl(): string | null {
   return null;
 }
 
+function getPublicPortalSlugFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/l\/([^/?#]+)\/?$/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
+}
+
 function getInitialPublicRoute(): 'landing' | 'login' | 'pricing' | 'register' {
   if (typeof window === 'undefined') return 'landing';
   const path = window.location.pathname.toLowerCase();
@@ -294,6 +308,7 @@ function DashboardApp() {
   const isInstallmentsEnabled = isFeatureVisible('Installments');
 
   // Public Routes (Landing Page, Pricing Calculator, Self-Service Onboarding, Login, Digital Loyalty Wallet)
+  const [publicPortalSlug] = useState<string | null>(() => getPublicPortalSlugFromUrl());
   const [publicCardToken, setPublicCardToken] = useState<string | null>(() => getPublicCardTokenFromUrl());
   const [publicRoute, setPublicRoute] = useState<'landing' | 'login' | 'pricing' | 'register'>(() => getInitialPublicRoute());
   const [registerParams, setRegisterParams] = useState<any>(() => parseRegisterParamsFromUrl());
@@ -1778,6 +1793,11 @@ function DashboardApp() {
     });
     showToast(isAr ? `تم اعتماد تسوية ${reconciledItems.length} صنف بنجاح وتحديث الأرصدة والقيود في النظام!` : `Successfully reconciled ${reconciledItems.length} items & updated stock!`);
   };
+
+  // Public White-Label Store Loyalty Portal Route (/l/[slug]) — Strictly Standalone & Anonymous
+  if (publicPortalSlug) {
+    return <PublicStoreLoyaltyPortal slug={publicPortalSlug} />;
+  }
 
   // Public Mobile-First Customer Loyalty Wallet Route (/card/[token]) — Strictly Standalone & Anonymous
   if (publicCardToken) {
