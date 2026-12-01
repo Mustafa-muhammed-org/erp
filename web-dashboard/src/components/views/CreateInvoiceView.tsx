@@ -144,7 +144,8 @@ export default function CreateInvoiceView({
 
   // Product Selection & Line Items
   const [selectedProductId, setSelectedProductId] = useState<string>('');
-  const [itemQty, setItemQty] = useState<number>(1);
+  const [itemQtyInput, setItemQtyInput] = useState<string>('1');
+  const itemQty = Math.max(0, parseInt(itemQtyInput, 10) || 0);
   const [barcodeQuery, setBarcodeQuery] = useState<string>('');
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([]);
 
@@ -304,7 +305,7 @@ export default function CreateInvoiceView({
 
     // Reset selection input
     setSelectedProductId('');
-    setItemQty(1);
+    setItemQtyInput('1');
     setBarcodeQuery('');
   };
 
@@ -869,10 +870,23 @@ export default function CreateInvoiceView({
                     </Label>
                     <Input
                       id="itemQty"
-                      type="number"
-                      min={1}
-                      value={itemQty}
-                      onChange={(e) => setItemQty(Math.max(1, parseInt(e.target.value) || 1))}
+                      type="text"
+                      inputMode="numeric"
+                      dir="ltr"
+                      value={itemQtyInput}
+                      onChange={(e) => {
+                        const western = e.target.value
+                          .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+                          .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0))
+                          .replace(/\D/g, '');
+                        setItemQtyInput(western);
+                      }}
+                      onBlur={() => {
+                        const parsed = parseInt(itemQtyInput, 10);
+                        if (!itemQtyInput || isNaN(parsed) || parsed < 1) {
+                          setItemQtyInput('1');
+                        }
+                      }}
                       className="h-9 text-center font-bold font-mono rounded-lg border border-border/80 bg-background text-xs"
                     />
                   </div>
