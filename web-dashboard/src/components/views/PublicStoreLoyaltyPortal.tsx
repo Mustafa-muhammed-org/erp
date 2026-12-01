@@ -358,7 +358,19 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     }
   };
 
-  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const seenStorageKey = `zilox_seen_loyalty_notif_${slug}`;
+  const seenNotificationIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = typeof window !== 'undefined' ? localStorage.getItem(seenStorageKey) : null;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return new Set<string>(parsed.map(String));
+        }
+      } catch { /* ignore */ }
+      return new Set<string>();
+    })()
+  );
 
   const refreshNotifications = React.useCallback(async (showPopupForNew = false) => {
     if (!portal) return;
@@ -368,23 +380,27 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success && Array.isArray(json.data)) {
         const list = json.data as Array<{ id: string; title: string; body: string; isRead: boolean; createdAt: string }>;
-        if (showPopupForNew && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const hadBaseline = seenNotificationIdsRef.current.size > 0;
+        const nowMs = Date.now();
+        if (showPopupForNew && hadBaseline && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           for (const n of list) {
-            if (!seenNotificationIdsRef.current.has(n.id)) {
-              const bodyText = n.body === 'TEST_LOYALTY_NOTIFICATION'
-                ? dwTr('testNotificationBody').replace('{storeName}', portal.storeName)
-                : n.body;
-              new Notification(n.title, { body: bodyText });
+            if (n.body === 'TEST_LOYALTY_NOTIFICATION') continue;
+            const ageMs = nowMs - new Date(n.createdAt).getTime();
+            if (!seenNotificationIdsRef.current.has(n.id) && ageMs >= 0 && ageMs < 120_000) {
+              new Notification(n.title, { body: n.body });
             }
           }
         }
         list.forEach(n => seenNotificationIdsRef.current.add(n.id));
+        try {
+          localStorage.setItem(seenStorageKey, JSON.stringify(Array.from(seenNotificationIdsRef.current).slice(-100)));
+        } catch { /* ignore */ }
         setNotifications(list);
       }
     } catch {
       // Ignore transient polling errors
     }
-  }, [portal, slug, card?.loyaltyCardToken]);
+  }, [portal, slug, card?.loyaltyCardToken, seenStorageKey]);
 
   useEffect(() => {
     if (!portal) return;
