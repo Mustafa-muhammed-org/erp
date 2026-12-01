@@ -10,6 +10,7 @@
   "ERR_INSUFFICIENT_STOCK": "Requested quantity exceeds available warehouse stock.",
   "ERR_EDIT_INVOICE_FAILED": "Failed to save invoice changes.",
   "ERR_FEATURE_NOT_INCLUDED_IN_PLAN": "This feature is not included in your current plan. Please upgrade.",
+  "ERR_INVALID_TAX_RATE": "Tax rate must be between 0% and 100%.",
   "ERR_LOYALTY_PIN_LOCKED": "Card temporarily locked for 15 minutes due to too many failed PIN attempts.",
   "ERR_INVALID_LOYALTY_PIN": "Incorrect 4-digit loyalty PIN.",
   "ERR_INVALID_PIN_FORMAT": "PIN must be exactly 4 digits (0-9).",

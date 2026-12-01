@@ -338,4 +338,64 @@ public class TenantSubscriptionController : ControllerBase
             return StatusCode(500, ApiResponse<TenantSubscriptionDto>.Fail("ERR_SUBSCRIPTION_UPDATE_FAILED", "SUBSCRIPTION"));
         }
     }
+
+    [Authorize]
+    [HttpGet("/api/tenant/tax-settings")]
+    [HttpGet("/api/v1/tenant/tax-settings")]
+    public async Task<ActionResult<ApiResponse<TenantTaxSettingsDto>>> GetTaxSettings(CancellationToken ct)
+    {
+        var tenantId = await ResolveTenantIdAsync(ct);
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return Unauthorized(ApiResponse<TenantTaxSettingsDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
+        var tenant = await _dbContext.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId.Value)
+            .Select(t => new TenantTaxSettingsDto(t.IsTaxEnabled, t.TaxRate))
+            .FirstOrDefaultAsync(ct);
+
+        if (tenant == null)
+        {
+            return NotFound(ApiResponse<TenantTaxSettingsDto>.Fail("ERR_TENANT_NOT_FOUND", "SETTINGS"));
+        }
+
+        return Ok(ApiResponse<TenantTaxSettingsDto>.Ok(tenant));
+    }
+
+    [HasPermission(Permissions.System.SettingsManage)]
+    [HttpPut("/api/tenant/tax-settings")]
+    [HttpPut("/api/v1/tenant/tax-settings")]
+    public async Task<ActionResult<ApiResponse<TenantTaxSettingsDto>>> UpdateTaxSettings(
+        [FromBody] TenantTaxSettingsDto request,
+        CancellationToken ct)
+    {
+        var tenantId = await ResolveTenantIdAsync(ct);
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return Unauthorized(ApiResponse<TenantTaxSettingsDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
+        if (request == null || request.TaxRate < 0m || request.TaxRate > 100m)
+        {
+            return BadRequest(ApiResponse<TenantTaxSettingsDto>.Fail("ERR_INVALID_TAX_RATE", "SETTINGS"));
+        }
+
+        var tenant = await _dbContext.Tenants.FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct);
+        if (tenant == null)
+        {
+            return NotFound(ApiResponse<TenantTaxSettingsDto>.Fail("ERR_TENANT_NOT_FOUND", "SETTINGS"));
+        }
+
+        tenant.IsTaxEnabled = request.IsTaxEnabled;
+        tenant.TaxRate = Math.Round(request.TaxRate, 2, MidpointRounding.AwayFromZero);
+        tenant.UpdatedAt = DateTime.UtcNow;
+
+        await _dbContext.SaveChangesAsync(ct);
+
+        return Ok(ApiResponse<TenantTaxSettingsDto>.Ok(new TenantTaxSettingsDto(tenant.IsTaxEnabled, tenant.TaxRate)));
+    }
 }
+
+public sealed record TenantTaxSettingsDto(bool IsTaxEnabled, decimal TaxRate);

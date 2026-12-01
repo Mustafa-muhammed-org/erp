@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import LoyaltyWhiteLabelBrandingPanel from '../LoyaltyWhiteLabelBrandingPanel';
 import {
   Settings,
+  Percent,
   Building2,
   DollarSign,
   Printer,
@@ -430,6 +431,27 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
           };
           setLoyaltyForm(synced);
           saveStoredLoyaltySettings(synced);
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/tenant/tax-settings', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((json) => {
+        const remote = json?.data ?? json;
+        if (remote && typeof remote.isTaxEnabled === 'boolean') {
+          setLocalSettings(prev => ({
+            ...prev,
+            isTaxEnabled: Boolean(remote.isTaxEnabled),
+            taxRate: Number(remote.taxRate ?? 0)
+          }));
+          updateSetting('isTaxEnabled', Boolean(remote.isTaxEnabled));
+          updateSetting('taxRate', Number(remote.taxRate ?? 0));
         }
       })
       .catch(() => {});
@@ -1620,6 +1642,87 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                 onToggle={() => setLocal('enableSoundAlerts', !localSettings.enableSoundAlerts)}
                 isAr={isAr}
               />
+            </div>
+          </SectionCard>
+
+          {/* Card — VAT / Tax Settings */}
+          <SectionCard
+            icon={<Percent className="w-4 h-4" />}
+            title={isAr ? 'إعدادات الضريبة (VAT)' : 'Tax / VAT Settings'}
+          >
+            <div className="space-y-3">
+              <SwitchRow
+                title={isAr ? 'تفعيل ضريبة القيمة المضافة على المبيعات' : 'Enable Sales Tax / VAT'}
+                description={
+                  isAr
+                    ? 'عند التفعيل يتم احتساب نسبة الضريبة المحددة تلقائياً على فواتير نقاط البيع والمبيعات'
+                    : 'When enabled, the configured tax rate is automatically applied to POS and sales invoices'
+                }
+                checked={Boolean(localSettings.isTaxEnabled)}
+                onToggle={() => {
+                  const nextEnabled = !localSettings.isTaxEnabled;
+                  const nextRate = nextEnabled && (!localSettings.taxRate || localSettings.taxRate <= 0) ? 5 : (localSettings.taxRate ?? 0);
+                  setLocal('isTaxEnabled', nextEnabled);
+                  setLocal('taxRate', nextRate);
+                }}
+                isAr={isAr}
+              />
+
+              {localSettings.isTaxEnabled && (
+                <FieldRow label={isAr ? 'نسبة الضريبة (%)' : 'Tax Rate (%)'}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    className={INPUT_CLS}
+                    value={localSettings.taxRate ?? 0}
+                    onChange={(e) => setLocal('taxRate', Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                  />
+                </FieldRow>
+              )}
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const token = typeof window !== 'undefined'
+                      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+                      : null;
+                    const payload = {
+                      isTaxEnabled: Boolean(localSettings.isTaxEnabled),
+                      taxRate: Boolean(localSettings.isTaxEnabled) ? Number(localSettings.taxRate ?? 0) : 0
+                    };
+                    if (token) {
+                      try {
+                        const res = await fetch('/api/tenant/tax-settings', {
+                          method: 'PUT',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${token}`
+                          },
+                          body: JSON.stringify(payload)
+                        });
+                        if (!res.ok) {
+                          const errJson = await res.json().catch(() => null);
+                          const code = errJson?.errorCode;
+                          toast.error(code ? getTranslation(isAr ? 'ar' : 'en', `errors.${code}`) : (isAr ? 'تعذر حفظ إعدادات الضريبة' : 'Failed to save tax settings'));
+                          return;
+                        }
+                      } catch {
+                        toast.error(getTranslation(isAr ? 'ar' : 'en', 'errors.ERR_NETWORK_ERROR'));
+                        return;
+                      }
+                    }
+                    updateSetting('isTaxEnabled', payload.isTaxEnabled);
+                    updateSetting('taxRate', payload.taxRate);
+                    toast.success(isAr ? 'تم حفظ إعدادات الضريبة بنجاح' : 'Tax settings saved successfully');
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
+                >
+                  {isAr ? 'حفظ إعدادات الضريبة' : 'Save Tax Settings'}
+                </button>
+              </div>
             </div>
           </SectionCard>
         </div>

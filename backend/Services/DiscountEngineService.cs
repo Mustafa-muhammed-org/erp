@@ -827,7 +827,17 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.Subtotal = calculatedSubtotal;
             salesInvoice.DiscountAmount = calculatedTotalDiscount + invoiceLevelDiscount + loyaltyResult.LoyaltyDiscountAmount;
             var subtotalAfterDiscount = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount - loyaltyResult.LoyaltyDiscountAmount);
-            salesInvoice.TaxAmount = Math.Round(subtotalAfterDiscount * 0.05m, 2); // 5% VAT
+            var targetTenantId = salesInvoice.TenantId ?? resolvedCustomer.TenantId;
+            var tenantTax = targetTenantId.HasValue
+                ? await _context.Tenants
+                    .AsNoTracking()
+                    .Where(t => t.Id == targetTenantId.Value)
+                    .Select(t => new { t.IsTaxEnabled, t.TaxRate })
+                    .FirstOrDefaultAsync()
+                : null;
+            salesInvoice.TaxAmount = (tenantTax != null && tenantTax.IsTaxEnabled && tenantTax.TaxRate > 0m)
+                ? Math.Round(subtotalAfterDiscount * (tenantTax.TaxRate / 100m), 2, MidpointRounding.AwayFromZero)
+                : 0m;
             salesInvoice.TotalAmount = subtotalAfterDiscount + salesInvoice.TaxAmount;
             salesInvoice.LoyaltyPointsEarned = loyaltyResult.PointsEarned;
             salesInvoice.LoyaltyPointsRedeemed = loyaltyResult.PointsRedeemed;

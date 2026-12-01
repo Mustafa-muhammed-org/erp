@@ -1213,6 +1213,12 @@ public class Tenant
     [Column("ui_visibility_json", TypeName = "jsonb")]
     public Dictionary<string, bool>? UiVisibility { get; set; }
 
+    [Column("is_tax_enabled")]
+    public bool IsTaxEnabled { get; set; } = false;
+
+    [Column("tax_rate", TypeName = "numeric(5, 2)")]
+    public decimal TaxRate { get; set; } = 0.00m;
+
     [MaxLength(20)]
     [Column("billing_cycle")]
     public string BillingCycle { get; set; } = "yearly";

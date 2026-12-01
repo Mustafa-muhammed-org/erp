@@ -700,6 +700,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("39_expand_sales_invoice_payment_methods.sql");
                 RunScriptSafe("40_installment_loyalty_and_returns.sql");
                 RunScriptSafe("41_tenant_scoped_customers_code.sql");
+                RunScriptSafe("42_tenant_tax_settings.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
