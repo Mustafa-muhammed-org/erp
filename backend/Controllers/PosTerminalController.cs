@@ -191,6 +191,12 @@ public class PosTerminalController : ControllerBase
                 ? "ERR_LOYALTY_DISABLED"
                 : ex.Message.Contains("ERR_LOYALTY_WALKIN_NOT_ALLOWED")
                 ? "ERR_LOYALTY_WALKIN_NOT_ALLOWED"
+                : ex.Message.Contains("ERR_LOYALTY_PIN_REQUIRED")
+                ? "ERR_LOYALTY_PIN_REQUIRED"
+                : ex.Message.Contains("ERR_INVALID_LOYALTY_PIN")
+                ? "ERR_INVALID_LOYALTY_PIN"
+                : ex.Message.Contains("ERR_LOYALTY_PIN_LOCKED")
+                ? "ERR_LOYALTY_PIN_LOCKED"
                 : ex.Message.Contains("ERR_CUSTOMER_REQUIRED_FOR_CREDIT")
                 ? "ERR_CUSTOMER_REQUIRED_FOR_CREDIT"
                 : ex.Message.Contains("ERR_CUSTOMER_REQUIRED_FOR_INSTALLMENT")
@@ -223,13 +229,23 @@ public class PosTerminalController : ControllerBase
                 message = ex.Message
             });
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogWarning(ex, "Unauthorized tenant/PIN access during POS invoice creation");
+            return StatusCode(403, new
+            {
+                errorCode = "ERR_UNAUTHORIZED_TENANT_OP",
+                message = ex.Message
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "POS invoice creation failed");
-            return StatusCode(500, new 
-            { 
-                errorCode = "ERR_INTERNAL_POS", 
-                message = "حدث خطأ أثناء معالجة الفاتورة" 
+            return StatusCode(500, new
+            {
+                errorCode = "ERR_INTERNAL_POS",
+                message = "حدث خطأ أثناء معالجة الفاتورة",
+                detail = ex.GetBaseException().Message
             });
         }
     }

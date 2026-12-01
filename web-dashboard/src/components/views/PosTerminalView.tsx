@@ -1055,228 +1055,7 @@ export default function PosTerminalView({
     }
 
     try {
-      // 2. Execute Atomic POS Sale Transaction (Deduction or Staged Dispatch + Movement + Sales Invoice + Shift Sales + 3-Way Customer Resolution)
-      const result = executePosSaleTransaction({
-        invoiceNumber,
-        warehouseId: selectedWarehouse.id,
-        warehouseName: selectedWarehouse.nameAr,
-        dispenseMode,
-        targetWarehouseId: targetWh.id,
-        targetWarehouseName: targetWh.nameAr,
-        shiftId: activeShift.id,
-        cashierId: activeShift.terminalId,
-        cashierName: effectiveCashierName,
-        paymentMethod: method,
-        customerId: selectedCustomerId,
-        customerName: resolvedInputCustomerName || undefined,
-        items: cart.map(it => {
-          const discUnit = getDiscountAmountPerUnit(it);
-          const unitPrice = getEffectiveUnitPrice(it);
-          return {
-            product: it.product,
-            quantity: it.quantity,
-            unitPrice,
-            discountType: it.discountType || 'PERCENT',
-            discountValue: it.discountValue || 0,
-            discountAmountMoney: discUnit * it.quantity,
-            totalPrice: unitPrice * it.quantity
-          };
-        }),
-        subtotal,
-        totalDiscount,
-        taxAmount: tax,
-        grandTotal: grandTotal + loyaltyDiscountAmount,
-        redeemPoints
-      });
-
-      // 3. Instant UI State Update (Cache Invalidation & Real-time deduction)
-      if (setProducts) {
-        setProducts(result.updatedProducts);
-      }
-      if (setTransactions) {
-        setTransactions(prev => [...result.createdTransactions, ...prev]);
-      }
-      if (setInvoices) {
-        setInvoices(prev => [result.invoice, ...prev]);
-      }
-
-      // Create Audit Log entries for discounted items & manual price overrides (مكاسرة)
-      const newLogs: DiscountAuditLog[] = [];
-      cart.forEach(item => {
-        const resolved = resolveCartItemPricing(item);
-        const discUnit = getDiscountAmountPerUnit(item);
-        const catalogPrice = item.product.sellingPrice;
-        const isManualOverride =
-          resolved.pricingSource === 'manual_override' ||
-          (resolved.pricingSource !== 'volume_tier' && (resolved.unitPrice !== catalogPrice || discUnit > 0));
-
-        if (isManualOverride) {
-          recordLocalAuditLog({
-            actionType: 'POS_PRICE_OVERRIDE',
-            entityName: 'sales_invoice_items',
-            entityId: invoiceNumber,
-            oldValues: {
-              itemName: getProductName(item.product),
-              originalPrice: catalogPrice,
-              qty: item.quantity
-            },
-            newValues: {
-              itemName: getProductName(item.product),
-              customPrice: resolved.unitPrice,
-              qty: item.quantity,
-              sku: item.product.sku
-            },
-            userId: activeShift.terminalId,
-            userName: effectiveCashierName
-          });
-        }
-
-        if (discUnit > 0) {
-          newLogs.push({
-            id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            invoiceNumber,
-            productId: item.product.id,
-            productSku: item.product.sku,
-            productName: getProductName(item.product),
-            discountType: item.discountType || 'PERCENT',
-            discountValue: item.discountValue || 0,
-            discountAmountMoney: discUnit * item.quantity,
-            originalRetailPrice: catalogPrice,
-            finalSellingPrice: resolved.unitPrice,
-            cashierId: activeShift.terminalId,
-            cashierName: effectiveCashierName,
-            wasManagerOverride: false,
-            overrideReason: 'تفاوض ومكاسرة كاشير ضمن الحد الأدنى المسموح (Floor Price)',
-            createdAt: new Date().toISOString()
-          });
-        }
-      });
-
-      if (totalDiscount > 0 || loyaltyDiscountAmount > 0) {
-        recordLocalAuditLog({
-          actionType: 'POS_INVOICE_DISCOUNT',
-          entityName: 'sales_invoices',
-          entityId: invoiceNumber,
-          oldValues: {
-            subtotal,
-            itemsCount: cart.length
-          },
-          newValues: {
-            discountAmount: totalDiscount + loyaltyDiscountAmount,
-            loyaltyDiscountAmount,
-            totalAfterDiscount: grandTotal,
-            shiftId: activeShift.id
-          },
-          userId: activeShift.terminalId,
-          userName: effectiveCashierName
-        });
-      }
-
-      if (newLogs.length > 0) {
-        setAuditLogs(prev => [...newLogs, ...prev]);
-      }
-
-      // Record Shift Sale into storage and update activeShift state
-      setActiveShift(getStoredActiveShift());
-
-      // Atomically mark scanned Serials / IMEIs as Sold locally & compute warranty countdown
-      const checkoutCustomerLabel = resolvedInputCustomerName || selectedCustomerObj?.nameAr || t('posMessages.defaultCustomer', isAr ? 'عميل نقدي (POS)' : 'Walk-in Customer');
-      cart.forEach(it => {
-        if (it.serialNumbers && it.serialNumbers.length > 0) {
-          markLocalSerialsAsSold({
-            serialNumbers: it.serialNumbers,
-            invoiceId: result.invoice.id,
-            invoiceNumber: result.invoice.invoiceNo,
-            customerId: selectedCustomerId,
-            customerName: checkoutCustomerLabel,
-            warrantyMonthsOverride: it.product.warrantyMonths,
-          });
-        }
-      });
-
-      let createdInstallmentDetails: CompletedOrderReceipt['installmentDetails'] = undefined;
-      if (method === 'INSTALLMENT' && installmentData) {
-        const rem = Math.max(0, grandTotal - installmentData.downPayment);
-        const monthly = installmentData.installmentCount > 0 ? Math.round(rem / installmentData.installmentCount) : 0;
-        const firstDueDate =
-          installmentData.firstDueDate ||
-          new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-
-        createInstallmentContract({
-          invoiceId: result.invoice.id,
-          customerName:
-            selectedCustomerObj?.name ||
-            installmentData.customerName ||
-            t('posMessages.defaultCustomer', isAr ? 'عميل كاشير مباشر (POS Retail)' : 'Retail Walk-in Customer'),
-          guarantorName: installmentData.guarantorName.trim(),
-          guarantorPhone: installmentData.guarantorPhone.trim(),
-          totalCashPrice: subtotal,
-          totalInstallmentPrice: grandTotal,
-          downPayment: installmentData.downPayment,
-          remainingAmount: rem,
-          installmentCount: installmentData.installmentCount,
-          monthlyAmount: monthly,
-          startDate: new Date(firstDueDate).toISOString(),
-          notes: `عقد بيع بالتقسيط صادر من الكاشير لفاتورة #${invoiceNumber}`
-        });
-
-        createdInstallmentDetails = {
-          downPayment: installmentData.downPayment,
-          remainingAmount: rem,
-          count: installmentData.installmentCount,
-          monthlyAmount: monthly,
-          guarantorName: installmentData.guarantorName,
-          guarantorPhone: installmentData.guarantorPhone,
-          firstDueDate
-        };
-      }
-
-      const latestCustomers = getStoredCustomers();
-      const matchedCustomer = latestCustomers.find(
-        c =>
-          c &&
-          !c.isDefaultCashCustomer &&
-          (c.id === result.invoice.customerId || c.id === selectedCustomerId)
-      );
-
-      const orderData: CompletedOrderReceipt = {
-        orderNumber: invoiceNumber,
-        items: [...cart],
-        subtotal,
-        totalDiscount,
-        total: grandTotal,
-        paymentMethod: method,
-        timestamp: formatLatinDateTime(new Date(), isAr ? 'ar' : 'en'),
-        cashierName: effectiveCashierName,
-        warehouseName: selectedWarehouse?.nameAr || selectedWarehouse?.nameEn || selectedWarehouse?.code || 'WH-01',
-        dispenseMode,
-        targetWarehouseName: targetWhLabel,
-        receiptNotice: isWarehouseDispatch
-          ? (isAr ? 'قيد التجهيز من المخزن - يرجى مراجعة أمين المخزن للاستلام' : 'Pending Warehouse Dispatch - Please claim at warehouse')
-          : (isAr ? 'مستلمة ومصروفة من المحل' : 'Dispensed and received in-store'),
-        loyaltyPointsEarned: result.loyaltyPointsEarned,
-        loyaltyPointsRedeemed: result.loyaltyPointsRedeemed,
-        loyaltyDiscountAmount: result.loyaltyDiscountAmount,
-        customerInfo: matchedCustomer && matchedCustomer.loyaltyCardToken
-          ? {
-            id: matchedCustomer.id,
-            name: matchedCustomer.name,
-            phone: matchedCustomer.phone,
-            loyaltyMemberCode: matchedCustomer.loyaltyMemberCode,
-            loyaltyCardToken: matchedCustomer.loyaltyCardToken,
-            loyaltyPointsBalance: matchedCustomer.loyaltyPointsBalance ?? matchedCustomer.loyaltyPoints ?? 0
-          }
-          : null,
-        installmentDetails: createdInstallmentDetails,
-        warehouse: {
-          id: selectedWarehouse?.id,
-          name: selectedWarehouse?.nameAr,
-          nameAr: selectedWarehouse?.nameAr,
-          nameEn: selectedWarehouse?.nameEn
-        }
-      };
-
-      // 4. Server-First Checkout: Confirm with Backend API BEFORE showing receipt or clearing cart
+      // 2. Server-First Checkout: Confirm with Backend API BEFORE mutating local state or showing receipt
       const headers = getTenantAuthHeaders();
       if (tenantCountryCode) headers['X-Tenant-Country'] = tenantCountryCode;
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1336,10 +1115,13 @@ export default function PosTerminalView({
         } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
           setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
         }
+        const directErr = data.errorCode ? getTranslation(lang, `errors.${data.errorCode}`, '') : '';
         const posKey = data.errorCode ? `errors.ERR.POS.${data.errorCode}` : '';
         const posTranslated = posKey ? getTranslation(lang, posKey, '') : '';
         const errMsg =
+          (directErr && directErr !== `errors.${data.errorCode}` ? directErr : '') ||
           (posTranslated && posTranslated !== posKey ? posTranslated : '') ||
+          (data.detail ? `${data.message || ''} (${data.detail})` : '') ||
           data.message ||
           (data.errors ? (isAr ? 'بيانات الفاتورة غير صالحة (تأكد من وجود الأصناف والمستودع في الخادم).' : 'Invalid invoice payload.') : '') ||
           getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
@@ -1349,9 +1131,225 @@ export default function PosTerminalView({
       }
 
       const serverInvoiceData = await apiRes.json().catch(() => null);
-      if (serverInvoiceData?.invoiceNumber) {
-        orderData.orderNumber = serverInvoiceData.invoiceNumber;
+      const confirmedInvoiceNumber = serverInvoiceData?.invoiceNumber || invoiceNumber;
+
+      // 3. Synchronize local UI state ONLY after server confirmation
+      const result = executePosSaleTransaction({
+        invoiceNumber: confirmedInvoiceNumber,
+        warehouseId: selectedWarehouse.id,
+        warehouseName: selectedWarehouse.nameAr,
+        dispenseMode,
+        targetWarehouseId: targetWh.id,
+        targetWarehouseName: targetWh.nameAr,
+        shiftId: activeShift.id,
+        cashierId: activeShift.terminalId,
+        cashierName: effectiveCashierName,
+        paymentMethod: method,
+        customerId: selectedCustomerId,
+        customerName: resolvedInputCustomerName || undefined,
+        items: cart.map(it => {
+          const discUnit = getDiscountAmountPerUnit(it);
+          const unitPrice = getEffectiveUnitPrice(it);
+          return {
+            product: it.product,
+            quantity: it.quantity,
+            unitPrice,
+            discountType: it.discountType || 'PERCENT',
+            discountValue: it.discountValue || 0,
+            discountAmountMoney: discUnit * it.quantity,
+            totalPrice: unitPrice * it.quantity
+          };
+        }),
+        subtotal,
+        totalDiscount,
+        taxAmount: tax,
+        grandTotal: grandTotal + loyaltyDiscountAmount,
+        redeemPoints
+      });
+
+      if (setProducts) {
+        setProducts(result.updatedProducts);
       }
+      if (setTransactions) {
+        setTransactions(prev => [...result.createdTransactions, ...prev]);
+      }
+      if (setInvoices) {
+        setInvoices(prev => [result.invoice, ...prev]);
+      }
+
+      // Create Audit Log entries for discounted items & manual price overrides (مكاسرة)
+      const newLogs: DiscountAuditLog[] = [];
+      cart.forEach(item => {
+        const resolved = resolveCartItemPricing(item);
+        const discUnit = getDiscountAmountPerUnit(item);
+        const catalogPrice = item.product.sellingPrice;
+        const isManualOverride =
+          resolved.pricingSource === 'manual_override' ||
+          (resolved.pricingSource !== 'volume_tier' && (resolved.unitPrice !== catalogPrice || discUnit > 0));
+
+        if (isManualOverride) {
+          recordLocalAuditLog({
+            actionType: 'POS_PRICE_OVERRIDE',
+            entityName: 'sales_invoice_items',
+            entityId: confirmedInvoiceNumber,
+            oldValues: {
+              itemName: getProductName(item.product),
+              originalPrice: catalogPrice,
+              qty: item.quantity
+            },
+            newValues: {
+              itemName: getProductName(item.product),
+              customPrice: resolved.unitPrice,
+              qty: item.quantity,
+              sku: item.product.sku
+            },
+            userId: activeShift.terminalId,
+            userName: effectiveCashierName
+          });
+        }
+
+        if (discUnit > 0) {
+          newLogs.push({
+            id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            invoiceNumber: confirmedInvoiceNumber,
+            productId: item.product.id,
+            productSku: item.product.sku,
+            productName: getProductName(item.product),
+            discountType: item.discountType || 'PERCENT',
+            discountValue: item.discountValue || 0,
+            discountAmountMoney: discUnit * item.quantity,
+            originalRetailPrice: catalogPrice,
+            finalSellingPrice: resolved.unitPrice,
+            cashierId: activeShift.terminalId,
+            cashierName: effectiveCashierName,
+            wasManagerOverride: false,
+            overrideReason: 'تفاوض ومكاسرة كاشير ضمن الحد الأدنى المسموح (Floor Price)',
+            createdAt: new Date().toISOString()
+          });
+        }
+      });
+
+      if (totalDiscount > 0 || loyaltyDiscountAmount > 0) {
+        recordLocalAuditLog({
+          actionType: 'POS_INVOICE_DISCOUNT',
+          entityName: 'sales_invoices',
+          entityId: confirmedInvoiceNumber,
+          oldValues: {
+            subtotal,
+            itemsCount: cart.length
+          },
+          newValues: {
+            discountAmount: totalDiscount + loyaltyDiscountAmount,
+            loyaltyDiscountAmount,
+            totalAfterDiscount: grandTotal,
+            shiftId: activeShift.id
+          },
+          userId: activeShift.terminalId,
+          userName: effectiveCashierName
+        });
+      }
+
+      if (newLogs.length > 0) {
+        setAuditLogs(prev => [...newLogs, ...prev]);
+      }
+
+      setActiveShift(getStoredActiveShift());
+
+      const checkoutCustomerLabel = resolvedInputCustomerName || selectedCustomerObj?.nameAr || t('posMessages.defaultCustomer', isAr ? 'عميل نقدي (POS)' : 'Walk-in Customer');
+      cart.forEach(it => {
+        if (it.serialNumbers && it.serialNumbers.length > 0) {
+          markLocalSerialsAsSold({
+            serialNumbers: it.serialNumbers,
+            invoiceId: result.invoice.id,
+            invoiceNumber: result.invoice.invoiceNo,
+            customerId: selectedCustomerId,
+            customerName: checkoutCustomerLabel,
+            warrantyMonthsOverride: it.product.warrantyMonths,
+          });
+        }
+      });
+
+      let createdInstallmentDetails: CompletedOrderReceipt['installmentDetails'] = undefined;
+      if (method === 'INSTALLMENT' && installmentData) {
+        const rem = Math.max(0, grandTotal - installmentData.downPayment);
+        const monthly = installmentData.installmentCount > 0 ? Math.round(rem / installmentData.installmentCount) : 0;
+        const firstDueDate =
+          installmentData.firstDueDate ||
+          new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+        createInstallmentContract({
+          invoiceId: result.invoice.id,
+          customerName:
+            selectedCustomerObj?.name ||
+            installmentData.customerName ||
+            t('posMessages.defaultCustomer', isAr ? 'عميل كاشير مباشر (POS Retail)' : 'Retail Walk-in Customer'),
+          guarantorName: installmentData.guarantorName.trim(),
+          guarantorPhone: installmentData.guarantorPhone.trim(),
+          totalCashPrice: subtotal,
+          totalInstallmentPrice: grandTotal,
+          downPayment: installmentData.downPayment,
+          remainingAmount: rem,
+          installmentCount: installmentData.installmentCount,
+          monthlyAmount: monthly,
+          startDate: new Date(firstDueDate).toISOString(),
+          notes: `عقد بيع بالتقسيط صادر من الكاشير لفاتورة #${confirmedInvoiceNumber}`
+        });
+
+        createdInstallmentDetails = {
+          downPayment: installmentData.downPayment,
+          remainingAmount: rem,
+          count: installmentData.installmentCount,
+          monthlyAmount: monthly,
+          guarantorName: installmentData.guarantorName,
+          guarantorPhone: installmentData.guarantorPhone,
+          firstDueDate
+        };
+      }
+
+      const latestCustomers = getStoredCustomers();
+      const matchedCustomer = latestCustomers.find(
+        c =>
+          c &&
+          !c.isDefaultCashCustomer &&
+          (c.id === result.invoice.customerId || c.id === selectedCustomerId)
+      );
+
+      const orderData: CompletedOrderReceipt = {
+        orderNumber: confirmedInvoiceNumber,
+        items: [...cart],
+        subtotal,
+        totalDiscount,
+        total: grandTotal,
+        paymentMethod: method,
+        timestamp: formatLatinDateTime(new Date(), isAr ? 'ar' : 'en'),
+        cashierName: effectiveCashierName,
+        warehouseName: selectedWarehouse?.nameAr || selectedWarehouse?.nameEn || selectedWarehouse?.code || 'WH-01',
+        dispenseMode,
+        targetWarehouseName: targetWhLabel,
+        receiptNotice: isWarehouseDispatch
+          ? (isAr ? 'قيد التجهيز من المخزن - يرجى مراجعة أمين المخزن للاستلام' : 'Pending Warehouse Dispatch - Please claim at warehouse')
+          : (isAr ? 'مستلمة ومصروفة من المحل' : 'Dispensed and received in-store'),
+        loyaltyPointsEarned: serverInvoiceData?.loyaltyPointsEarned ?? result.loyaltyPointsEarned,
+        loyaltyPointsRedeemed: serverInvoiceData?.loyaltyPointsRedeemed ?? result.loyaltyPointsRedeemed,
+        loyaltyDiscountAmount: serverInvoiceData?.loyaltyDiscountAmount ?? result.loyaltyDiscountAmount,
+        customerInfo: matchedCustomer && matchedCustomer.loyaltyCardToken
+          ? {
+            id: matchedCustomer.id,
+            name: matchedCustomer.name,
+            phone: matchedCustomer.phone,
+            loyaltyMemberCode: matchedCustomer.loyaltyMemberCode,
+            loyaltyCardToken: matchedCustomer.loyaltyCardToken,
+            loyaltyPointsBalance: matchedCustomer.loyaltyPointsBalance ?? matchedCustomer.loyaltyPoints ?? 0
+          }
+          : null,
+        installmentDetails: createdInstallmentDetails,
+        warehouse: {
+          id: selectedWarehouse?.id,
+          name: selectedWarehouse?.nameAr,
+          nameAr: selectedWarehouse?.nameAr,
+          nameEn: selectedWarehouse?.nameEn
+        }
+      };
 
       setLastCompletedOrder(orderData);
       setShowReceiptModal(true);
@@ -1361,6 +1359,7 @@ export default function PosTerminalView({
       setSelectedCustomerId(undefined);
       setPosCustomerName('');
       setRedeemPoints(0);
+      setCustomerLoyaltyPin('');
       setCustomerErrorHighlight(false);
       const warehouseLabel = isAr ? selectedWarehouse.nameAr : (selectedWarehouse.nameEn || selectedWarehouse.nameAr);
       showPaymentToast(
