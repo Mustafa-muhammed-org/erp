@@ -579,6 +579,26 @@ export default function PosTerminalView({
     }
   }, [activeTabId, draftTabs, editingInvoice]);
 
+  // Reconcile any stale cached cart products (non-UUID IDs) against live server products
+  useEffect(() => {
+    if (!products || products.length === 0) return;
+    const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    setCart(prev => {
+      let changed = false;
+      const next = prev.flatMap(it => {
+        if (uuidRx.test(it.product?.id || '')) return [it];
+        changed = true;
+        const matched = products.find(p =>
+          uuidRx.test(p.id) &&
+          ((it.product?.sku && p.sku === it.product.sku) ||
+           (it.product?.nameAr && p.nameAr === it.product.nameAr))
+        );
+        return matched ? [{ ...it, product: matched }] : [];
+      });
+      return changed ? next : prev;
+    });
+  }, [products]);
+
   useEffect(() => {
     if (editingInvoice) return;
     setDraftTabs(prev => {
@@ -1273,6 +1293,23 @@ export default function PosTerminalView({
         ? selectedWarehouse
         : (availableWarehouses.find(w => uuidRegex.test(w.id)) || selectedWarehouse);
 
+      const resolvedCartItems = cart.map(it => {
+        if (uuidRegex.test(it.product.id)) return it;
+        const serverMatch = products.find(p =>
+          uuidRegex.test(p.id) &&
+          ((it.product.sku && p.sku === it.product.sku) ||
+           (it.product.nameAr && p.nameAr === it.product.nameAr))
+        );
+        return serverMatch ? { ...it, product: serverMatch } : it;
+      });
+
+      if (resolvedCartItems.some(it => !uuidRegex.test(it.product.id))) {
+        const msg = getTranslation(lang, 'errors.ERR_PRODUCT_NOT_FOUND');
+        setStockError(msg);
+        showPaymentToast(msg, 5000);
+        return;
+      }
+
       let apiRes: Response;
       try {
         apiRes = await fetch('/api/pos/invoices', {
@@ -1291,7 +1328,7 @@ export default function PosTerminalView({
             redeemPoints,
             applyPointsPolicy,
             customerLoyaltyPin: customerLoyaltyPin || undefined,
-            items: cart.map(it => {
+            items: resolvedCartItems.map(it => {
               const resolved = resolveCartItemPricing(it);
               const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
                 ? Math.max(0, resolved.tierRes.unitPrice - resolved.unitPrice)
