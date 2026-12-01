@@ -473,7 +473,7 @@ public class DiscountEngineService : IDiscountEngineService
                 CashierName = request.CashierName,
                 ShiftId = request.ShiftId.Trim(),
                 Source = isPosSource ? nameof(InvoiceSource.POS) : nameof(InvoiceSource.StandardInvoice),
-                PaymentMethod = request.PaymentMethod,
+                PaymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "CASH" : request.PaymentMethod.Trim().ToUpperInvariant(),
                 PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
                 CreatedBy = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : (string.IsNullOrWhiteSpace(request.CashierId) ? "System" : request.CashierId),
                 CreatedAt = DateTime.UtcNow
