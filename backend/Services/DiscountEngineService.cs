@@ -721,6 +721,7 @@ public class DiscountEngineService : IDiscountEngineService
                 invoiceSerialLists.Add(itemSerials);
                 var invItem = new SalesInvoiceItem
                 {
+                    InvoiceId = salesInvoice.Id,
                     ProductId = product.Id,
                     SourceWarehouseId = fulfillmentWarehouseId,
                     Quantity = itemReq.Quantity,

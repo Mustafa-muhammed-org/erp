@@ -232,6 +232,12 @@ public class AppDbContext : DbContext
             .WithMany()
             .HasForeignKey(sii => sii.ProductId);
 
+        modelBuilder.Entity<SalesInvoice>()
+            .HasMany(si => si.Items)
+            .WithOne()
+            .HasForeignKey(sii => sii.InvoiceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         // Discount audit log relation
         modelBuilder.Entity<DiscountAuditLog>()
             .HasOne(dal => dal.Product)
