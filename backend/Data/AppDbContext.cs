@@ -89,15 +89,24 @@ public class AppDbContext : DbContext
         }
 
         var tenantId = CurrentTenantId;
-        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+        var isPlatformAdmin = IsPlatformSuperAdmin;
+        if (!isPlatformAdmin && tenantId.HasValue && tenantId.Value != Guid.Empty)
         {
             foreach (var entry in ChangeTracker.Entries<ITenantEntity>())
             {
                 if (entry.State == EntityState.Added)
                 {
-                    if (!entry.Entity.TenantId.HasValue || entry.Entity.TenantId == Guid.Empty)
+                    if (entry.Entity.TenantId.HasValue && entry.Entity.TenantId != Guid.Empty && entry.Entity.TenantId != tenantId.Value)
                     {
-                        entry.Entity.TenantId = tenantId.Value;
+                        throw new UnauthorizedAccessException("ERR_CROSS_TENANT_WRITE_BLOCKED");
+                    }
+                    entry.Entity.TenantId = tenantId.Value;
+                }
+                else if (entry.State == EntityState.Modified || entry.State == EntityState.Deleted)
+                {
+                    if (entry.Entity.TenantId.HasValue && entry.Entity.TenantId != tenantId.Value)
+                    {
+                        throw new UnauthorizedAccessException("ERR_CROSS_TENANT_WRITE_BLOCKED");
                     }
                 }
             }

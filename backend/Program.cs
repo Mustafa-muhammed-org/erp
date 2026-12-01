@@ -228,6 +228,41 @@ app.UseCors("AllowAll");
 app.UseAuthentication();
 app.UseAuthorization();
 
+// Strict Tenant Context Guard: Authenticated non-platform users must carry a valid tenant_id claim
+app.Use(async (context, next) =>
+{
+    if (context.User.Identity?.IsAuthenticated == true)
+    {
+        var path = context.Request.Path.Value ?? string.Empty;
+        var isTenantApi = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/v1/auth/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/v1/public/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/public/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/super-admin/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/v1/super-admin/", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("/api/admin/", StringComparison.OrdinalIgnoreCase);
+
+        if (isTenantApi)
+        {
+            var tenantProvider = context.RequestServices.GetRequiredService<ITenantProvider>();
+            if (!tenantProvider.IsPlatformSuperAdmin && (!tenantProvider.CurrentTenantId.HasValue || tenantProvider.CurrentTenantId.Value == Guid.Empty))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    success = false,
+                    errorCode = "ERR_INVALID_TENANT_CONTEXT",
+                    domain = "AUTH"
+                });
+                return;
+            }
+        }
+    }
+
+    await next();
+});
+
 // Zero-Trust Read-Only Support Session Guard
 app.Use(async (context, next) =>
 {

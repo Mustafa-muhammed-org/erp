@@ -405,17 +405,33 @@ function DashboardApp() {
     return () => window.removeEventListener('zilox_require_relogin', onRequireRelogin);
   }, []);
 
-  const handleLogout = () => {
-    clearStoredAuthSession();
-    sessionStorage.removeItem('zilox_impersonating_superadmin');
-    setImpersonatingSuperAdminProfile(null);
-    setCurrentUser(null);
-    setActiveNav('Dashboard');
-    // Flush in-memory tenant data to eliminate cross-tenant bleeding
+  const purgeTenantLocalCaches = () => {
     setProducts([]);
     setInvoices([]);
     setTransactions([]);
     setWarehouses([]);
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('zilox_tenant_')) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+    } catch {
+      // ignore storage access issues
+    }
+  };
+
+  const handleLogout = () => {
+    clearStoredAuthSession();
+    sessionStorage.removeItem('zilox_impersonating_superadmin');
+    sessionStorage.removeItem('zilox_impersonating_superadmin_token');
+    setImpersonatingSuperAdminProfile(null);
+    setCurrentUser(null);
+    setActiveNav('Dashboard');
+    purgeTenantLocalCaches();
     setSelectedWarehouseId('ALL');
     navigateToPublic('login');
     showToast(isAr ? 'تم تسجيل الخروج بنجاح' : 'Signed out successfully');
@@ -506,18 +522,9 @@ function DashboardApp() {
         return false;
       }
 
-      setProducts([]);
-      setInvoices([]);
-      setTransactions([]);
-      setWarehouses([]);
-
+      purgeTenantLocalCaches();
       setCurrentUser(profile);
       saveStoredAuthSession(profile);
-      // Reload isolated data for the impersonated tenant
-      setProducts(getStoredProducts());
-      setInvoices(getStoredInvoices());
-      setTransactions(getStoredTransactions());
-      setWarehouses(getStoredWarehouses());
       setActiveNav(profile.defaultRoute || 'Dashboard');
       showToast(getTranslation(lang, 'superAdmin.impersonation.enteredToast').replace('{name}', tenant.name));
       return true;
@@ -529,10 +536,7 @@ function DashboardApp() {
 
   const handleReturnToPlatformSuperAdmin = () => {
     if (impersonatingSuperAdminProfile) {
-      setProducts([]);
-      setInvoices([]);
-      setTransactions([]);
-      setWarehouses([]);
+      purgeTenantLocalCaches();
 
       const originalToken = sessionStorage.getItem('zilox_impersonating_superadmin_token');
       if (originalToken) {
@@ -544,31 +548,17 @@ function DashboardApp() {
       setCurrentUser(impersonatingSuperAdminProfile);
       saveStoredAuthSession(impersonatingSuperAdminProfile);
       setImpersonatingSuperAdminProfile(null);
-      // Reload isolated data for platform superadmin
-      setProducts(getStoredProducts());
-      setInvoices(getStoredInvoices());
-      setTransactions(getStoredTransactions());
-      setWarehouses(getStoredWarehouses());
       setSaasAdminTab('tenants');
       showToast(getTranslation(lang, 'superAdmin.impersonation.returnedToast'));
     }
   };
 
   const handleLoginSuccess = (profile: UserProfile, account: UserAccount) => {
-    // Purge memory state immediately to guarantee zero bleeding across login sessions
-    setProducts([]);
-    setInvoices([]);
-    setTransactions([]);
-    setWarehouses([]);
+    // Purge all tenant caches immediately to guarantee zero bleeding across login sessions
+    purgeTenantLocalCaches();
 
     setCurrentUser(profile);
     saveStoredAuthSession(profile);
-
-    // Reload isolated data for the new tenant
-    setProducts(getStoredProducts());
-    setInvoices(getStoredInvoices());
-    setTransactions(getStoredTransactions());
-    setWarehouses(getStoredWarehouses());
     const assignedWh = profile.defaultWarehouseId || profile.branchId;
     if (assignedWh && assignedWh !== 'ALL' && assignedWh !== 'PLATFORM') {
       setSelectedWarehouseId(assignedWh);
@@ -876,8 +866,8 @@ function DashboardApp() {
 
     fetch('/api/inventory/movements?limit=150', { headers })
       .then(res => (res.ok ? res.json() : null))
-      .then((rows: any[]) => {
-        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+      .then((rows: any[] | null) => {
+        if (cancelled || !Array.isArray(rows)) return;
         const dbMovements: TransactionDetail[] = rows.map(r => ({
           id: String(r.movementNumber || r.id),
           movementNumber: r.movementNumber ? String(r.movementNumber) : undefined,
@@ -899,20 +889,49 @@ function DashboardApp() {
           referenceNo: r.referenceNo ? String(r.referenceNo) : undefined
         }));
 
-        setTransactions(prev => {
-          // Merge backend rows with any un-synced local movements, deduplicated by id/movementNumber, sorted newest-first
-          const byId = new Map<string, TransactionDetail>();
-          for (const item of prev) byId.set(item.id, item);
-          for (const dbItem of dbMovements) byId.set(dbItem.id, dbItem);
-          return Array.from(byId.values()).sort((a, b) => {
-            const ta = parseDateSafely(a.movementDate || a.createdAt || a.date || a.timestamp)?.getTime() || 0;
-            const tb = parseDateSafely(b.movementDate || b.createdAt || b.date || b.timestamp)?.getTime() || 0;
-            return tb - ta;
-          });
-        });
+        // Strictly replace with server rows for the active tenant (never merge stale local rows)
+        setTransactions(dbMovements.sort((a, b) => {
+          const ta = parseDateSafely(a.movementDate || a.createdAt || a.date || a.timestamp)?.getTime() || 0;
+          const tb = parseDateSafely(b.movementDate || b.createdAt || b.date || b.timestamp)?.getTime() || 0;
+          return tb - ta;
+        }));
       })
       .catch(err => {
         console.warn('[Movements sync]', err);
+      });
+
+    fetch('/api/products', { headers })
+      .then(res => (res.ok ? res.json() : null))
+      .then((rows: any[] | null) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const mappedProducts: Product[] = rows.map(p => ({
+          id: String(p.id),
+          sku: String(p.sku || ''),
+          barcode: String(p.barcode || ''),
+          nameAr: String(p.name || ''),
+          nameEn: String(p.name || ''),
+          category: String(p.categoryName || p.category?.name || 'General'),
+          categoryEn: String(p.categoryName || p.category?.name || 'General'),
+          costPrice: Number(p.costPrice) || 0,
+          sellingPrice: Number(p.sellingPrice) || 0,
+          minSellingPrice: Number(p.minSellingPrice) || 0,
+          unit: String(p.unitOfMeasure || 'قطعة'),
+          unitEn: String(p.unitOfMeasure || 'Piece'),
+          currentStock: Number(p.totalStock ?? p.currentStock ?? 0),
+          minStockAlert: Number(p.minStockLevel ?? 5),
+          warehouseId: String(p.warehouseId || ''),
+          warehouseName: String(p.warehouseName || ''),
+          warehouseNameEn: String(p.warehouseName || ''),
+          status: (Number(p.totalStock ?? 0) <= 0 ? 'out_of_stock' : Number(p.totalStock ?? 0) <= Number(p.minStockLevel ?? 5) ? 'low' : 'available'),
+          shelf: String(p.shelfLocation || 'A-01-01'),
+          requiresSerialNumber: Boolean(p.requiresSerialNumber),
+          warrantyMonths: Number(p.warrantyMonths) || 0,
+          updatedAt: String(p.updatedAt || new Date().toISOString().slice(0, 10)),
+        }));
+        setProducts(mappedProducts);
+      })
+      .catch(err => {
+        console.warn('[Products sync]', err);
       });
 
     return () => {

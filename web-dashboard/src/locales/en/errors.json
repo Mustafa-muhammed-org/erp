@@ -220,6 +220,8 @@
       "ERR_INVALID_CREDENTIALS": "Invalid username or password.",
       "ERR_ACCOUNT_INACTIVE": "This account has been deactivated by your company administrator.",
       "ERR_TENANT_SUSPENDED": "This organization subscription has been suspended. Please contact support.",
+      "ERR_INVALID_TENANT_CONTEXT": "Invalid or missing tenant context in token — please sign in again.",
+      "ERR_CROSS_TENANT_WRITE_BLOCKED": "Cross-tenant write or delete operation was blocked.",
       "ERR_TENANT_SUBSCRIPTION_EXPIRED": "This organization subscription has expired. Please renew to continue.",
       "ERR_TENANT_NOT_FOUND": "Tenant organization code was not found.",
       "ERR_TENANT_REQUIRED": "This session is not linked to a registered organization on the server; please sign in with a registered company account.",
