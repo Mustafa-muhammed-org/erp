@@ -741,6 +741,81 @@ function DashboardApp() {
   const [transactions, setTransactions] = useState<TransactionDetail[]>(() => getStoredTransactions());
   const [warehouses, setWarehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
 
+  // Sync Sales Invoices from PostgreSQL backend on login and when opening Invoices view
+  useEffect(() => {
+    const token = getStoredJwtToken();
+    if (!currentUser || !token) return;
+    if (
+      activeNav !== 'Sales Invoices' &&
+      activeNav !== 'Invoices & Billing' &&
+      activeNav !== 'Dashboard'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/invoices?limit=200', { headers: getTenantAuthHeaders() })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const mapped: SalesInvoice[] = rows.map((r: any) => {
+          const pm = String(r.paymentMethod || 'CASH').toLowerCase();
+          const ps = String(r.paymentStatus || 'PAID').toUpperCase();
+          const status: SalesInvoice['status'] =
+            ps === 'REFUNDED' || r.returnStatus === 'FULL_RETURN'
+              ? 'refunded'
+              : ps === 'CREDIT' || pm === 'credit' || pm === 'installment'
+              ? 'credit'
+              : ps === 'PENDING'
+              ? 'pending'
+              : 'paid';
+          return {
+            id: String(r.id),
+            invoiceNo: String(r.invoiceNumber || r.id),
+            customerId: r.customerId ? String(r.customerId) : undefined,
+            customerName: r.customerName || (lang === 'ar' ? 'عميل نقدي' : 'Walk-in Customer'),
+            customerPhone: r.customerPhone || undefined,
+            warehouseName: r.warehouseName || '',
+            items: Array.isArray(r.items)
+              ? r.items.map((it: any) => ({
+                  productId: String(it.productId),
+                  sku: it.sku || '',
+                  nameAr: it.productName || '',
+                  nameEn: it.productName || '',
+                  quantity: Number(it.quantity || 0),
+                  unitPrice: Number(it.unitPrice || 0),
+                  totalPrice: Number(it.totalPrice || 0),
+                }))
+              : [],
+            itemsCount: Number(r.itemsCount || (Array.isArray(r.items) ? r.items.length : 0)),
+            subtotal: Number(r.subtotal ?? r.totalAmount ?? 0),
+            tax: 0,
+            discount: Number(r.discountAmount ?? 0),
+            total: Number(r.totalAmount ?? 0),
+            paymentMethod: pm as SalesInvoice['paymentMethod'],
+            shiftId: r.shiftId || null,
+            sourceModule: r.source === 'StandardInvoice' ? 'STANDARD_INVOICE' : 'POS',
+            dispenseMode: r.dispenseMode || 'IN_STORE',
+            fulfillmentStatus: r.fulfillmentStatus || 'FULFILLED',
+            returnStatus: r.returnStatus || 'NONE',
+            returnedAmount: Number(r.returnedAmount || 0),
+            status,
+            date: r.createdAt || new Date().toISOString(),
+            createdBy: r.cashierName || 'System',
+          };
+        });
+        setInvoices(mapped);
+      })
+      .catch(() => { /* keep existing cached invoices if offline */ });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, activeNav, lang]);
+
   // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated
   useEffect(() => {
     if (selectedWarehouseId !== 'ALL') {

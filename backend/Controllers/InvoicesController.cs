@@ -51,12 +51,13 @@ public class InvoicesController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IEnumerable<InvoiceSummaryDto>>> GetInvoices(
         [FromQuery] string? search,
-        [FromQuery] int limit = 50)
+        [FromQuery] int limit = 200)
     {
         try
         {
             var query = _context.SalesInvoices
                 .Include(i => i.Items)
+                    .ThenInclude(it => it.Product)
                 .Include(i => i.Customer)
                 .AsNoTracking()
                 .OrderByDescending(i => i.CreatedAt)
@@ -72,14 +73,21 @@ public class InvoicesController : ControllerBase
             }
 
             var invoices = await query.Take(limit).ToListAsync();
+            var warehouseNames = await _context.Warehouses
+                .AsNoTracking()
+                .ToDictionaryAsync(w => w.Id, w => w.Name);
 
             var result = invoices.Select(i => new InvoiceSummaryDto
             {
                 Id = i.Id,
                 InvoiceNumber = i.InvoiceNumber,
                 CashierName = i.CashierName ?? "الكاشير",
+                CustomerId = i.CustomerId,
                 CustomerName = i.CustomerName ?? i.Customer?.Name,
                 CustomerPhone = i.Customer?.Phone,
+                WarehouseName = warehouseNames.GetValueOrDefault(i.WarehouseId, string.Empty),
+                Subtotal = i.Subtotal,
+                DiscountAmount = i.DiscountAmount,
                 TotalAmount = i.TotalAmount,
                 PaymentStatus = i.PaymentStatus,
                 PaymentMethod = i.PaymentMethod,
@@ -87,8 +95,19 @@ public class InvoicesController : ControllerBase
                 FulfillmentStatus = i.FulfillmentStatus,
                 ReturnStatus = i.ReturnStatus,
                 ReturnedAmount = i.ReturnedAmount,
+                ShiftId = i.ShiftId,
+                Source = i.Source,
                 CreatedAt = i.CreatedAt,
-                ItemsCount = i.Items.Count
+                ItemsCount = i.Items.Count,
+                Items = i.Items.Select(it => new InvoiceSummaryItemDto
+                {
+                    ProductId = it.ProductId,
+                    ProductName = it.Product?.Name ?? string.Empty,
+                    Sku = it.Product?.Sku ?? string.Empty,
+                    Quantity = it.Quantity,
+                    UnitPrice = it.UnitPrice,
+                    TotalPrice = it.TotalPrice
+                }).ToList()
             });
 
             return Ok(result);
@@ -796,13 +815,27 @@ public class InvoicesController : ControllerBase
     }
 }
 
+public class InvoiceSummaryItemDto
+{
+    public Guid ProductId { get; set; }
+    public string ProductName { get; set; } = string.Empty;
+    public string Sku { get; set; } = string.Empty;
+    public int Quantity { get; set; }
+    public decimal UnitPrice { get; set; }
+    public decimal TotalPrice { get; set; }
+}
+
 public class InvoiceSummaryDto
 {
     public Guid Id { get; set; }
     public string InvoiceNumber { get; set; } = string.Empty;
     public string CashierName { get; set; } = string.Empty;
+    public Guid? CustomerId { get; set; }
     public string? CustomerName { get; set; }
     public string? CustomerPhone { get; set; }
+    public string WarehouseName { get; set; } = string.Empty;
+    public decimal Subtotal { get; set; }
+    public decimal DiscountAmount { get; set; }
     public decimal TotalAmount { get; set; }
     public string PaymentStatus { get; set; } = "PAID";
     public string PaymentMethod { get; set; } = "CASH";
@@ -810,8 +843,11 @@ public class InvoiceSummaryDto
     public string FulfillmentStatus { get; set; } = "FULFILLED";
     public string ReturnStatus { get; set; } = "NONE";
     public decimal ReturnedAmount { get; set; }
+    public string? ShiftId { get; set; }
+    public string Source { get; set; } = "POS";
     public DateTime CreatedAt { get; set; }
     public int ItemsCount { get; set; }
+    public List<InvoiceSummaryItemDto> Items { get; set; } = new();
 }
 
 public class ReturnableInvoiceItemDto
