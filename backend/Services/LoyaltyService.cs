@@ -20,6 +20,7 @@ public interface ILoyaltyService
     Task<List<LoyaltyTransactionDto>> GetTransactionsAsync(Guid? customerId = null, int limit = 100, CancellationToken ct = default);
     Task<LoyaltyTransactionDto> AdjustPointsManuallyAsync(LoyaltyManualAdjustmentDto request, string actorName, CancellationToken ct = default);
     Task ResetCustomerLoyaltyPinAsync(Guid customerId, string? temporaryPin, string actorName, CancellationToken ct = default);
+    Task<LoyaltyNotificationDto> SendLoyaltyNotificationAsync(SendLoyaltyNotificationRequestDto request, string actorName, CancellationToken ct = default);
 
     Task<CheckoutLoyaltyResult> ApplyCheckoutLoyaltyInTransactionAsync(
         Customer customer,
@@ -619,6 +620,82 @@ public class LoyaltyService : ILoyaltyService
         });
 
         await _context.SaveChangesAsync(ct);
+    }
+
+    public async Task<LoyaltyNotificationDto> SendLoyaltyNotificationAsync(
+        SendLoyaltyNotificationRequestDto request,
+        string actorName,
+        CancellationToken ct = default)
+    {
+        var title = request.Title?.Trim() ?? string.Empty;
+        var body = request.Body?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(body))
+        {
+            throw new ApplicationException("ERR_INVALID_NOTIFICATION_PAYLOAD");
+        }
+
+        var tenantId = _tenantProvider.CurrentTenantId;
+        var settings = await _context.LoyaltySettings.AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        var tenant = tenantId.HasValue
+            ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
+            : null;
+
+        var effectiveSlug = (!string.IsNullOrWhiteSpace(settings?.PublicSlug)
+            ? settings!.PublicSlug!
+            : tenant?.Slug ?? "store-loyalty").Trim().ToLowerInvariant();
+
+        if (request.CustomerId.HasValue && request.CustomerId.Value != Guid.Empty)
+        {
+            var exists = await _context.Customers.AsNoTracking()
+                .AnyAsync(c => c.Id == request.CustomerId.Value && c.IsActive && !c.IsDefaultCashCustomer, ct);
+            if (!exists)
+            {
+                throw new ApplicationException("ERR_CUSTOMER_NOT_FOUND");
+            }
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var note = new LoyaltyNotification
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantId,
+            CustomerId = request.CustomerId.HasValue && request.CustomerId.Value != Guid.Empty ? request.CustomerId.Value : null,
+            PublicSlug = effectiveSlug,
+            Title = title.Length > 200 ? title[..200] : title,
+            Body = body.Length > 1000 ? body[..1000] : body,
+            IsRead = false,
+            CreatedAt = now
+        };
+        _context.LoyaltyNotifications.Add(note);
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantId,
+            UserId = actorName,
+            Username = actorName,
+            Action = "LOYALTY_NOTIFICATION_SENT",
+            EntityName = "loyalty_notifications",
+            EntityId = note.Id.ToString(),
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                title = note.Title,
+                targetCustomerId = note.CustomerId,
+                publicSlug = effectiveSlug
+            }),
+            Timestamp = DateTime.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+        return new LoyaltyNotificationDto
+        {
+            Id = note.Id,
+            Title = note.Title,
+            Body = note.Body,
+            IsRead = note.IsRead,
+            CreatedAt = note.CreatedAt
+        };
     }
 
     private static string NormalizeWesternDigits(string? input)

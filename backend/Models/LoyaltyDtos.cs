@@ -273,3 +273,10 @@ public class LoyaltyNotificationDto
     public bool IsRead { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
+
+public class SendLoyaltyNotificationRequestDto
+{
+    public string Title { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public Guid? CustomerId { get; set; }
+}

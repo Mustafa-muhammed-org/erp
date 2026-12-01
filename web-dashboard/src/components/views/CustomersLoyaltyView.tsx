@@ -41,6 +41,7 @@ import {
   ArrowDownLeft,
   RotateCcw,
   KeyRound,
+  Bell,
   Gift,
   QrCode,
   FileText,
@@ -310,6 +311,50 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
 
   const [resettingPinId, setResettingPinId] = useState<string | null>(null);
   const [pinResetFeedback, setPinResetFeedback] = useState<string | null>(null);
+  const [isNotifyModalOpen, setIsNotifyModalOpen] = useState(false);
+  const [notifyTitle, setNotifyTitle] = useState('');
+  const [notifyBody, setNotifyBody] = useState('');
+  const [notifyTargetCustomerId, setNotifyTargetCustomerId] = useState('');
+  const [isSendingNotify, setIsSendingNotify] = useState(false);
+
+  const handleSendLoyaltyNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+      : null;
+    if (!token || !notifyTitle.trim() || !notifyBody.trim()) return;
+    setIsSendingNotify(true);
+    try {
+      const res = await fetch('/api/loyalty/notifications/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          title: notifyTitle.trim(),
+          body: notifyBody.trim(),
+          customerId: notifyTargetCustomerId || null
+        })
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code = json?.errorCode || 'ERR_LOYALTY_NOTIFICATION_SEND_FAILED';
+        setPinResetFeedback(getTranslation(lang, `errors.${code}`) || code);
+        return;
+      }
+      setIsNotifyModalOpen(false);
+      setNotifyTitle('');
+      setNotifyBody('');
+      setNotifyTargetCustomerId('');
+      setPinResetFeedback(lTr('notificationSentToast'));
+      setTimeout(() => setPinResetFeedback(null), 4000);
+    } catch {
+      setPinResetFeedback(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsSendingNotify(false);
+    }
+  };
 
   const handleResetCustomerPin = async (customer: CustomerRecord) => {
     const token = typeof window !== 'undefined'
@@ -429,6 +474,14 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
             <span>{activeTab === 'directory' ? lTr('customersTabHistory') : lTr('customersTabDirectory')}</span>
           </button>
 
+          <button
+            type="button"
+            className="btn-clean-secondary"
+            onClick={() => setIsNotifyModalOpen(true)}
+          >
+            <Bell size={15} />
+            <span>{lTr('sendNotificationBtn')}</span>
+          </button>
           <button
             type="button"
             className="btn-clean-primary"
@@ -1187,6 +1240,80 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
             {statementLoading && (
               <div className="p-6 text-center text-xs text-muted-foreground">...</div>
             )}
+          </div>
+        </ModalBackdropPortal>
+      )}
+
+      {/* Send Customer Loyalty Notification Modal */}
+      {isNotifyModalOpen && (
+        <ModalBackdropPortal>
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div dir={isAr ? 'rtl' : 'ltr'} className="bg-card border border-border rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between border-b border-border pb-3">
+                <div className="flex items-center gap-2">
+                  <Bell size={16} className="text-primary" />
+                  <h3 className="text-sm font-bold text-foreground m-0">{lTr('sendNotificationModalTitle')}</h3>
+                </div>
+                <button type="button" onClick={() => setIsNotifyModalOpen(false)} className="p-1 rounded-lg hover:bg-muted">
+                  <X size={16} />
+                </button>
+              </div>
+              <form onSubmit={handleSendLoyaltyNotification} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-foreground mb-1">{lTr('notificationTargetLabel')}</label>
+                  <select
+                    value={notifyTargetCustomerId}
+                    onChange={(e) => setNotifyTargetCustomerId(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl border border-border bg-background text-xs"
+                  >
+                    <option value="">{lTr('allLoyaltyCustomersOption')}</option>
+                    {customers.filter(c => !c.isDefaultCashCustomer).map(c => (
+                      <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-foreground mb-1">{lTr('notificationTitleLabel')}</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={200}
+                    value={notifyTitle}
+                    onChange={(e) => setNotifyTitle(e.target.value)}
+                    placeholder={lTr('notificationTitlePlaceholder')}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-foreground mb-1">{lTr('notificationBodyLabel')}</label>
+                  <textarea
+                    required
+                    rows={3}
+                    maxLength={1000}
+                    value={notifyBody}
+                    onChange={(e) => setNotifyBody(e.target.value)}
+                    placeholder={lTr('notificationBodyPlaceholder')}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background text-xs"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsNotifyModalOpen(false)}
+                    className="px-3.5 py-2 rounded-xl border border-border text-xs font-semibold"
+                  >
+                    {getTranslation(lang, 'ui.digitalWallet.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSendingNotify}
+                    className="btn-clean-primary"
+                  >
+                    {lTr('sendNotificationSubmitBtn')}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </ModalBackdropPortal>
       )}

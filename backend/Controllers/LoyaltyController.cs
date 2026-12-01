@@ -126,4 +126,28 @@ public class LoyaltyController : ControllerBase
             return StatusCode(500, new { errorCode = "ERR_LOYALTY_PIN_RESET_FAILED" });
         }
     }
+
+    [HttpPost("notifications/send")]
+    public async Task<IActionResult> SendNotification(
+        [FromBody] SendLoyaltyNotificationRequestDto request,
+        CancellationToken ct)
+    {
+        try
+        {
+            var sent = await _loyaltyService.SendLoyaltyNotificationAsync(request, CurrentActorName, ct);
+            return Ok(new { success = true, data = sent });
+        }
+        catch (ApplicationException ex)
+        {
+            var code = ex.Message.Contains("ERR_CUSTOMER_NOT_FOUND")
+                ? "ERR_CUSTOMER_NOT_FOUND"
+                : "ERR_INVALID_NOTIFICATION_PAYLOAD";
+            return BadRequest(new { errorCode = code });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send loyalty notification");
+            return StatusCode(500, new { errorCode = "ERR_LOYALTY_NOTIFICATION_SEND_FAILED" });
+        }
+    }
 }
