@@ -395,6 +395,45 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     return () => window.clearInterval(timer);
   }, [portal, refreshNotifications]);
 
+  // Verify whether a real PushManager subscription exists; auto-upgrade if permission is granted
+  useEffect(() => {
+    if (!portal || typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+      setPushSubscribed(false);
+      return;
+    }
+
+    let active = true;
+    (async () => {
+      const reg = await navigator.serviceWorker.register('/sw.js').catch(() => null);
+      if (!reg || !('pushManager' in reg)) {
+        if (active) setPushSubscribed(false);
+        return;
+      }
+      await navigator.serviceWorker.ready.catch(() => null);
+      const sub = await reg.pushManager.getSubscription().catch(() => null);
+      if (sub && sub.endpoint.startsWith('https://')) {
+        const raw = sub.toJSON();
+        await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: sub.endpoint,
+            p256dh: raw.keys?.p256dh,
+            auth: raw.keys?.auth,
+            cardToken: card?.loyaltyCardToken || undefined
+          })
+        }).catch(() => {});
+        if (active) setPushSubscribed(true);
+      } else {
+        localStorage.removeItem(`wl_push_sub_${slug.toLowerCase()}`);
+        if (active) setPushSubscribed(false);
+      }
+    })();
+
+    return () => { active = false; };
+  }, [portal, slug, card?.loyaltyCardToken]);
+
   const handleEnableNotifications = async () => {
     if (isIosSafari && !isStandalone) {
       setShowIosPushGuide(true);
@@ -406,6 +445,7 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     }
 
     setIsSubscribingPush(true);
+    setActionError(null);
     try {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') {
@@ -413,47 +453,50 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
         return;
       }
 
-      let endpoint = `local://${slug}/${card?.loyaltyCardToken || 'guest'}`;
-      let p256dh: string | undefined;
-      let auth: string | undefined;
-
-      if ('serviceWorker' in navigator) {
-        const reg = await navigator.serviceWorker.register('/sw.js').catch(() => null);
-        if (reg && 'pushManager' in reg) {
-          await navigator.serviceWorker.ready.catch(() => null);
-          let activeSub = await reg.pushManager.getSubscription().catch(() => null);
-          if (!activeSub) {
-            const vapidRes = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/vapid-public-key`).catch(() => null);
-            const vapidJson = vapidRes?.ok ? await vapidRes.json().catch(() => null) : null;
-            if (vapidJson?.publicKey) {
-              const pad = '='.repeat((4 - (vapidJson.publicKey.length % 4)) % 4);
-              const b64 = (vapidJson.publicKey + pad).replace(/-/g, '+').replace(/_/g, '/');
-              const rawKey = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-              activeSub = await reg.pushManager.subscribe({
-                userVisibleOnly: true,
-                applicationServerKey: rawKey
-              }).catch(() => null);
-            }
-          }
-          if (activeSub) {
-            const raw = activeSub.toJSON();
-            endpoint = activeSub.endpoint;
-            p256dh = raw.keys?.p256dh;
-            auth = raw.keys?.auth;
-          }
-        }
+      if (!('serviceWorker' in navigator)) {
+        setActionError(dwTr('pushNotSupportedHint'));
+        return;
       }
 
-      await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      if (!('pushManager' in reg)) {
+        setActionError(dwTr('pushNotSupportedHint'));
+        return;
+      }
+
+      let activeSub = await reg.pushManager.getSubscription();
+      if (!activeSub) {
+        const vapidRes = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/vapid-public-key`);
+        const vapidJson = vapidRes.ok ? await vapidRes.json().catch(() => null) : null;
+        if (!vapidJson?.publicKey) {
+          setActionError(dwTr('vapidNotConfiguredHint'));
+          return;
+        }
+        const pad = '='.repeat((4 - (vapidJson.publicKey.length % 4)) % 4);
+        const b64 = (vapidJson.publicKey + pad).replace(/-/g, '+').replace(/_/g, '/');
+        const rawKey = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        activeSub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: rawKey
+        });
+      }
+
+      const raw = activeSub.toJSON();
+      const subRes = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          endpoint,
-          p256dh,
-          auth,
+          endpoint: activeSub.endpoint,
+          p256dh: raw.keys?.p256dh,
+          auth: raw.keys?.auth,
           cardToken: card?.loyaltyCardToken || undefined
         })
       });
+      if (!subRes.ok) {
+        setActionError(dwTr('pushSubscribeFailedHint'));
+        return;
+      }
 
       if (typeof window !== 'undefined') {
         localStorage.setItem(`wl_push_sub_${slug.toLowerCase()}`, '1');
@@ -461,8 +504,8 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       setPushSubscribed(true);
       setShowIosPushGuide(false);
       showSuccessToast(dwTr('notificationsEnabledToast'));
-    } catch {
-      setActionError(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    } catch (err: any) {
+      setActionError(err?.message || getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
     } finally {
       setIsSubscribingPush(false);
     }
