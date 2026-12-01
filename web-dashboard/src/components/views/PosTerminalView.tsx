@@ -2525,31 +2525,25 @@ export default function PosTerminalView({
 
                       {/* Popover / Expandable Bargaining Panel for Item */}
                       {editingDiscountItemId === item.product.id && (
-                        <div style={{
-                          marginTop: '6px',
-                          padding: '10px',
-                          background: 'rgba(0,0,0,0.5)',
-                          borderRadius: '8px',
-                          border: '1px solid rgba(255,255,255,0.12)'
-                        }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                            <span style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
-                              {isAr ? 'مكاسرة وتفاوض مع الزبون (Floor Price Protection):' : 'Bargaining & Negotiated Price:'}
+                        <div className="mt-2 p-3 rounded-xl bg-muted/50 border border-border space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[11px] font-bold text-foreground">
+                              {isAr ? 'مكاسرة وتفاوض مع الزبون' : 'Negotiated Price'}
                             </span>
-                            <span style={{ fontSize: '10px', color: '#94a3b8' }}>
+                            <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
                               {isAr ? `السعر الرسمي: ${formatMoney(item.product.sellingPrice)}` : `Retail: ${formatMoney(item.product.sellingPrice)}`}
                             </span>
                           </div>
 
                           {/* Direct Price Input */}
-                          <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', alignItems: 'center' }}>
-                            <div style={{ position: 'relative', flex: 1 }}>
-                              <span style={{ position: 'absolute', left: isAr ? undefined : '8px', right: isAr ? '8px' : undefined, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', fontSize: '11px', fontWeight: 700 }}>{currencySymbol}</span>
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 flex items-center rounded-lg border border-border bg-background overflow-hidden focus-within:ring-2 focus-within:ring-primary/30">
                               <input
                                 type="number"
                                 inputMode="decimal"
+                                dir="ltr"
                                 step="0.01"
-                                placeholder={isAr ? `اكتب السعر مثلا: ${Math.round(item.product.sellingPrice * 0.9)}` : 'Enter negotiated price'}
+                                placeholder={isAr ? `${Math.round(item.product.sellingPrice * 0.9)}` : 'Price'}
                                 value={bargainInputPrice}
                                 onChange={(e) => setBargainInputPrice(toLatinDigits(e.target.value))}
                                 onKeyDown={(e) => {
@@ -2558,18 +2552,11 @@ export default function PosTerminalView({
                                     if (!isNaN(val)) handleSetItemPrice(item, val);
                                   }
                                 }}
-                                className="tabular-nums"
-                                style={{
-                                  width: '100%',
-                                  padding: isAr ? '6px 22px 6px 8px' : '6px 8px 6px 22px',
-                                  borderRadius: '6px',
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  background: 'var(--card)',
-                                  border: '1px solid var(--border)',
-                                  color: 'var(--foreground)'
-                                }}
+                                className="flex-1 min-w-0 h-8 px-2.5 bg-transparent text-xs font-mono font-bold text-foreground tabular-nums focus:outline-none"
                               />
+                              <span className="px-2.5 h-8 flex items-center bg-muted/60 border-s border-border text-[11px] font-bold text-muted-foreground shrink-0">
+                                {currencySymbol}
+                              </span>
                             </div>
                             <button
                               type="button"
@@ -2577,40 +2564,20 @@ export default function PosTerminalView({
                                 const val = parseFloat(bargainInputPrice);
                                 if (!isNaN(val)) handleSetItemPrice(item, val);
                               }}
-                              style={{
-                                padding: '6px 12px',
-                                borderRadius: '6px',
-                                background: 'var(--primary)',
-                                border: 'none',
-                                color: '#fff',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                boxShadow: '0 2px 6px var(--primary-glow)'
-                              }}
+                              className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[11px] font-bold hover:bg-primary/90 shrink-0 cursor-pointer transition-colors"
                             >
                               {isAr ? 'تثبيت السعر' : 'Apply'}
                             </button>
                           </div>
 
                           {/* Quick Presets: 5%, 10%, 15% */}
-                          <div style={{ display: 'flex', gap: '6px', marginBottom: '6px' }}>
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             {[5, 10, 15].map(pct => (
                               <button
                                 key={pct}
                                 type="button"
                                 onClick={() => handleApplyDiscountPercent(item, pct)}
-                                style={{
-                                  flex: 1,
-                                  padding: '4px',
-                                  borderRadius: '6px',
-                                  fontSize: '11px',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  background: 'var(--primary-light)',
-                                  border: '1px solid var(--primary-glow)',
-                                  color: 'var(--primary)'
-                                }}
+                                className="flex-1 min-w-[72px] py-1.5 px-2 rounded-lg border border-border bg-background hover:bg-primary/10 hover:border-primary/40 text-foreground text-[11px] font-semibold tabular-nums cursor-pointer transition-colors"
                               >
                                 -{pct}% ({formatMoney(Math.round(item.product.sellingPrice * (1 - pct / 100)))})
                               </button>
