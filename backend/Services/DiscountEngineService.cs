@@ -659,7 +659,6 @@ public class DiscountEngineService : IDiscountEngineService
 
                 bool wasOverride = false;
                 string? approvedManagerId = null;
-                string? approvedManagerName = null;
 
                 if (!isOfficialVolumeTier && (discountAmountPerUnit > 0 || finalUnitPrice < resolvedUnitBasePrice))
                 {

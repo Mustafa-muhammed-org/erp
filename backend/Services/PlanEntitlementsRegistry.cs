@@ -98,18 +98,24 @@ public static class PlanEntitlementsRegistry
         if (string.IsNullOrWhiteSpace(text)) return fallback;
 
         if (text.Equals("Business", StringComparison.OrdinalIgnoreCase) ||
-            text.Equals("Pro", StringComparison.OrdinalIgnoreCase))
+            text.Equals("Pro", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("باقة الأعمال", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("الأعمال", StringComparison.OrdinalIgnoreCase))
         {
             return SubscriptionPlan.Pro;
         }
 
         if (text.Equals("Starter", StringComparison.OrdinalIgnoreCase) ||
-            text.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+            text.Equals("Basic", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("البداية", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("الأساسية", StringComparison.OrdinalIgnoreCase))
         {
             return SubscriptionPlan.Starter;
         }
 
-        if (text.Equals("Enterprise", StringComparison.OrdinalIgnoreCase))
+        if (text.Equals("Enterprise", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("باقة المؤسسات", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("المؤسسات", StringComparison.OrdinalIgnoreCase))
         {
             return SubscriptionPlan.Enterprise;
         }

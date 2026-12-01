@@ -1175,12 +1175,12 @@ public class AuthController : ControllerBase
             new(ClaimTypes.NameIdentifier, user.Id),
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.Role, user.Role.ToString()),
-            new("BranchId", user.BranchId),
-            new("branch_id", user.BranchId),
+            new("BranchId", user.BranchId ?? string.Empty),
+            new("branch_id", user.BranchId ?? string.Empty),
             new("tenant_id", user.TenantId),
             new("tenant_slug", user.TenantSlug),
             new("tenant_name", user.TenantName),
-            new("default_warehouse_id", user.DefaultWarehouseId),
+            new("default_warehouse_id", user.DefaultWarehouseId ?? string.Empty),
             new("CanViewCostPrice", user.CanViewCostPrice.ToString().ToLower())
         };
 
