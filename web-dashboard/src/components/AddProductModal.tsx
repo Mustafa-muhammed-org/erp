@@ -17,9 +17,10 @@ import {
   validateQuantityTierRanges
 } from '../services/storageService';
 import { getTranslation } from '../lib/i18n';
-import { apiClient } from '../lib/api-client';
+import { apiClient, getTenantAuthHeaders } from '../lib/api-client';
 import { ChevronDown, Trash2 } from 'lucide-react';
 import { ModalBackdropPortal } from './ui/dialog';
+import { toast } from 'sonner';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -194,8 +195,8 @@ export default function AddProductModal({
     'أنكر للحلول التقنية'
   ];
 
-  // Submit New Product
-  const handleSubmitNewProduct = (e: React.FormEvent) => {
+  // Submit New Product (Server-First)
+  const handleSubmitNewProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nameAr.trim()) {
       setNewProdError(isAr ? 'يرجى إدخال اسم المنتج باللغة العربية' : 'Please enter product name');
@@ -239,8 +240,48 @@ export default function AddProductModal({
     const resolvedWhName = selectedWh?.nameAr ? localizeWarehouse(selectedWh.nameAr, lang === 'en' ? 'en' : 'ar') : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
     const resolvedWhNameEn = selectedWh?.nameEn ? localizeWarehouse(selectedWh.nameEn, 'en') : 'Main Warehouse';
 
+    let serverProductId = '';
+    try {
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const validWarehouseId = uuidRegex.test(warehouseId || '') ? warehouseId : undefined;
+      const res = await fetch('/api/products', {
+        method: 'POST',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          sku: sku.toUpperCase().trim(),
+          barcode: barcode.trim(),
+          name: nameAr.trim(),
+          description: nameEn.trim() || nameAr.trim(),
+          categoryName: category.trim(),
+          costPrice: Number(costPrice) || 0,
+          sellingPrice: Number(sellingPrice) || 0,
+          minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88),
+          minStockLevel: Number(minStockAlert) || 5,
+          unit: unit || 'Piece',
+          requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
+          warrantyMonths: isSerialModuleEnabled ? Math.max(0, Number(warrantyMonths) || 0) : 0,
+          initialStock: Number(currentStock) || 0,
+          warehouseId: validWarehouseId,
+          shelfLocation: shelf.trim() || 'A-01-01',
+        }),
+      });
+      const created = await res.json().catch(() => null);
+      if (!res.ok || !created?.id) {
+        const msg = created?.message || (isAr ? 'فشل حفظ المنتج على الخادم.' : 'Failed to create product on server.');
+        setNewProdError(msg);
+        toast.error(msg);
+        return;
+      }
+      serverProductId = String(created.id);
+    } catch {
+      const netMsg = getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+      setNewProdError(netMsg);
+      toast.error(netMsg);
+      return;
+    }
+
     const newProd: Product = {
-      id: `PRD-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: serverProductId,
       sku: sku.toUpperCase().trim(),
       barcode: barcode.trim(),
       nameAr: nameAr.trim(),
@@ -298,8 +339,8 @@ export default function AddProductModal({
     onClose();
   };
 
-  // Submit Restock
-  const handleSubmitRestock = (e: React.FormEvent) => {
+  // Submit Restock (Server-First)
+  const handleSubmitRestock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedRestockProduct) {
       setRestockError(isAr ? 'يرجى اختيار المنتج المراد توريده' : 'Please select a product');
@@ -307,6 +348,29 @@ export default function AddProductModal({
     }
     if (restockQty <= 0) {
       setRestockError(isAr ? 'الكمية المستلمة يجب أن تكون 1 على الأقل' : 'Quantity must be at least 1');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/inventory/adjustments', {
+        method: 'POST',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          productId: selectedRestockProduct.id,
+          warehouseId: restockWarehouseId,
+          adjustmentType: 'SURPLUS',
+          quantity: Number(restockQty),
+          reason: restockSupplier ? `Restock from ${restockSupplier}` : 'Stock Restock',
+          notes: restockPo || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        setRestockError(err?.message || (isAr ? 'فشل تحديث الرصيد على الخادم.' : 'Failed to update stock on server.'));
+        return;
+      }
+    } catch {
+      setRestockError(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
       return;
     }
 

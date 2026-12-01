@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/blind_discount_model.dart';
+import '../services/api_client.dart';
 
 class ManagerOverrideDialog extends StatefulWidget {
   final String productName;
@@ -67,59 +68,42 @@ class _ManagerOverrideDialogState extends State<ManagerOverrideDialog> {
       _errorMessage = null;
     });
 
-    Future.delayed(const Duration(milliseconds: 350), () {
-      final discountPercent = widget.discountType == DiscountType.percent
-          ? widget.discountValue
-          : (widget.retailPrice > 0 ? (widget.discountValue / widget.retailPrice) * 100 : 0);
-
-      // PIN 1234 -> Supervisor (Ahmed Al-Shammari) max 15%
-      // PIN 8899 -> Admin (Fahad Al-Tamimi) unlimited
-      if (pinToVerify == '1234') {
-        if (discountPercent > 15.0) {
-          setState(() {
-            _isLoading = false;
-            _errorMessage = 'الخصم المطلوب يتجاوز الصلاحية المسموحة لهذه المادة';
-          });
-          return;
-        }
-
+    ApiClient().dio.post('/api/pos/discounts/manager-override', data: {
+      'managerPin': pinToVerify,
+      'cashierId': 'MOBILE_POS',
+      'productId': '00000000-0000-0000-0000-000000000000',
+      'discountType': widget.discountType == DiscountType.percent ? 'PERCENT' : 'FIXED',
+      'discountValue': widget.discountValue,
+      'reason': widget.productName,
+    }).then((response) {
+      if (!mounted) return;
+      final data = response.data is Map ? response.data as Map : {};
+      if (data['success'] == true) {
         Navigator.of(context).pop(ManagerOverrideResult(
           success: true,
-          managerId: 'MGR-04',
-          managerName: 'أحمد الشمري (مشرف الفرع)',
-          token: 'OVR-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
-        ));
-      } else if (pinToVerify == '8899') {
-        Navigator.of(context).pop(ManagerOverrideResult(
-          success: true,
-          managerId: 'ADM-01',
-          managerName: 'فهد التميمي (مدير النظام)',
-          token: 'OVR-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+          managerId: (data['managerId'] ?? 'MGR').toString(),
+          managerName: (data['managerName'] ?? 'المشرف المعتمد').toString(),
+          token: (data['approvalToken'] ?? '').toString(),
         ));
       } else {
         setState(() {
           _isLoading = false;
-          _errorMessage = 'رمز المشرف غير صالح أو غير مصرح له بالاعتماد';
+          _errorMessage = (data['errorMessage'] ?? 'رمز المشرف غير صالح أو غير مصرح له بالاعتماد').toString();
         });
       }
+    }).catchError((_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'تعذّر الاتصال بالخادم للتحقق من رمز المشرف';
+      });
     });
   }
 
   void _requestRemoteApproval() {
     setState(() {
-      _isRemoteWaiting = true;
-      _errorMessage = null;
-    });
-
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) {
-        Navigator.of(context).pop(ManagerOverrideResult(
-          success: true,
-          managerId: 'MGR-REMOTE',
-          managerName: 'اعتماد عن بعد (المشرف العام)',
-          token: 'OVR-REM-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
-        ));
-      }
+      _isRemoteWaiting = false;
+      _errorMessage = 'الاعتماد عن بعد غير مفعل — يرجى إدخال رمز المشرف مباشرة';
     });
   }
 
@@ -355,35 +339,6 @@ class _ManagerOverrideDialogState extends State<ManagerOverrideDialog> {
                             ),
                             onPressed: _onDeletePress,
                             child: const Icon(Icons.backspace_outlined, size: 18),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      // Quick Demo Preset PINs
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFA5B4FC),
-                                side: const BorderSide(color: Color(0x4D6366F1)),
-                              ),
-                              onPressed: () => _verifyPin('1234'),
-                              child: const Text('مشرف الفرع (1234)', style: TextStyle(fontSize: 11)),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFF6EE7B7),
-                                side: const BorderSide(color: Color(0x4D10B981)),
-                              ),
-                              onPressed: () => _verifyPin('8899'),
-                              child: const Text('المدير العام (8899)', style: TextStyle(fontSize: 11)),
-                            ),
                           ),
                         ],
                       ),

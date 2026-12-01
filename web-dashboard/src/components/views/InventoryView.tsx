@@ -18,6 +18,8 @@ import BulkImportProductsModal from '../modals/BulkImportProductsModal';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../../lib/localeHelpers';
 import { useSettings } from '../../context/settings-context';
 import { usePermissions } from '../../hooks/usePermissions';
+import { getTenantAuthHeaders } from '../../lib/api-client';
+import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { saveStoredProducts } from '../../services/storageService';
 import { ModalBackdropPortal } from '../ui/dialog';
@@ -71,15 +73,17 @@ export default function InventoryView({
     if (!confirmed) return;
 
     try {
-      const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
-      await fetch(`/api/products/${product.id}`, {
+      const res = await fetch(`/api/products/${product.id}`, {
         method: 'DELETE',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+        headers: getTenantAuthHeaders()
       });
+      if (!res.ok) {
+        toast.error(isAr ? 'فشل حذف المنتج من الخادم.' : 'Failed to delete product on server.');
+        return;
+      }
     } catch {
-      // offline resilience fallback
+      toast.error(isAr ? 'تعذّر الاتصال بالخادم.' : 'Network error.');
+      return;
     }
 
     const nextProducts = products.filter(item => item.id !== product.id);
@@ -410,17 +414,9 @@ export default function InventoryView({
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (uuidRegex.test(updatedProduct.id)) {
       try {
-        const token =
-          localStorage.getItem('zilox_auth_token') ||
-          localStorage.getItem('logistock_erp_jwt_token') ||
-          localStorage.getItem('token') ||
-          localStorage.getItem('zilox_token');
-        await fetch(`/api/products/${updatedProduct.id}`, {
+        const res = await fetch(`/api/products/${updatedProduct.id}`, {
           method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
+          headers: getTenantAuthHeaders(),
           body: JSON.stringify({
             id: updatedProduct.id,
             name: updatedProduct.nameAr || updatedProduct.nameEn,
@@ -437,8 +433,13 @@ export default function InventoryView({
             isActive: true,
           }),
         });
+        if (!res.ok) {
+          toast.error(isAr ? 'فشل تحديث بيانات المنتج على الخادم.' : 'Failed to update product on server.');
+          return;
+        }
       } catch {
-        // offline resilience
+        toast.error(isAr ? 'تعذّر الاتصال بالخادم.' : 'Network error.');
+        return;
       }
     }
   };

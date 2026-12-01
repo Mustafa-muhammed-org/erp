@@ -536,8 +536,13 @@ public class DiscountEngineService : IDiscountEngineService
 
                 string primaryShelfLocation = "A-01";
 
+                decimal resolvedLineUnitCost = (product.IsBundle && product.BundleComponents.Count > 0)
+                    ? product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
+                    : product.CostPrice;
+
                 if (product.IsBundle && product.BundleComponents.Count > 0)
                 {
+                    decimal bundleFifoCost = 0m;
                     foreach (var comp in product.BundleComponents)
                     {
                         var requiredCompQty = (int)Math.Ceiling(comp.Quantity * itemReq.Quantity);
@@ -547,15 +552,22 @@ public class DiscountEngineService : IDiscountEngineService
                         if (isWarehouseDispatch)
                         {
                             compStock.ReservedQuantity += requiredCompQty;
+                            bundleFifoCost += (comp.ComponentProduct?.CostPrice ?? 0m) * comp.Quantity;
                         }
                         else
                         {
+                            var compUnitCost = await ConsumeFifoCostAsync(
+                                fulfillmentWarehouseId,
+                                comp.ComponentProductId,
+                                requiredCompQty,
+                                comp.ComponentProduct?.CostPrice ?? 0m);
+                            bundleFifoCost += compUnitCost * comp.Quantity;
                             compStock.Quantity -= requiredCompQty;
                             stockMovement.Items.Add(new StockMovementItem
                             {
                                 ProductId = comp.ComponentProductId,
                                 Quantity = requiredCompQty,
-                                UnitCost = comp.ComponentProduct?.CostPrice ?? 0m
+                                UnitCost = compUnitCost
                             });
                         }
                         compStock.LastCountedAt = DateTime.UtcNow;
@@ -574,6 +586,7 @@ public class DiscountEngineService : IDiscountEngineService
                             });
                         }
                     }
+                    resolvedLineUnitCost = Math.Round(bundleFifoCost, 4, MidpointRounding.AwayFromZero);
                 }
                 else
                 {
@@ -589,13 +602,18 @@ public class DiscountEngineService : IDiscountEngineService
                     }
                     else
                     {
-                        // Immediate storefront sale: direct stock deduction
+                        // Immediate storefront sale: consume FIFO cost batches & deduct stock
+                        resolvedLineUnitCost = await ConsumeFifoCostAsync(
+                            fulfillmentWarehouseId,
+                            product.Id,
+                            itemReq.Quantity,
+                            product.CostPrice);
                         stock.Quantity -= itemReq.Quantity;
                         stockMovement.Items.Add(new StockMovementItem
                         {
                             ProductId = product.Id,
                             Quantity = itemReq.Quantity,
-                            UnitCost = product.CostPrice
+                            UnitCost = resolvedLineUnitCost
                         });
                     }
                     stock.LastCountedAt = DateTime.UtcNow;
@@ -692,9 +710,7 @@ public class DiscountEngineService : IDiscountEngineService
                 }
 
                 var lineTotal = finalUnitPrice * itemReq.Quantity;
-                decimal unitCostPrice = (product.IsBundle && product.BundleComponents.Count > 0)
-                    ? product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
-                    : product.CostPrice;
+                decimal unitCostPrice = resolvedLineUnitCost;
 
                 calculatedSubtotal += resolvedUnitBasePrice * itemReq.Quantity;
                 calculatedTotalDiscount += discountAmountPerUnit * itemReq.Quantity;
@@ -1339,6 +1355,43 @@ public class DiscountEngineService : IDiscountEngineService
         }
 
         return walkIn;
+    }
+
+    private async Task<decimal> ConsumeFifoCostAsync(Guid warehouseId, Guid productId, int quantity, decimal fallbackUnitCost)
+    {
+        if (quantity <= 0) return fallbackUnitCost;
+
+        var batches = await _context.FifoCostBatches
+            .FromSqlInterpolated($@"SELECT * FROM fifo_cost_batches
+                WHERE warehouse_id = {warehouseId} AND product_id = {productId} AND is_exhausted = false AND remaining_quantity > 0
+                ORDER BY batch_date ASC, created_at ASC
+                FOR UPDATE")
+            .ToListAsync();
+
+        if (batches.Count == 0) return fallbackUnitCost;
+
+        int remainingToConsume = quantity;
+        decimal totalCost = 0m;
+        foreach (var batch in batches)
+        {
+            if (remainingToConsume <= 0) break;
+            int take = Math.Min(remainingToConsume, batch.RemainingQuantity);
+            totalCost += take * batch.UnitCost;
+            batch.RemainingQuantity -= take;
+            if (batch.RemainingQuantity <= 0)
+            {
+                batch.RemainingQuantity = 0;
+                batch.IsExhausted = true;
+            }
+            remainingToConsume -= take;
+        }
+
+        if (remainingToConsume > 0)
+        {
+            totalCost += remainingToConsume * fallbackUnitCost;
+        }
+
+        return Math.Round(totalCost / quantity, 4, MidpointRounding.AwayFromZero);
     }
 
     private async Task RoutePosPaymentInTransactionAsync(

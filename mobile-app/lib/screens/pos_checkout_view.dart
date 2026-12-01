@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/blind_discount_model.dart';
+import '../services/api_client.dart';
 import '../widgets/manager_override_dialog.dart';
 
 class PosCheckoutController extends StateNotifier<AsyncValue<void>> {
@@ -15,11 +16,20 @@ class PosCheckoutController extends StateNotifier<AsyncValue<void>> {
   }) async {
     state = const AsyncValue.loading();
     try {
-      // Simulate API call to backend /api/pos/invoices
-      await Future.delayed(const Duration(milliseconds: 600));
-      
-      state = const AsyncValue.data(null);
-      return true;
+      final res = await ApiClient().checkoutSale({
+        'cashierId': cashierId,
+        'paymentMethod': paymentMethod,
+        'items': items.map((i) => {
+          'productId': i.id,
+          'quantity': i.quantity,
+        }).toList(),
+      });
+      if (res['success'] == true) {
+        state = const AsyncValue.data(null);
+        return true;
+      }
+      state = AsyncValue.error(res['message'] ?? 'ERR_CHECKOUT_FAILED', StackTrace.current);
+      return false;
     } catch (e, st) {
       state = AsyncValue.error(e, st);
       return false;

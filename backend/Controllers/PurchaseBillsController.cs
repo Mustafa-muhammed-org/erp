@@ -878,6 +878,14 @@ public class PurchaseBillsController : ControllerBase
                 return BadRequest(new { errorCode = "ERR_PURCHASE_ALREADY_CANCELLED" });
             }
 
+            var hasLinkedReturn = await _context.PurchaseReturns
+                .AnyAsync(r => r.OriginalBillId == bill.Id && r.Status != "CANCELLED");
+            if (hasLinkedReturn)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new { errorCode = "ERR_PURCHASE_HAS_LINKED_DOCUMENTS" });
+            }
+
             // Ensure no serials from this purchase bill have already been sold
             var billSerials = await _context.ProductSerials
                 .Where(ps => ps.PurchaseBillId == bill.Id && (!tenantId.HasValue || ps.TenantId == tenantId.Value))

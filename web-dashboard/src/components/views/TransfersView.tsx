@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { getStoredTransfers, saveStoredTransfers } from '../../services/storageService';
+import { getTenantAuthHeaders } from '../../lib/api-client';
 import { 
   ArrowLeftRight, 
   Truck, 
@@ -152,8 +153,36 @@ export default function TransfersView({
   };
 
   // Submit and create new transfer order
-  const handleCreateTransfer = (newRecord: TransferRecord) => {
+  const handleCreateTransfer = async (newRecord: TransferRecord) => {
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
+
+    try {
+      const headers = getTenantAuthHeaders();
+      for (const item of newRecord.items) {
+        const matchedProd = products.find(p => p.sku === item.sku || p.id === item.productId);
+        const itemId = matchedProd?.id || item.productId;
+        if (!itemId) continue;
+        const res = await fetch('/api/inventory/transfers', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            sourceWarehouseId: newRecord.fromWarehouse,
+            destinationWarehouseId: newRecord.toWarehouse,
+            itemId,
+            quantity: item.qty,
+            notes: newRecord.notes || newRecord.transferNumber
+          })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => null);
+          showToast(err?.message || (isAr ? 'فشل تنفيذ المناقلة المخزنية على الخادم.' : 'Failed to execute transfer on server.'));
+          return;
+        }
+      }
+    } catch {
+      showToast(isAr ? 'تعذّر الاتصال بالخادم.' : 'Network error.');
+      return;
+    }
 
     // Deduct stock from origin warehouse if In-Transit
     if (newRecord.status === 'In-Transit' && onUpdateProducts && products.length > 0) {

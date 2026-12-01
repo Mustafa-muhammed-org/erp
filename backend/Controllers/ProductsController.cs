@@ -134,47 +134,119 @@ public class ProductsController : ControllerBase
         return Ok(product);
     }
 
+    public sealed class CreateProductRequestDto
+    {
+        public string Sku { get; set; } = string.Empty;
+        public string? Barcode { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public Guid? CategoryId { get; set; }
+        public string? CategoryName { get; set; }
+        public decimal CostPrice { get; set; }
+        public decimal SellingPrice { get; set; }
+        public decimal MinSellingPrice { get; set; }
+        public decimal MinProfitMargin { get; set; }
+        public int MinStockLevel { get; set; } = 5;
+        public string Unit { get; set; } = "Piece";
+        public bool RequiresSerialNumber { get; set; }
+        public int WarrantyMonths { get; set; }
+        public bool IsBundle { get; set; }
+        public int? InitialStock { get; set; }
+        public Guid? WarehouseId { get; set; }
+        public string? ShelfLocation { get; set; }
+    }
+
     [HttpPost]
     [HasPermission(Permissions.Inventory.ItemsCreate)]
     public async Task<ActionResult<Product>> CreateProduct(
-        [FromBody] Product product,
+        [FromBody] CreateProductRequestDto dto,
         [FromQuery] int? initialStock = null,
         [FromQuery] Guid? warehouseId = null)
     {
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Name) || string.IsNullOrWhiteSpace(dto.Sku))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PRODUCT_DATA" });
+        }
+
+        if (dto.CostPrice < 0m || dto.SellingPrice < 0m || dto.MinSellingPrice < 0m)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_AMOUNT" });
+        }
+
         var now = DateTime.UtcNow;
-        product.CreatedAt = now;
-        product.UpdatedAt = now;
+        var cleanCategoryId = dto.CategoryId;
+        if ((!cleanCategoryId.HasValue || cleanCategoryId.Value == Guid.Empty) && !string.IsNullOrWhiteSpace(dto.CategoryName))
+        {
+            var catName = dto.CategoryName.Trim();
+            var existingCat = await _context.Categories.FirstOrDefaultAsync(c => c.Name.ToLower() == catName.ToLower());
+            if (existingCat != null)
+            {
+                cleanCategoryId = existingCat.Id;
+            }
+            else
+            {
+                var newCat = new Category
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = _context.CurrentTenantId,
+                    Name = catName,
+                    Code = $"CAT-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}"
+                };
+                _context.Categories.Add(newCat);
+                cleanCategoryId = newCat.Id;
+            }
+        }
+
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _context.CurrentTenantId,
+            Sku = dto.Sku.Trim().ToUpperInvariant(),
+            Barcode = dto.Barcode?.Trim() ?? string.Empty,
+            Name = dto.Name.Trim(),
+            CategoryId = cleanCategoryId ?? Guid.Empty,
+            CostPrice = dto.CostPrice,
+            SellingPrice = dto.SellingPrice,
+            MinSellingPrice = dto.MinSellingPrice,
+            MinProfitMargin = dto.MinProfitMargin,
+            MinStockLevel = Math.Max(0, dto.MinStockLevel),
+            UnitOfMeasure = string.IsNullOrWhiteSpace(dto.Unit) ? "Piece" : dto.Unit.Trim(),
+            RequiresSerialNumber = dto.RequiresSerialNumber,
+            WarrantyMonths = Math.Max(0, dto.WarrantyMonths),
+            IsBundle = dto.IsBundle,
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
 
         await using var transaction = await _context.Database.BeginTransactionAsync();
         _context.Products.Add(product);
 
         if (!product.IsBundle)
         {
-            var openingQty = initialStock ?? product.WarehouseStocks.Sum(ws => ws.Quantity);
+            var openingQty = initialStock ?? dto.InitialStock ?? 0;
             var targetWarehouseId = warehouseId
-                ?? product.WarehouseStocks.FirstOrDefault()?.WarehouseId
+                ?? dto.WarehouseId
                 ?? (await _context.Warehouses.Where(w => w.IsActive).Select(w => w.Id).FirstOrDefaultAsync());
 
             if (openingQty > 0 && targetWarehouseId != Guid.Empty)
             {
-                if (!product.WarehouseStocks.Any())
+                _context.WarehouseStocks.Add(new WarehouseStock
                 {
-                    _context.WarehouseStocks.Add(new WarehouseStock
-                    {
-                        TenantId = product.TenantId,
-                        WarehouseId = targetWarehouseId,
-                        ProductId = product.Id,
-                        Quantity = openingQty,
-                        LastCountedAt = now
-                    });
-                }
+                    TenantId = product.TenantId,
+                    WarehouseId = targetWarehouseId,
+                    ProductId = product.Id,
+                    Quantity = openingQty,
+                    ShelfLocation = string.IsNullOrWhiteSpace(dto.ShelfLocation) ? "A-01-01" : dto.ShelfLocation.Trim(),
+                    LastCountedAt = now
+                });
 
                 var actor = User.Identity?.Name ?? "System";
                 var openMovement = new StockMovement
                 {
                     Id = Guid.NewGuid(),
                     TenantId = product.TenantId,
-                    MovementNumber = $"MOV-OPEN-{now:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                    MovementNumber = $"MOV-OPEN-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
                     MovementType = "Inbound",
                     FromWarehouseId = null,
                     ToWarehouseId = targetWarehouseId,

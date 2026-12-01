@@ -297,9 +297,11 @@ public class QuotationService : IQuotationService
             }
 
             // 2. Create Sales Invoice
-            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{new Random().Next(1000, 9999)}";
+            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
             var dispenseMode = string.IsNullOrWhiteSpace(request.DispenseMode) ? "IN_STORE" : request.DispenseMode.ToUpper();
             var isWarehouseDispatch = dispenseMode == "WAREHOUSE_DISPATCH";
+            var methodNorm = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
+            bool isCreditSale = methodNorm is "CREDIT" or "CUSTOMER_ACCOUNT_DEBIT";
 
             var invoice = new SalesInvoice
             {
@@ -307,19 +309,100 @@ public class QuotationService : IQuotationService
                 WarehouseId = targetWarehouseId,
                 DispenseMode = dispenseMode,
                 FulfillmentStatus = isWarehouseDispatch ? "PENDING_DISPATCH" : "FULFILLED",
+                CustomerId = quotation.CustomerId,
+                CustomerName = quotation.CustomerName,
                 CashierId = cashierId ?? "System",
                 CashierName = cashierName ?? quotation.SalespersonName ?? "Cashier",
                 Subtotal = quotation.Subtotal,
                 TaxAmount = quotation.TaxAmount,
                 DiscountAmount = quotation.DiscountAmount,
                 TotalAmount = quotation.TotalAmount,
-                PaymentStatus = "PAID",
-                PaymentMethod = request.PaymentMethod?.ToUpper() ?? "CASH",
+                PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
+                PaymentMethod = methodNorm,
                 CreatedAt = DateTime.UtcNow
             };
 
             _context.SalesInvoices.Add(invoice);
             await _context.SaveChangesAsync(); // Commit invoice ID
+
+            if (isCreditSale)
+            {
+                if (!quotation.CustomerId.HasValue || quotation.CustomerId.Value == Guid.Empty)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_CUSTOMER_REQUIRED_FOR_CREDIT", "SALES");
+                }
+                var customer = await _context.Customers
+                    .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {quotation.CustomerId.Value} FOR UPDATE")
+                    .FirstOrDefaultAsync();
+                if (customer == null)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_CUSTOMER_NOT_FOUND", "SALES");
+                }
+                if (customer.CreditLimit > 0m && customer.CurrentBalance + invoice.TotalAmount > customer.CreditLimit)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_CREDIT_LIMIT_EXCEEDED", "SALES");
+                }
+                customer.CurrentBalance = Math.Round(customer.CurrentBalance + invoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                customer.UpdatedAt = DateTime.UtcNow;
+
+                _context.CustomerLedgers.Add(new CustomerLedger
+                {
+                    TenantId = quotation.TenantId,
+                    CustomerId = customer.Id,
+                    TransactionType = "CREDIT_INVOICE",
+                    ReferenceId = invoice.Id,
+                    ReferenceNumber = invoice.InvoiceNumber,
+                    Debit = invoice.TotalAmount,
+                    Credit = 0m,
+                    RunningBalance = customer.CurrentBalance,
+                    Notes = $"تحويل عرض سعر {quotation.QuotationNumber} إلى فاتورة آجلة {invoice.InvoiceNumber}",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else if (invoice.TotalAmount > 0m)
+            {
+                var preferredType = methodNorm is "CARD" or "CREDIT_CARD" ? "BankAccount"
+                    : (methodNorm is "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET" ? "DigitalWallet" : "Cashbox");
+                var boxId = await _context.CashBoxes
+                    .Where(cb => cb.IsActive)
+                    .OrderByDescending(cb => cb.AccountType == preferredType)
+                    .ThenByDescending(cb => cb.IsDefaultPos)
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync();
+
+                if (boxId.HasValue)
+                {
+                    var cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {boxId.Value} FOR UPDATE")
+                        .FirstOrDefaultAsync();
+                    if (cashBox != null)
+                    {
+                        cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + invoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                        cashBox.UpdatedAt = DateTime.UtcNow;
+                        invoice.TreasuryAccountId = cashBox.Id;
+
+                        _context.TreasuryTransactions.Add(new TreasuryTransaction
+                        {
+                            TenantId = quotation.TenantId,
+                            CashBoxId = cashBox.Id,
+                            CustomerId = quotation.CustomerId,
+                            TransactionType = "RECEIPT",
+                            Amount = invoice.TotalAmount,
+                            BalanceAfter = cashBox.CurrentBalance,
+                            ReferenceNumber = invoice.InvoiceNumber,
+                            PartyName = quotation.CustomerName,
+                            VoucherDate = DateTimeOffset.UtcNow,
+                            Notes = $"تحويل عرض سعر {quotation.QuotationNumber} ({methodNorm})",
+                            CreatedBy = invoice.CashierName,
+                            CreatedAt = DateTimeOffset.UtcNow
+                        });
+                    }
+                }
+            }
 
             // 3. Process Stock & Line Items
             var invoiceItems = new List<SalesInvoiceItem>();
