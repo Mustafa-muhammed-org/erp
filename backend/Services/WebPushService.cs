@@ -61,15 +61,20 @@ public sealed class WebPushService : IWebPushService
 
         try
         {
+            var pubBytes = DecodeField("VAPID_PUBLIC_KEY", _publicKey!);
+            var privBytes = DecodeField("VAPID_PRIVATE_KEY", _privateKey!);
+            var uaPublic = DecodeField("SUB_P256DH", subscription.P256dh);
+            var authSecret = DecodeField("SUB_AUTH", subscription.Auth);
+
             var uri = new Uri(subscription.Endpoint);
             var audience = $"{uri.Scheme}://{uri.Authority}";
-            var jwt = CreateVapidJwt(audience, _subject, _publicKey!.Trim(), _privateKey!.Trim());
+            var jwt = CreateVapidJwt(audience, _subject, pubBytes, privBytes, _publicKey!.Trim());
 
             var payloadJson = JsonSerializer.Serialize(new { title, body, url });
             var encryptedBody = EncryptAes128Gcm(
                 Encoding.UTF8.GetBytes(payloadJson),
-                Base64UrlDecode(subscription.P256dh),
-                Base64UrlDecode(subscription.Auth));
+                uaPublic,
+                authSecret);
 
             using var req = new HttpRequestMessage(HttpMethod.Post, uri);
             req.Content = new ByteArrayContent(encryptedBody);
@@ -103,10 +108,8 @@ public sealed class WebPushService : IWebPushService
         }
     }
 
-    private static string CreateVapidJwt(string audience, string subject, string publicKeyB64, string privateKeyB64)
+    private static string CreateVapidJwt(string audience, string subject, byte[] pubBytes, byte[] privBytes, string publicKeyB64)
     {
-        var pubBytes = Base64UrlDecode(publicKeyB64);
-        var privBytes = Base64UrlDecode(privateKeyB64);
 
         var header = Base64UrlEncode(Encoding.UTF8.GetBytes("{\"typ\":\"JWT\",\"alg\":\"ES256\"}"));
         var exp = DateTimeOffset.UtcNow.AddHours(12).ToUnixTimeSeconds();
@@ -186,12 +189,24 @@ public sealed class WebPushService : IWebPushService
         return output;
     }
 
+    private static byte[] DecodeField(string fieldName, string input)
+    {
+        try
+        {
+            return Base64UrlDecode(input);
+        }
+        catch (Exception ex)
+        {
+            throw new FormatException($"{fieldName} (len={input?.Length ?? 0}): {ex.Message}");
+        }
+    }
+
     private static byte[] Base64UrlDecode(string input)
     {
         var sb = new StringBuilder(input.Length);
         foreach (var ch in input)
         {
-            if (char.IsWhiteSpace(ch) || ch == '=') continue;
+            if (char.IsWhiteSpace(ch) || ch == '=' || ch == '"' || ch == '\'') continue;
             if (ch == '-') sb.Append('+');
             else if (ch == '_') sb.Append('/');
             else sb.Append(ch);
