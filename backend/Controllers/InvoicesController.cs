@@ -87,6 +87,7 @@ public class InvoicesController : ControllerBase
                 CustomerPhone = i.Customer?.Phone,
                 WarehouseName = warehouseNames.GetValueOrDefault(i.WarehouseId, string.Empty),
                 Subtotal = i.Subtotal,
+                TaxAmount = i.TaxAmount,
                 DiscountAmount = i.DiscountAmount,
                 TotalAmount = i.TotalAmount,
                 PaymentStatus = i.PaymentStatus,
@@ -835,6 +836,7 @@ public class InvoiceSummaryDto
     public string? CustomerPhone { get; set; }
     public string WarehouseName { get; set; } = string.Empty;
     public decimal Subtotal { get; set; }
+    public decimal TaxAmount { get; set; }
     public decimal DiscountAmount { get; set; }
     public decimal TotalAmount { get; set; }
     public string PaymentStatus { get; set; } = "PAID";
