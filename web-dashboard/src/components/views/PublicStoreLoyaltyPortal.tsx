@@ -358,18 +358,42 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     }
   };
 
-  useEffect(() => {
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+
+  const refreshNotifications = React.useCallback(async (showPopupForNew = false) => {
     if (!portal) return;
     const qs = card?.loyaltyCardToken ? `?cardToken=${encodeURIComponent(card.loyaltyCardToken)}` : '';
-    fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/notifications${qs}`)
-      .then(res => (res.ok ? res.json() : null))
-      .then(json => {
-        if (json?.success && Array.isArray(json.data)) {
-          setNotifications(json.data);
+    try {
+      const res = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/notifications${qs}`);
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && Array.isArray(json.data)) {
+        const list = json.data as Array<{ id: string; title: string; body: string; isRead: boolean; createdAt: string }>;
+        if (showPopupForNew && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          for (const n of list) {
+            if (!seenNotificationIdsRef.current.has(n.id)) {
+              const bodyText = n.body === 'TEST_LOYALTY_NOTIFICATION'
+                ? dwTr('testNotificationBody').replace('{storeName}', portal.storeName)
+                : n.body;
+              new Notification(n.title, { body: bodyText });
+            }
+          }
         }
-      })
-      .catch(() => {});
+        list.forEach(n => seenNotificationIdsRef.current.add(n.id));
+        setNotifications(list);
+      }
+    } catch {
+      // Ignore transient polling errors
+    }
   }, [portal, slug, card?.loyaltyCardToken]);
+
+  useEffect(() => {
+    if (!portal) return;
+    void refreshNotifications(false);
+    const timer = window.setInterval(() => {
+      void refreshNotifications(true);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [portal, refreshNotifications]);
 
   const handleEnableNotifications = async () => {
     if (isIosSafari && !isStandalone) {
@@ -556,7 +580,10 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setIsBellDrawerOpen(true)}
+              onClick={() => {
+                setIsBellDrawerOpen(true);
+                void refreshNotifications(false);
+              }}
               className="relative p-2 rounded-lg border border-border bg-background hover:bg-muted text-foreground"
               aria-label={dwTr('notificationsTitle')}
             >

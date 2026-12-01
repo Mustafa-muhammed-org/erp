@@ -286,11 +286,10 @@ public class PublicLoyaltyPortalController : ControllerBase
                 .FirstOrDefaultAsync(ct);
         }
 
-        var cleanSlug = resolved.EffectiveSlug.ToLowerInvariant();
         var items = await _context.LoyaltyNotifications
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(n => n.TenantId == resolved.Tenant.Id && n.PublicSlug == cleanSlug && (n.CustomerId == null || (customerId != null && n.CustomerId == customerId)))
+            .Where(n => n.TenantId == resolved.Tenant.Id && (n.CustomerId == null || (customerId != null && n.CustomerId == customerId)))
             .OrderByDescending(n => n.CreatedAt)
             .Take(25)
             .Select(n => new LoyaltyNotificationDto
