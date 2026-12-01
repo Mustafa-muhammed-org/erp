@@ -421,11 +421,27 @@ app.MapFallback(async context =>
                         $"<title>{safeTitle}</title>",
                         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
 
+                    // Strip platform manifest, icons, and branding meta tags so iOS/Android see ONLY the store's branding
+                    html = System.Text.RegularExpressions.Regex.Replace(
+                        html,
+                        @"<link\b[^>]*\brel\s*=\s*[""'](?:manifest|apple-touch-icon(?:-precomposed)?|(?:shortcut\s+)?icon)[""'][^>]*\/?>",
+                        string.Empty,
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    html = System.Text.RegularExpressions.Regex.Replace(
+                        html,
+                        @"<meta\b[^>]*\b(?:name|property)\s*=\s*[""'](?:apple-mobile-web-app-title|apple-mobile-web-app-capable|application-name|theme-color|msapplication-TileColor|og:title|og:description|og:image|description)[""'][^>]*\/?>",
+                        string.Empty,
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
                     var pwaMeta = $"\n    <link rel=\"manifest\" href=\"/api/public/loyalty/{encodedSlug}/manifest.webmanifest\" />"
-                        + $"\n    <link rel=\"apple-touch-icon\" href=\"/api/public/loyalty/{encodedSlug}/icon/192\" />"
+                        + $"\n    <link rel=\"icon\" type=\"image/png\" sizes=\"192x192\" href=\"/api/public/loyalty/{encodedSlug}/icon/192\" />"
+                        + $"\n    <link rel=\"apple-touch-icon\" sizes=\"192x192\" href=\"/api/public/loyalty/{encodedSlug}/icon/192\" />"
                         + $"\n    <meta name=\"apple-mobile-web-app-capable\" content=\"yes\" />"
                         + $"\n    <meta name=\"apple-mobile-web-app-title\" content=\"{safeTitle}\" />"
-                        + $"\n    <meta name=\"theme-color\" content=\"{safeHex}\" />";
+                        + $"\n    <meta name=\"application-name\" content=\"{safeTitle}\" />"
+                        + $"\n    <meta name=\"theme-color\" content=\"{safeHex}\" />"
+                        + $"\n    <meta property=\"og:title\" content=\"{safeTitle}\" />"
+                        + $"\n    <meta property=\"og:image\" content=\"/api/public/loyalty/{encodedSlug}/icon/512\" />";
 
                     html = html.Replace("</head>", pwaMeta + "\n  </head>", StringComparison.OrdinalIgnoreCase);
                     context.Response.ContentType = "text/html; charset=utf-8";
