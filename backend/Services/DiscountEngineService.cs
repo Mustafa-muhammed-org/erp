@@ -1359,24 +1359,31 @@ public class DiscountEngineService : IDiscountEngineService
         }
 
         var walkIn = await _context.Customers
-            .FirstOrDefaultAsync(c => (c.IsDefaultCashCustomer || c.Code == "WALK-IN-CASH") && c.IsActive);
+            .FirstOrDefaultAsync(c => c.IsDefaultCashCustomer || c.Code == "WALK-IN-CASH");
 
-        if (walkIn == null)
+        if (walkIn != null)
         {
-            walkIn = new Customer
+            if (!walkIn.IsActive)
             {
-                Id = Guid.NewGuid(),
-                Code = "WALK-IN-CASH",
-                Name = "عميل نقدي",
-                IsDefaultCashCustomer = true,
-                LoyaltyPointsBalance = 0.0000m,
-                IsActive = true,
-                CreatedBy = "System",
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            _context.Customers.Add(walkIn);
+                walkIn.IsActive = true;
+                walkIn.UpdatedAt = now;
+            }
+            return walkIn;
         }
+
+        walkIn = new Customer
+        {
+            Id = Guid.NewGuid(),
+            Code = "WALK-IN-CASH",
+            Name = "عميل نقدي",
+            IsDefaultCashCustomer = true,
+            LoyaltyPointsBalance = 0.0000m,
+            IsActive = true,
+            CreatedBy = "System",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        _context.Customers.Add(walkIn);
 
         return walkIn;
     }
