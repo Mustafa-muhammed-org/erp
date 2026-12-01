@@ -150,4 +150,39 @@ public class LoyaltyController : ControllerBase
             return StatusCode(500, new { errorCode = "ERR_LOYALTY_NOTIFICATION_SEND_FAILED" });
         }
     }
+
+    [HttpGet("customers/recipients")]
+    public async Task<ActionResult<ApiResponse<List<LoyaltyRecipientDto>>>> GetRecipients(CancellationToken ct)
+    {
+        var recipients = await _loyaltyService.GetLoyaltyRecipientsAsync(ct);
+        return Ok(ApiResponse<List<LoyaltyRecipientDto>>.Ok(recipients));
+    }
+
+    [HttpPost("campaigns/send")]
+    public async Task<ActionResult<ApiResponse<SendLoyaltyCampaignResultDto>>> SendCampaign(
+        [FromBody] SendLoyaltyCampaignRequestDto request,
+        CancellationToken ct)
+    {
+        try
+        {
+            var result = await _loyaltyService.SendLoyaltyCampaignAsync(request, CurrentActorName, ct);
+            return Ok(ApiResponse<SendLoyaltyCampaignResultDto>.Ok(result));
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(403, ApiResponse<SendLoyaltyCampaignResultDto>.Fail(ex.Message, "LOYALTY"));
+        }
+        catch (ApplicationException ex)
+        {
+            var code = ex.Message.Contains("ERR_NO_RECIPIENTS_SELECTED")
+                ? "ERR_NO_RECIPIENTS_SELECTED"
+                : "ERR_INVALID_NOTIFICATION_PAYLOAD";
+            return BadRequest(ApiResponse<SendLoyaltyCampaignResultDto>.Fail(code, "LOYALTY"));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send loyalty campaign");
+            return StatusCode(500, ApiResponse<SendLoyaltyCampaignResultDto>.Fail("ERR_LOYALTY_NOTIFICATION_SEND_FAILED", "LOYALTY"));
+        }
+    }
 }

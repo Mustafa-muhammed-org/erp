@@ -21,6 +21,8 @@ public interface ILoyaltyService
     Task<LoyaltyTransactionDto> AdjustPointsManuallyAsync(LoyaltyManualAdjustmentDto request, string actorName, CancellationToken ct = default);
     Task ResetCustomerLoyaltyPinAsync(Guid customerId, string? temporaryPin, string actorName, CancellationToken ct = default);
     Task<LoyaltyNotificationDto> SendLoyaltyNotificationAsync(SendLoyaltyNotificationRequestDto request, string actorName, CancellationToken ct = default);
+    Task<List<LoyaltyRecipientDto>> GetLoyaltyRecipientsAsync(CancellationToken ct = default);
+    Task<SendLoyaltyCampaignResultDto> SendLoyaltyCampaignAsync(SendLoyaltyCampaignRequestDto request, string actorName, CancellationToken ct = default);
 
     Task<CheckoutLoyaltyResult> ApplyCheckoutLoyaltyInTransactionAsync(
         Customer customer,
@@ -742,6 +744,215 @@ public class LoyaltyService : ILoyaltyService
             Body = note.Body,
             IsRead = note.IsRead,
             CreatedAt = note.CreatedAt,
+            ActivePushSubscriptions = activeSubsCount,
+            PushDeliveredCount = deliveredCount,
+            PushDiagnostic = pushDiag
+        };
+    }
+
+    public async Task<List<LoyaltyRecipientDto>> GetLoyaltyRecipientsAsync(CancellationToken ct = default)
+    {
+        var tenantId = _tenantProvider.CurrentTenantId;
+        var customers = await _context.Customers
+            .AsNoTracking()
+            .Where(c => c.IsActive && !c.IsDefaultCashCustomer && (!tenantId.HasValue || c.TenantId == tenantId.Value))
+            .OrderBy(c => c.Name)
+            .Select(c => new
+            {
+                c.Id,
+                c.Name,
+                c.Phone,
+                c.LoyaltyPointsBalance
+            })
+            .ToListAsync(ct);
+
+        var pushCustomerIds = await _context.LoyaltyPushSubscriptions
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(s =>
+                s.TenantId == tenantId &&
+                s.IsActive &&
+                s.CustomerId.HasValue &&
+                s.Endpoint.StartsWith("https://") &&
+                s.P256dh != null &&
+                s.Auth != null)
+            .Select(s => s.CustomerId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+
+        var pushSet = pushCustomerIds.ToHashSet();
+
+        return customers.Select(c => new LoyaltyRecipientDto
+        {
+            Id = c.Id,
+            FullName = c.Name,
+            PhoneNumber = c.Phone,
+            PointsBalance = c.LoyaltyPointsBalance,
+            HasActivePushSubscription = pushSet.Contains(c.Id)
+        }).ToList();
+    }
+
+    public async Task<SendLoyaltyCampaignResultDto> SendLoyaltyCampaignAsync(
+        SendLoyaltyCampaignRequestDto request,
+        string actorName,
+        CancellationToken ct = default)
+    {
+        var title = request.Title?.Trim() ?? string.Empty;
+        var body = request.Body?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(body))
+        {
+            throw new ApplicationException("ERR_INVALID_NOTIFICATION_PAYLOAD");
+        }
+
+        var tenantId = _tenantProvider.CurrentTenantId;
+        var isExplicit = string.Equals(request.SelectionMode, "ExplicitSelection", StringComparison.OrdinalIgnoreCase);
+
+        if (isExplicit && request.CustomerIds != null && request.CustomerIds.Count > 0)
+        {
+            var requestedIds = request.CustomerIds.Distinct().ToList();
+            var ownedCount = await _context.Customers
+                .AsNoTracking()
+                .CountAsync(c => requestedIds.Contains(c.Id) && c.IsActive && !c.IsDefaultCashCustomer && (!tenantId.HasValue || c.TenantId == tenantId.Value), ct);
+            if (ownedCount != requestedIds.Count)
+            {
+                throw new UnauthorizedAccessException("ERR_CROSS_TENANT_REFERENCE");
+            }
+        }
+
+        var allMembers = await _context.Customers
+            .AsNoTracking()
+            .Where(c => c.IsActive && !c.IsDefaultCashCustomer && (!tenantId.HasValue || c.TenantId == tenantId.Value))
+            .Select(c => new { c.Id, c.Name })
+            .ToListAsync(ct);
+
+        List<Guid> targetCustomerIds;
+        if (isExplicit)
+        {
+            var includeSet = (request.CustomerIds ?? new List<Guid>()).ToHashSet();
+            targetCustomerIds = allMembers.Where(m => includeSet.Contains(m.Id)).Select(m => m.Id).ToList();
+        }
+        else
+        {
+            var excludeSet = (request.ExcludedCustomerIds ?? new List<Guid>()).ToHashSet();
+            targetCustomerIds = allMembers.Where(m => !excludeSet.Contains(m.Id)).Select(m => m.Id).ToList();
+        }
+
+        if (targetCustomerIds.Count == 0)
+        {
+            throw new ApplicationException("ERR_NO_RECIPIENTS_SELECTED");
+        }
+
+        var settings = await _context.LoyaltySettings.AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        var tenant = tenantId.HasValue
+            ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
+            : null;
+        var effectiveSlug = (!string.IsNullOrWhiteSpace(settings?.PublicSlug)
+            ? settings!.PublicSlug!
+            : tenant?.Slug ?? "store-loyalty").Trim().ToLowerInvariant();
+
+        var safeTitle = title.Length > 200 ? title[..200] : title;
+        var safeBody = body.Length > 1000 ? body[..1000] : body;
+        var now = DateTimeOffset.UtcNow;
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        try
+        {
+            foreach (var custId in targetCustomerIds)
+            {
+                _context.LoyaltyNotifications.Add(new LoyaltyNotification
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId,
+                    CustomerId = custId,
+                    PublicSlug = effectiveSlug,
+                    Title = safeTitle,
+                    Body = safeBody,
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
+
+            _context.AuditLogs.Add(new AuditLog
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                UserId = actorName,
+                Username = actorName,
+                Action = "LOYALTY_NOTIFICATION_SENT",
+                EntityName = "loyalty_notifications",
+                EntityId = effectiveSlug,
+                NewValues = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    title = safeTitle,
+                    selectionMode = isExplicit ? "ExplicitSelection" : "AllWithExclusions",
+                    sentCount = targetCustomerIds.Count,
+                    publicSlug = effectiveSlug
+                }),
+                Timestamp = DateTime.UtcNow
+            });
+
+            await _context.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            throw;
+        }
+
+        int activeSubsCount = 0;
+        int deliveredCount = 0;
+        string? pushDiag = null;
+
+        if (_webPushService == null || !_webPushService.IsConfigured)
+        {
+            pushDiag = "VAPID_NOT_CONFIGURED";
+        }
+        else
+        {
+            var targetSet = targetCustomerIds.ToHashSet();
+            var includeUnlinked = !isExplicit && (request.ExcludedCustomerIds == null || request.ExcludedCustomerIds.Count == 0);
+            var subs = await _context.LoyaltyPushSubscriptions
+                .IgnoreQueryFilters()
+                .Where(s =>
+                    s.TenantId == tenantId &&
+                    s.IsActive &&
+                    ((s.CustomerId.HasValue && targetSet.Contains(s.CustomerId.Value)) || (includeUnlinked && !s.CustomerId.HasValue)))
+                .ToListAsync(ct);
+
+            var validSubs = subs
+                .Where(s => s.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace(s.P256dh) &&
+                            !string.IsNullOrWhiteSpace(s.Auth))
+                .ToList();
+
+            foreach (var invalidSub in subs.Except(validSubs))
+            {
+                invalidSub.IsActive = false;
+                invalidSub.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+
+            activeSubsCount = validSubs.Count;
+            if (validSubs.Count > 0)
+            {
+                var targetUrl = $"/l/{Uri.EscapeDataString(effectiveSlug)}";
+                foreach (var sub in validSubs)
+                {
+                    var res = await _webPushService.SendAsync(sub, safeTitle, safeBody, targetUrl, ct);
+                    if (res.Success) deliveredCount++;
+                    else if (pushDiag == null && !string.IsNullOrWhiteSpace(res.ErrorDetail)) pushDiag = res.ErrorDetail;
+                }
+            }
+            if (subs.Count > 0)
+            {
+                await _context.SaveChangesAsync(ct);
+            }
+        }
+
+        return new SendLoyaltyCampaignResultDto
+        {
+            SentCount = targetCustomerIds.Count,
             ActivePushSubscriptions = activeSubsCount,
             PushDeliveredCount = deliveredCount,
             PushDiagnostic = pushDiag

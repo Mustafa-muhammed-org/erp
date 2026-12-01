@@ -283,3 +283,29 @@ public class SendLoyaltyNotificationRequestDto
     public string Body { get; set; } = string.Empty;
     public Guid? CustomerId { get; set; }
 }
+
+public class LoyaltyRecipientDto
+{
+    public Guid Id { get; set; }
+    public string FullName { get; set; } = string.Empty;
+    public string? PhoneNumber { get; set; }
+    public decimal PointsBalance { get; set; }
+    public bool HasActivePushSubscription { get; set; }
+}
+
+public class SendLoyaltyCampaignRequestDto
+{
+    public string Title { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public string SelectionMode { get; set; } = "AllWithExclusions"; // AllWithExclusions | ExplicitSelection
+    public List<Guid> CustomerIds { get; set; } = new();
+    public List<Guid> ExcludedCustomerIds { get; set; } = new();
+}
+
+public class SendLoyaltyCampaignResultDto
+{
+    public int SentCount { get; set; }
+    public int ActivePushSubscriptions { get; set; }
+    public int PushDeliveredCount { get; set; }
+    public string? PushDiagnostic { get; set; }
+}

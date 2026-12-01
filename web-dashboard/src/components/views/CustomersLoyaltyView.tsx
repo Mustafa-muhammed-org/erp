@@ -314,18 +314,108 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
   const [isNotifyModalOpen, setIsNotifyModalOpen] = useState(false);
   const [notifyTitle, setNotifyTitle] = useState('');
   const [notifyBody, setNotifyBody] = useState('');
-  const [notifyTargetCustomerId, setNotifyTargetCustomerId] = useState('');
   const [isSendingNotify, setIsSendingNotify] = useState(false);
+  const [recipientsList, setRecipientsList] = useState<Array<{
+    id: string;
+    fullName: string;
+    phoneNumber?: string | null;
+    pointsBalance: number;
+    hasActivePushSubscription: boolean;
+  }>>([]);
+  const [recipientsLoading, setRecipientsLoading] = useState(false);
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [recipientFilter, setRecipientFilter] = useState<'all' | 'pushOnly'>('all');
+  const [selectionMode, setSelectionMode] = useState<'AllWithExclusions' | 'ExplicitSelection'>('AllWithExclusions');
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [excludedCustomerIds, setExcludedCustomerIds] = useState<string[]>([]);
+  const selectAllCheckboxRef = React.useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isNotifyModalOpen) return;
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+      : null;
+    if (!token) return;
+
+    setRecipientsLoading(true);
+    fetch('/api/loyalty/customers/recipients', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(json => {
+        if (json?.success && Array.isArray(json.data)) {
+          setRecipientsList(json.data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setRecipientsLoading(false));
+  }, [isNotifyModalOpen]);
+
+  const effectiveSelectedSet = useMemo(() => {
+    const allIds = recipientsList.map(r => r.id);
+    if (selectionMode === 'AllWithExclusions') {
+      const exSet = new Set(excludedCustomerIds);
+      return new Set(allIds.filter(id => !exSet.has(id)));
+    }
+    return new Set(selectedCustomerIds.filter(id => allIds.includes(id)));
+  }, [recipientsList, selectionMode, excludedCustomerIds, selectedCustomerIds]);
+
+  const filteredRecipients = useMemo(() => {
+    const normalizedQ = recipientSearch
+      .replace(/[\u0660-\u0669]/g, c => String(c.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, c => String(c.charCodeAt(0) - 0x06F0))
+      .trim()
+      .toLowerCase();
+    return recipientsList.filter(r => {
+      if (recipientFilter === 'pushOnly' && !r.hasActivePushSubscription) return false;
+      if (!normalizedQ) return true;
+      return (
+        r.fullName.toLowerCase().includes(normalizedQ) ||
+        (r.phoneNumber || '').toLowerCase().includes(normalizedQ)
+      );
+    });
+  }, [recipientsList, recipientSearch, recipientFilter]);
+
+  useEffect(() => {
+    if (!selectAllCheckboxRef.current) return;
+    const total = recipientsList.length;
+    const count = effectiveSelectedSet.size;
+    selectAllCheckboxRef.current.indeterminate = total > 0 && count > 0 && count < total;
+  }, [recipientsList.length, effectiveSelectedSet.size]);
+
+  const handleToggleSelectAll = () => {
+    if (effectiveSelectedSet.size === recipientsList.length) {
+      setSelectionMode('ExplicitSelection');
+      setSelectedCustomerIds([]);
+      setExcludedCustomerIds([]);
+    } else {
+      setSelectionMode('AllWithExclusions');
+      setExcludedCustomerIds([]);
+      setSelectedCustomerIds([]);
+    }
+  };
+
+  const handleToggleRecipient = (id: string) => {
+    if (selectionMode === 'AllWithExclusions') {
+      setExcludedCustomerIds(prev =>
+        prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+      );
+    } else {
+      setSelectedCustomerIds(prev =>
+        prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+      );
+    }
+  };
 
   const handleSendLoyaltyNotification = async (e: React.FormEvent) => {
     e.preventDefault();
     const token = typeof window !== 'undefined'
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
-    if (!token || !notifyTitle.trim() || !notifyBody.trim()) return;
+    if (!token || !notifyTitle.trim() || !notifyBody.trim() || effectiveSelectedSet.size === 0) return;
     setIsSendingNotify(true);
     try {
-      const res = await fetch('/api/loyalty/notifications/send', {
+      const res = await fetch('/api/loyalty/campaigns/send', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -334,7 +424,9 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
         body: JSON.stringify({
           title: notifyTitle.trim(),
           body: notifyBody.trim(),
-          customerId: notifyTargetCustomerId || null
+          selectionMode,
+          customerIds: selectionMode === 'ExplicitSelection' ? selectedCustomerIds : [],
+          excludedCustomerIds: selectionMode === 'AllWithExclusions' ? excludedCustomerIds : []
         })
       });
       const json = await res.json().catch(() => null);
@@ -346,11 +438,15 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       setIsNotifyModalOpen(false);
       setNotifyTitle('');
       setNotifyBody('');
-      setNotifyTargetCustomerId('');
+      setSelectionMode('AllWithExclusions');
+      setExcludedCustomerIds([]);
+      setSelectedCustomerIds([]);
+      setRecipientSearch('');
       const delivered = Number(json?.data?.pushDeliveredCount ?? 0);
       const activeSubs = Number(json?.data?.activePushSubscriptions ?? 0);
+      const sentCount = Number(json?.data?.sentCount ?? effectiveSelectedSet.size);
       const diag = json?.data?.pushDiagnostic ? ` (${json.data.pushDiagnostic})` : '';
-      setPinResetFeedback(`${lTr('notificationSentToast')} [${delivered}/${activeSubs}]${diag}`);
+      setPinResetFeedback(`${lTr('notificationSentToast')} (${formatLatinNumber(sentCount)}) [${delivered}/${activeSubs}]${diag}`);
       setTimeout(() => setPinResetFeedback(null), 8000);
     } catch {
       setPinResetFeedback(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
@@ -1262,18 +1358,139 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                 </button>
               </div>
               <form onSubmit={handleSendLoyaltyNotification} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-foreground mb-1">{lTr('notificationTargetLabel')}</label>
-                  <select
-                    value={notifyTargetCustomerId}
-                    onChange={(e) => setNotifyTargetCustomerId(e.target.value)}
-                    className="w-full h-9 px-3 rounded-xl border border-border bg-background text-xs"
-                  >
-                    <option value="">{lTr('allLoyaltyCustomersOption')}</option>
-                    {customers.filter(c => !c.isDefaultCashCustomer).map(c => (
-                      <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>
-                    ))}
-                  </select>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-foreground">{lTr('notificationTargetLabel')}</label>
+                    <span className="text-[11px] font-mono font-bold text-primary tabular-nums">
+                      {lTr('selectedCountBadge')
+                        .replace('{selected}', formatLatinNumber(effectiveSelectedSet.size))
+                        .replace('{total}', formatLatinNumber(recipientsList.length))}
+                    </span>
+                  </div>
+
+                  {/* Header Controls: Select All + Filter Pills + Search */}
+                  <div className="rounded-xl border border-border bg-muted/20 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-foreground cursor-pointer select-none">
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={recipientsList.length > 0 && effectiveSelectedSet.size === recipientsList.length}
+                          onChange={handleToggleSelectAll}
+                          className="w-4 h-4 rounded accent-primary cursor-pointer"
+                        />
+                        <span>{lTr('selectAllRecipients')}</span>
+                      </label>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setRecipientFilter('all')}
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                            recipientFilter === 'all'
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          {lTr('filterAllRecipients')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRecipientFilter('pushOnly')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                            recipientFilter === 'pushOnly'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          <Bell size={11} />
+                          <span>{lTr('filterPushEnabledOnly')}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative">
+                      <Search size={13} className="text-muted-foreground absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={recipientSearch}
+                        onChange={(e) => setRecipientSearch(e.target.value)}
+                        placeholder={lTr('searchRecipientsPlaceholder')}
+                        className="w-full h-8 ps-8 pe-3 rounded-lg border border-border bg-background text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                    </div>
+
+                    {/* Exclusion Badges when AllWithExclusions has exclusions */}
+                    {selectionMode === 'AllWithExclusions' && excludedCustomerIds.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-400">
+                          {lTr('allExceptPrefix')}
+                        </span>
+                        {excludedCustomerIds.map(exId => {
+                          const found = recipientsList.find(r => r.id === exId);
+                          if (!found) return null;
+                          return (
+                            <button
+                              key={exId}
+                              type="button"
+                              onClick={() => handleToggleRecipient(exId)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold hover:bg-amber-500/25"
+                            >
+                              <span>{found.fullName}</span>
+                              <X size={10} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Scrollable Checkbox List */}
+                    <div className="max-h-52 overflow-y-auto divide-y divide-border/60 rounded-lg border border-border bg-background">
+                      {recipientsLoading ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">...</div>
+                      ) : filteredRecipients.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-muted-foreground">{lTr('noRecipientsMatch')}</div>
+                      ) : (
+                        filteredRecipients.map(r => {
+                          const isChecked = effectiveSelectedSet.has(r.id);
+                          return (
+                            <label
+                              key={r.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 hover:bg-muted/40 cursor-pointer select-none"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => handleToggleRecipient(r.id)}
+                                  className="w-4 h-4 rounded accent-primary shrink-0 cursor-pointer"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-foreground truncate m-0">{r.fullName}</p>
+                                  <p className="text-[11px] font-mono text-muted-foreground truncate m-0" dir="ltr">
+                                    {r.phoneNumber || lTr('noPhoneLabel')}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10.5px] font-mono font-bold tabular-nums">
+                                  {formatLatinNumber(r.pointsBalance)} {lTr('pointsUnit')}
+                                </span>
+                                {r.hasActivePushSubscription && (
+                                  <span
+                                    title={lTr('pushEnabledTooltip')}
+                                    className="w-5 h-5 rounded-full bg-emerald-500/15 text-emerald-600 flex items-center justify-center"
+                                  >
+                                    <Bell size={11} />
+                                  </span>
+                                )}
+                              </div>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-foreground mb-1">{lTr('notificationTitleLabel')}</label>
@@ -1309,10 +1526,10 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                   </button>
                   <button
                     type="submit"
-                    disabled={isSendingNotify}
-                    className="btn-clean-primary"
+                    disabled={isSendingNotify || effectiveSelectedSet.size === 0}
+                    className="btn-clean-primary disabled:opacity-50"
                   >
-                    {lTr('sendNotificationSubmitBtn')}
+                    {lTr('sendToCountBtn').replace('{count}', formatLatinNumber(effectiveSelectedSet.size))}
                   </button>
                 </div>
               </form>
