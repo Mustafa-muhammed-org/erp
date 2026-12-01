@@ -1269,15 +1269,19 @@ export default function PosTerminalView({
       if (tenantCountryCode) headers['X-Tenant-Country'] = tenantCountryCode;
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+      const resolvedWarehouse = uuidRegex.test(selectedWarehouse?.id || '')
+        ? selectedWarehouse
+        : (availableWarehouses.find(w => uuidRegex.test(w.id)) || selectedWarehouse);
+
       let apiRes: Response;
       try {
         apiRes = await fetch('/api/pos/invoices', {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            warehouseId: selectedWarehouse.id,
+            warehouseId: resolvedWarehouse.id,
             dispenseMode,
-            targetWarehouseId: targetWh.id,
+            targetWarehouseId: uuidRegex.test(targetWh?.id || '') ? targetWh.id : null,
             customerId: uuidRegex.test(selectedCustomerId || '') ? selectedCustomerId : null,
             customerName: resolvedInputCustomerName || null,
             shiftId: activeShift.id,
@@ -1328,12 +1332,15 @@ export default function PosTerminalView({
         const directErr = data.errorCode ? getTranslation(lang, `errors.${data.errorCode}`, '') : '';
         const posKey = data.errorCode ? `errors.ERR.POS.${data.errorCode}` : '';
         const posTranslated = posKey ? getTranslation(lang, posKey, '') : '';
+        const modelErrorsDetail = data.errors && typeof data.errors === 'object'
+          ? Object.entries(data.errors).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`).join(' | ')
+          : '';
         const errMsg =
           (directErr && directErr !== `errors.${data.errorCode}` ? directErr : '') ||
           (posTranslated && posTranslated !== posKey ? posTranslated : '') ||
           (data.detail ? `${data.message || ''} (${data.detail})` : '') ||
           data.message ||
-          (data.errors ? (isAr ? 'بيانات الفاتورة غير صالحة (تأكد من وجود الأصناف والمستودع في الخادم).' : 'Invalid invoice payload.') : '') ||
+          (data.errors ? (isAr ? `بيانات الفاتورة غير صالحة (${modelErrorsDetail || 'تأكد من وجود الأصناف والمستودع في الخادم'}).` : `Invalid invoice payload (${modelErrorsDetail}).`) : '') ||
           getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
         setStockError(errMsg);
         showPaymentToast(errMsg, 5000);
