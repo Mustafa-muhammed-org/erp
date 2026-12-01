@@ -206,11 +206,8 @@ export default function PosTerminalView({
   const canOverridePriceFloor = hasPermission('pos.price.override');
   const isIraqTenant = tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ';
 
-  // Real-time synchronization: sync products & bundles with storage
-  const products = useMemo(() => {
-    if (propProducts && propProducts.length > 0) return propProducts;
-    return getStoredProducts();
-  }, [propProducts]);
+  // Strictly use server-backed products passed from App.tsx (never fall back to localStorage demo items)
+  const products = useMemo(() => propProducts ?? [], [propProducts]);
 
   const storedBundles = useMemo(() => getStoredProductBundles(), [products]);
 
@@ -1337,9 +1334,12 @@ export default function PosTerminalView({
         } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
           setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
         }
+        const posKey = data.errorCode ? `errors.ERR.POS.${data.errorCode}` : '';
+        const posTranslated = posKey ? getTranslation(lang, posKey, '') : '';
         const errMsg =
-          (data.errorCode && getTranslation(lang, `errors.ERR.POS.${data.errorCode}`, '')) ||
+          (posTranslated && posTranslated !== posKey ? posTranslated : '') ||
           data.message ||
+          (data.errors ? (isAr ? 'بيانات الفاتورة غير صالحة (تأكد من وجود الأصناف والمستودع في الخادم).' : 'Invalid invoice payload.') : '') ||
           getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
         setStockError(errMsg);
         showPaymentToast(errMsg, 5000);
