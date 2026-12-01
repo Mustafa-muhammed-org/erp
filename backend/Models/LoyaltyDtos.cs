@@ -272,6 +272,9 @@ public class LoyaltyNotificationDto
     public string Body { get; set; } = string.Empty;
     public bool IsRead { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    public int ActivePushSubscriptions { get; set; }
+    public int PushDeliveredCount { get; set; }
+    public string? PushDiagnostic { get; set; }
 }
 
 public class SendLoyaltyNotificationRequestDto

@@ -8,11 +8,13 @@ using ERP.Warehouse.Api.Models;
 
 namespace ERP.Warehouse.Api.Services;
 
+public record WebPushResult(bool Success, string? ErrorDetail = null);
+
 public interface IWebPushService
 {
     bool IsConfigured { get; }
     string? PublicKey { get; }
-    Task<bool> SendAsync(LoyaltyPushSubscription subscription, string title, string body, string url, CancellationToken ct = default);
+    Task<WebPushResult> SendAsync(LoyaltyPushSubscription subscription, string title, string body, string url, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -38,20 +40,23 @@ public sealed class WebPushService : IWebPushService
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_publicKey) && !string.IsNullOrWhiteSpace(_privateKey);
     public string? PublicKey => string.IsNullOrWhiteSpace(_publicKey) ? null : _publicKey.Trim();
 
-    public async Task<bool> SendAsync(
+    public async Task<WebPushResult> SendAsync(
         LoyaltyPushSubscription subscription,
         string title,
         string body,
         string url,
         CancellationToken ct = default)
     {
-        if (!IsConfigured ||
-            string.IsNullOrWhiteSpace(subscription.Endpoint) ||
+        if (!IsConfigured)
+        {
+            return new WebPushResult(false, "VAPID_NOT_CONFIGURED");
+        }
+        if (string.IsNullOrWhiteSpace(subscription.Endpoint) ||
             !subscription.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(subscription.P256dh) ||
             string.IsNullOrWhiteSpace(subscription.Auth))
         {
-            return false;
+            return new WebPushResult(false, "NON_HTTPS_OR_MISSING_KEYS");
         }
 
         try
@@ -79,22 +84,22 @@ public sealed class WebPushService : IWebPushService
             {
                 subscription.IsActive = false;
                 subscription.UpdatedAt = DateTimeOffset.UtcNow;
-                return false;
+                return new WebPushResult(false, $"HTTP_{(int)res.StatusCode}_GONE");
             }
 
             if (!res.IsSuccessStatusCode)
             {
                 var err = await res.Content.ReadAsStringAsync(ct);
                 _logger.LogWarning("WebPush delivery returned {Status}: {Body}", (int)res.StatusCode, err);
-                return false;
+                return new WebPushResult(false, $"HTTP_{(int)res.StatusCode}: {err}");
             }
 
-            return true;
+            return new WebPushResult(true);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "WebPush delivery failed for subscription {SubscriptionId}", subscription.Id);
-            return false;
+            return new WebPushResult(false, ex.Message);
         }
     }
 

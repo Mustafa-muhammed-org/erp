@@ -691,19 +691,30 @@ public class LoyaltyService : ILoyaltyService
 
         await _context.SaveChangesAsync(ct);
 
-        if (_webPushService != null && _webPushService.IsConfigured)
+        int activeSubsCount = 0;
+        int deliveredCount = 0;
+        string? pushDiag = null;
+
+        if (_webPushService == null || !_webPushService.IsConfigured)
+        {
+            pushDiag = "VAPID_NOT_CONFIGURED";
+        }
+        else
         {
             var subs = await _context.LoyaltyPushSubscriptions
                 .IgnoreQueryFilters()
                 .Where(s => s.TenantId == tenantId && s.IsActive && (!note.CustomerId.HasValue || s.CustomerId == note.CustomerId))
                 .ToListAsync(ct);
 
+            activeSubsCount = subs.Count(s => s.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
             if (subs.Count > 0)
             {
                 var targetUrl = $"/l/{Uri.EscapeDataString(effectiveSlug)}";
                 foreach (var sub in subs)
                 {
-                    await _webPushService.SendAsync(sub, note.Title, note.Body, targetUrl, ct);
+                    var res = await _webPushService.SendAsync(sub, note.Title, note.Body, targetUrl, ct);
+                    if (res.Success) deliveredCount++;
+                    else if (pushDiag == null && !string.IsNullOrWhiteSpace(res.ErrorDetail)) pushDiag = res.ErrorDetail;
                 }
                 await _context.SaveChangesAsync(ct);
             }
@@ -715,7 +726,10 @@ public class LoyaltyService : ILoyaltyService
             Title = note.Title,
             Body = note.Body,
             IsRead = note.IsRead,
-            CreatedAt = note.CreatedAt
+            CreatedAt = note.CreatedAt,
+            ActivePushSubscriptions = activeSubsCount,
+            PushDeliveredCount = deliveredCount,
+            PushDiagnostic = pushDiag
         };
     }
 

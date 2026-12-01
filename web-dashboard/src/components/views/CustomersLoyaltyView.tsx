@@ -347,8 +347,11 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       setNotifyTitle('');
       setNotifyBody('');
       setNotifyTargetCustomerId('');
-      setPinResetFeedback(lTr('notificationSentToast'));
-      setTimeout(() => setPinResetFeedback(null), 4000);
+      const delivered = Number(json?.data?.pushDeliveredCount ?? 0);
+      const activeSubs = Number(json?.data?.activePushSubscriptions ?? 0);
+      const diag = json?.data?.pushDiagnostic ? ` (${json.data.pushDiagnostic})` : '';
+      setPinResetFeedback(`${lTr('notificationSentToast')} [${delivered}/${activeSubs}]${diag}`);
+      setTimeout(() => setPinResetFeedback(null), 8000);
     } catch {
       setPinResetFeedback(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
     } finally {
