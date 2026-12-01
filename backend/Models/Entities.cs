@@ -3320,3 +3320,80 @@ public class PlatformBillingPayment
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
+
+[Table("loyalty_push_subscriptions")]
+public class LoyaltyPushSubscription : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("customer_id")]
+    public Guid? CustomerId { get; set; }
+
+    [Required]
+    [MaxLength(80)]
+    [Column("public_slug")]
+    public string PublicSlug { get; set; } = string.Empty;
+
+    [Required]
+    [Column("endpoint")]
+    public string Endpoint { get; set; } = string.Empty;
+
+    [Column("p256dh")]
+    public string? P256dh { get; set; }
+
+    [Column("auth")]
+    public string? Auth { get; set; }
+
+    [MaxLength(300)]
+    [Column("user_agent")]
+    public string? UserAgent { get; set; }
+
+    [Column("is_active")]
+    public bool IsActive { get; set; } = true;
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+[Table("loyalty_notifications")]
+public class LoyaltyNotification : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("customer_id")]
+    public Guid? CustomerId { get; set; }
+
+    [Required]
+    [MaxLength(80)]
+    [Column("public_slug")]
+    public string PublicSlug { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(200)]
+    [Column("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(1000)]
+    [Column("body")]
+    public string Body { get; set; } = string.Empty;
+
+    [Column("is_read")]
+    public bool IsRead { get; set; } = false;
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}

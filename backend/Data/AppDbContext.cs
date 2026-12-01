@@ -68,6 +68,8 @@ public class AppDbContext : DbContext
     public DbSet<LoyaltyTransaction> LoyaltyTransactions => Set<LoyaltyTransaction>();
     public DbSet<LoyaltyReward> LoyaltyRewards => Set<LoyaltyReward>();
     public DbSet<LoyaltyRedemptionVoucher> LoyaltyRedemptionVouchers => Set<LoyaltyRedemptionVoucher>();
+    public DbSet<LoyaltyPushSubscription> LoyaltyPushSubscriptions => Set<LoyaltyPushSubscription>();
+    public DbSet<LoyaltyNotification> LoyaltyNotifications => Set<LoyaltyNotification>();
     public DbSet<Partner> Partners => Set<Partner>();
     public DbSet<PartnerTransaction> PartnerTransactions => Set<PartnerTransaction>();
     public DbSet<RecurringExpense> RecurringExpenses => Set<RecurringExpense>();

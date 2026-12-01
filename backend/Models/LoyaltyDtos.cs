@@ -256,3 +256,20 @@ public class ResetCustomerLoyaltyPinRequestDto
 {
     public string? TemporaryPin { get; set; }
 }
+
+public class LoyaltyPushSubscribeRequestDto
+{
+    public string Endpoint { get; set; } = string.Empty;
+    public string? P256dh { get; set; }
+    public string? Auth { get; set; }
+    public string? CardToken { get; set; }
+}
+
+public class LoyaltyNotificationDto
+{
+    public Guid Id { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public bool IsRead { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}

@@ -4,6 +4,8 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Award,
+  Bell,
+  BellRing,
   CheckCircle2,
   Gift,
   KeyRound,
@@ -95,6 +97,18 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
   const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
   const [showIosGuide, setShowIosGuide] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
+
+  const [notifications, setNotifications] = useState<Array<{ id: string; title: string; body: string; isRead: boolean; createdAt: string }>>([]);
+  const [isBellDrawerOpen, setIsBellDrawerOpen] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem(`wl_push_sub_${slug.toLowerCase()}`) === '1';
+  });
+  const [showIosPushGuide, setShowIosPushGuide] = useState(false);
+  const [isSubscribingPush, setIsSubscribingPush] = useState(false);
+  const [brokenRewardImages, setBrokenRewardImages] = useState<Record<string, boolean>>({});
+
+  const isIosSafari = typeof window !== 'undefined' && /iP(hone|ad|od)/i.test(window.navigator.userAgent);
 
   const storageKey = `wl_loyalty_session_${slug.toLowerCase()}`;
   const brandColor = portal?.brandColorHex || '#2563EB';
@@ -344,6 +358,99 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     }
   };
 
+  useEffect(() => {
+    if (!portal) return;
+    const qs = card?.loyaltyCardToken ? `?cardToken=${encodeURIComponent(card.loyaltyCardToken)}` : '';
+    fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/notifications${qs}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(json => {
+        if (json?.success && Array.isArray(json.data)) {
+          setNotifications(json.data);
+        }
+      })
+      .catch(() => {});
+  }, [portal, slug, card?.loyaltyCardToken]);
+
+  const handleEnableNotifications = async () => {
+    if (isIosSafari && !isStandalone) {
+      setShowIosPushGuide(true);
+      return;
+    }
+    if (typeof Notification === 'undefined') {
+      setShowIosPushGuide(true);
+      return;
+    }
+
+    setIsSubscribingPush(true);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        setActionError(dwTr('notificationsBlockedHint'));
+        return;
+      }
+
+      let endpoint = `local://${slug}/${card?.loyaltyCardToken || 'guest'}`;
+      let p256dh: string | undefined;
+      let auth: string | undefined;
+
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.register('/sw.js').catch(() => null);
+        if (reg && 'pushManager' in reg) {
+          const existingSub = await reg.pushManager.getSubscription().catch(() => null);
+          if (existingSub) {
+            const raw = existingSub.toJSON();
+            endpoint = existingSub.endpoint;
+            p256dh = raw.keys?.p256dh;
+            auth = raw.keys?.auth;
+          }
+        }
+      }
+
+      await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          endpoint,
+          p256dh,
+          auth,
+          cardToken: card?.loyaltyCardToken || undefined
+        })
+      });
+
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(`wl_push_sub_${slug.toLowerCase()}`, '1');
+      }
+      setPushSubscribed(true);
+      setShowIosPushGuide(false);
+      showSuccessToast(dwTr('notificationsEnabledToast'));
+    } catch {
+      setActionError(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsSubscribingPush(false);
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    try {
+      const qs = card?.loyaltyCardToken ? `?cardToken=${encodeURIComponent(card.loyaltyCardToken)}` : '';
+      const res = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/test-notification${qs}`, {
+        method: 'POST'
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.data) {
+        setNotifications(prev => [json.data, ...prev]);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          new Notification(portal?.storeName || appTitle, {
+            body: dwTr('testNotificationBody').replace('{storeName}', portal?.storeName || appTitle)
+          });
+        }
+        showSuccessToast(dwTr('testNotificationSent'));
+      }
+    } catch {
+      setActionError(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    }
+  };
+
   const { availableRewards, upcomingRewards } = useMemo(() => {
     if (!card) return { availableRewards: [], upcomingRewards: [] };
     const bal = card.loyaltyPointsBalance;
@@ -449,6 +556,22 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => setIsBellDrawerOpen(true)}
+              className="relative p-2 rounded-lg border border-border bg-background hover:bg-muted text-foreground"
+              aria-label={dwTr('notificationsTitle')}
+            >
+              <Bell className="w-4 h-4" />
+              {notifications.filter(n => !n.isRead).length > 0 && (
+                <span
+                  className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center font-mono"
+                  style={{ backgroundColor: brandColor }}
+                >
+                  {formatLatinNumber(notifications.filter(n => !n.isRead).length)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setLocale(isAr ? 'en' : 'ar')}
               className="p-2 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium"
               aria-label="Language"
@@ -494,7 +617,7 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-foreground truncate">
-                    {wlTr('installAppTitle').replace('{store}', appTitle)}
+                    {dwTr('installStoreApp').replace('{storeName}', portal.storeName)}
                   </p>
                   <p className="text-[11px] text-muted-foreground truncate">
                     {wlTr('installAppDesc')}
@@ -527,6 +650,65 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
             )}
           </div>
         )}
+
+        {/* Prominent Notification Opt-In Card */}
+        <div className="rounded-2xl border border-border bg-card p-3.5 shadow-sm space-y-2.5">
+          {pushSubscribed ? (
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{dwTr('notificationsEnabledPill')}</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleSendTestNotification}
+                className="px-3 py-1.5 rounded-xl border border-border bg-background hover:bg-muted text-xs font-semibold"
+              >
+                {dwTr('sendTestNotificationBtn')}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
+                  style={{ backgroundColor: brandColor }}
+                >
+                  <BellRing className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-foreground truncate m-0">
+                    {dwTr('enableNotificationsBannerTitle')}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground truncate m-0">
+                    {dwTr('enableNotificationsBannerDesc')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSubscribingPush}
+                onClick={handleEnableNotifications}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold text-white shrink-0 shadow-sm disabled:opacity-60"
+                style={{ backgroundColor: brandColor }}
+              >
+                {dwTr('enableNotificationsBtn')}
+              </button>
+            </div>
+          )}
+
+          {showIosPushGuide && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-foreground space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-amber-700 dark:text-amber-300">{dwTr('iosPushGuideTitle')}</span>
+                <button type="button" onClick={() => setShowIosPushGuide(false)}>
+                  <X className="w-3.5 h-3.5 text-muted-foreground" />
+                </button>
+              </div>
+              <p className="text-[11px] text-muted-foreground m-0">{dwTr('iosPushGuideBody')}</p>
+            </div>
+          )}
+        </div>
 
         {actionToast && (
           <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2">
@@ -788,44 +970,84 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
                   <span>{dwTr('rewardsCatalog')}</span>
                 </h3>
                 <div className="space-y-2.5">
-                  {availableRewards.map((r) => (
-                    <div
-                      key={r.id}
-                      className="rounded-xl border border-border p-3 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-foreground truncate m-0">{r.title}</p>
-                        <p className="text-[11px] font-mono text-muted-foreground m-0">
-                          {formatLatinNumber(r.pointsCost)} {ptsUnit}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!r.inStock}
-                        onClick={() => setRedeemTarget(r)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-bold text-white shrink-0 disabled:opacity-40"
-                        style={{ backgroundColor: brandColor }}
+                  {availableRewards.map((r) => {
+                    const showImg = Boolean(r.imageUrl) && !brokenRewardImages[r.id];
+                    return (
+                      <div
+                        key={r.id}
+                        className="rounded-xl border border-border p-3 flex items-center justify-between gap-3"
                       >
-                        {r.inStock ? dwTr('redeemNow') : dwTr('outOfStock')}
-                      </button>
-                    </div>
-                  ))}
-                  {upcomingRewards.map((r) => (
-                    <div
-                      key={r.id}
-                      className="rounded-xl border border-border/60 bg-muted/30 p-3 flex items-center justify-between gap-3 opacity-75"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-foreground truncate m-0">{r.title}</p>
-                        <p className="text-[11px] font-mono text-muted-foreground m-0">
-                          {formatLatinNumber(r.pointsCost)} {ptsUnit}
-                        </p>
+                        <div className="flex items-center gap-3 min-w-0">
+                          {showImg ? (
+                            <img
+                              src={r.imageUrl!}
+                              alt={r.title}
+                              onError={() => setBrokenRewardImages(prev => ({ ...prev, [r.id]: true }))}
+                              className="w-14 h-14 object-cover rounded-xl border border-border shrink-0"
+                            />
+                          ) : (
+                            <div
+                              className="w-14 h-14 rounded-xl border flex items-center justify-center shrink-0"
+                              style={{ backgroundColor: `${brandColor}15`, borderColor: `${brandColor}35`, color: brandColor }}
+                            >
+                              <Gift className="w-6 h-6" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-foreground truncate m-0">{r.title}</p>
+                            <p className="text-[11px] font-mono text-muted-foreground m-0 mt-0.5">
+                              {formatLatinNumber(r.pointsCost)} {ptsUnit}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!r.inStock}
+                          onClick={() => setRedeemTarget(r)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold text-white shrink-0 disabled:opacity-40"
+                          style={{ backgroundColor: brandColor }}
+                        >
+                          {r.inStock ? dwTr('redeemNow') : dwTr('outOfStock')}
+                        </button>
                       </div>
-                      <span className="text-[11px] font-mono text-muted-foreground shrink-0">
-                        {formatLatinNumber(Math.max(0, r.pointsCost - card.loyaltyPointsBalance))} {ptsUnit}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
+                  {upcomingRewards.map((r) => {
+                    const showImg = Boolean(r.imageUrl) && !brokenRewardImages[r.id];
+                    return (
+                      <div
+                        key={r.id}
+                        className="rounded-xl border border-border/60 bg-muted/30 p-3 flex items-center justify-between gap-3 opacity-80"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {showImg ? (
+                            <img
+                              src={r.imageUrl!}
+                              alt={r.title}
+                              onError={() => setBrokenRewardImages(prev => ({ ...prev, [r.id]: true }))}
+                              className="w-14 h-14 object-cover rounded-xl border border-border shrink-0"
+                            />
+                          ) : (
+                            <div
+                              className="w-14 h-14 rounded-xl border flex items-center justify-center shrink-0"
+                              style={{ backgroundColor: `${brandColor}12`, borderColor: `${brandColor}25`, color: brandColor }}
+                            >
+                              <Gift className="w-6 h-6" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-foreground truncate m-0">{r.title}</p>
+                            <p className="text-[11px] font-mono text-muted-foreground m-0 mt-0.5">
+                              {formatLatinNumber(r.pointsCost)} {ptsUnit}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-semibold text-muted-foreground shrink-0">
+                          {dwTr('insufficientPoints')}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -883,14 +1105,45 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       </main>
 
       {/* Redeem Confirmation Modal */}
-      {redeemTarget && (
+      {redeemTarget && card && (
         <ModalBackdropPortal>
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
             <div dir={isAr ? 'rtl' : 'ltr'} className="bg-card border border-border rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
               <h3 className="text-sm font-bold text-foreground m-0">{dwTr('confirmRedeemTitle')}</h3>
-              <p className="text-xs text-muted-foreground m-0">
-                {redeemTarget.title} — {formatLatinNumber(redeemTarget.pointsCost)} {ptsUnit}
-              </p>
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-muted/40 border border-border">
+                {redeemTarget.imageUrl && !brokenRewardImages[redeemTarget.id] ? (
+                  <img
+                    src={redeemTarget.imageUrl}
+                    alt={redeemTarget.title}
+                    className="w-14 h-14 object-cover rounded-xl border border-border shrink-0"
+                  />
+                ) : (
+                  <div
+                    className="w-14 h-14 rounded-xl border flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: `${brandColor}15`, borderColor: `${brandColor}35`, color: brandColor }}
+                  >
+                    <Gift className="w-6 h-6" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-foreground m-0 truncate">{redeemTarget.title}</p>
+                  <p className="text-xs font-mono font-bold m-0 mt-0.5" style={{ color: brandColor }}>
+                    {formatLatinNumber(redeemTarget.pointsCost)} {ptsUnit}
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-border bg-background p-3 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{dwTr('currentBalanceLabel')}</span>
+                  <span className="font-mono font-bold">{formatLatinNumber(card.loyaltyPointsBalance)} {ptsUnit}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{dwTr('remainingAfterRedeemLabel')}</span>
+                  <span className="font-mono font-bold text-emerald-600">
+                    {formatLatinNumber(Math.max(0, card.loyaltyPointsBalance - redeemTarget.pointsCost))} {ptsUnit}
+                  </span>
+                </div>
+              </div>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -908,6 +1161,44 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
                 >
                   {dwTr('confirmRedeem')}
                 </button>
+              </div>
+            </div>
+          </div>
+        </ModalBackdropPortal>
+      )}
+
+      {/* Notifications Slide-Over Drawer */}
+      {isBellDrawerOpen && (
+        <ModalBackdropPortal>
+          <div className="fixed inset-0 z-50 bg-black/40 flex justify-end">
+            <div dir={isAr ? 'rtl' : 'ltr'} className="bg-card border-s border-border w-full max-w-sm h-full p-5 flex flex-col gap-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-border pb-3">
+                <div className="flex items-center gap-2">
+                  <Bell className="w-4 h-4" style={{ color: brandColor }} />
+                  <h3 className="text-sm font-bold text-foreground m-0">{dwTr('notificationsTitle')}</h3>
+                </div>
+                <button type="button" onClick={() => setIsBellDrawerOpen(false)} className="p-1.5 rounded-lg hover:bg-muted">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-2.5">
+                {notifications.length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-8">{dwTr('noNotificationsYet')}</p>
+                ) : (
+                  notifications.map((n) => (
+                    <div key={n.id} className="rounded-xl border border-border bg-muted/30 p-3 space-y-1">
+                      <p className="text-xs font-bold text-foreground m-0">{n.title}</p>
+                      <p className="text-xs text-muted-foreground m-0">
+                        {n.body === 'TEST_LOYALTY_NOTIFICATION'
+                          ? dwTr('testNotificationBody').replace('{storeName}', portal.storeName)
+                          : n.body}
+                      </p>
+                      <p className="text-[10px] font-mono text-muted-foreground m-0">
+                        {formatLatinDate(n.createdAt, lang)}
+                      </p>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>

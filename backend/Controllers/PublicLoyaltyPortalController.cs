@@ -195,9 +195,162 @@ public class PublicLoyaltyPortalController : ControllerBase
         }
 
         var pngSize = size == 512 ? 512 : 192;
-        var pngBytes = PngIconGenerator.GenerateMonogramPng(pngSize, resolved.BrandColorHex, resolved.AppDisplayName);
+        var pngBytes = PngIconGenerator.GenerateMonogramPng(pngSize, resolved.BrandColorHex, resolved.Tenant.Name);
         Response.Headers.CacheControl = "public, max-age=3600";
         return File(pngBytes, "image/png");
+    }
+
+    [HttpPost("{slug}/push-subscribe")]
+    public async Task<ActionResult<ApiResponse<object>>> SubscribePush(
+        [FromRoute] string slug,
+        [FromBody] LoyaltyPushSubscribeRequestDto request,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveStoreBySlugAsync(slug, ct);
+        if (resolved == null)
+        {
+            return NotFound(ApiResponse<object>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+        if (string.IsNullOrWhiteSpace(request.Endpoint))
+        {
+            return BadRequest(ApiResponse<object>.Fail("ERR_INVALID_PUSH_SUBSCRIPTION", "LOYALTY"));
+        }
+
+        var cleanSlug = resolved.EffectiveSlug.ToLowerInvariant();
+        Guid? customerId = null;
+        if (!string.IsNullOrWhiteSpace(request.CardToken))
+        {
+            customerId = await _context.Customers
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(c => c.TenantId == resolved.Tenant.Id && c.LoyaltyCardToken == request.CardToken.Trim())
+                .Select(c => (Guid?)c.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        var existing = await _context.LoyaltyPushSubscriptions
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.PublicSlug == cleanSlug && s.Endpoint == request.Endpoint.Trim(), ct);
+
+        var now = DateTimeOffset.UtcNow;
+        if (existing == null)
+        {
+            _context.LoyaltyPushSubscriptions.Add(new LoyaltyPushSubscription
+            {
+                Id = Guid.NewGuid(),
+                TenantId = resolved.Tenant.Id,
+                CustomerId = customerId,
+                PublicSlug = cleanSlug,
+                Endpoint = request.Endpoint.Trim(),
+                P256dh = request.P256dh,
+                Auth = request.Auth,
+                UserAgent = Request.Headers.UserAgent.ToString(),
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+        else
+        {
+            existing.CustomerId = customerId ?? existing.CustomerId;
+            existing.P256dh = request.P256dh ?? existing.P256dh;
+            existing.Auth = request.Auth ?? existing.Auth;
+            existing.IsActive = true;
+            existing.UpdatedAt = now;
+        }
+
+        await _context.SaveChangesAsync(ct);
+        return Ok(ApiResponse<object>.Ok(new { subscribed = true }));
+    }
+
+    [HttpGet("{slug}/notifications")]
+    public async Task<ActionResult<ApiResponse<List<LoyaltyNotificationDto>>>> GetNotifications(
+        [FromRoute] string slug,
+        [FromQuery] string? cardToken,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveStoreBySlugAsync(slug, ct);
+        if (resolved == null)
+        {
+            return NotFound(ApiResponse<List<LoyaltyNotificationDto>>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+
+        Guid? customerId = null;
+        if (!string.IsNullOrWhiteSpace(cardToken))
+        {
+            customerId = await _context.Customers
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(c => c.TenantId == resolved.Tenant.Id && c.LoyaltyCardToken == cardToken.Trim())
+                .Select(c => (Guid?)c.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        var cleanSlug = resolved.EffectiveSlug.ToLowerInvariant();
+        var items = await _context.LoyaltyNotifications
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(n => n.TenantId == resolved.Tenant.Id && n.PublicSlug == cleanSlug && (n.CustomerId == null || (customerId != null && n.CustomerId == customerId)))
+            .OrderByDescending(n => n.CreatedAt)
+            .Take(25)
+            .Select(n => new LoyaltyNotificationDto
+            {
+                Id = n.Id,
+                Title = n.Title,
+                Body = n.Body,
+                IsRead = n.IsRead,
+                CreatedAt = n.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(ApiResponse<List<LoyaltyNotificationDto>>.Ok(items));
+    }
+
+    [HttpPost("{slug}/test-notification")]
+    public async Task<ActionResult<ApiResponse<LoyaltyNotificationDto>>> SendTestNotification(
+        [FromRoute] string slug,
+        [FromQuery] string? cardToken,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveStoreBySlugAsync(slug, ct);
+        if (resolved == null)
+        {
+            return NotFound(ApiResponse<LoyaltyNotificationDto>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+
+        Guid? customerId = null;
+        if (!string.IsNullOrWhiteSpace(cardToken))
+        {
+            customerId = await _context.Customers
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(c => c.TenantId == resolved.Tenant.Id && c.LoyaltyCardToken == cardToken.Trim())
+                .Select(c => (Guid?)c.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        var note = new LoyaltyNotification
+        {
+            Id = Guid.NewGuid(),
+            TenantId = resolved.Tenant.Id,
+            CustomerId = customerId,
+            PublicSlug = resolved.EffectiveSlug.ToLowerInvariant(),
+            Title = resolved.Tenant.Name,
+            Body = "TEST_LOYALTY_NOTIFICATION",
+            IsRead = false,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        _context.LoyaltyNotifications.Add(note);
+        await _context.SaveChangesAsync(ct);
+
+        return Ok(ApiResponse<LoyaltyNotificationDto>.Ok(new LoyaltyNotificationDto
+        {
+            Id = note.Id,
+            Title = note.Title,
+            Body = note.Body,
+            IsRead = note.IsRead,
+            CreatedAt = note.CreatedAt
+        }));
     }
 
     [HttpPost("{slug}/check-phone")]
