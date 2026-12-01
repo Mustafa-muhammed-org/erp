@@ -570,17 +570,28 @@ public class SuperAdminOperationsController : ControllerBase
 
             if (dbHealthy)
             {
-                await using var conn = _dbContext.Database.GetDbConnection();
-                if (conn.State != System.Data.ConnectionState.Open)
+                var conn = _dbContext.Database.GetDbConnection();
+                var openedHere = conn.State != System.Data.ConnectionState.Open;
+                if (openedHere)
                 {
-                    await conn.OpenAsync(ct);
+                    await _dbContext.Database.OpenConnectionAsync(ct);
                 }
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT pg_database_size(current_database())";
-                var result = await cmd.ExecuteScalarAsync(ct);
-                if (result != null && result != DBNull.Value)
+                try
                 {
-                    dbSizeBytes = Convert.ToInt64(result);
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT pg_database_size(current_database())";
+                    var result = await cmd.ExecuteScalarAsync(ct);
+                    if (result != null && result != DBNull.Value)
+                    {
+                        dbSizeBytes = Convert.ToInt64(result);
+                    }
+                }
+                finally
+                {
+                    if (openedHere)
+                    {
+                        await _dbContext.Database.CloseConnectionAsync();
+                    }
                 }
             }
         }
