@@ -207,7 +207,7 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       l.setAttribute('rel', 'apple-touch-icon');
       return l;
     });
-    appleIcon.setAttribute('href', `/api/public/loyalty/${encodedSlug}/icon/192`);
+    appleIcon.setAttribute('href', `/api/public/loyalty/${encodedSlug}/icon/192?opaque=true`);
 
     const themeMeta = ensureTag('meta[name="theme-color"]', () => {
       const m = document.createElement('meta');

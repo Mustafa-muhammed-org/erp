@@ -173,7 +173,7 @@ public class PublicLoyaltyPortalController : ControllerBase
     }
 
     [HttpGet("{slug}/icon/{size:int}")]
-    public async Task<IActionResult> GetIcon([FromRoute] string slug, [FromRoute] int size, CancellationToken ct)
+    public async Task<IActionResult> GetIcon([FromRoute] string slug, [FromRoute] int size, [FromQuery] bool opaque = false, CancellationToken ct = default)
     {
         var resolved = await ResolveStoreBySlugAsync(slug, ct);
         if (resolved == null)
@@ -198,7 +198,12 @@ public class PublicLoyaltyPortalController : ControllerBase
         }
 
         var pngSize = size == 512 ? 512 : 192;
-        var pngBytes = PngIconGenerator.GenerateMonogramPng(pngSize, resolved.BrandColorHex, resolved.Tenant.Name);
+        var pngBytes = PngIconGenerator.GenerateMonogramPng(
+            pngSize,
+            resolved.BrandColorHex,
+            resolved.AppDisplayName,
+            resolved.EffectiveSlug,
+            opaqueSquare: opaque);
         Response.Headers.CacheControl = "public, max-age=3600";
         return File(pngBytes, "image/png");
     }

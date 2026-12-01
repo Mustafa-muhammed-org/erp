@@ -6,85 +6,102 @@ namespace ERP.Warehouse.Api.Services;
 
 /// <summary>
 /// Pure-C# PNG generator for white-label PWA icons (zero native GDI+ dependencies, Linux/Docker safe).
+/// Renders a clean, solid brand-colored icon with a crisp anti-aliased sans-serif monogram letter.
 /// </summary>
 public static class PngIconGenerator
 {
     private static readonly uint[] CrcTable = BuildCrcTable();
 
-    public static byte[] GenerateMonogramPng(int size, string brandColorHex, string? displayName)
+    public static byte[] GenerateMonogramPng(
+        int size,
+        string brandColorHex,
+        string? displayName,
+        string? fallbackSlug = null,
+        bool opaqueSquare = false)
     {
         size = size == 512 ? 512 : 192;
         var (r, g, b) = ParseHexColor(brandColorHex);
-        var (lr, lg, lb) = Lighten(r, g, b, 0.16);
 
-        // Precompute pixel buffer (RGBA)
         var raw = new byte[size * (1 + size * 4)];
         float half = size / 2f;
-        float cornerRadius = size * 0.22f;
+        float cornerRadius = size * 0.225f;
         float innerLimit = half - cornerRadius;
 
-        // Simple 5x7 bitmap glyph for first ASCII/Arabic-fallback character or geometric emblem
-        var glyph = ResolveGlyph(displayName);
+        char ch = ResolveMonogramChar(displayName, fallbackSlug);
+        var segments = GetVectorSegments(ch);
+        var fallbackGlyph = segments == null ? ResolveGlyph(displayName ?? fallbackSlug) : null;
+
+        // Letter bounding box centered inside the icon (~44% of icon height)
+        float boxW = size * 0.36f;
+        float boxH = size * 0.42f;
+        float boxX = (size - boxW) / 2f;
+        float boxY = (size - boxH) / 2f;
+        float strokeRadius = size * 0.048f; // Bold sans-serif stroke
+
         int cellSize = Math.Max(4, size / 12);
         int glyphW = 5 * cellSize;
         int glyphH = 7 * cellSize;
         int glyphStartX = (size - glyphW) / 2;
         int glyphStartY = (size - glyphH) / 2;
 
-        // Subtle inner badge ring
-        float ringOuter = size * 0.36f;
-        float ringInner = size * 0.33f;
-
         for (int y = 0; y < size; y++)
         {
             int rowOffset = y * (1 + size * 4);
-            raw[rowOffset] = 0; // PNG filter type 0 (None)
+            raw[rowOffset] = 0;
 
-            float dy = Math.Abs(y + 0.5f - half);
+            float py = y + 0.5f;
+            float dy = Math.Abs(py - half);
             float cy = Math.Max(0f, dy - innerLimit);
 
             for (int x = 0; x < size; x++)
             {
-                float dx = Math.Abs(x + 0.5f - half);
+                float px = x + 0.5f;
+                float dx = Math.Abs(px - half);
                 float cx = Math.Max(0f, dx - innerLimit);
                 float cornerDist = MathF.Sqrt(cx * cx + cy * cy);
 
                 byte pr = r, pg = g, pb = b, pa = 255;
 
-                if (cornerDist > cornerRadius + 0.75f)
+                if (!opaqueSquare && cornerDist > cornerRadius + 0.75f)
                 {
                     pa = 0;
                 }
                 else
                 {
-                    if (cornerDist > cornerRadius - 0.75f)
+                    if (!opaqueSquare && cornerDist > cornerRadius - 0.75f)
                     {
                         float alphaFactor = Math.Clamp((cornerRadius + 0.75f - cornerDist) / 1.5f, 0f, 1f);
                         pa = (byte)Math.Round(alphaFactor * 255);
                     }
 
-                    // Subtle top-to-bottom gradient
-                    float grad = (float)y / size;
-                    pr = (byte)Math.Round(lr * (1f - grad) + r * grad);
-                    pg = (byte)Math.Round(lg * (1f - grad) + g * grad);
-                    pb = (byte)Math.Round(lb * (1f - grad) + b * grad);
-
-                    // Subtle white ring
-                    float distCenter = MathF.Sqrt((x + 0.5f - half) * (x + 0.5f - half) + (y + 0.5f - half) * (y + 0.5f - half));
-                    if (distCenter <= ringOuter && distCenter >= ringInner)
+                    if (segments != null)
                     {
-                        pr = (byte)Math.Round(pr * 0.72f + 255 * 0.28f);
-                        pg = (byte)Math.Round(pg * 0.72f + 255 * 0.28f);
-                        pb = (byte)Math.Round(pb * 0.72f + 255 * 0.28f);
-                    }
+                        float minDist = float.MaxValue;
+                        foreach (var seg in segments)
+                        {
+                            float ax = boxX + seg.X1 * boxW;
+                            float ay = boxY + seg.Y1 * boxH;
+                            float bx = boxX + seg.X2 * boxW;
+                            float by = boxY + seg.Y2 * boxH;
+                            float d = DistanceToSegment(px, py, ax, ay, bx, by);
+                            if (d < minDist) minDist = d;
+                        }
 
-                    // White glyph
-                    if (x >= glyphStartX && x < glyphStartX + glyphW &&
-                        y >= glyphStartY && y < glyphStartY + glyphH)
+                        if (minDist <= strokeRadius + 0.85f)
+                        {
+                            float fgAlpha = Math.Clamp((strokeRadius + 0.85f - minDist) / 1.7f, 0f, 1f);
+                            pr = (byte)Math.Round(r * (1f - fgAlpha) + 255f * fgAlpha);
+                            pg = (byte)Math.Round(g * (1f - fgAlpha) + 255f * fgAlpha);
+                            pb = (byte)Math.Round(b * (1f - fgAlpha) + 255f * fgAlpha);
+                        }
+                    }
+                    else if (fallbackGlyph != null &&
+                             x >= glyphStartX && x < glyphStartX + glyphW &&
+                             y >= glyphStartY && y < glyphStartY + glyphH)
                     {
                         int gx = (x - glyphStartX) / cellSize;
                         int gy = (y - glyphStartY) / cellSize;
-                        if (gy >= 0 && gy < 7 && gx >= 0 && gx < 5 && ((glyph[gy] >> (4 - gx)) & 1) == 1)
+                        if (gy >= 0 && gy < 7 && gx >= 0 && gx < 5 && ((fallbackGlyph[gy] >> (4 - gx)) & 1) == 1)
                         {
                             pr = 255;
                             pg = 255;
@@ -102,21 +119,18 @@ public static class PngIconGenerator
         }
 
         using var ms = new MemoryStream();
-        // PNG signature
         ms.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
 
-        // IHDR
         var ihdr = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), size);
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), size);
-        ihdr[8] = 8; // bit depth
-        ihdr[9] = 6; // RGBA
+        ihdr[8] = 8;
+        ihdr[9] = 6;
         ihdr[10] = 0;
         ihdr[11] = 0;
         ihdr[12] = 0;
         WriteChunk(ms, "IHDR", ihdr);
 
-        // IDAT
         byte[] compressed;
         using (var compMs = new MemoryStream())
         {
@@ -127,72 +141,99 @@ public static class PngIconGenerator
             compressed = compMs.ToArray();
         }
         WriteChunk(ms, "IDAT", compressed);
+        WriteChunk(ms, "IEND", ReadOnlySpan<byte>.Empty);
 
-        // IEND
-        WriteChunk(ms, "IEND", Array.Empty<byte>());
         return ms.ToArray();
     }
 
+    private readonly record struct Seg(float X1, float Y1, float X2, float Y2);
+
+    private static float DistanceToSegment(float px, float py, float ax, float ay, float bx, float by)
+    {
+        float abx = bx - ax;
+        float aby = by - ay;
+        float lenSq = abx * abx + aby * aby;
+        if (lenSq <= 1e-6f)
+        {
+            float dx = px - ax, dy = py - ay;
+            return MathF.Sqrt(dx * dx + dy * dy);
+        }
+        float t = Math.Clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0f, 1f);
+        float projX = ax + t * abx;
+        float projY = ay + t * aby;
+        float rx = px - projX;
+        float ry = py - projY;
+        return MathF.Sqrt(rx * rx + ry * ry);
+    }
+
+    private static char ResolveMonogramChar(string? displayName, string? fallbackSlug)
+    {
+        foreach (var source in new[] { displayName, fallbackSlug })
+        {
+            if (string.IsNullOrWhiteSpace(source)) continue;
+            foreach (var rawCh in source.Trim())
+            {
+                if (char.IsLetterOrDigit(rawCh) && rawCh < 128)
+                {
+                    return char.ToUpperInvariant(rawCh);
+                }
+            }
+        }
+        return 'S';
+    }
+
+    private static Seg[]? GetVectorSegments(char ch) => ch switch
+    {
+        'A' => new Seg[] { new(0.5f, 0f, 0.05f, 1f), new(0.5f, 0f, 0.95f, 1f), new(0.22f, 0.65f, 0.78f, 0.65f) },
+        'B' => new Seg[] { new(0.15f, 0f, 0.15f, 1f), new(0.15f, 0f, 0.72f, 0f), new(0.72f, 0f, 0.88f, 0.18f), new(0.88f, 0.18f, 0.88f, 0.32f), new(0.88f, 0.32f, 0.72f, 0.48f), new(0.15f, 0.48f, 0.76f, 0.48f), new(0.76f, 0.48f, 0.92f, 0.66f), new(0.92f, 0.66f, 0.92f, 0.84f), new(0.92f, 0.84f, 0.74f, 1f), new(0.15f, 1f, 0.74f, 1f) },
+        'C' => new Seg[] { new(0.88f, 0.18f, 0.65f, 0f), new(0.65f, 0f, 0.35f, 0f), new(0.35f, 0f, 0.12f, 0.22f), new(0.12f, 0.22f, 0.12f, 0.78f), new(0.12f, 0.78f, 0.35f, 1f), new(0.35f, 1f, 0.65f, 1f), new(0.65f, 1f, 0.88f, 0.82f) },
+        'D' => new Seg[] { new(0.15f, 0f, 0.15f, 1f), new(0.15f, 0f, 0.62f, 0f), new(0.62f, 0f, 0.88f, 0.25f), new(0.88f, 0.25f, 0.88f, 0.75f), new(0.88f, 0.75f, 0.62f, 1f), new(0.15f, 1f, 0.62f, 1f) },
+        'E' => new Seg[] { new(0.18f, 0f, 0.18f, 1f), new(0.18f, 0f, 0.85f, 0f), new(0.18f, 0.5f, 0.75f, 0.5f), new(0.18f, 1f, 0.85f, 1f) },
+        'F' => new Seg[] { new(0.2f, 0f, 0.2f, 1f), new(0.2f, 0f, 0.85f, 0f), new(0.2f, 0.5f, 0.75f, 0.5f) },
+        'G' => new Seg[] { new(0.85f, 0.18f, 0.62f, 0f), new(0.62f, 0f, 0.34f, 0f), new(0.34f, 0f, 0.12f, 0.22f), new(0.12f, 0.22f, 0.12f, 0.78f), new(0.12f, 0.78f, 0.34f, 1f), new(0.34f, 1f, 0.68f, 1f), new(0.68f, 1f, 0.88f, 0.8f), new(0.88f, 0.8f, 0.88f, 0.52f), new(0.55f, 0.52f, 0.88f, 0.52f) },
+        'H' => new Seg[] { new(0.15f, 0f, 0.15f, 1f), new(0.85f, 0f, 0.85f, 1f), new(0.15f, 0.5f, 0.85f, 0.5f) },
+        'I' => new Seg[] { new(0.5f, 0f, 0.5f, 1f), new(0.25f, 0f, 0.75f, 0f), new(0.25f, 1f, 0.75f, 1f) },
+        'J' => new Seg[] { new(0.75f, 0f, 0.75f, 0.76f), new(0.75f, 0.76f, 0.56f, 1f), new(0.56f, 1f, 0.32f, 1f), new(0.32f, 1f, 0.15f, 0.8f) },
+        'K' => new Seg[] { new(0.18f, 0f, 0.18f, 1f), new(0.85f, 0f, 0.22f, 0.52f), new(0.35f, 0.42f, 0.88f, 1f) },
+        'L' => new Seg[] { new(0.2f, 0f, 0.2f, 1f), new(0.2f, 1f, 0.85f, 1f) },
+        'M' => new Seg[] { new(0.08f, 1f, 0.08f, 0f), new(0.08f, 0f, 0.5f, 0.62f), new(0.5f, 0.62f, 0.92f, 0f), new(0.92f, 0f, 0.92f, 1f) },
+        'N' => new Seg[] { new(0.14f, 1f, 0.14f, 0f), new(0.14f, 0f, 0.86f, 1f), new(0.86f, 1f, 0.86f, 0f) },
+        'O' => new Seg[] { new(0.35f, 0f, 0.65f, 0f), new(0.65f, 0f, 0.88f, 0.22f), new(0.88f, 0.22f, 0.88f, 0.78f), new(0.88f, 0.78f, 0.65f, 1f), new(0.65f, 1f, 0.35f, 1f), new(0.35f, 1f, 0.12f, 0.78f), new(0.12f, 0.78f, 0.12f, 0.22f), new(0.12f, 0.22f, 0.35f, 0f) },
+        'P' => new Seg[] { new(0.18f, 0f, 0.18f, 1f), new(0.18f, 0f, 0.7f, 0f), new(0.7f, 0f, 0.88f, 0.18f), new(0.88f, 0.18f, 0.88f, 0.36f), new(0.88f, 0.36f, 0.7f, 0.54f), new(0.18f, 0.54f, 0.7f, 0.54f) },
+        'R' => new Seg[] { new(0.18f, 0f, 0.18f, 1f), new(0.18f, 0f, 0.7f, 0f), new(0.7f, 0f, 0.88f, 0.18f), new(0.88f, 0.18f, 0.88f, 0.36f), new(0.88f, 0.36f, 0.7f, 0.52f), new(0.18f, 0.52f, 0.7f, 0.52f), new(0.55f, 0.52f, 0.88f, 1f) },
+        'S' => new Seg[] { new(0.84f, 0.16f, 0.64f, 0f), new(0.64f, 0f, 0.32f, 0f), new(0.32f, 0f, 0.14f, 0.16f), new(0.14f, 0.16f, 0.14f, 0.34f), new(0.14f, 0.34f, 0.34f, 0.48f), new(0.34f, 0.48f, 0.68f, 0.52f), new(0.68f, 0.52f, 0.88f, 0.66f), new(0.88f, 0.66f, 0.88f, 0.84f), new(0.88f, 0.84f, 0.68f, 1f), new(0.68f, 1f, 0.32f, 1f), new(0.32f, 1f, 0.12f, 0.84f) },
+        'T' => new Seg[] { new(0.08f, 0f, 0.92f, 0f), new(0.5f, 0f, 0.5f, 1f) },
+        'U' => new Seg[] { new(0.15f, 0f, 0.15f, 0.76f), new(0.15f, 0.76f, 0.35f, 1f), new(0.35f, 1f, 0.65f, 1f), new(0.65f, 1f, 0.85f, 0.76f), new(0.85f, 0.76f, 0.85f, 0f) },
+        'V' => new Seg[] { new(0.1f, 0f, 0.5f, 1f), new(0.5f, 1f, 0.9f, 0f) },
+        'W' => new Seg[] { new(0.05f, 0f, 0.28f, 1f), new(0.28f, 1f, 0.5f, 0.36f), new(0.5f, 0.36f, 0.72f, 1f), new(0.72f, 1f, 0.95f, 0f) },
+        'X' => new Seg[] { new(0.12f, 0f, 0.88f, 1f), new(0.88f, 0f, 0.12f, 1f) },
+        'Y' => new Seg[] { new(0.12f, 0f, 0.5f, 0.52f), new(0.88f, 0f, 0.5f, 0.52f), new(0.5f, 0.52f, 0.5f, 1f) },
+        'Z' => new Seg[] { new(0.12f, 0f, 0.88f, 0f), new(0.88f, 0f, 0.12f, 1f), new(0.12f, 1f, 0.88f, 1f) },
+        _ => null
+    };
+
     private static (byte R, byte G, byte B) ParseHexColor(string? hex)
     {
-        if (string.IsNullOrWhiteSpace(hex)) return (37, 99, 235);
-        var clean = hex.Trim().TrimStart('#');
-        if (clean.Length != 6) return (37, 99, 235);
-        if (byte.TryParse(clean[0..2], System.Globalization.NumberStyles.HexNumber, null, out var r) &&
-            byte.TryParse(clean[2..4], System.Globalization.NumberStyles.HexNumber, null, out var g) &&
-            byte.TryParse(clean[4..6], System.Globalization.NumberStyles.HexNumber, null, out var b))
+        if (!string.IsNullOrWhiteSpace(hex))
         {
-            return (r, g, b);
+            var clean = hex.Trim().TrimStart('#');
+            if (clean.Length == 6 &&
+                byte.TryParse(clean[..2], System.Globalization.NumberStyles.HexNumber, null, out var r) &&
+                byte.TryParse(clean[2..4], System.Globalization.NumberStyles.HexNumber, null, out var g) &&
+                byte.TryParse(clean[4..6], System.Globalization.NumberStyles.HexNumber, null, out var b))
+            {
+                return (r, g, b);
+            }
         }
-        return (37, 99, 235);
+        return (0, 184, 255); // Clean sky-blue default (#00B8FF)
     }
 
-    private static (byte R, byte G, byte B) Lighten(byte r, byte g, byte b, double amount) => (
-        (byte)Math.Min(255, Math.Round(r + (255 - r) * amount)),
-        (byte)Math.Min(255, Math.Round(g + (255 - g) * amount)),
-        (byte)Math.Min(255, Math.Round(b + (255 - b) * amount))
-    );
-
-    private static int[] ResolveGlyph(string? displayName)
+    private static byte[] ResolveGlyph(string? displayName)
     {
-        var ch = !string.IsNullOrWhiteSpace(displayName)
-            ? char.ToUpperInvariant(displayName.Trim()[0])
-            : '*';
-
-        return ch switch
-        {
-            'A' => new[] { 0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
-            'B' => new[] { 0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110 },
-            'C' => new[] { 0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110 },
-            'D' => new[] { 0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100 },
-            'E' => new[] { 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111 },
-            'F' => new[] { 0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000 },
-            'G' => new[] { 0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110 },
-            'H' => new[] { 0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },
-            'I' => new[] { 0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 },
-            'J' => new[] { 0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100 },
-            'K' => new[] { 0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001 },
-            'L' => new[] { 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111 },
-            'M' => new[] { 0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001 },
-            'N' => new[] { 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001 },
-            'O' => new[] { 0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110 },
-            'P' => new[] { 0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000 },
-            'Q' => new[] { 0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101 },
-            'R' => new[] { 0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001 },
-            'S' => new[] { 0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110 },
-            'T' => new[] { 0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100 },
-            'U' => new[] { 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110 },
-            'V' => new[] { 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100 },
-            'W' => new[] { 0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001 },
-            'X' => new[] { 0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001 },
-            'Y' => new[] { 0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100 },
-            'Z' => new[] { 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111 },
-            // Crown / Star emblem for Arabic or non-ASCII store names
-            _ => new[] { 0b00100, 0b01110, 0b11111, 0b01110, 0b11011, 0b10001, 0b00000 }
-        };
+        return new byte[] { 0b01110, 0b10001, 0b10000, 0b01110, 0b00001, 0b10001, 0b01110 };
     }
 
-    private static void WriteChunk(Stream stream, string type, byte[] data)
+    private static void WriteChunk(Stream stream, string type, ReadOnlySpan<byte> data)
     {
         Span<byte> lenBytes = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(lenBytes, data.Length);
@@ -200,7 +241,7 @@ public static class PngIconGenerator
 
         var typeBytes = Encoding.ASCII.GetBytes(type);
         stream.Write(typeBytes);
-        if (data.Length > 0) stream.Write(data);
+        stream.Write(data);
 
         uint crc = 0xFFFFFFFF;
         crc = UpdateCrc(crc, typeBytes);
@@ -212,15 +253,6 @@ public static class PngIconGenerator
         stream.Write(crcBytes);
     }
 
-    private static uint UpdateCrc(uint crc, ReadOnlySpan<byte> data)
-    {
-        foreach (var b in data)
-        {
-            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
-        }
-        return crc;
-    }
-
     private static uint[] BuildCrcTable()
     {
         var table = new uint[256];
@@ -228,11 +260,16 @@ public static class PngIconGenerator
         {
             uint c = n;
             for (int k = 0; k < 8; k++)
-            {
                 c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            }
             table[n] = c;
         }
         return table;
+    }
+
+    private static uint UpdateCrc(uint crc, ReadOnlySpan<byte> buf)
+    {
+        foreach (var b in buf)
+            crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        return crc;
     }
 }
