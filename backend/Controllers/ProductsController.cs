@@ -104,6 +104,7 @@ public class ProductsController : ControllerBase
                 p.MinStockLevel,
                 p.MaxCashierDiscountPercent,
                 TotalQuantity = Math.Max(0, effectiveTotalQty),
+                TotalStock = Math.Max(0, effectiveTotalQty),
                 p.IsActive,
                 p.IsBundle,
                 p.RequiresSerialNumber,

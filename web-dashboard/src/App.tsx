@@ -919,7 +919,10 @@ function DashboardApp() {
       .then(res => (res.ok ? res.json() : null))
       .then((rows: any[] | null) => {
         if (cancelled || !Array.isArray(rows)) return;
-        const mappedProducts: Product[] = rows.map(p => ({
+        const mappedProducts: Product[] = rows.map(p => {
+          const resolvedStock = Number(p.totalQuantity ?? p.TotalQuantity ?? p.totalStock ?? p.currentStock ?? 0);
+          const minLevel = Number(p.minStockLevel ?? 5);
+          return {
           id: String(p.id),
           sku: String(p.sku || ''),
           barcode: String(p.barcode || ''),
@@ -932,17 +935,18 @@ function DashboardApp() {
           minSellingPrice: Number(p.minSellingPrice) || 0,
           unit: String(p.unitOfMeasure || 'قطعة'),
           unitEn: String(p.unitOfMeasure || 'Piece'),
-          currentStock: Number(p.totalStock ?? p.currentStock ?? 0),
-          minStockAlert: Number(p.minStockLevel ?? 5),
+          currentStock: resolvedStock,
+          minStockAlert: minLevel,
           warehouseId: String(p.warehouseId || ''),
           warehouseName: String(p.warehouseName || ''),
           warehouseNameEn: String(p.warehouseName || ''),
-          status: (Number(p.totalStock ?? 0) <= 0 ? 'out_of_stock' : Number(p.totalStock ?? 0) <= Number(p.minStockLevel ?? 5) ? 'low' : 'available'),
+          status: (resolvedStock <= 0 ? 'out_of_stock' : resolvedStock <= minLevel ? 'low' : 'available'),
           shelf: String(p.shelfLocation || 'A-01-01'),
           requiresSerialNumber: Boolean(p.requiresSerialNumber),
           warrantyMonths: Number(p.warrantyMonths) || 0,
           updatedAt: String(p.updatedAt || new Date().toISOString().slice(0, 10)),
-        }));
+        };
+        });
         setProducts(mappedProducts);
       })
       .catch(err => {
