@@ -706,16 +706,31 @@ public class LoyaltyService : ILoyaltyService
                 .Where(s => s.TenantId == tenantId && s.IsActive && (!note.CustomerId.HasValue || s.CustomerId == note.CustomerId))
                 .ToListAsync(ct);
 
-            activeSubsCount = subs.Count(s => s.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-            if (subs.Count > 0)
+            var validSubs = subs
+                .Where(s => s.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace(s.P256dh) &&
+                            !string.IsNullOrWhiteSpace(s.Auth))
+                .ToList();
+
+            foreach (var invalidSub in subs.Except(validSubs))
+            {
+                invalidSub.IsActive = false;
+                invalidSub.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+
+            activeSubsCount = validSubs.Count;
+            if (validSubs.Count > 0)
             {
                 var targetUrl = $"/l/{Uri.EscapeDataString(effectiveSlug)}";
-                foreach (var sub in subs)
+                foreach (var sub in validSubs)
                 {
                     var res = await _webPushService.SendAsync(sub, note.Title, note.Body, targetUrl, ct);
                     if (res.Success) deliveredCount++;
                     else if (pushDiag == null && !string.IsNullOrWhiteSpace(res.ErrorDetail)) pushDiag = res.ErrorDetail;
                 }
+            }
+            if (subs.Count > 0)
+            {
                 await _context.SaveChangesAsync(ct);
             }
         }

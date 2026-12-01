@@ -395,6 +395,21 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
     return () => window.clearInterval(timer);
   }, [portal, refreshNotifications]);
 
+function arrayBufferToBase64Url(buf: ArrayBuffer | null): string | undefined {
+  if (!buf) return undefined;
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: string } {
+  const raw = typeof sub.toJSON === 'function' ? sub.toJSON() : {};
+  const p256dh = raw.keys?.p256dh || arrayBufferToBase64Url(typeof sub.getKey === 'function' ? sub.getKey('p256dh') : null);
+  const auth = raw.keys?.auth || arrayBufferToBase64Url(typeof sub.getKey === 'function' ? sub.getKey('auth') : null);
+  return { p256dh, auth };
+}
+
   // Verify whether a real PushManager subscription exists; auto-upgrade if permission is granted
   useEffect(() => {
     if (!portal || typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -413,22 +428,25 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       await navigator.serviceWorker.ready.catch(() => null);
       const sub = await reg.pushManager.getSubscription().catch(() => null);
       if (sub && sub.endpoint.startsWith('https://')) {
-        const raw = sub.toJSON();
-        await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            endpoint: sub.endpoint,
-            p256dh: raw.keys?.p256dh,
-            auth: raw.keys?.auth,
-            cardToken: card?.loyaltyCardToken || undefined
-          })
-        }).catch(() => {});
-        if (active) setPushSubscribed(true);
-      } else {
-        localStorage.removeItem(`wl_push_sub_${slug.toLowerCase()}`);
-        if (active) setPushSubscribed(false);
+        const { p256dh, auth } = extractPushKeys(sub);
+        if (p256dh && auth) {
+          await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: sub.endpoint,
+              p256dh,
+              auth,
+              cardToken: card?.loyaltyCardToken || undefined
+            })
+          }).catch(() => {});
+          if (active) setPushSubscribed(true);
+          return;
+        }
+        await sub.unsubscribe().catch(() => {});
       }
+      localStorage.removeItem(`wl_push_sub_${slug.toLowerCase()}`);
+      if (active) setPushSubscribed(false);
     })();
 
     return () => { active = false; };
@@ -466,6 +484,13 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       }
 
       let activeSub = await reg.pushManager.getSubscription();
+      if (activeSub) {
+        const checkKeys = extractPushKeys(activeSub);
+        if (!checkKeys.p256dh || !checkKeys.auth || !activeSub.endpoint.startsWith('https://')) {
+          await activeSub.unsubscribe().catch(() => {});
+          activeSub = null;
+        }
+      }
       if (!activeSub) {
         const vapidRes = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/vapid-public-key`);
         const vapidJson = vapidRes.ok ? await vapidRes.json().catch(() => null) : null;
@@ -482,14 +507,14 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
         });
       }
 
-      const raw = activeSub.toJSON();
+      const { p256dh, auth } = extractPushKeys(activeSub);
       const subRes = await fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/push-subscribe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           endpoint: activeSub.endpoint,
-          p256dh: raw.keys?.p256dh,
-          auth: raw.keys?.auth,
+          p256dh,
+          auth,
           cardToken: card?.loyaltyCardToken || undefined
         })
       });

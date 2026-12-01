@@ -224,7 +224,10 @@ public class PublicLoyaltyPortalController : ControllerBase
         {
             return NotFound(ApiResponse<object>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
         }
-        if (string.IsNullOrWhiteSpace(request.Endpoint))
+        if (string.IsNullOrWhiteSpace(request.Endpoint) ||
+            !request.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(request.P256dh) ||
+            string.IsNullOrWhiteSpace(request.Auth))
         {
             return BadRequest(ApiResponse<object>.Fail("ERR_INVALID_PUSH_SUBSCRIPTION", "LOYALTY"));
         }
