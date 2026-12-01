@@ -207,6 +207,7 @@
       "ERR_EXPENSE_ACCOUNT_NOT_FOUND": "لم يتم العثور على حساب خزينة نشط للخصم."
     },
     "TREASURY": {
+      "ERR_LOAD_FAILED": "تعذر تحميل بيانات الخزينة من الخادم.",
       "ERR_INVALID_AMOUNT": "يجب أن يكون المبلغ أكبر من الصفر.",
       "ERR_TREASURY_ACCOUNT_REQUIRED": "يرجى اختيار الحساب أو الصندوق المستهدف.",
       "ERR_TREASURY_ACCOUNT_NOT_FOUND": "الحساب المالي المحدد غير موجود أو معطل.",

@@ -207,6 +207,7 @@
       "ERR_EXPENSE_ACCOUNT_NOT_FOUND": "No active treasury cashbox account was found for deduction."
     },
     "TREASURY": {
+      "ERR_LOAD_FAILED": "Failed to load treasury data from server.",
       "ERR_INVALID_AMOUNT": "Amount must be greater than zero.",
       "ERR_TREASURY_ACCOUNT_REQUIRED": "Please select a target Treasury account.",
       "ERR_TREASURY_ACCOUNT_NOT_FOUND": "Selected Treasury account was not found or is inactive.",
