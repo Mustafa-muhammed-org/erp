@@ -188,7 +188,15 @@ public sealed class WebPushService : IWebPushService
 
     private static byte[] Base64UrlDecode(string input)
     {
-        var s = input.Trim().Replace('-', '+').Replace('_', '/');
+        var sb = new StringBuilder(input.Length);
+        foreach (var ch in input)
+        {
+            if (char.IsWhiteSpace(ch) || ch == '=') continue;
+            if (ch == '-') sb.Append('+');
+            else if (ch == '_') sb.Append('/');
+            else sb.Append(ch);
+        }
+        var s = sb.ToString();
         switch (s.Length % 4)
         {
             case 2: s += "=="; break;
