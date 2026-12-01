@@ -120,5 +120,10 @@ public class LoyaltyController : ControllerBase
                 : "ERR_LOYALTY_PIN_RESET_FAILED";
             return BadRequest(new { errorCode = code });
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reset loyalty PIN for customer {CustomerId}", customerId);
+            return StatusCode(500, new { errorCode = "ERR_LOYALTY_PIN_RESET_FAILED" });
+        }
     }
 }

@@ -590,9 +590,11 @@ public class LoyaltyService : ILoyaltyService
             Action = "LOYALTY_PIN_RESET",
             EntityName = "Customer",
             EntityId = customer.Id.ToString(),
-            NewValues = string.IsNullOrEmpty(normalizedTempPin)
-                ? $"Cleared loyalty PIN for customer {customer.Name}"
-                : $"Set temporary loyalty PIN for customer {customer.Name}",
+            NewValues = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                mode = string.IsNullOrEmpty(normalizedTempPin) ? "CLEARED" : "TEMPORARY_PIN_SET",
+                customerName = customer.Name
+            }),
             Timestamp = DateTime.UtcNow
         });
 
