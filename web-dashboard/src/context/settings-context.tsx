@@ -72,6 +72,7 @@ export interface LoyaltySettings {
   brandColorHex?: string;
   welcomeBonusPoints?: number;
   requirePinOnPosRedemption?: boolean;
+  installmentPointsPolicy?: 'FreezeUntilPaid' | 'NoPoints' | 'Immediate';
 }
 
 export interface UserSettings {

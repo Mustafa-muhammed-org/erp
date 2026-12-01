@@ -1,4 +1,14 @@
 {
+  "ERR_INVALID_RETURN_ITEMS": "Please select at least one item with a valid return quantity.",
+  "ERR_INVOICE_NOT_FOUND": "Invoice not found.",
+  "ERR_INVOICE_ITEM_NOT_FOUND": "Selected item does not belong to this invoice.",
+  "ERR_RETURN_QTY_EXCEEDS_SOLD": "Return quantity exceeds remaining returnable quantity.",
+  "ERR_WAREHOUSE_NOT_FOUND": "No active warehouse found to complete the operation.",
+  "ERR_RETURN_INVOICE_FAILED": "Failed to process invoice return.",
+  "ERR_INVALID_INVOICE_ITEMS": "Invoice must contain at least one item with a positive quantity.",
+  "ERR_INVOICE_FULLY_RETURNED": "Cannot edit an invoice that has been fully returned.",
+  "ERR_INSUFFICIENT_STOCK": "Requested quantity exceeds available warehouse stock.",
+  "ERR_EDIT_INVOICE_FAILED": "Failed to save invoice changes.",
   "ERR": {
     "INVENTORY": {
       "INSUFFICIENT_STOCK": "Available warehouse stock is insufficient to complete the dispatch operation",

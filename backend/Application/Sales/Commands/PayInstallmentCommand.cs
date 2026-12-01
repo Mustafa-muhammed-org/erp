@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Erp.Domain.Common;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace Erp.Application.Sales.Commands;
 
@@ -21,10 +22,12 @@ public sealed class PayInstallmentCommandHandler
     : Inventory.Commands.IRequestHandler<PayInstallmentCommand, Result<InstallmentScheduleItem>>
 {
     private readonly AppDbContext _context;
+    private readonly ILoyaltyService? _loyaltyService;
 
-    public PayInstallmentCommandHandler(AppDbContext context)
+    public PayInstallmentCommandHandler(AppDbContext context, ILoyaltyService? loyaltyService = null)
     {
         _context = context;
+        _loyaltyService = loyaltyService;
     }
 
     public async Task<Result<InstallmentScheduleItem>> Handle(PayInstallmentCommand cmd, CancellationToken ct)
@@ -104,6 +107,10 @@ public sealed class PayInstallmentCommandHandler
                         if (linkedInvoice != null)
                         {
                             linkedInvoice.PaymentStatus = "PAID";
+                        }
+                        if (_loyaltyService != null)
+                        {
+                            await _loyaltyService.UnlockFrozenPointsForInvoiceAsync(item.Contract.InvoiceId, item.Contract.Id, "InstallmentPayoff", ct);
                         }
                     }
                 }

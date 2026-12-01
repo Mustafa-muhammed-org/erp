@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 using Erp.Application.Sales.Commands;
 
 namespace ERP.Warehouse.Api.Controllers;
@@ -300,11 +301,12 @@ public class InstallmentsController : ControllerBase
     /// </summary>
     [HttpPost("pay")]
     public async Task<ActionResult<InstallmentScheduleItem>> PayInstallment(
-        [FromBody] PayInstallmentItemDto dto)
+        [FromBody] PayInstallmentItemDto dto,
+        [FromServices] ILoyaltyService? loyaltyService)
     {
         try
         {
-            var handler = new PayInstallmentCommandHandler(_context);
+            var handler = new PayInstallmentCommandHandler(_context, loyaltyService);
             var cmd = new PayInstallmentCommand(
                 dto.ScheduleItemId,
                 dto.PaidAmount,

@@ -2835,6 +2835,7 @@ export interface LoyaltySettingsConfig {
   brandColorHex?: string;
   welcomeBonusPoints?: number;
   requirePinOnPosRedemption?: boolean;
+  installmentPointsPolicy?: 'FreezeUntilPaid' | 'NoPoints' | 'Immediate';
 }
 
 export type LoyaltyTransactionType = 'Earned' | 'Redeemed' | 'ReversedOnReturn' | 'ManualAdjustment';

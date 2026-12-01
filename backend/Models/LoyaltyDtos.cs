@@ -14,6 +14,7 @@ public class LoyaltySettingsDto
     public string BrandColorHex { get; set; } = "#2563EB";
     public int WelcomeBonusPoints { get; set; } = 10;
     public bool RequirePinOnPosRedemption { get; set; } = true;
+    public string InstallmentPointsPolicy { get; set; } = "FreezeUntilPaid";
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
@@ -31,6 +32,7 @@ public class UpdateLoyaltySettingsRequestDto
     public string? BrandColorHex { get; set; }
     public int? WelcomeBonusPoints { get; set; }
     public bool? RequirePinOnPosRedemption { get; set; }
+    public string? InstallmentPointsPolicy { get; set; }
 }
 
 public class LoyaltyTransactionDto
@@ -146,6 +148,7 @@ public class PublicLoyaltyCardDto
     public string LoyaltyMemberCode { get; set; } = string.Empty;
     public string LoyaltyCardToken { get; set; } = string.Empty;
     public decimal LoyaltyPointsBalance { get; set; }
+    public decimal PendingLoyaltyPointsBalance { get; set; }
     public bool IsLoyaltyEnabled { get; set; }
     public List<PublicLoyaltyTransactionDto> RecentTransactions { get; set; } = new();
     public List<PublicLoyaltyVoucherDto> ActiveVouchers { get; set; } = new();

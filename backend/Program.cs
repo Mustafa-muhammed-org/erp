@@ -697,6 +697,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("37_loyalty_pin_security.sql");
                 RunScriptSafe("38_loyalty_push_subscriptions.sql");
                 RunScriptSafe("39_expand_sales_invoice_payment_methods.sql");
+                RunScriptSafe("40_installment_loyalty_and_returns.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

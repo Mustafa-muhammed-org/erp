@@ -599,6 +599,13 @@ public class SalesInvoice : ITenantEntity
     [Column("payment_method")]
     public string PaymentMethod { get; set; } = "CASH";
 
+    [MaxLength(32)]
+    [Column("return_status")]
+    public string ReturnStatus { get; set; } = "NONE";
+
+    [Column("returned_amount", TypeName = "numeric(18, 4)")]
+    public decimal ReturnedAmount { get; set; } = 0.0000m;
+
     [MaxLength(150)]
     [Column("created_by")]
     public string CreatedBy { get; set; } = "System";
@@ -1861,6 +1868,9 @@ public class Customer : ITenantEntity
     [Column("loyalty_points_balance", TypeName = "numeric(18, 4)")]
     public decimal LoyaltyPointsBalance { get; set; } = 0.0000m;
 
+    [Column("pending_loyalty_points_balance", TypeName = "numeric(18, 4)")]
+    public decimal PendingLoyaltyPointsBalance { get; set; } = 0.0000m;
+
     [MaxLength(40)]
     [Column("loyalty_member_code")]
     public string? LoyaltyMemberCode { get; set; }
@@ -2731,6 +2741,10 @@ public class LoyaltySettings : ITenantEntity
     [Column("require_pin_on_pos_redemption")]
     public bool RequirePinOnPosRedemption { get; set; } = true;
 
+    [MaxLength(32)]
+    [Column("installment_points_policy")]
+    public string InstallmentPointsPolicy { get; set; } = "FreezeUntilPaid";
+
     [MaxLength(150)]
     [Column("updated_by")]
     public string? UpdatedBy { get; set; }
@@ -2777,6 +2791,13 @@ public class LoyaltyTransaction : ITenantEntity
 
     [Column("balance_after", TypeName = "numeric(18, 4)")]
     public decimal BalanceAfter { get; set; }
+
+    [MaxLength(32)]
+    [Column("status")]
+    public string Status { get; set; } = "Active";
+
+    [Column("related_installment_plan_id")]
+    public Guid? RelatedInstallmentPlanId { get; set; }
 
     [MaxLength(500)]
     [Column("notes")]

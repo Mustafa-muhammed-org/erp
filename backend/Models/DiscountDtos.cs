@@ -125,6 +125,7 @@ public class CreatePosInvoiceRequest
     public string? ManagerOverridePin { get; set; }
     public decimal RedeemPoints { get; set; } = 0.0000m;
     public string? CustomerLoyaltyPin { get; set; }
+    public string? ApplyPointsPolicy { get; set; } // Default | FreezeUntilPaid | NoPoints
     public PosInstallmentPlanRequest? InstallmentPlan { get; set; }
     public List<PosInvoiceItemRequest> Items { get; set; } = new();
 }

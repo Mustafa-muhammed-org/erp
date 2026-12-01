@@ -1027,6 +1027,11 @@ function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: strin
                   <p className="text-xs opacity-90 mt-0.5 font-mono tabular-nums">
                     {wlTr('equalsIqd').replace('{amount}', formatLatinNumber(currencyEquivalent))}
                   </p>
+                  {Number((card as any).pendingLoyaltyPointsBalance || 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/25 border border-amber-200/40 text-amber-50 text-[11px] font-bold tabular-nums">
+                      {wlTr('frozenPointsBadge').replace('{points}', formatLatinNumber(Number((card as any).pendingLoyaltyPointsBalance)))}
+                    </span>
+                  )}
                 </div>
 
                 <div className="bg-white p-2 rounded-2xl shadow-sm shrink-0">

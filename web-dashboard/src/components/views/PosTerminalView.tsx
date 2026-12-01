@@ -88,7 +88,8 @@ import {
   calculateProfitBasedEarnedPoints,
   resolveProductUnitCost,
   getStoredProductSerials,
-  markLocalSerialsAsSold
+  markLocalSerialsAsSold,
+  getStoredAuthSession
 } from '../../services/storageService';
 import LoyaltyCheckoutWidget from '../LoyaltyCheckoutWidget';
 import SmartCustomerCombobox from '../SmartCustomerCombobox';
@@ -110,6 +111,9 @@ interface PosTerminalViewProps {
   lang: 'en' | 'ar';
   currentUser?: any;
   onNavigateToShifts?: () => void;
+  editingInvoice?: SalesInvoice | null;
+  onCancelEditInvoice?: () => void;
+  onInvoiceUpdated?: (invoiceId: string, newTotal: number) => void;
 }
 
 type CartItemPricingSource = 'retail' | 'volume_tier' | 'manual_override';
@@ -198,7 +202,10 @@ export default function PosTerminalView({
   setInvoices,
   lang,
   currentUser,
-  onNavigateToShifts
+  onNavigateToShifts,
+  editingInvoice,
+  onCancelEditInvoice,
+  onInvoiceUpdated
 }: PosTerminalViewProps) {
   const isAr = lang === 'ar';
   const { tenantCountryCode, isMethodAllowed, formatMoney, currencySymbol, exchangeRate, settings, t } = useSettings();
@@ -503,6 +510,208 @@ export default function PosTerminalView({
   const [customerErrorHighlight, setCustomerErrorHighlight] = useState<boolean>(false);
   const [redeemPoints, setRedeemPoints] = useState<number>(0);
   const [customerLoyaltyPin, setCustomerLoyaltyPin] = useState<string>('');
+  const [applyPointsPolicy, setApplyPointsPolicy] = useState<'Default' | 'FreezeUntilPaid' | 'NoPoints'>('Default');
+  const [isSavingEditInvoice, setIsSavingEditInvoice] = useState(false);
+
+  // Scoped POS Multi-Tab Drafts Persistence (zilox_pos_drafts_${tenantId}_${userId})
+  interface PosDraftTab {
+    id: string;
+    number: number;
+    cart: CartItem[];
+    selectedCustomerId?: string;
+    posCustomerName: string;
+    redeemPoints: number;
+    applyPointsPolicy: 'Default' | 'FreezeUntilPaid' | 'NoPoints';
+  }
+
+  const posDraftStorageKey = useMemo(() => {
+    const session = getStoredAuthSession();
+    const tId = currentUser?.tenantId || session?.tenantId || session?.tenantSlug || 'default';
+    const uId = currentUser?.id || currentUser?.username || session?.username || 'anon';
+    return `zilox_pos_drafts_${tId}_${uId}`;
+  }, [currentUser]);
+
+  const [draftTabs, setDraftTabs] = useState<PosDraftTab[]>(() => {
+    try {
+      const raw = localStorage.getItem(posDraftStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
+          return parsed.tabs.slice(0, 4);
+        }
+      }
+    } catch { /* ignore corrupted draft storage */ }
+    return [{
+      id: 'tab-1',
+      number: 1,
+      cart: [],
+      selectedCustomerId: undefined,
+      posCustomerName: '',
+      redeemPoints: 0,
+      applyPointsPolicy: 'Default'
+    }];
+  });
+
+  const [activeTabId, setActiveTabId] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(posDraftStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.activeTabId && Array.isArray(parsed?.tabs) && parsed.tabs.some((x: any) => x.id === parsed.activeTabId)) {
+          return parsed.activeTabId;
+        }
+      }
+    } catch { /* ignore */ }
+    return 'tab-1';
+  });
+
+  const hasHydratedDraftRef = useRef(false);
+  useEffect(() => {
+    if (hasHydratedDraftRef.current || editingInvoice) return;
+    hasHydratedDraftRef.current = true;
+    const active = draftTabs.find(t => t.id === activeTabId) || draftTabs[0];
+    if (active) {
+      setCart(active.cart || []);
+      setSelectedCustomerId(active.selectedCustomerId);
+      setPosCustomerName(active.posCustomerName || '');
+      setRedeemPoints(active.redeemPoints || 0);
+      setApplyPointsPolicy(active.applyPointsPolicy || 'Default');
+    }
+  }, [activeTabId, draftTabs, editingInvoice]);
+
+  useEffect(() => {
+    if (editingInvoice) return;
+    setDraftTabs(prev => {
+      const updated = prev.map(tab =>
+        tab.id === activeTabId
+          ? { ...tab, cart, selectedCustomerId, posCustomerName, redeemPoints, applyPointsPolicy }
+          : tab
+      );
+      try {
+        localStorage.setItem(posDraftStorageKey, JSON.stringify({ activeTabId, tabs: updated }));
+      } catch { /* ignore quota errors */ }
+      return updated;
+    });
+  }, [cart, selectedCustomerId, posCustomerName, redeemPoints, applyPointsPolicy, activeTabId, posDraftStorageKey, editingInvoice]);
+
+  const switchDraftTab = (targetTabId: string) => {
+    if (targetTabId === activeTabId) return;
+    const target = draftTabs.find(t => t.id === targetTabId);
+    if (!target) return;
+    setActiveTabId(targetTabId);
+    setCart(target.cart || []);
+    setSelectedCustomerId(target.selectedCustomerId);
+    setPosCustomerName(target.posCustomerName || '');
+    setRedeemPoints(target.redeemPoints || 0);
+    setApplyPointsPolicy(target.applyPointsPolicy || 'Default');
+  };
+
+  const addNewDraftTab = () => {
+    if (draftTabs.length >= 4) return;
+    const nextNum = Math.max(...draftTabs.map(t => t.number), 0) + 1;
+    const newTab: PosDraftTab = {
+      id: `tab-${Date.now()}`,
+      number: nextNum,
+      cart: [],
+      selectedCustomerId: undefined,
+      posCustomerName: '',
+      redeemPoints: 0,
+      applyPointsPolicy: 'Default'
+    };
+    setDraftTabs(prev => [...prev, newTab]);
+    setActiveTabId(newTab.id);
+    setCart([]);
+    setSelectedCustomerId(undefined);
+    setPosCustomerName('');
+    setRedeemPoints(0);
+    setApplyPointsPolicy('Default');
+  };
+
+  const closeDraftTab = (tabId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (draftTabs.length <= 1) return;
+    const remaining = draftTabs.filter(t => t.id !== tabId);
+    setDraftTabs(remaining);
+    if (activeTabId === tabId) {
+      const fallback = remaining[0];
+      setActiveTabId(fallback.id);
+      setCart(fallback.cart || []);
+      setSelectedCustomerId(fallback.selectedCustomerId);
+      setPosCustomerName(fallback.posCustomerName || '');
+      setRedeemPoints(fallback.redeemPoints || 0);
+      setApplyPointsPolicy(fallback.applyPointsPolicy || 'Default');
+    }
+  };
+
+  // Hydrate POS cart when editing an existing invoice
+  useEffect(() => {
+    if (!editingInvoice) return;
+    const mappedItems: CartItem[] = (editingInvoice.items || []).map(it => {
+      const matched = products.find(p => p.id === it.productId);
+      const productObj: Product = matched || {
+        id: it.productId,
+        sku: it.sku || '',
+        barcode: '',
+        nameAr: it.nameAr,
+        nameEn: it.nameEn || it.nameAr,
+        category: '',
+        costPrice: 0,
+        sellingPrice: it.unitPrice,
+        unit: 'pcs',
+        currentStock: it.quantity,
+        minStockAlert: 0,
+        warehouseId: '',
+        warehouseName: '',
+        status: 'available',
+        shelf: '',
+        updatedAt: new Date().toISOString()
+      };
+      return {
+        product: productObj,
+        quantity: it.quantity,
+        customPrice: it.unitPrice !== productObj.sellingPrice ? it.unitPrice : undefined
+      };
+    });
+    setCart(mappedItems);
+    setSelectedCustomerId(editingInvoice.customerId);
+    setPosCustomerName(editingInvoice.customerName || '');
+  }, [editingInvoice, products]);
+
+  const handleSaveEditedInvoice = async () => {
+    if (!editingInvoice || cart.length === 0) return;
+    setIsSavingEditInvoice(true);
+    setStockError(null);
+    try {
+      const headers = getTenantAuthHeaders();
+      const res = await fetch(`/api/sales/invoices/${editingInvoice.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          items: cart.map(it => ({
+            productId: it.product.id,
+            quantity: it.quantity,
+            unitPrice: it.customPrice ?? it.product.sellingPrice
+          }))
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errCode = data?.errorCode;
+        const msg = errCode ? getTranslation(lang, `errors.${errCode}`) : getTranslation(lang, 'posDrafts.editSaveFailed');
+        setStockError(msg);
+        showPaymentToast(msg, 4500);
+        return;
+      }
+      showPaymentToast(getTranslation(lang, 'posDrafts.editSavedSuccess'), 3500);
+      onInvoiceUpdated?.(editingInvoice.id, Number(data.totalAmount ?? 0));
+    } catch {
+      const msg = getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+      setStockError(msg);
+      showPaymentToast(msg, 4500);
+    } finally {
+      setIsSavingEditInvoice(false);
+    }
+  };
 
   const loyaltySettings = useMemo(() => settings.loyaltySettings || getStoredLoyaltySettings(), [settings.loyaltySettings]);
   const selectedCustomerObj = useMemo(() => {
@@ -1076,6 +1285,7 @@ export default function PosTerminalView({
             cashierName: effectiveCashierName,
             paymentMethod: method,
             redeemPoints,
+            applyPointsPolicy,
             customerLoyaltyPin: customerLoyaltyPin || undefined,
             items: cart.map(it => {
               const resolved = resolveCartItemPricing(it);
@@ -2092,6 +2302,75 @@ export default function PosTerminalView({
 
         {/* Right Column: Active Cart with Line Item Blind Discounts */}
         <div className="glass-panel" style={{ borderRadius: 'var(--radius)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--card)', boxShadow: 'var(--shadow-sm)' }}>
+          {/* Edit Mode Banner */}
+          {editingInvoice && (
+            <div className="px-3.5 py-2.5 bg-blue-500/15 border-b border-blue-500/30 flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-blue-700 dark:text-blue-300">
+                {getTranslation(lang, 'posDrafts.editModeBanner').replace('{{invoiceNo}}', editingInvoice.invoiceNo)}
+              </div>
+              {onCancelEditInvoice && (
+                <button
+                  type="button"
+                  onClick={onCancelEditInvoice}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-background border border-border hover:bg-muted text-foreground cursor-pointer"
+                >
+                  {getTranslation(lang, 'posDrafts.cancelEditBtn')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Multi-Tab Draft Switcher */}
+          {!editingInvoice && (
+            <div className="px-2.5 py-1.5 border-b border-border bg-muted/30 flex items-center gap-1.5 overflow-x-auto">
+              {draftTabs.map(tab => {
+                const isActive = tab.id === activeTabId;
+                const count = tab.id === activeTabId
+                  ? cart.reduce((s, it) => s + it.quantity, 0)
+                  : (tab.cart || []).reduce((s, it) => s + it.quantity, 0);
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => switchDraftTab(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'bg-background border border-border text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span>{getTranslation(lang, 'posDrafts.tabLabel').replace('{{num}}', String(tab.number))}</span>
+                    {count > 0 && (
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-muted text-foreground'
+                      }`}>
+                        {count}
+                      </span>
+                    )}
+                    {draftTabs.length > 1 && (
+                      <span
+                        onClick={(e) => closeDraftTab(tab.id, e)}
+                        className="opacity-70 hover:opacity-100 px-0.5"
+                      >
+                        ×
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {draftTabs.length < 4 && (
+                <button
+                  type="button"
+                  onClick={addNewDraftTab}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold border border-dashed border-border text-muted-foreground hover:text-foreground hover:bg-muted/50 shrink-0 cursor-pointer"
+                >
+                  <Plus size={12} />
+                  <span>{getTranslation(lang, 'posDrafts.newTabBtn')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Cart Header */}
           <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--muted)/40' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2782,7 +3061,48 @@ export default function PosTerminalView({
                     </div>
                   )}
 
-                  {/* Symmetrical 2x2 Payment Grid: Cash [F2], Credit [F3], Installment [F4], Card [F5] */}
+                  {/* Per-invoice Installment Loyalty Points Policy */}
+                  {!editingInvoice && selectedCustomerId && !isWalkInCustomer && (
+                    <div className="mb-2.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-muted/40 border border-border">
+                      <span className="text-[11px] font-semibold text-muted-foreground">
+                        {getTranslation(lang, 'posDrafts.installmentPointsPolicyLabel')}
+                      </span>
+                      <select
+                        value={applyPointsPolicy}
+                        onChange={(e) => setApplyPointsPolicy(e.target.value as 'Default' | 'FreezeUntilPaid' | 'NoPoints')}
+                        className="h-7 rounded-md border border-border bg-background px-2 text-xs font-semibold text-foreground"
+                      >
+                        <option value="Default">{getTranslation(lang, 'posDrafts.pointsPolicyDefault')}</option>
+                        <option value="FreezeUntilPaid">{getTranslation(lang, 'posDrafts.pointsPolicyFreeze')}</option>
+                        <option value="NoPoints">{getTranslation(lang, 'posDrafts.pointsPolicyNone')}</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {editingInvoice ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={cart.length === 0 || isSavingEditInvoice}
+                        onClick={handleSaveEditedInvoice}
+                        className="flex-1 h-11 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-60 cursor-pointer"
+                      >
+                        <CheckCircle2 size={16} />
+                        <span>{isSavingEditInvoice ? getTranslation(lang, 'common.saving') : getTranslation(lang, 'posDrafts.saveEditedInvoiceBtn')}</span>
+                      </button>
+                      {onCancelEditInvoice && (
+                        <button
+                          type="button"
+                          disabled={isSavingEditInvoice}
+                          onClick={onCancelEditInvoice}
+                          className="h-11 px-4 rounded-xl font-bold text-xs border border-border bg-card hover:bg-muted text-foreground cursor-pointer"
+                        >
+                          {getTranslation(lang, 'posDrafts.cancelEditBtn')}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                  /* Symmetrical 2x2 Payment Grid: Cash [F2], Credit [F3], Installment [F4], Card [F5] */
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
@@ -2828,6 +3148,7 @@ export default function PosTerminalView({
                       <span>{getTranslation(lang, 'posCheckout.cardBtn')}</span>
                     </button>
                   </div>
+                  )}
                 </>
               );
             })()}

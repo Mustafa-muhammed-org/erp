@@ -397,6 +397,16 @@
     "unitLabel": "قطعة"
   },
   "errors": {
+    "ERR_INVALID_RETURN_ITEMS": "يرجى تحديد مادة واحدة على الأقل بكمية صالحة للإرجاع.",
+    "ERR_INVOICE_NOT_FOUND": "الفاتورة المطلوبة غير موجودة.",
+    "ERR_INVOICE_ITEM_NOT_FOUND": "أحد الأصناف المحددة غير موجود في هذه الفاتورة.",
+    "ERR_RETURN_QTY_EXCEEDS_SOLD": "الكمية المطلوب إرجاعها تتجاوز الكمية المتبقية القابلة للإرجاع.",
+    "ERR_WAREHOUSE_NOT_FOUND": "لم يتم العثور على مستودع نشط لإتمام العملية.",
+    "ERR_RETURN_INVOICE_FAILED": "حدث خطأ أثناء تنفيذ إرجاع الفاتورة.",
+    "ERR_INVALID_INVOICE_ITEMS": "يجب أن تحتوي الفاتورة على مادة واحدة على الأقل بكمية موجبة.",
+    "ERR_INVOICE_FULLY_RETURNED": "لا يمكن تعديل فاتورة تم إرجاعها بالكامل.",
+    "ERR_INSUFFICIENT_STOCK": "الكمية المطلوبة تتجاوز الرصيد المتوفر في المستودع.",
+    "ERR_EDIT_INVOICE_FAILED": "تعذر حفظ تعديلات الفاتورة.",
     "ERR_LOYALTY_PIN_LOCKED": "تم قفل البطاقة مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال رمز خاطئ.",
     "ERR_INVALID_LOYALTY_PIN": "الرمز السري غير صحيح.",
     "ERR_INVALID_PIN_FORMAT": "يجب أن يتكون الرمز السري من 4 أرقام إنجليزية (0-9) فقط.",
@@ -1021,6 +1031,16 @@
       "errSellingPriceRequired": "يرجى إدخال سعر بيع يدوي أكبر من 0 لجميع الأصناف (وخاصة الأصناف الجديدة).",
       "errPaidAmountInvalid": "المبلغ المدفوع يجب أن يكون بين 0 والصافي النهائي.",
       "errors": {
+    "ERR_INVALID_RETURN_ITEMS": "يرجى تحديد مادة واحدة على الأقل بكمية صالحة للإرجاع.",
+    "ERR_INVOICE_NOT_FOUND": "الفاتورة المطلوبة غير موجودة.",
+    "ERR_INVOICE_ITEM_NOT_FOUND": "أحد الأصناف المحددة غير موجود في هذه الفاتورة.",
+    "ERR_RETURN_QTY_EXCEEDS_SOLD": "الكمية المطلوب إرجاعها تتجاوز الكمية المتبقية القابلة للإرجاع.",
+    "ERR_WAREHOUSE_NOT_FOUND": "لم يتم العثور على مستودع نشط لإتمام العملية.",
+    "ERR_RETURN_INVOICE_FAILED": "حدث خطأ أثناء تنفيذ إرجاع الفاتورة.",
+    "ERR_INVALID_INVOICE_ITEMS": "يجب أن تحتوي الفاتورة على مادة واحدة على الأقل بكمية موجبة.",
+    "ERR_INVOICE_FULLY_RETURNED": "لا يمكن تعديل فاتورة تم إرجاعها بالكامل.",
+    "ERR_INSUFFICIENT_STOCK": "الكمية المطلوبة تتجاوز الرصيد المتوفر في المستودع.",
+    "ERR_EDIT_INVOICE_FAILED": "تعذر حفظ تعديلات الفاتورة.",
     "ERR_LOYALTY_PIN_LOCKED": "تم قفل البطاقة مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال رمز خاطئ.",
     "ERR_INVALID_LOYALTY_PIN": "الرمز السري غير صحيح.",
     "ERR_INVALID_PIN_FORMAT": "يجب أن يتكون الرمز السري من 4 أرقام إنجليزية (0-9) فقط.",
@@ -2334,5 +2354,43 @@
     "confirmPasswordLabel": "تأكيد كلمة المرور الجديدة",
     "saveNewPasswordBtn": "حفظ كلمة المرور والدخول",
     "passwordMismatchError": "كلمتا المرور غير متطابقتين."
+  },
+  "common": {
+    "loading": "جاري التحميل...",
+    "cancel": "إلغاء",
+    "saving": "جاري الحفظ..."
+  },
+  "posDrafts": {
+    "tabLabel": "فاتورة #{{num}}",
+    "newTabBtn": "فاتورة جديدة",
+    "editModeBanner": "وضع تعديل الفاتورة #{{invoiceNo}}",
+    "cancelEditBtn": "إلغاء التعديل",
+    "saveEditedInvoiceBtn": "حفظ التعديلات",
+    "editSavedSuccess": "تم حفظ تعديلات الفاتورة ومطابقة المخزون والحسابات بنجاح.",
+    "editSaveFailed": "تعذر حفظ تعديلات الفاتورة.",
+    "installmentPointsPolicyLabel": "نقاط الأقساط والآجل:",
+    "pointsPolicyDefault": "حسب إعداد المتجر",
+    "pointsPolicyFreeze": "تجميد لحين السداد",
+    "pointsPolicyNone": "بدون نقاط"
+  },
+  "invoices": {
+    "returnBtn": "إرجاع",
+    "editBtn": "تعديل",
+    "partialReturnBadge": "مرتجع جزئي",
+    "fullReturnBadge": "مرتجع كلي",
+    "returnModalTitle": "إرجاع أصناف من الفاتورة",
+    "returnAllBtn": "إرجاع كامل الفاتورة",
+    "soldQtyLabel": "المباع",
+    "returnedQtyLabel": "المرتجع سابقاً",
+    "remainingQtyLabel": "المتبقي",
+    "refundSettlementLabel": "آلية تسوية مبلغ الإرجاع",
+    "settlementCashBox": "إرجاع نقدي من الصندوق / الخزينة",
+    "settlementCreditOrInstallment": "خصم من رصيد الآجل / الأقساط",
+    "returnNotesLabel": "سبب / ملاحظات الإرجاع",
+    "returnNotesPlaceholder": "اختياري: اكتب سبب الإرجاع...",
+    "confirmReturnBtn": "تأكيد الإرجاع وإرجاع البضاعة للمستودع",
+    "returnNoItemsSelected": "يرجى تحديد كمية واحدة على الأقل للإرجاع.",
+    "returnSuccess": "تم إرجاع الفاتورة بنجاح (رقم المرتجع: {{rma}}).",
+    "returnFailed": "فشل إتمام عملية الإرجاع."
   }
 }

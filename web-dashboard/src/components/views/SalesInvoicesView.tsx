@@ -14,7 +14,9 @@ import {
   Lock,
   Unlock,
   AlertTriangle,
-  MessageCircle
+  MessageCircle,
+  RotateCcw,
+  Pencil
 } from 'lucide-react';
 import { SalesInvoice, Product } from '../../types/warehouse';
 import { Button } from '../ui/button';
@@ -23,9 +25,21 @@ import { usePermissions } from '../../hooks/usePermissions';
 import { useSettings } from '../../context/settings-context';
 import { localizeWarehouse } from '../../lib/localeHelpers';
 import { getTranslation } from '../../lib/i18n';
+import { apiClient } from '../../lib/api-client';
 import { ActiveShift, getStoredActiveShift, getStoredAuthSession } from '../../services/storageService';
 import { formatInvoiceWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
 import { toast } from 'sonner';
+
+interface ReturnableInvoiceItem {
+  itemId: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  soldQty: number;
+  alreadyReturnedQty: number;
+  remainingReturnableQty: number;
+  unitPrice: number;
+}
 
 export interface SalesInvoicesViewProps {
   invoices: SalesInvoice[];
@@ -35,6 +49,8 @@ export interface SalesInvoicesViewProps {
   onNavigateToCreate?: () => void;
   onNavigateToShifts?: () => void;
   onOpenInvoiceDetails: (invoice: SalesInvoice) => void;
+  onEditInvoice?: (invoice: SalesInvoice) => void;
+  onInvoiceReturned?: (invoiceId: string, returnStatus: string, returnedAmount: number) => void;
 }
 
 export default function SalesInvoicesView({
@@ -44,7 +60,9 @@ export default function SalesInvoicesView({
   onOpenCreateModal,
   onNavigateToCreate,
   onNavigateToShifts,
-  onOpenInvoiceDetails
+  onOpenInvoiceDetails,
+  onEditInvoice,
+  onInvoiceReturned
 }: SalesInvoicesViewProps) {
   const isAr = lang === 'ar';
   const { hasPermission } = usePermissions();
@@ -80,6 +98,93 @@ export default function SalesInvoicesView({
 
   const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
   const [showNoShiftModal, setShowNoShiftModal] = useState(false);
+
+  const [returnModalInvoice, setReturnModalInvoice] = useState<SalesInvoice | null>(null);
+  const [returnableItems, setReturnableItems] = useState<ReturnableInvoiceItem[]>([]);
+  const [returnQuantities, setReturnQuantities] = useState<Record<string, number>>({});
+  const [returnSettlement, setReturnSettlement] = useState<'CashBoxRefund' | 'CreditOrInstallmentAdjustment'>('CashBoxRefund');
+  const [returnNotes, setReturnNotes] = useState('');
+  const [isLoadingReturnItems, setIsLoadingReturnItems] = useState(false);
+  const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
+
+  const openReturnModal = async (inv: SalesInvoice, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setReturnModalInvoice(inv);
+    setReturnNotes('');
+    setReturnSettlement(
+      inv.paymentMethod === 'credit' || inv.paymentMethod === 'installment' || inv.status === 'credit'
+        ? 'CreditOrInstallmentAdjustment'
+        : 'CashBoxRefund'
+    );
+    setIsLoadingReturnItems(true);
+    try {
+      const items = (await apiClient.get(`/api/invoices/${inv.id}/returnable-items`)) as ReturnableInvoiceItem[];
+      const list = Array.isArray(items) ? items : [];
+      setReturnableItems(list);
+      const initial: Record<string, number> = {};
+      list.forEach((it) => {
+        initial[it.productId] = 0;
+      });
+      setReturnQuantities(initial);
+    } catch {
+      const fallbackItems: ReturnableInvoiceItem[] = (inv.items || []).map((it) => ({
+        itemId: it.productId,
+        productId: it.productId,
+        productName: isAr ? it.nameAr : (it.nameEn || it.nameAr),
+        sku: it.sku || '',
+        soldQty: it.quantity,
+        alreadyReturnedQty: 0,
+        remainingReturnableQty: it.quantity,
+        unitPrice: it.unitPrice,
+      }));
+      setReturnableItems(fallbackItems);
+      const initial: Record<string, number> = {};
+      fallbackItems.forEach((it) => { initial[it.productId] = 0; });
+      setReturnQuantities(initial);
+    } finally {
+      setIsLoadingReturnItems(false);
+    }
+  };
+
+  const handleReturnAll = () => {
+    const next: Record<string, number> = {};
+    returnableItems.forEach((it) => {
+      next[it.productId] = it.remainingReturnableQty;
+    });
+    setReturnQuantities(next);
+  };
+
+  const handleSubmitReturn = async () => {
+    if (!returnModalInvoice) return;
+    const itemsPayload = returnableItems
+      .map((it) => ({ productId: it.productId, quantity: Number(returnQuantities[it.productId] || 0) }))
+      .filter((x) => x.quantity > 0);
+    if (itemsPayload.length === 0) {
+      toast.error(getTranslation(lang, 'invoices.returnNoItemsSelected'));
+      return;
+    }
+    setIsSubmittingReturn(true);
+    try {
+      const res = (await apiClient.post(`/api/sales/invoices/${returnModalInvoice.id}/return`, {
+        items: itemsPayload,
+        refundSettlement: returnSettlement,
+        notes: returnNotes.trim() || undefined,
+      })) as {
+        invoiceId: string;
+        rmaNumber: string;
+        returnedAmount: number;
+        returnStatus: string;
+      };
+      toast.success(getTranslation(lang, 'invoices.returnSuccess').replace('{{rma}}', res.rmaNumber));
+      onInvoiceReturned?.(returnModalInvoice.id, res.returnStatus, res.returnedAmount);
+      setReturnModalInvoice(null);
+    } catch (err: any) {
+      const errCode = err?.response?.data?.errorCode || err?.errorCode;
+      toast.error(errCode ? getTranslation(lang, `errors.${errCode}`) : getTranslation(lang, 'invoices.returnFailed'));
+    } finally {
+      setIsSubmittingReturn(false);
+    }
+  };
 
   useEffect(() => {
     const syncShift = () => setActiveShift(getStoredActiveShift());
@@ -387,25 +492,37 @@ export default function SalesInvoicesView({
 
                       {/* Status */}
                       <td className="py-3 px-3">
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                          isPaid 
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30' 
-                            : isCredit 
-                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30' 
-                            : 'bg-destructive/15 text-destructive border border-destructive/30'
-                        }`}>
-                          <span className={`w-1.5 h-1.5 rounded-full ${isPaid ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                          <span>
-                            {isAr 
-                              ? (isPaid ? 'مسددة بالكامل' : isCredit ? 'آجل / ذمة' : 'بانتظار السداد')
-                              : inv.status.toUpperCase()}
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                            isPaid 
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30' 
+                              : isCredit 
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30' 
+                              : 'bg-destructive/15 text-destructive border border-destructive/30'
+                          }`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${isPaid ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                            <span>
+                              {isAr 
+                                ? (isPaid ? 'مسددة بالكامل' : isCredit ? 'آجل / ذمة' : 'بانتظار السداد')
+                                : inv.status.toUpperCase()}
+                            </span>
                           </span>
-                        </span>
+                          {inv.returnStatus === 'PARTIAL_RETURN' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              {getTranslation(lang, 'invoices.partialReturnBadge')}
+                            </span>
+                          )}
+                          {inv.returnStatus === 'FULL_RETURN' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                              {getTranslation(lang, 'invoices.fullReturnBadge')}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Action */}
                       <td className="py-3 px-3 text-center">
-                        <div className="inline-flex items-center justify-center gap-1.5">
+                        <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
                           <Button 
                             type="button" 
                             variant="outline"
@@ -419,6 +536,35 @@ export default function SalesInvoicesView({
                             <Eye size={13} />
                             <span>{isAr ? 'عرض' : 'View'}</span>
                           </Button>
+                          {inv.returnStatus !== 'FULL_RETURN' && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-8 px-2.5 text-xs gap-1 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/10"
+                                onClick={(e) => openReturnModal(inv, e)}
+                              >
+                                <RotateCcw size={13} />
+                                <span>{getTranslation(lang, 'invoices.returnBtn')}</span>
+                              </Button>
+                              {onEditInvoice && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 px-2.5 text-xs gap-1 text-blue-700 dark:text-blue-300 border-blue-500/30 hover:bg-blue-500/10"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onEditInvoice(inv);
+                                  }}
+                                >
+                                  <Pencil size={13} />
+                                  <span>{getTranslation(lang, 'invoices.editBtn')}</span>
+                                </Button>
+                              )}
+                            </>
+                          )}
                           <Button
                             type="button"
                             variant="outline"
@@ -486,6 +632,141 @@ export default function SalesInvoicesView({
                   <span>{gt('openShiftActionBtn')}</span>
                 </Button>
               )}
+            </div>
+          </DialogContent>
+        </DialogPortal>
+      )}
+
+      {/* Structured Return Modal */}
+      {returnModalInvoice && (
+        <DialogPortal>
+          <DialogOverlay onClick={() => !isSubmittingReturn && setReturnModalInvoice(null)} />
+          <DialogContent
+            className="w-full max-w-2xl bg-card border border-border shadow-2xl rounded-2xl p-6 text-foreground"
+            style={{ maxWidth: '640px', width: '94%' }}
+          >
+            <div className="flex items-center justify-between border-b border-border pb-3 mb-4">
+              <div>
+                <h3 className="text-base font-bold m-0">
+                  {getTranslation(lang, 'invoices.returnModalTitle')} — #{returnModalInvoice.invoiceNo}
+                </h3>
+                <p className="text-xs text-muted-foreground mt-1 m-0">
+                  {returnModalInvoice.customerName}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleReturnAll}
+                className="h-8 text-xs font-semibold gap-1.5"
+              >
+                <RotateCcw size={13} />
+                <span>{getTranslation(lang, 'invoices.returnAllBtn')}</span>
+              </Button>
+            </div>
+
+            {isLoadingReturnItems ? (
+              <div className="py-8 text-center text-sm text-muted-foreground">
+                {getTranslation(lang, 'common.loading')}
+              </div>
+            ) : (
+              <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
+                <div className="divide-y divide-border rounded-xl border border-border">
+                  {returnableItems.map((item) => {
+                    const qty = returnQuantities[item.productId] || 0;
+                    return (
+                      <div key={item.productId} className="flex items-center justify-between gap-3 p-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold m-0 truncate">{item.productName}</p>
+                          <p className="text-xs text-muted-foreground m-0 mt-0.5 tabular-nums">
+                            {getTranslation(lang, 'invoices.soldQtyLabel')}: {item.soldQty} • {getTranslation(lang, 'invoices.returnedQtyLabel')}: {item.alreadyReturnedQty} • {getTranslation(lang, 'invoices.remainingQtyLabel')}: {item.remainingReturnableQty}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 w-8 p-0"
+                            disabled={qty <= 0}
+                            onClick={() =>
+                              setReturnQuantities((prev) => ({
+                                ...prev,
+                                [item.productId]: Math.max(0, (prev[item.productId] || 0) - 1),
+                              }))
+                            }
+                          >
+                            -
+                          </Button>
+                          <span className="w-8 text-center text-sm font-bold tabular-nums">{qty}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 w-8 p-0"
+                            disabled={qty >= item.remainingReturnableQty}
+                            onClick={() =>
+                              setReturnQuantities((prev) => ({
+                                ...prev,
+                                [item.productId]: Math.min(item.remainingReturnableQty, (prev[item.productId] || 0) + 1),
+                              }))
+                            }
+                          >
+                            +
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    {getTranslation(lang, 'invoices.refundSettlementLabel')}
+                  </label>
+                  <select
+                    value={returnSettlement}
+                    onChange={(e) => setReturnSettlement(e.target.value as 'CashBoxRefund' | 'CreditOrInstallmentAdjustment')}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-3 text-sm"
+                  >
+                    <option value="CashBoxRefund">{getTranslation(lang, 'invoices.settlementCashBox')}</option>
+                    <option value="CreditOrInstallmentAdjustment">{getTranslation(lang, 'invoices.settlementCreditOrInstallment')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    {getTranslation(lang, 'invoices.returnNotesLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={returnNotes}
+                    onChange={(e) => setReturnNotes(e.target.value)}
+                    placeholder={getTranslation(lang, 'invoices.returnNotesPlaceholder')}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-3 text-sm"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 mt-5 pt-4 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSubmittingReturn}
+                onClick={() => setReturnModalInvoice(null)}
+              >
+                {getTranslation(lang, 'common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                disabled={isSubmittingReturn || isLoadingReturnItems}
+                onClick={handleSubmitReturn}
+                className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
+              >
+                {isSubmittingReturn ? getTranslation(lang, 'common.saving') : getTranslation(lang, 'invoices.confirmReturnBtn')}
+              </Button>
             </div>
           </DialogContent>
         </DialogPortal>

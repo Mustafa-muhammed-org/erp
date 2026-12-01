@@ -8,6 +8,9 @@
   "suppliers": "Suppliers & Purchasing",
   "customers": "Customers & Loyalty",
   "pos": "Cloud POS Terminal",
+  "loading": "Loading...",
+  "cancel": "Cancel",
+  "saving": "Saving...",
   "settings": "System Settings",
   "shifts": "Shifts & Drawer Balancing",
   "actions": {

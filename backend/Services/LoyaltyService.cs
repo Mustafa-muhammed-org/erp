@@ -33,6 +33,13 @@ public interface ILoyaltyService
         decimal requestedRedeemPoints,
         string actorName,
         string? customerLoyaltyPin = null,
+        string? applyPointsPolicy = null,
+        CancellationToken ct = default);
+
+    Task<decimal> UnlockFrozenPointsForInvoiceAsync(
+        Guid invoiceId,
+        Guid? installmentPlanId,
+        string actorName,
         CancellationToken ct = default);
 
     Task<decimal> ReversePointsForReturnInTransactionAsync(
@@ -131,6 +138,7 @@ public class LoyaltyService : ILoyaltyService
                 BrandColorHex = normalizedBrandHex,
                 WelcomeBonusPoints = request.WelcomeBonusPoints ?? 10,
                 RequirePinOnPosRedemption = request.RequirePinOnPosRedemption ?? true,
+                InstallmentPointsPolicy = NormalizeInstallmentPolicy(request.InstallmentPointsPolicy),
                 UpdatedBy = actorName,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -153,6 +161,10 @@ public class LoyaltyService : ILoyaltyService
             if (request.RequirePinOnPosRedemption.HasValue)
             {
                 existing.RequirePinOnPosRedemption = request.RequirePinOnPosRedemption.Value;
+            }
+            if (!string.IsNullOrWhiteSpace(request.InstallmentPointsPolicy))
+            {
+                existing.InstallmentPointsPolicy = NormalizeInstallmentPolicy(request.InstallmentPointsPolicy);
             }
             existing.UpdatedBy = actorName;
             existing.UpdatedAt = now;
@@ -309,6 +321,7 @@ public class LoyaltyService : ILoyaltyService
         decimal requestedRedeemPoints,
         string actorName,
         string? customerLoyaltyPin = null,
+        string? applyPointsPolicy = null,
         CancellationToken ct = default)
     {
         var settings = await GetEffectiveSettingsEntityAsync(ct);
@@ -392,12 +405,30 @@ public class LoyaltyService : ILoyaltyService
         decimal realizedProfit = Math.Round(Math.Max(0m, lineProfitsSum - otherInvoiceDiscounts - loyaltyDiscount), 4);
         decimal earnedPoints = 0.0000m;
 
-        if (settings.IsLoyaltyEnabled && !isWalkIn && realizedProfit > 0m && settings.ProfitUnitAmount > 0m && settings.PointsEarnedPerUnit > 0m)
+        bool isDeferredPayment = string.Equals(invoice.PaymentMethod, "INSTALLMENT", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(invoice.PaymentMethod, "CREDIT", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(invoice.PaymentMethod, "CUSTOMER_ACCOUNT_DEBIT", StringComparison.OrdinalIgnoreCase);
+
+        var effectivePolicy = !isDeferredPayment
+            ? "Immediate"
+            : (!string.IsNullOrWhiteSpace(applyPointsPolicy) && !string.Equals(applyPointsPolicy, "Default", StringComparison.OrdinalIgnoreCase)
+                ? NormalizeInstallmentPolicy(applyPointsPolicy)
+                : NormalizeInstallmentPolicy(settings.InstallmentPointsPolicy));
+
+        if (settings.IsLoyaltyEnabled && !isWalkIn && effectivePolicy != "NoPoints" && realizedProfit > 0m && settings.ProfitUnitAmount > 0m && settings.PointsEarnedPerUnit > 0m)
         {
             earnedPoints = Math.Floor((realizedProfit / settings.ProfitUnitAmount) * settings.PointsEarnedPerUnit);
             if (earnedPoints > 0m)
             {
-                customer.LoyaltyPointsBalance = Math.Round(customer.LoyaltyPointsBalance + earnedPoints, 4);
+                bool freezePoints = effectivePolicy == "FreezeUntilPaid";
+                if (freezePoints)
+                {
+                    customer.PendingLoyaltyPointsBalance = Math.Round(customer.PendingLoyaltyPointsBalance + earnedPoints, 4);
+                }
+                else
+                {
+                    customer.LoyaltyPointsBalance = Math.Round(customer.LoyaltyPointsBalance + earnedPoints, 4);
+                }
                 customer.UpdatedAt = now;
 
                 _context.LoyaltyTransactions.Add(new LoyaltyTransaction
@@ -410,7 +441,10 @@ public class LoyaltyService : ILoyaltyService
                     PointsChange = earnedPoints,
                     ProfitBasis = realizedProfit,
                     BalanceAfter = customer.LoyaltyPointsBalance,
-                    Notes = $"Earned from invoice {invoice.InvoiceNumber} realized profit",
+                    Status = freezePoints ? "FrozenPendingPayment" : "Active",
+                    Notes = freezePoints
+                        ? $"Frozen pending payoff for invoice {invoice.InvoiceNumber}"
+                        : $"Earned from invoice {invoice.InvoiceNumber} realized profit",
                     CreatedBy = actorName,
                     CreatedAt = now.AddMilliseconds(1)
                 });
@@ -575,8 +609,85 @@ public class LoyaltyService : ILoyaltyService
         BrandColorHex = string.IsNullOrWhiteSpace(entity.BrandColorHex) ? "#2563EB" : entity.BrandColorHex,
         WelcomeBonusPoints = entity.WelcomeBonusPoints,
         RequirePinOnPosRedemption = entity.RequirePinOnPosRedemption,
+        InstallmentPointsPolicy = NormalizeInstallmentPolicy(entity.InstallmentPointsPolicy),
         UpdatedAt = entity.UpdatedAt
     };
+
+    private static string NormalizeInstallmentPolicy(string? raw) => raw?.Trim() switch
+    {
+        "NoPoints" => "NoPoints",
+        "Immediate" => "Immediate",
+        _ => "FreezeUntilPaid"
+    };
+
+    public async Task<decimal> UnlockFrozenPointsForInvoiceAsync(
+        Guid invoiceId,
+        Guid? installmentPlanId,
+        string actorName,
+        CancellationToken ct = default)
+    {
+        var frozenTxs = await _context.LoyaltyTransactions
+            .Where(lt => lt.InvoiceId == invoiceId && lt.Status == "FrozenPendingPayment" && lt.PointsChange > 0m)
+            .ToListAsync(ct);
+
+        if (frozenTxs.Count == 0) return 0m;
+
+        var customerId = frozenTxs[0].CustomerId;
+        var customer = await _context.Customers.FirstOrDefaultAsync(c => c.Id == customerId && c.IsActive, ct);
+        if (customer == null) return 0m;
+
+        var totalUnlocked = frozenTxs.Sum(t => t.PointsChange);
+        customer.PendingLoyaltyPointsBalance = Math.Max(0m, Math.Round(customer.PendingLoyaltyPointsBalance - totalUnlocked, 4));
+        customer.LoyaltyPointsBalance = Math.Round(customer.LoyaltyPointsBalance + totalUnlocked, 4);
+        customer.UpdatedAt = DateTime.UtcNow;
+
+        foreach (var tx in frozenTxs)
+        {
+            tx.Status = "Active";
+            tx.RelatedInstallmentPlanId = installmentPlanId ?? tx.RelatedInstallmentPlanId;
+            tx.BalanceAfter = customer.LoyaltyPointsBalance;
+        }
+
+        // Send in-app + Web Push notification to the customer
+        var tenantId = customer.TenantId ?? _tenantProvider.CurrentTenantId;
+        var settings = await _context.LoyaltySettings.AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        var tenant = tenantId.HasValue
+            ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
+            : null;
+        var effectiveSlug = (!string.IsNullOrWhiteSpace(settings?.PublicSlug)
+            ? settings!.PublicSlug!
+            : tenant?.Slug ?? "store-loyalty").Trim().ToLowerInvariant();
+
+        var notifTitle = tenant?.Name ?? "Loyalty";
+        var notifBody = $"اكتمل سداد أقساطك! تم تفعيل {totalUnlocked:0.##} نقطة في رصيدك";
+        _context.LoyaltyNotifications.Add(new LoyaltyNotification
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantId,
+            CustomerId = customer.Id,
+            PublicSlug = effectiveSlug,
+            Title = notifTitle,
+            Body = notifBody,
+            IsRead = false,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+
+        if (_webPushService != null && _webPushService.IsConfigured)
+        {
+            var subs = await _context.LoyaltyPushSubscriptions
+                .IgnoreQueryFilters()
+                .Where(s => s.TenantId == tenantId && s.CustomerId == customer.Id && s.IsActive)
+                .ToListAsync(ct);
+            var url = $"/l/{Uri.EscapeDataString(effectiveSlug)}";
+            foreach (var sub in subs)
+            {
+                await _webPushService.SendAsync(sub, notifTitle, notifBody, url, ct);
+            }
+        }
+
+        return totalUnlocked;
+    }
 
     public async Task ResetCustomerLoyaltyPinAsync(
         Guid customerId,

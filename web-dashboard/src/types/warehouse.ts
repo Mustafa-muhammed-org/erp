@@ -129,6 +129,8 @@ export interface SalesInvoice {
   treasuryAccountName?: string;
   dispenseMode?: 'IN_STORE' | 'WAREHOUSE_DISPATCH';
   fulfillmentStatus?: 'FULFILLED' | 'PENDING_DISPATCH';
+  returnStatus?: 'NONE' | 'PARTIAL_RETURN' | 'FULL_RETURN';
+  returnedAmount?: number;
   dispatchOrderId?: string;
   receiptDispenseNotice?: string;
   status: 'paid' | 'pending' | 'credit' | 'refunded';

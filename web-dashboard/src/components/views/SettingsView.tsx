@@ -423,7 +423,10 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             logoUrl: remote.logoUrl ?? undefined,
             brandColorHex: remote.brandColorHex || '#2563EB',
             welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
-            requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true
+            requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+            installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+              ? remote.installmentPointsPolicy
+              : 'FreezeUntilPaid'
           };
           setLoyaltyForm(synced);
           saveStoredLoyaltySettings(synced);
@@ -1965,6 +1968,25 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                 onToggle={() => setLoyaltyForm(prev => ({ ...prev, requirePinOnPosRedemption: prev.requirePinOnPosRedemption === false }))}
                 isAr={isAr}
               />
+
+              <div className="p-3.5 rounded-xl border border-border bg-muted/30 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-foreground m-0">{lTr('installmentPointsPolicyLabel')}</p>
+                  <p className="text-[11px] text-muted-foreground m-0 mt-0.5">{lTr('installmentPointsPolicyDesc')}</p>
+                </div>
+                <select
+                  value={loyaltyForm.installmentPointsPolicy || 'FreezeUntilPaid'}
+                  onChange={(e) => setLoyaltyForm(prev => ({
+                    ...prev,
+                    installmentPointsPolicy: e.target.value as 'FreezeUntilPaid' | 'NoPoints' | 'Immediate'
+                  }))}
+                  className="h-9 px-3 rounded-lg border border-border bg-background text-xs font-semibold text-foreground"
+                >
+                  <option value="FreezeUntilPaid">{lTr('policyFreezeUntilPaid')}</option>
+                  <option value="NoPoints">{lTr('policyNoPoints')}</option>
+                  <option value="Immediate">{lTr('policyImmediate')}</option>
+                </select>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">

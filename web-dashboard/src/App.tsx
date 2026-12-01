@@ -441,6 +441,11 @@ function DashboardApp() {
 
   const handleLogout = () => {
     clearStoredAuthSession();
+    try {
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith('zilox_pos_drafts_')) localStorage.removeItem(k);
+      });
+    } catch { /* ignore storage errors on logout */ }
     sessionStorage.removeItem('zilox_impersonating_superadmin');
     sessionStorage.removeItem('zilox_impersonating_superadmin_token');
     setImpersonatingSuperAdminProfile(null);
@@ -607,6 +612,7 @@ function DashboardApp() {
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
   const [adjustingProductForModal, setAdjustingProductForModal] = useState<Product | null>(null);
   const [selectedInvoiceForModal, setSelectedInvoiceForModal] = useState<SalesInvoice | null>(null);
+  const [editingPosInvoice, setEditingPosInvoice] = useState<SalesInvoice | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scannerInitialBarcode, setScannerInitialBarcode] = useState('');
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
@@ -2558,6 +2564,19 @@ function DashboardApp() {
             }}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
             onOpenInvoiceDetails={(inv) => setSelectedInvoiceForModal(inv)}
+            onEditInvoice={(inv) => {
+              setEditingPosInvoice(inv);
+              setActiveNav('Cloud POS');
+            }}
+            onInvoiceReturned={(invoiceId, returnStatus, returnedAmount) => {
+              setInvoices((prev) =>
+                prev.map((i) =>
+                  i.id === invoiceId
+                    ? { ...i, returnStatus: returnStatus as SalesInvoice['returnStatus'], returnedAmount: (i.returnedAmount || 0) + returnedAmount }
+                    : i
+                )
+              );
+            }}
           />
         )}
 
@@ -2593,6 +2612,15 @@ function DashboardApp() {
             lang={lang} 
             currentUser={currentUser}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
+            editingInvoice={editingPosInvoice}
+            onCancelEditInvoice={() => setEditingPosInvoice(null)}
+            onInvoiceUpdated={(invoiceId, newTotal) => {
+              setInvoices((prev) =>
+                prev.map((i) => (i.id === invoiceId ? { ...i, total: newTotal } : i))
+              );
+              setEditingPosInvoice(null);
+              setActiveNav('Sales Invoices');
+            }}
           />
         )}
 
