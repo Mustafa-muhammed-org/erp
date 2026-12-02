@@ -151,18 +151,54 @@ public class UsersController : ControllerBase
             .GroupBy(x => x.UserId)
             .ToDictionary(g => g.Key, g => g.Select(x => x.PermissionCode).Distinct().ToList());
 
+        var tenantBranches = tenantIds.Count > 0
+            ? await _context.Branches
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(b => b.TenantId.HasValue && tenantIds.Contains(b.TenantId.Value))
+                .Select(b => new { b.Id, b.TenantId, b.Code, b.Name })
+                .ToListAsync(ct)
+            : new();
+
+        var userBranchRows = userIds.Count > 0
+            ? await _context.UserBranches
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(ub => userIds.Contains(ub.UserId))
+                .Select(ub => new { ub.UserId, ub.BranchId })
+                .ToListAsync(ct)
+            : new();
+
+        var branchesByUserId = userBranchRows
+            .GroupBy(x => x.UserId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.BranchId).Distinct().ToList());
+
         var dtos = users.Select(u =>
         {
+            var matchedBranch = tenantBranches.FirstOrDefault(b =>
+                b.TenantId == u.TenantId &&
+                (string.Equals(b.Id.ToString(), u.BranchId, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(b.Code, u.BranchId, StringComparison.OrdinalIgnoreCase)));
+
             var matchedWh = warehouses.FirstOrDefault(w =>
                 w.TenantId == u.TenantId &&
                 (string.Equals(w.Id.ToString(), u.BranchId, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(w.Code, u.BranchId, StringComparison.OrdinalIgnoreCase)));
 
-            var branchName = u.BranchId == "ALL"
+            var isAllBranches = u.AllBranches || u.Role == UserRole.SuperAdmin || string.Equals(u.BranchId, "ALL", StringComparison.OrdinalIgnoreCase);
+            var assignedIds = branchesByUserId.TryGetValue(u.Id, out var bList) ? bList : new List<Guid>();
+            if (assignedIds.Count == 0 && matchedBranch != null)
+            {
+                assignedIds = new List<Guid> { matchedBranch.Id };
+            }
+
+            var branchName = isAllBranches
                 ? "كافة الفروع والمستودعات"
-                : (matchedWh != null
-                    ? matchedWh.Name
-                    : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : u.BranchId));
+                : (matchedBranch != null
+                    ? $"{matchedBranch.Code} - {matchedBranch.Name}"
+                    : (matchedWh != null
+                        ? matchedWh.Name
+                        : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : u.BranchId)));
 
             var resolvedPerms = permsByUserId.TryGetValue(u.Id, out var customPerms) && customPerms.Count > 0
                 ? customPerms
@@ -190,6 +226,8 @@ public class UsersController : ControllerBase
                 },
                 BranchId = u.BranchId,
                 BranchName = branchName,
+                AllBranches = isAllBranches,
+                AssignedBranchIds = assignedIds,
                 IsActive = u.IsActive,
                 CreatedAt = u.CreatedAt,
                 LastLoginAt = u.LastLoginAt,
@@ -418,6 +456,57 @@ public class UsersController : ControllerBase
             ? "كافة الفروع والمستودعات"
             : (matchedWh?.Name ?? effectiveBranchId);
 
+        var tenantBranches = await _context.Branches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.TenantId == targetTenant.Id && b.IsActive)
+            .OrderByDescending(b => b.IsMainBranch)
+            .ThenBy(b => b.Code)
+            .ToListAsync(ct);
+
+        var requestedAllBranches = IsCallerSuperAdmin && (dto.AllBranches || dto.Role == UserRole.SuperAdmin || string.Equals(effectiveBranchId, "ALL", StringComparison.OrdinalIgnoreCase));
+        var assignedBranchEntities = new List<Branch>();
+        if (dto.AssignedBranchIds != null && dto.AssignedBranchIds.Count > 0)
+        {
+            var requestedIds = dto.AssignedBranchIds.Where(id => id != Guid.Empty).Distinct().ToList();
+            assignedBranchEntities = tenantBranches.Where(b => requestedIds.Contains(b.Id)).ToList();
+            if (assignedBranchEntities.Count != requestedIds.Count)
+            {
+                return NotFound(new { success = false, errorCode = "ERR_BRANCH_NOT_FOUND" });
+            }
+            if (!IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId))
+            {
+                var callerMatchedBranch = tenantBranches.FirstOrDefault(b =>
+                    string.Equals(b.Id.ToString(), CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(b.Code, CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (callerMatchedBranch != null && assignedBranchEntities.Any(b => b.Id != callerMatchedBranch.Id))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_BRANCH_ACCESS_DENIED" });
+                }
+            }
+        }
+        else if (tenantBranches.Count > 0)
+        {
+            var matchedBranch = tenantBranches.FirstOrDefault(b =>
+                string.Equals(b.Id.ToString(), effectiveBranchId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(b.Code, effectiveBranchId, StringComparison.OrdinalIgnoreCase));
+            if (matchedBranch != null)
+            {
+                assignedBranchEntities.Add(matchedBranch);
+            }
+            else if (tenantBranches.FirstOrDefault() is { } mainBranch)
+            {
+                assignedBranchEntities.Add(mainBranch);
+            }
+        }
+
+        var primaryBranch = assignedBranchEntities.FirstOrDefault();
+        if (primaryBranch != null && !requestedAllBranches)
+        {
+            effectiveBranchId = primaryBranch.Id.ToString();
+            resolvedBranchName = $"{primaryBranch.Code} - {primaryBranch.Name}";
+        }
+
         var nowUtc = DateTime.UtcNow;
         var userId = Guid.NewGuid();
         var avatarUrl = string.IsNullOrWhiteSpace(dto.AvatarUrl) ? GetRoleDefaultAvatar(dto.Role) : dto.AvatarUrl.Trim();
@@ -437,6 +526,7 @@ public class UsersController : ControllerBase
                 Role = dto.Role,
                 BranchId = effectiveBranchId,
                 DefaultWarehouseId = defaultWarehouseId,
+                AllBranches = requestedAllBranches,
                 IsActive = true,
                 CreatedAt = nowUtc,
                 Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim(),
@@ -459,6 +549,18 @@ public class UsersController : ControllerBase
             _context.Users.Add(newUser);
             _context.StaffUsers.Add(staffProfile);
 
+            foreach (var b in assignedBranchEntities)
+            {
+                _context.UserBranches.Add(new UserBranch
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = targetTenant.Id,
+                    UserId = newUser.Id,
+                    BranchId = b.Id,
+                    CreatedAtUtc = nowUtc
+                });
+            }
+
             _auditLogService.QueueLog(
                 action: "CREATE_EMPLOYEE",
                 entityName: "users",
@@ -470,6 +572,8 @@ public class UsersController : ControllerBase
                     username = newUser.Username,
                     role = newUser.Role.ToString(),
                     branchName = resolvedBranchName,
+                    allBranches = newUser.AllBranches,
+                    assignedBranchIds = assignedBranchEntities.Select(b => b.Id).ToList(),
                     phone = newUser.Phone,
                     isActive = newUser.IsActive
                 },
@@ -498,6 +602,8 @@ public class UsersController : ControllerBase
                 },
                 BranchId = newUser.BranchId,
                 BranchName = resolvedBranchName,
+                AllBranches = newUser.AllBranches,
+                AssignedBranchIds = assignedBranchEntities.Select(b => b.Id).ToList(),
                 IsActive = newUser.IsActive,
                 CreatedAt = newUser.CreatedAt,
                 Notes = newUser.Notes,
@@ -1047,5 +1153,91 @@ public class UsersController : ControllerBase
         };
 
         return Ok(matrix);
+    }
+
+    [HttpPut("{id}/branches")]
+    [HasPermission(Permissions.System.UsersManage)]
+    public async Task<IActionResult> UpdateUserBranches(
+        string id,
+        [FromBody] UpdateUserBranchesRequestDto dto,
+        CancellationToken ct)
+    {
+        if (dto == null)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD" });
+        }
+
+        var callerTenantId = ResolveTokenTenantId();
+        var targetUser = await FindScopedUserAsync(id, callerTenantId, ct);
+        if (targetUser == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
+        }
+
+        if (!IsCallerSuperAdmin && dto.AllBranches)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT" });
+        }
+
+        var requestedIds = (dto.AssignedBranchIds ?? new List<Guid>()).Where(g => g != Guid.Empty).Distinct().ToList();
+        var validBranches = requestedIds.Count > 0 && targetUser.TenantId.HasValue
+            ? await _context.Branches
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(b => b.TenantId == targetUser.TenantId.Value && requestedIds.Contains(b.Id))
+                .ToListAsync(ct)
+            : new List<Branch>();
+
+        if (validBranches.Count != requestedIds.Count)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_BRANCH_NOT_FOUND" });
+        }
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        var existing = await _context.UserBranches
+            .IgnoreQueryFilters()
+            .Where(ub => ub.UserId == targetUser.Id)
+            .ToListAsync(ct);
+
+        _context.UserBranches.RemoveRange(existing);
+        var nowUtc = DateTime.UtcNow;
+        foreach (var b in validBranches)
+        {
+            _context.UserBranches.Add(new UserBranch
+            {
+                Id = Guid.NewGuid(),
+                TenantId = targetUser.TenantId,
+                UserId = targetUser.Id,
+                BranchId = b.Id,
+                CreatedAtUtc = nowUtc
+            });
+        }
+
+        targetUser.AllBranches = dto.AllBranches || targetUser.Role == UserRole.SuperAdmin;
+        targetUser.BranchId = targetUser.AllBranches
+            ? "ALL"
+            : (validBranches.FirstOrDefault()?.Id.ToString() ?? targetUser.BranchId);
+
+        _auditLogService.QueueLog(
+            action: "UPDATE_USER_BRANCHES",
+            entityName: "users",
+            entityId: targetUser.Id.ToString(),
+            newValues: new
+            {
+                allBranches = targetUser.AllBranches,
+                assignedBranchIds = validBranches.Select(b => b.Id).ToList()
+            },
+            tenantIdOverride: targetUser.TenantId);
+
+        await _context.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return Ok(new
+        {
+            success = true,
+            userId = targetUser.Id,
+            allBranches = targetUser.AllBranches,
+            assignedBranchIds = validBranches.Select(b => b.Id).ToList()
+        });
     }
 }

@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { toLatinDigits } from '../../lib/formatters';
+import { useBranch } from '../../context/BranchContext';
 import { ModalBackdropPortal } from '../ui/dialog';
 import {
   createTreasuryAccount,
@@ -112,6 +113,7 @@ export const AddFinancialAccountModal: React.FC<AddFinancialAccountModalProps> =
   onSuccess
 }) => {
   const isAr = lang === 'ar';
+  const { activeBranchId, activeBranch, isAllBranchesMode, branches, switchBranch } = useBranch();
   const [name, setName] = useState('');
   const [accountSubtype, setAccountSubtype] = useState<TreasuryAccountSubtype>('CASH');
   const [currency, setCurrency] = useState<'IQD' | 'USD'>('IQD');
@@ -191,6 +193,12 @@ export const AddFinancialAccountModal: React.FC<AddFinancialAccountModalProps> =
       return;
     }
 
+    if (!editingAccount && (isAllBranchesMode || !activeBranchId)) {
+      const msg = getTranslation(lang, 'errors.ERR.BRANCH.ERR_BRANCH_REQUIRED');
+      setErrorMsg(msg);
+      return;
+    }
+
     const parsedOpeningBalance = parseFormattedAmount(balanceInput || '0');
     if (Number.isNaN(parsedOpeningBalance) || parsedOpeningBalance < 0) {
       const msg = formatTreasuryErrorMessage({ errorCode: 'ERR_INVALID_OPENING_BALANCE' }, lang);
@@ -218,7 +226,8 @@ export const AddFinancialAccountModal: React.FC<AddFinancialAccountModalProps> =
           openingBalance: parsedOpeningBalance,
           walletOrAccountNumber: needsAccountNumber ? walletOrAccountNumber.trim() || undefined : undefined,
           isDefaultPos,
-          notes: notes.trim() || undefined
+          notes: notes.trim() || undefined,
+          branchId: activeBranchId
         });
         toast.success(getTranslation(lang, 'finance.accountCreatedToast'));
       }
@@ -278,6 +287,33 @@ export const AddFinancialAccountModal: React.FC<AddFinancialAccountModalProps> =
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {!editingAccount && (
+            isAllBranchesMode ? (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-semibold space-y-2">
+                <div>{getTranslation(lang, 'branches.selectSingleBranchForCashBox')}</div>
+                {branches.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {branches.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => switchBranch(b.id)}
+                        className="px-2.5 py-1 rounded-lg bg-background border border-border hover:border-primary text-[11px] font-bold text-foreground"
+                      >
+                        {b.code} — {b.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : activeBranch ? (
+              <div className="px-3 py-2 rounded-lg bg-muted/50 border border-border text-xs font-semibold text-foreground flex items-center justify-between">
+                <span className="text-muted-foreground">{getTranslation(lang, 'branches.targetBranchLabel')}:</span>
+                <span dir="auto">{activeBranch.code} — {activeBranch.name}</span>
+              </div>
+            ) : null
+          )}
+
           {errorMsg && (
             <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold flex items-center gap-2">
               <AlertCircle size={15} className="shrink-0" />

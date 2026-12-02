@@ -40,6 +40,7 @@ import {
   Gift
 } from 'lucide-react';
 import { useSettings, ScaleSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { toLatinDigits, formatLatinNumber, formatLatinDateTime } from '../../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { fetchCurrentShiftStatus, formatShiftClockTime12h } from '../../services/shiftService';
@@ -210,6 +211,7 @@ export default function PosTerminalView({
 }: PosTerminalViewProps) {
   const isAr = lang === 'ar';
   const { tenantCountryCode, isMethodAllowed, formatMoney, currencySymbol, exchangeRate, settings, updateSetting, t } = useSettings();
+  const { branches, activeBranchId, activeBranch, isAllBranchesMode, switchBranch } = useBranch();
   const { hasPermission } = usePermissions(currentUser ?? undefined);
   const canOverridePriceFloor = hasPermission('pos.price.override');
   const isIraqTenant = tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ';
@@ -1291,6 +1293,13 @@ export default function PosTerminalView({
       return;
     }
 
+    if (isAllBranchesMode || !activeBranchId) {
+      const msg = getTranslation(lang, 'errors.ERR.BRANCH.ERR_BRANCH_REQUIRED');
+      setStockError(msg);
+      showPaymentToast(msg, 4500);
+      return;
+    }
+
     setStockError(null);
 
     const isWarehouseDispatch = dispenseMode === 'WAREHOUSE_DISPATCH';
@@ -1368,6 +1377,7 @@ export default function PosTerminalView({
           method: 'POST',
           headers,
           body: JSON.stringify({
+            branchId: activeBranchId,
             warehouseId: resolvedWarehouse.id,
             dispenseMode,
             targetWarehouseId: uuidRegex.test(targetWh?.id || '') ? targetWh.id : null,
@@ -1419,6 +1429,8 @@ export default function PosTerminalView({
           setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
         }
         const directErr = data.errorCode ? getTranslation(lang, `errors.${data.errorCode}`, '') : '';
+        const branchKey = data.errorCode ? `errors.ERR.BRANCH.${data.errorCode}` : '';
+        const branchTranslated = branchKey ? getTranslation(lang, branchKey, '') : '';
         const posKey = data.errorCode ? `errors.ERR.POS.${data.errorCode}` : '';
         const posTranslated = posKey ? getTranslation(lang, posKey, '') : '';
         const modelErrorsDetail = data.errors && typeof data.errors === 'object'
@@ -1426,6 +1438,7 @@ export default function PosTerminalView({
           : '';
         const errMsg =
           (directErr && directErr !== `errors.${data.errorCode}` ? directErr : '') ||
+          (branchTranslated && branchTranslated !== branchKey ? branchTranslated : '') ||
           (posTranslated && posTranslated !== posKey ? posTranslated : '') ||
           (data.detail ? `${data.message || ''} (${data.detail})` : '') ||
           data.message ||
@@ -1746,12 +1759,41 @@ export default function PosTerminalView({
         </div>
       )}
 
+      {/* Top Single-Branch Requirement Banner if "All Branches" mode is selected */}
+      {isAllBranchesMode && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>{getTranslation(lang, 'branches.selectSingleBranchForPos')}</span>
+          </div>
+          {branches.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {branches.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => switchBranch(b.id)}
+                  className="px-2.5 py-1 rounded-lg bg-background border border-border hover:border-primary text-foreground text-[11px] font-bold transition-colors"
+                >
+                  {b.code} — {b.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* POS Top Bar */}
       <div className="module-header-clean">
         <div className="module-context-box">
           <p className="module-context-subtitle">
             <ShoppingCart size={15} style={{ color: 'var(--primary)' }} />
             <span>{isAr ? 'نقطة البيع السريعة وقارئ الباركود (Blind Discount Engine)' : 'Fast Cloud POS Terminal (Blind Discount Engine)'}</span>
+            {activeBranch && !isAllBranchesMode && (
+              <span className="ms-2 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-bold" dir="auto">
+                {activeBranch.code} — {activeBranch.name}
+              </span>
+            )}
           </p>
         </div>
 

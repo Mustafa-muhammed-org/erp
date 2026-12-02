@@ -12,16 +12,20 @@ public sealed class ZiloXHub : Hub
 
     public static string TenantGroup(Guid tenantId) => $"tenant:{tenantId}";
     public static string UserGroup(Guid userId) => $"user:{userId}";
+    public static string BranchGroup(Guid tenantId, Guid branchId) => $"tenant:{tenantId}:branch:{branchId}";
 
     private readonly ILogger<ZiloXHub> _logger;
     private readonly IZiloxConnectionRegistry _connectionRegistry;
+    private readonly IBranchContextService? _branchContextService;
 
     public ZiloXHub(
         ILogger<ZiloXHub> logger,
-        IZiloxConnectionRegistry connectionRegistry)
+        IZiloxConnectionRegistry connectionRegistry,
+        IBranchContextService? branchContextService = null)
     {
         _logger = logger;
         _connectionRegistry = connectionRegistry;
+        _branchContextService = branchContextService;
     }
 
     public override async Task OnConnectedAsync()
@@ -43,6 +47,19 @@ public sealed class ZiloXHub : Hub
         {
             _connectionRegistry.Register(Context.ConnectionId, parsedUserId, parsedTenantId, Context);
             await Groups.AddToGroupAsync(Context.ConnectionId, TenantGroup(parsedTenantId.Value));
+
+            if (_branchContextService != null)
+            {
+                var access = await _branchContextService.ResolveBranchContextAsync(null, requireSingleBranch: false);
+                if (access.Success)
+                {
+                    foreach (var bid in access.AllowedBranchIds.Distinct())
+                    {
+                        await Groups.AddToGroupAsync(Context.ConnectionId, BranchGroup(parsedTenantId.Value, bid));
+                    }
+                }
+            }
+
             await base.OnConnectedAsync();
             return;
         }

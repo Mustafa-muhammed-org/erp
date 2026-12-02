@@ -123,6 +123,10 @@ import ReportsView from './components/views/ReportsView';
 import SettingsView from './components/views/SettingsView';
 import AuditLogView from './components/views/AuditLogView';
 import TransfersView from './components/views/TransfersView';
+import BranchesManagementView from './components/views/BranchesManagementView';
+import { BranchProvider, useBranch } from './context/BranchContext';
+import { BranchSwitcher } from './components/layout/BranchSwitcher';
+import { BranchComparisonPanel } from './components/dashboard/BranchComparisonPanel';
 import PosTerminalView from './components/views/PosTerminalView';
 import ShiftsView from './components/views/ShiftsView';
 import ReturnsWarrantyView from './components/views/ReturnsWarrantyView';
@@ -227,6 +231,7 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
   'Finance Vouchers': { ar: 'سندات القبض والصرف', en: 'Receipt & Payment Vouchers' },
   'Partners & Profit Sharing': { ar: 'الشركاء وتوزيع الأرباح', en: 'Partners & Profit Sharing' },
   'Reports': { ar: 'التقارير', en: 'Reports' },
+  'Branches Management': { ar: 'إدارة الفروع', en: 'Branches Management' },
   'Users & Staff': { ar: 'المستخدمون والصلاحيات', en: 'Users & Permissions' },
   'Audit Log': { ar: 'سجل التدقيق والرقابة', en: 'Audit Log' },
   'Settings': { ar: 'الإعدادات العامة', en: 'General Settings' },
@@ -291,6 +296,7 @@ function parseRegisterParamsFromUrl() {
 
 function DashboardApp() {
   const { effectiveLanguage, updateSetting, isAr, settings, formatMoney, currencySymbol, currencyLabel, effectiveTheme, setTheme, setLocale } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const lang: 'ar' | 'en' = effectiveLanguage === 'ar' ? 'ar' : 'en';
   const [activeNav, setActiveNav] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -320,6 +326,7 @@ function DashboardApp() {
   const [expensesInitialTab, setExpensesInitialTab] = useState<'VOUCHERS' | 'RECURRING'>('VOUCHERS');
   const [dueRecurringExpenses, setDueRecurringExpenses] = useState<RecurringExpenseRule[]>([]);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [localInventoryNonce, setLocalInventoryNonce] = useState(0);
   const { isFeatureEnabled } = useTenantFeatures();
   const { plan: tenantPlan, canAccess, isFeatureVisible, usage: planUsage, openUpgradeModal } = useTenantPlan();
   const { inventoryVersion, financeVersion } = useZiloxRealtime();
@@ -645,7 +652,7 @@ function DashboardApp() {
 
   
   // Mutually Exclusive Dropdown & Popover State
-  type ActiveMenu = 'warehouse' | 'date' | 'notifications' | 'profile' | null;
+  type ActiveMenu = 'branch' | 'warehouse' | 'date' | 'notifications' | 'profile' | null;
   const [activeMenu, setActiveMenu] = useState<ActiveMenu>(null);
 
   const toggleMenu = (menu: ActiveMenu) => {
@@ -725,7 +732,7 @@ function DashboardApp() {
       setExpandedGroups(prev => ({ ...prev, warehouse: true }));
     } else if (['Finance & Treasury', 'Finance Vouchers', 'Operational Expenses', 'Partners & Profit Sharing'].includes(activeNav)) {
       setExpandedGroups(prev => ({ ...prev, finance: true }));
-    } else if (['Reports', 'Users & Staff', 'Audit Log', 'Settings'].includes(activeNav)) {
+    } else if (['Reports', 'Branches Management', 'Users & Staff', 'Audit Log', 'Settings'].includes(activeNav)) {
       setExpandedGroups(prev => ({ ...prev, system: true }));
     }
     if (activeNav !== 'Operational Expenses') {
@@ -864,7 +871,7 @@ function DashboardApp() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser, activeNav, lang, financeVersion]);
+  }, [currentUser, activeNav, lang, financeVersion, activeBranchId]);
 
   // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated
   useEffect(() => {
@@ -1143,7 +1150,7 @@ function DashboardApp() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser?.username, settings.tenantCountryCode, inventoryVersion]);
+  }, [currentUser?.username, settings.tenantCountryCode, inventoryVersion, localInventoryNonce, activeBranchId]);
 
   // Synchronize warehouses with server UUIDs so purchases, shelves, and inventory operations reference real DB rows
   useEffect(() => {
@@ -1169,7 +1176,7 @@ function DashboardApp() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser?.username]);
+  }, [currentUser?.username, activeBranchId]);
 
   useEffect(() => {
     saveStoredLang(lang);
@@ -1859,7 +1866,8 @@ function DashboardApp() {
     fetchDashboardSummary(
       selectedDateRangeId,
       selectedWarehouseId,
-      selectedDateRangeId === 'custom' ? { from: customDateFrom, to: customDateTo } : undefined
+      selectedDateRangeId === 'custom' ? { from: customDateFrom, to: customDateTo } : undefined,
+      !isAllBranchesMode && activeBranchId ? activeBranchId : undefined
     )
       .then(data => {
         if (active) setDashboardSummary(data);
@@ -1870,7 +1878,7 @@ function DashboardApp() {
     return () => {
       active = false;
     };
-  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, invoices.length, transactions.length, financeVersion, inventoryVersion]);
+  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, invoices.length, transactions.length, financeVersion, inventoryVersion, activeBranchId, isAllBranchesMode]);
 
   // Dynamic Shipments & Logistics counters
   const shipmentStats = useMemo(() => {
@@ -2185,6 +2193,22 @@ function DashboardApp() {
         </div>
 
           <div className="topbar-center">
+            {/* Global Multi-Branch Switcher */}
+            <BranchSwitcher
+              lang={lang}
+              isOpen={activeMenu === 'branch'}
+              onToggle={() => toggleMenu('branch')}
+              onSelectBranch={(_branchId, label) => {
+                closeMenu();
+                showToast(`${getTranslation(lang, 'header.switchedBranchToast')}: ${label}`);
+              }}
+              canManageBranches={currentUser.role === 'SuperAdmin' || (currentUser.permissions || []).includes('system.settings.manage')}
+              onOpenBranchesSettings={() => {
+                closeMenu();
+                setActiveNav('Branches Management');
+              }}
+            />
+
             {/* Interactive Warehouse Dropdown */}
             <div className="dropdown-container">
               <div
@@ -2716,6 +2740,15 @@ function DashboardApp() {
               onNavigatePartners={() => setActiveNav('Partners & Profit Sharing')}
             />
 
+            {/* Consolidated Side-by-Side Branch Comparison */}
+            <BranchComparisonPanel
+              lang={lang}
+              period={selectedDateRangeId}
+              customDateFrom={customDateFrom}
+              customDateTo={customDateTo}
+              refreshTrigger={invoices.length + financeVersion}
+            />
+
             {/* Row 3: Recent Stock Transactions Table (9 Mandatory Columns & 1-Click Copy ID) */}
             <RecentTransactionsTable
               transactions={filteredTransactions}
@@ -2771,6 +2804,7 @@ function DashboardApp() {
               setProducts(updated);
               saveStoredProducts(updated);
             }}
+            onInventoryMutated={() => setLocalInventoryNonce(v => v + 1)}
           />
         )}
 
@@ -3064,6 +3098,14 @@ function DashboardApp() {
           />
         )}
 
+        {/* View: Branches Management */}
+        {activeNav === 'Branches Management' && (
+          <BranchesManagementView
+            lang={lang}
+            currentUser={currentUser}
+          />
+        )}
+
         {/* View: Users & Staff Management (Manager / Admin RBAC) */}
         {activeNav === 'Users & Staff' && (
           <UsersStaffView 
@@ -3294,8 +3336,10 @@ export default function App() {
       <ErrorBoundary>
         <ZiloxRealtimeProvider>
           <TenantPlanProvider>
-            <DashboardApp />
-            <SubscriptionUpgradeModal />
+            <BranchProvider>
+              <DashboardApp />
+              <SubscriptionUpgradeModal />
+            </BranchProvider>
           </TenantPlanProvider>
         </ZiloxRealtimeProvider>
       </ErrorBoundary>

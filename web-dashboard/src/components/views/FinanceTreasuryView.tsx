@@ -36,6 +36,7 @@ import {
 } from '../../services/treasuryService';
 import { AddFinancialAccountModal } from '../treasury/AddFinancialAccountModal';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDate, formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
@@ -50,6 +51,7 @@ interface FinanceTreasuryViewProps {
 export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: FinanceTreasuryViewProps) {
   const isAr = lang === 'ar';
   const { financialSettings, settings, formatMoney } = useSettings();
+  const { activeBranchId } = useBranch();
   const isIqdBase = financialSettings.baseCurrency.code === 'IQD' || settings?.baseCurrency === 'IQD';
 
   const [accounts, setAccounts] = useState<TreasuryAccountRecord[]>([]);
@@ -108,7 +110,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
     ]);
     setAccounts(accList);
     setVouchers(voucherRes.items);
-  }, []);
+  }, [activeBranchId]);
 
   useEffect(() => {
     loadTreasuryData();

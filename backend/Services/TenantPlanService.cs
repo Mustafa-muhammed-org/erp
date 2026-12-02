@@ -136,10 +136,10 @@ public class TenantPlanService : ITenantPlanService
             .AsNoTracking()
             .CountAsync(w => w.TenantId == tenantId && w.IsActive, ct);
 
-        var branchesCount = await _context.Warehouses
+        var branchesCount = await _context.Branches
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .CountAsync(w => w.TenantId == tenantId && w.IsActive && w.Type == "STORE", ct);
+            .CountAsync(b => b.TenantId == tenantId && b.IsActive, ct);
 
         if (branchesCount == 0 && warehousesCount > 0)
         {
@@ -264,16 +264,16 @@ public class TenantPlanService : ITenantPlanService
 
         var plan = ResolveEffectivePlan(tenant);
         var quotas = GetPlanQuotas(plan);
-        var activeBranchesCount = await _context.Warehouses
+        var activeBranchesCount = await _context.Branches
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .CountAsync(w => w.TenantId == tenantId && w.IsActive && w.Type == "STORE", ct);
+            .CountAsync(b => b.TenantId == tenantId && b.IsActive, ct);
 
         if (quotas.MaxBranches.HasValue && activeBranchesCount >= quotas.MaxBranches.Value)
         {
             return new QuotaCheckResult(
                 IsAllowed: false,
-                ErrorCode: "ERR_PLAN_LIMIT_REACHED",
+                ErrorCode: "ERR_PLAN_BRANCH_LIMIT_REACHED",
                 CurrentCount: activeBranchesCount,
                 MaxAllowed: quotas.MaxBranches.Value,
                 RequiredPlan: nameof(SubscriptionPlan.Enterprise));

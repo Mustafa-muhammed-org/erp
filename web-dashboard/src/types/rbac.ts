@@ -65,6 +65,15 @@ export interface CompanyFeatures {
   enableExpenses?: boolean;
 }
 
+export interface BranchSummaryOption {
+  id: string;
+  code: string;
+  name: string;
+  isMainBranch: boolean;
+  defaultWarehouseId?: string | null;
+  defaultCashBoxId?: string | null;
+}
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -84,6 +93,10 @@ export interface UserProfile {
   businessPresetName?: string;
   features?: CompanyFeatures;
   assignedBranches?: string[];
+  allBranches?: boolean;
+  activeBranchId?: string | null;
+  assignedBranchIds?: string[];
+  branches?: BranchSummaryOption[];
   permissions: PermissionKey[];
   permissionsList?: string[];
   defaultRoute: string;
@@ -282,6 +295,8 @@ export interface UserAccount {
   branchName: string;
   defaultWarehouseId?: string;
   assignedBranches?: string[];
+  allBranches?: boolean;
+  assignedBranchIds?: string[];
   tenantId?: string;
   tenantSlug?: string;
   tenantName?: string;

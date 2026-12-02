@@ -91,3 +91,31 @@ public class DashboardSummaryDto
     public int DueRecurringExpensesCount { get; set; }
     public List<RecurringExpenseDto> DueRecurringExpenses { get; set; } = new();
 }
+
+public class BranchComparisonRowDto
+{
+    public Guid BranchId { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? City { get; set; }
+    public bool IsMainBranch { get; set; }
+    public int InvoicesCount { get; set; }
+    public decimal TotalRevenue { get; set; }
+    public decimal NetProfit { get; set; }
+    public decimal TreasuryCashBalance { get; set; }
+    public decimal TreasuryBankBalance { get; set; }
+    public decimal TreasuryTotalBalance { get; set; }
+    public int OpenShiftsCount { get; set; }
+    public int WarehousesCount { get; set; }
+}
+
+public class BranchesComparisonResponseDto
+{
+    public string Period { get; set; } = "month";
+    public bool CanViewProfits { get; set; }
+    public decimal ConsolidatedRevenue { get; set; }
+    public decimal ConsolidatedNetProfit { get; set; }
+    public int ConsolidatedInvoicesCount { get; set; }
+    public decimal ConsolidatedTreasuryBalance { get; set; }
+    public List<BranchComparisonRowDto> Branches { get; set; } = new();
+}

@@ -102,9 +102,13 @@ if (redisMultiplexer != null && redisMultiplexer.IsConnected)
 }
 
 // Register Business Services
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<IZiloxConnectionRegistry, ZiloxConnectionRegistry>();
+builder.Services.AddScoped<IBranchContextService, BranchContextService>();
+builder.Services.AddScoped<IBranchService, BranchService>();
+builder.Services.AddScoped<IStockTransferService, StockTransferService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
 builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
@@ -798,6 +802,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("46_user_refresh_tokens.sql");
                 RunScriptSafe("47_security_stamp_revocation.sql");
                 RunScriptSafe("48_otp_verifications.sql");
+                RunScriptSafe("49_multi_branch_architecture.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

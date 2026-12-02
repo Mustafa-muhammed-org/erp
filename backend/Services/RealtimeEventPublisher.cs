@@ -24,6 +24,13 @@ public interface IRealtimeEventPublisher
         string? entityId = null,
         CancellationToken ct = default);
 
+    Task PublishBranchInventoryUpdatedAsync(
+        Guid tenantId,
+        Guid fromBranchId,
+        Guid toBranchId,
+        string? entityId = null,
+        CancellationToken ct = default);
+
     Task PublishLoyaltyStoreEventAsync(
         Guid tenantId,
         string? entityId = null,
@@ -73,6 +80,40 @@ public sealed class RealtimeEventPublisher : IRealtimeEventPublisher
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "SignalR publish failed for tenant {TenantId} event {EventType}", tenantId, eventType);
+        }
+    }
+
+    public async Task PublishBranchInventoryUpdatedAsync(
+        Guid tenantId,
+        Guid fromBranchId,
+        Guid toBranchId,
+        string? entityId = null,
+        CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty) return;
+
+        var groupNames = new[] { fromBranchId, toBranchId }
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .Select(id => ZiloXHub.BranchGroup(tenantId, id))
+            .ToList();
+
+        if (groupNames.Count == 0)
+        {
+            await PublishTenantEventAsync(tenantId, RealtimeEventTypes.InventoryUpdated, entityId, ct);
+            return;
+        }
+
+        var payload = new RealtimeEventPayload(RealtimeEventTypes.InventoryUpdated, entityId, DateTimeOffset.UtcNow);
+        try
+        {
+            await _ziloxHub.Clients
+                .Groups(groupNames)
+                .SendAsync(ZiloXHub.ClientEventMethod, payload, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "SignalR branch inventory publish failed for tenant {TenantId}", tenantId);
         }
     }
 

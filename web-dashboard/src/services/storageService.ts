@@ -2139,9 +2139,11 @@ export function resetAllClientTenantState(): void {
         }
       }
       keysToRemove.forEach((k) => localStorage.removeItem(k));
+      localStorage.removeItem('zilox_active_branch_id');
     } catch {
       console.warn('[Auth] Failed clearing tenant cache keys during client reset');
     }
+    window.dispatchEvent(new CustomEvent('zilox_branch_changed', { detail: { branchId: null } }));
     window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
   }
 }

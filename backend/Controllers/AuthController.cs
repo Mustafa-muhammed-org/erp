@@ -872,6 +872,53 @@ public class AuthController : ControllerBase
             userProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(effectiveTenant.BusinessPreset);
             userProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(effectiveTenant.Features, effectivePlan);
             userProfile.Entitlements = (_entitlementResolver ?? new PlanEntitlementResolver(_context)).ResolveForTenant(effectiveTenant);
+
+            var allBranchesFlag = dbUser.AllBranches
+                || dbUser.Role == UserRole.SuperAdmin
+                || string.Equals(dbUser.BranchId, "ALL", StringComparison.OrdinalIgnoreCase);
+
+            var activeBranches = await _context.Branches
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(b => b.TenantId == effectiveTenant.Id && b.IsActive)
+                .OrderByDescending(b => b.IsMainBranch)
+                .ThenBy(b => b.Code)
+                .Select(b => new UserBranchSummaryDto(
+                    b.Id,
+                    b.Code,
+                    b.Name,
+                    b.IsMainBranch,
+                    b.IsActive,
+                    b.DefaultWarehouseId,
+                    b.DefaultCashBoxId))
+                .ToListAsync(ct);
+
+            List<UserBranchSummaryDto> accessibleBranches;
+            if (allBranchesFlag)
+            {
+                accessibleBranches = activeBranches;
+            }
+            else
+            {
+                var assignedIds = await _context.UserBranches
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(ub => ub.TenantId == effectiveTenant.Id && ub.UserId == dbUser.Id)
+                    .Select(ub => ub.BranchId)
+                    .ToListAsync(ct);
+                var assignedSet = assignedIds.ToHashSet();
+                accessibleBranches = activeBranches.Where(b => assignedSet.Contains(b.Id)).ToList();
+            }
+
+            userProfile.AllBranches = allBranchesFlag;
+            userProfile.AssignedBranchIds = accessibleBranches.Select(b => b.Id).ToList();
+            userProfile.Branches = accessibleBranches;
+            userProfile.ActiveBranchId = accessibleBranches.FirstOrDefault(b =>
+                    !string.IsNullOrWhiteSpace(dbUser.BranchId) &&
+                    (string.Equals(b.Id.ToString(), dbUser.BranchId, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(b.Code, dbUser.BranchId, StringComparison.OrdinalIgnoreCase)))?.Id
+                ?? accessibleBranches.FirstOrDefault(b => b.IsMainBranch)?.Id
+                ?? accessibleBranches.FirstOrDefault()?.Id;
         }
 
         var dbPermissions = await _context.UserPermissions
@@ -1294,7 +1341,9 @@ public class AuthController : ControllerBase
             new("default_warehouse_id", user.DefaultWarehouseId ?? string.Empty),
             new("CanViewCostPrice", user.CanViewCostPrice.ToString().ToLower()),
             new("security_stamp", user.SecurityStamp ?? string.Empty),
-            new("tenant_security_stamp", user.TenantSecurityStamp ?? string.Empty)
+            new("tenant_security_stamp", user.TenantSecurityStamp ?? string.Empty),
+            new("all_branches", user.AllBranches ? "true" : "false"),
+            new("branch_ids", string.Join(",", user.AssignedBranchIds))
         };
 
         if (isSupportSession)

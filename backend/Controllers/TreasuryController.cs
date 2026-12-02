@@ -21,6 +21,7 @@ public class TreasuryController : ControllerBase
     private readonly ITenantPlanService _planService;
     private readonly ILogger<TreasuryController> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     private static readonly HashSet<string> ValidCurrencies = new(StringComparer.OrdinalIgnoreCase)
@@ -34,12 +35,14 @@ public class TreasuryController : ControllerBase
         ITenantPlanService planService,
         ILogger<TreasuryController> logger,
         ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _planService = planService;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -89,12 +92,24 @@ public class TreasuryController : ControllerBase
         [FromQuery] int pageSize = 50,
         [FromQuery] string? type = null,
         [FromQuery] Guid? accountId = null,
-        [FromQuery] string? search = null)
+        [FromQuery] string? search = null,
+        [FromQuery] Guid? branchId = null)
     {
         var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
         if (!callerTenantId.HasValue && !isPlatformAdmin)
         {
             return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
         }
 
         var tenantId = callerTenantId ?? _context.CurrentTenantId;
@@ -109,6 +124,21 @@ public class TreasuryController : ControllerBase
             .Include(tt => tt.Supplier)
             .Include(tt => tt.Customer)
             .AsQueryable();
+
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var filterBranchId = branchAccess.EffectiveBranchId.Value;
+            query = query.Where(tt =>
+                tt.BranchId == filterBranchId ||
+                (tt.BranchId == null && tt.CashBox != null && tt.CashBox.BranchId == filterBranchId));
+        }
+        else if (!branchAccess.AllBranchesAllowed)
+        {
+            var allowedIds = branchAccess.AllowedBranchIds;
+            query = query.Where(tt =>
+                (tt.BranchId.HasValue && allowedIds.Contains(tt.BranchId.Value)) ||
+                (tt.BranchId == null && tt.CashBox != null && tt.CashBox.BranchId.HasValue && allowedIds.Contains(tt.CashBox.BranchId.Value)));
+        }
 
         if (accountId.HasValue && accountId.Value != Guid.Empty)
         {
@@ -285,6 +315,21 @@ public class TreasuryController : ControllerBase
                 return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
             }
 
+            if (cashBox.BranchId.HasValue)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false);
+                if (!branchAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
+            }
+
             Customer? customer = null;
             decimal? previousCustomerBalance = null;
             if (wantsCustomer)
@@ -318,6 +363,7 @@ public class TreasuryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId ?? cashBox.TenantId,
+                BranchId = cashBox.BranchId,
                 CashBoxId = cashBox.Id,
                 CustomerId = customer?.Id,
                 TransactionType = "RECEIPT",
@@ -469,6 +515,21 @@ public class TreasuryController : ControllerBase
                 return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
             }
 
+            if (cashBox.BranchId.HasValue)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false);
+                if (!branchAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
+            }
+
             if (cashBox.CurrentBalance < roundedAmount)
             {
                 await transaction.RollbackAsync();
@@ -524,6 +585,7 @@ public class TreasuryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId ?? cashBox.TenantId,
+                BranchId = cashBox.BranchId,
                 CashBoxId = cashBox.Id,
                 SupplierId = supplier?.Id,
                 TransactionType = "PAYMENT",
@@ -665,6 +727,35 @@ public class TreasuryController : ControllerBase
                 return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
             }
 
+            if (source.BranchId.HasValue)
+            {
+                var srcAccess = await _branchContext.ResolveBranchContextAsync(source.BranchId, requireSingleBranch: false);
+                if (!srcAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(srcAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = srcAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = srcAccess.Domain ?? "BRANCH"
+                    });
+                }
+            }
+            if (dest.BranchId.HasValue)
+            {
+                var destAccess = await _branchContext.ResolveBranchContextAsync(dest.BranchId, requireSingleBranch: false);
+                if (!destAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(destAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = destAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = destAccess.Domain ?? "BRANCH"
+                    });
+                }
+            }
+
             bool sameCurrency = string.Equals(source.Currency, dest.Currency, StringComparison.OrdinalIgnoreCase);
             decimal effectiveRate = 1m;
             if (!sameCurrency)
@@ -707,6 +798,7 @@ public class TreasuryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
+                BranchId = source.BranchId,
                 CashBoxId = source.Id,
                 TransactionType = "TRANSFER_OUT",
                 Amount = roundedAmount,
@@ -724,6 +816,7 @@ public class TreasuryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
+                BranchId = dest.BranchId,
                 CashBoxId = dest.Id,
                 TransactionType = "TRANSFER_IN",
                 Amount = convertedAmount,
@@ -791,7 +884,10 @@ public class TreasuryController : ControllerBase
 
     [HttpGet("accounts")]
     [HasPermission(Permissions.Treasury.AccountsView)]
-    public async Task<IActionResult> GetAccounts([FromQuery] bool includeInactive = false)
+    public async Task<IActionResult> GetAccounts(
+        [FromQuery] bool includeInactive = false,
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] bool allBranches = false)
     {
         var (callerTenantId, isPlatformAdmin) = GetVerifiedCallerScope();
         if (!callerTenantId.HasValue && !isPlatformAdmin)
@@ -799,15 +895,47 @@ public class TreasuryController : ControllerBase
             return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
         }
 
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(allBranches ? null : branchId, requireSingleBranch: false);
+        if (!allBranches && !branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var query = _context.CashBoxes
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(cb => !callerTenantId.HasValue || cb.TenantId == callerTenantId.Value);
 
+        if (!allBranches)
+        {
+            if (branchAccess.EffectiveBranchId.HasValue)
+            {
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                query = query.Where(cb => cb.BranchId == filterBranchId);
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                query = query.Where(cb => cb.BranchId.HasValue && allowedIds.Contains(cb.BranchId.Value));
+            }
+        }
+
         if (!includeInactive)
         {
             query = query.Where(cb => cb.IsActive);
         }
+
+        var branchNames = callerTenantId.HasValue
+            ? await _context.Branches
+                .AsNoTracking()
+                .Where(b => b.TenantId == callerTenantId.Value)
+                .ToDictionaryAsync(b => b.Id, b => b.Name)
+            : new Dictionary<Guid, string>();
 
         var accounts = await query
             .OrderByDescending(cb => cb.IsDefaultPos)
@@ -816,6 +944,8 @@ public class TreasuryController : ControllerBase
             .Select(cb => new
             {
                 cb.Id,
+                cb.BranchId,
+                BranchName = cb.BranchId.HasValue ? branchNames.GetValueOrDefault(cb.BranchId.Value, string.Empty) : string.Empty,
                 cb.Code,
                 cb.Name,
                 cb.AccountType,
@@ -850,6 +980,18 @@ public class TreasuryController : ControllerBase
         }
 
         var tenantId = callerTenantId.Value;
+
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(dto.BranchId, requireSingleBranch: true);
+        if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+        var targetBranchId = branchAccess.EffectiveBranchId.Value;
 
         var typeResolution = NormalizeAccountTypeAndSubtype(dto.AccountType);
         if (!typeResolution.HasValue)
@@ -964,6 +1106,7 @@ public class TreasuryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
+                BranchId = targetBranchId,
                 Code = code,
                 Name = cleanName,
                 AccountType = normalizedType,
@@ -987,6 +1130,7 @@ public class TreasuryController : ControllerBase
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
+                    BranchId = targetBranchId,
                     CashBoxId = cashBox.Id,
                     TransactionType = "RECEIPT",
                     Amount = openingBalance,
@@ -1032,6 +1176,7 @@ public class TreasuryController : ControllerBase
             return Ok(new
             {
                 cashBox.Id,
+                cashBox.BranchId,
                 cashBox.Code,
                 cashBox.Name,
                 cashBox.AccountType,
@@ -1086,6 +1231,21 @@ public class TreasuryController : ControllerBase
             {
                 await transaction.RollbackAsync();
                 return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
+            }
+
+            if (cashBox.BranchId.HasValue)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false);
+                if (!branchAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
             }
 
             var targetTenantId = cashBox.TenantId;
@@ -1186,6 +1346,7 @@ public class TreasuryController : ControllerBase
             return Ok(new
             {
                 cashBox.Id,
+                cashBox.BranchId,
                 cashBox.Code,
                 cashBox.Name,
                 cashBox.AccountType,
@@ -1224,6 +1385,20 @@ public class TreasuryController : ControllerBase
         if (cashBox == null)
         {
             return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
+        }
+
+        if (cashBox.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
         }
 
         if (cashBox.IsActive)
@@ -1275,6 +1450,20 @@ public class TreasuryController : ControllerBase
         if (cashBox == null)
         {
             return NotFound(new { errorCode = "ERR_TREASURY_ACCOUNT_NOT_FOUND" });
+        }
+
+        if (cashBox.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
         }
 
         var otherActiveCount = await _context.CashBoxes

@@ -27,7 +27,7 @@ public sealed class PartnerDomainException : Exception
 
 public interface IPartnersService
 {
-    Task<PartnersSummaryResponseDto> GetSummaryAsync(string? period = "month", CancellationToken ct = default, Guid? warehouseId = null, DateTime? fromDate = null, DateTime? toDate = null);
+    Task<PartnersSummaryResponseDto> GetSummaryAsync(string? period = "month", CancellationToken ct = default, Guid? warehouseId = null, DateTime? fromDate = null, DateTime? toDate = null, Guid? branchId = null, IReadOnlyList<Guid>? allowedBranchIds = null);
     Task<PartnerItemSummaryDto> CreatePartnerAsync(UpsertPartnerRequestDto request, CancellationToken ct = default);
     Task<PartnerItemSummaryDto> UpdatePartnerAsync(Guid id, UpsertPartnerRequestDto request, CancellationToken ct = default);
     Task<PartnerTransactionDto> RecordTransactionAsync(Guid partnerId, RecordPartnerTransactionRequestDto request, string actorIdentifier, CancellationToken ct = default);
@@ -52,7 +52,9 @@ public class PartnersService : IPartnersService
         CancellationToken ct = default,
         Guid? warehouseId = null,
         DateTime? fromDate = null,
-        DateTime? toDate = null)
+        DateTime? toDate = null,
+        Guid? branchId = null,
+        IReadOnlyList<Guid>? allowedBranchIds = null)
     {
         var (normalizedPeriod, periodStart, periodEndExclusive) = ResolveBaghdadPeriodBounds(period, fromDate, toDate);
 
@@ -74,6 +76,15 @@ public class PartnersService : IPartnersService
         if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
         {
             invoiceQuery = invoiceQuery.Where(i => i.WarehouseId == warehouseId.Value);
+        }
+
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
+        {
+            invoiceQuery = invoiceQuery.Where(i => i.BranchId == branchId.Value);
+        }
+        else if (allowedBranchIds != null)
+        {
+            invoiceQuery = invoiceQuery.Where(i => i.BranchId.HasValue && allowedBranchIds.Contains(i.BranchId.Value));
         }
 
         var invoices = await invoiceQuery.ToListAsync(ct);
@@ -108,6 +119,25 @@ public class PartnersService : IPartnersService
         var quickExpensesQuery = _context.CashExpenses
             .AsNoTracking()
             .Where(ce => ce.CreatedAt >= periodStart && ce.CreatedAt < periodEndExclusive);
+
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
+        {
+            var branchBoxIds = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.BranchId == branchId.Value)
+                .Select(cb => cb.Id)
+                .ToListAsync(ct);
+            quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CashBoxId.HasValue && branchBoxIds.Contains(ce.CashBoxId.Value));
+        }
+        else if (allowedBranchIds != null)
+        {
+            var allowedBoxIds = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.BranchId.HasValue && allowedBranchIds.Contains(cb.BranchId.Value))
+                .Select(cb => cb.Id)
+                .ToListAsync(ct);
+            quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CashBoxId.HasValue && allowedBoxIds.Contains(ce.CashBoxId.Value));
+        }
 
         // Operating Expenses strictly exclude partner_transactions so partner drawings NEVER inflate store expenses
         var approvedExpenses = await vouchersQuery.SumAsync(ev => (decimal?)ev.BaseCurrencyAmount, ct) ?? 0m;

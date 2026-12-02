@@ -24,6 +24,10 @@ public class Warehouse : ITenantEntity
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
 
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+    public Branch? Branch { get; set; }
+
     [Required]
     [MaxLength(50)]
     [Column("code")]
@@ -454,6 +458,9 @@ public class StockMovement : ITenantEntity
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
 
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
     [Required]
     [Column("movement_number")]
     public string MovementNumber { get; set; } = string.Empty;
@@ -527,6 +534,9 @@ public class SalesInvoice : ITenantEntity
 
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
 
     [Required]
     [Column("invoice_number")]
@@ -859,6 +869,9 @@ public class PurchaseBill : ITenantEntity
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
 
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
     [Required]
     [MaxLength(100)]
     [Column("bill_number")]
@@ -1109,7 +1122,8 @@ public record CreatePurchaseBillDto(
     string? PaymentType = null,
     decimal? RemainingAmount = null,
     Guid? CashAccountId = null,
-    string? TargetWarehouseCode = null
+    string? TargetWarehouseCode = null,
+    Guid? BranchId = null
 );
 
 public record CancelPurchaseBillDto(
@@ -1267,6 +1281,10 @@ public class CashBox : ITenantEntity
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
 
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+    public Branch? Branch { get; set; }
+
     [Required]
     [MaxLength(50)]
     [Column("code")]
@@ -1333,6 +1351,9 @@ public class TreasuryTransaction : ITenantEntity
 
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
 
     [Column("cash_box_id")]
     public Guid CashBoxId { get; set; }
@@ -1465,7 +1486,8 @@ public record CreateTreasuryAccountDto(
     string? Code = null,
     string? WalletOrAccountNumber = null,
     bool IsDefaultPos = false,
-    string? Notes = null
+    string? Notes = null,
+    Guid? BranchId = null
 );
 
 public record UpdateTreasuryAccountDto(
@@ -1475,7 +1497,8 @@ public record UpdateTreasuryAccountDto(
     bool? IsActive = null,
     string? WalletOrAccountNumber = null,
     bool? IsDefaultPos = null,
-    string? Notes = null
+    string? Notes = null,
+    Guid? BranchId = null
 );
 
 [Table("cash_expenses")]
@@ -1599,6 +1622,9 @@ public class User : ITenantEntity
     [Column("email_confirmed")]
     public bool EmailConfirmed { get; set; } = true;
 
+    [Column("all_branches")]
+    public bool AllBranches { get; set; } = false;
+
     [MaxLength(255)]
     [Column("password_reset_token_hash")]
     public string? PasswordResetTokenHash { get; set; }
@@ -1713,6 +1739,9 @@ public class RmaReturnRequest : ITenantEntity
 
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
 
     [Required]
     [MaxLength(50)]
@@ -3638,4 +3667,192 @@ public class OtpVerification
 
     [Column("created_at_utc")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+[Table("branches")]
+public class Branch : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [MaxLength(30)]
+    [Column("code")]
+    public string Code { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(150)]
+    [Column("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [MaxLength(120)]
+    [Column("city")]
+    public string? City { get; set; }
+
+    [MaxLength(300)]
+    [Column("address")]
+    public string? Address { get; set; }
+
+    [MaxLength(50)]
+    [Column("phone")]
+    public string? Phone { get; set; }
+
+    [Column("default_warehouse_id")]
+    public Guid? DefaultWarehouseId { get; set; }
+
+    [Column("default_cash_box_id")]
+    public Guid? DefaultCashBoxId { get; set; }
+
+    [Column("is_main_branch")]
+    public bool IsMainBranch { get; set; } = false;
+
+    [Column("is_active")]
+    public bool IsActive { get; set; } = true;
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<UserBranch> UserAssignments { get; set; } = new List<UserBranch>();
+}
+
+[Table("user_branches")]
+public class UserBranch : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("user_id")]
+    public Guid UserId { get; set; }
+    public User? User { get; set; }
+
+    [Column("branch_id")]
+    public Guid BranchId { get; set; }
+    public Branch? Branch { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public static class StockTransferStatuses
+{
+    public const string InTransit = "InTransit";
+    public const string Completed = "Completed";
+    public const string Cancelled = "Cancelled";
+}
+
+[Table("stock_transfers")]
+public class StockTransfer : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("transfer_number")]
+    public string TransferNumber { get; set; } = string.Empty;
+
+    [Column("from_branch_id")]
+    public Guid FromBranchId { get; set; }
+    public Branch? FromBranch { get; set; }
+
+    [Column("from_warehouse_id")]
+    public Guid FromWarehouseId { get; set; }
+    public Warehouse? FromWarehouse { get; set; }
+
+    [Column("to_branch_id")]
+    public Guid ToBranchId { get; set; }
+    public Branch? ToBranch { get; set; }
+
+    [Column("to_warehouse_id")]
+    public Guid ToWarehouseId { get; set; }
+    public Warehouse? ToWarehouse { get; set; }
+
+    [Required]
+    [MaxLength(24)]
+    [Column("status")]
+    public string Status { get; set; } = StockTransferStatuses.InTransit;
+
+    [MaxLength(500)]
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("dispatched_by_user_id")]
+    public Guid? DispatchedByUserId { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("dispatched_by")]
+    public string DispatchedBy { get; set; } = "System";
+
+    [Column("dispatched_at_utc")]
+    public DateTime DispatchedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("received_by_user_id")]
+    public Guid? ReceivedByUserId { get; set; }
+
+    [MaxLength(150)]
+    [Column("received_by")]
+    public string? ReceivedBy { get; set; }
+
+    [Column("received_at_utc")]
+    public DateTime? ReceivedAtUtc { get; set; }
+
+    [Column("cancelled_by_user_id")]
+    public Guid? CancelledByUserId { get; set; }
+
+    [MaxLength(150)]
+    [Column("cancelled_by")]
+    public string? CancelledBy { get; set; }
+
+    [Column("cancelled_at_utc")]
+    public DateTime? CancelledAtUtc { get; set; }
+
+    [MaxLength(500)]
+    [Column("cancel_reason")]
+    public string? CancelReason { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<StockTransferItem> Items { get; set; } = new List<StockTransferItem>();
+}
+
+[Table("stock_transfer_items")]
+public class StockTransferItem : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("transfer_id")]
+    public Guid TransferId { get; set; }
+    public StockTransfer? Transfer { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("quantity")]
+    public int Quantity { get; set; }
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; } = 0.0000m;
 }

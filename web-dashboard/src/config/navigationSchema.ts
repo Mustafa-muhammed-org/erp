@@ -294,6 +294,13 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         requiredPlan: 'Pro'
       },
       {
+        id: 'Branches Management',
+        titleAr: 'إدارة الفروع',
+        titleEn: 'Branches Management',
+        path: '/branches',
+        requiredPermission: 'system.settings.manage'
+      },
+      {
         id: 'Users & Staff',
         titleAr: 'المستخدمون والصلاحيات',
         titleEn: 'Users & Permissions',
@@ -360,6 +367,8 @@ const ROUTE_PATH_ALIASES: Record<string, string> = {
   '/finance/vouchers': 'Finance Vouchers',
   '/finance/partners': 'Partners & Profit Sharing',
   '/reports': 'Reports',
+  '/branches': 'Branches Management',
+  '/settings/branches': 'Branches Management',
   '/users-staff': 'Users & Staff',
   '/admin/users': 'Users & Staff',
   '/admin/audit-logs': 'Audit Log',

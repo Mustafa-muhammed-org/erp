@@ -7,6 +7,7 @@ import { getRoleDefaultAvatar } from '../../services/avatarService';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
 import { toLatinDigits } from '../../lib/formatters';
+import { useBranch } from '../../context/BranchContext';
 import {
   isValidPracticalUsername,
   normalizePracticalPassword,
@@ -52,6 +53,7 @@ export default function CreateStaffModal({
   onError
 }: CreateStaffModalProps) {
   const t = (key: string) => getTranslation(lang, `staffManagement.${key}`);
+  const { branches } = useBranch();
 
   const [newFullName, setNewFullName] = useState('');
   const [newUsername, setNewUsername] = useState('');
@@ -243,6 +245,8 @@ export default function CreateStaffModal({
           phone: cleanedPhone,
           role: newRole,
           branchId: targetBranch,
+          allBranches: targetBranch === 'ALL',
+          assignedBranchIds: targetBranch && targetBranch !== 'ALL' ? [targetBranch] : [],
           notes: newNotes.trim() || null,
           avatarUrl: getRoleDefaultAvatar(newRole)
         })
@@ -457,9 +461,12 @@ export default function CreateStaffModal({
                 <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
                   {currentUser.role === 'SuperAdmin' ? (
                     <>
-                      {warehouses.map((wh) => (
-                        <SelectItem key={wh.id} value={wh.id}>
-                          {lang === 'ar' ? wh.nameAr : (wh.nameEn || wh.nameAr)}
+                      {(branches.length > 0
+                        ? branches.map((b) => ({ id: b.id, label: `${b.code} — ${b.name}` }))
+                        : warehouses.map((wh) => ({ id: wh.id, label: lang === 'ar' ? wh.nameAr : (wh.nameEn || wh.nameAr) }))
+                      ).map((opt) => (
+                        <SelectItem key={opt.id} value={opt.id}>
+                          {opt.label}
                         </SelectItem>
                       ))}
                       <SelectItem value="ALL">

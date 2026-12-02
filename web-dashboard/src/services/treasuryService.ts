@@ -132,6 +132,7 @@ export interface UpsertTreasuryAccountInput {
   walletOrAccountNumber?: string;
   isDefaultPos?: boolean;
   notes?: string;
+  branchId?: string | null;
 }
 
 function authHeaders(): Record<string, string> {
@@ -200,6 +201,7 @@ export function formatTreasuryErrorMessage(err: any, lang: string): string {
       : raw || 'ERR_UNKNOWN';
 
   const candidates = [
+    `errors.ERR.BRANCH.${code}`,
     `errors.ERR.TREASURY.${code}`,
     `errors.ERR.EXPENSES.${code}`,
     `errors.ERR.PURCHASES.${code}`,
@@ -672,7 +674,8 @@ export async function createTreasuryAccount(input: UpsertTreasuryAccountInput): 
         code: input.code?.trim() || null,
         walletOrAccountNumber: input.walletOrAccountNumber?.trim() || null,
         isDefaultPos: Boolean(input.isDefaultPos),
-        notes: input.notes?.trim() || null
+        notes: input.notes?.trim() || null,
+        branchId: input.branchId || null
       })
     });
   } catch {

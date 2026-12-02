@@ -18,6 +18,39 @@ const SESSION_STORAGE_KEYS = [
   'zilox_auth_session',
 ] as const;
 
+export const ACTIVE_BRANCH_STORAGE_KEY = 'zilox_active_branch_id';
+
+export function getActiveBranchId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(ACTIVE_BRANCH_STORAGE_KEY);
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveBranchId(branchId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleaned = branchId ? branchId.trim() : '';
+    if (!cleaned) {
+      localStorage.removeItem(ACTIVE_BRANCH_STORAGE_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_BRANCH_STORAGE_KEY, cleaned);
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  window.dispatchEvent(new CustomEvent('zilox_branch_changed', { detail: { branchId } }));
+}
+
+export function clearActiveBranchId(): void {
+  setActiveBranchId(null);
+}
+
 export function getStoredJwtToken(): string | null {
   if (typeof window === 'undefined') return null;
 
@@ -67,6 +100,10 @@ export function getTenantAuthHeaders(): Record<string, string> {
     const token = getStoredJwtToken();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
+    }
+    const activeBranchId = getActiveBranchId();
+    if (activeBranchId) {
+      headers['X-Branch-Id'] = activeBranchId;
     }
   }
 
@@ -161,10 +198,12 @@ export function performImmediateLockout(errorCode = 'ERR_SESSION_REVOKED'): void
       }
     }
     tenantKeys.forEach((k) => localStorage.removeItem(k));
+    localStorage.removeItem(ACTIVE_BRANCH_STORAGE_KEY);
     sessionStorage.clear();
   } catch {
     // ignore storage access issues
   }
+  window.dispatchEvent(new CustomEvent('zilox_branch_changed', { detail: { branchId: null } }));
   window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
   triggerSessionExpiredLogout(errorCode);
 }
@@ -207,7 +246,24 @@ export function installGlobalAuthFetchInterceptor(): void {
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const response = await nativeFetch(input, init);
+    let nextInit = init;
+
+    if (!shouldSkipAuthInterceptor(url)) {
+      const activeBranchId = getActiveBranchId();
+      if (activeBranchId) {
+        const reqHasBranchHeader =
+          typeof Request !== 'undefined' &&
+          input instanceof Request &&
+          Boolean(input.headers.get('X-Branch-Id') || input.headers.get('x-branch-id'));
+        const initHeaders = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+        if (!reqHasBranchHeader && !initHeaders.has('X-Branch-Id') && !initHeaders.has('x-branch-id')) {
+          initHeaders.set('X-Branch-Id', activeBranchId);
+          nextInit = { ...init, headers: initHeaders };
+        }
+      }
+    }
+
+    const response = await nativeFetch(input, nextInit);
 
     if (response.status !== 401 || shouldSkipAuthInterceptor(url)) {
       return response;

@@ -22,6 +22,7 @@ public class PurchaseBillsController : ControllerBase
     private readonly IInvoiceOcrService _invoiceOcrService;
     private readonly ILogger<PurchaseBillsController> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public PurchaseBillsController(
@@ -29,12 +30,14 @@ public class PurchaseBillsController : ControllerBase
         IInvoiceOcrService invoiceOcrService,
         ILogger<PurchaseBillsController> logger,
         ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _invoiceOcrService = invoiceOcrService;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -96,12 +99,41 @@ public class PurchaseBillsController : ControllerBase
     /// </summary>
     [HttpGet]
     [HasPermission(Permissions.Purchases.BillsView)]
-    public async Task<ActionResult<IEnumerable<object>>> GetPurchaseBills()
+    public async Task<ActionResult<IEnumerable<object>>> GetPurchaseBills([FromQuery] Guid? branchId = null)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var tenantId = _context.CurrentTenantId;
-        var bills = await _context.PurchaseBills
+        var query = _context.PurchaseBills
             .AsNoTracking()
-            .Where(b => !tenantId.HasValue || b.TenantId == tenantId.Value)
+            .Where(b => !tenantId.HasValue || b.TenantId == tenantId.Value);
+
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var filterBranchId = branchAccess.EffectiveBranchId.Value;
+            query = query.Where(b => b.BranchId == filterBranchId);
+        }
+        else if (!branchAccess.AllBranchesAllowed)
+        {
+            var allowedIds = branchAccess.AllowedBranchIds;
+            query = query.Where(b => b.BranchId.HasValue && allowedIds.Contains(b.BranchId.Value));
+        }
+
+        var branchNames = await _context.Branches
+            .AsNoTracking()
+            .Where(br => !tenantId.HasValue || br.TenantId == tenantId.Value)
+            .ToDictionaryAsync(br => br.Id, br => br.Name);
+
+        var bills = await query
             .Include(b => b.Supplier)
             .Include(b => b.TargetWarehouse)
             .Include(b => b.CashAccount)
@@ -111,6 +143,8 @@ public class PurchaseBillsController : ControllerBase
             {
                 b.Id,
                 b.BillNumber,
+                b.BranchId,
+                BranchName = b.BranchId.HasValue ? branchNames.GetValueOrDefault(b.BranchId.Value, string.Empty) : string.Empty,
                 b.SupplierRefNo,
                 b.InvoiceDate,
                 SupplierId = b.SupplierId,
@@ -379,6 +413,19 @@ public class PurchaseBillsController : ControllerBase
                 return BadRequest(new { errorCode = "INVALID_WAREHOUSE" });
             }
 
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(dto.BranchId ?? warehouse.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+            var resolvedBranchId = branchAccess.EffectiveBranchId.Value;
+
             // Validate & Lock Treasury CashBox BEFORE mutating stock or ledgers when PaidAmount > 0
             CashBox? selectedCashBox = null;
             decimal previousCashBoxBalance = 0.0000m;
@@ -430,6 +477,7 @@ public class PurchaseBillsController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
+                BranchId = resolvedBranchId,
                 BillNumber = billNumber,
                 SupplierId = supplier.Id,
                 SupplierRefNo = dto.SupplierRefNo.Trim(),
@@ -630,6 +678,7 @@ public class PurchaseBillsController : ControllerBase
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
+                    BranchId = resolvedBranchId,
                     MovementNumber = $"MOV-IN-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
                     MovementType = "Inbound_Purchase",
                     FromWarehouseId = null,
@@ -738,6 +787,7 @@ public class PurchaseBillsController : ControllerBase
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     TenantId = tenantId,
+                    BranchId = resolvedBranchId,
                     CashBoxId = selectedCashBox.Id,
                     PurchaseBillId = purchaseBill.Id,
                     SupplierId = supplier.Id,
@@ -895,6 +945,21 @@ public class PurchaseBillsController : ControllerBase
                 return NotFound(new { errorCode = "ERR_PURCHASE_BILL_NOT_FOUND" });
             }
 
+            if (bill.BranchId.HasValue)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(bill.BranchId, requireSingleBranch: false);
+                if (!branchAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
+            }
+
             if (string.Equals(bill.BillStatus, "CANCELLED", StringComparison.OrdinalIgnoreCase))
             {
                 await transaction.RollbackAsync();
@@ -925,6 +990,7 @@ public class PurchaseBillsController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
+                BranchId = bill.BranchId,
                 MovementNumber = $"MOV-VOID-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
                 MovementType = "Purchase_Cancellation",
                 FromWarehouseId = bill.TargetWarehouseId,
@@ -1036,6 +1102,7 @@ public class PurchaseBillsController : ControllerBase
                     _context.TreasuryTransactions.Add(new TreasuryTransaction
                     {
                         TenantId = tenantId,
+                        BranchId = bill.BranchId ?? refundedCashBox.BranchId,
                         CashBoxId = refundedCashBox.Id,
                         PurchaseBillId = bill.Id,
                         SupplierId = bill.SupplierId,

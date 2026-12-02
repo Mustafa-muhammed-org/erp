@@ -38,6 +38,10 @@ public class UserProfileDto
     public bool CanViewCostPrice { get; set; }
     public string? AvatarUrl { get; set; }
     public bool EmailConfirmed { get; set; } = true;
+    public bool AllBranches { get; set; } = false;
+    public Guid? ActiveBranchId { get; set; }
+    public List<Guid> AssignedBranchIds { get; set; } = new();
+    public List<UserBranchSummaryDto> Branches { get; set; } = new();
     public BusinessPreset BusinessPreset { get; set; } = BusinessPreset.Custom;
     public string BusinessPresetName { get; set; } = string.Empty;
     public CompanyFeatures Features { get; set; } = new();
@@ -47,6 +51,15 @@ public class UserProfileDto
     [System.Text.Json.Serialization.JsonIgnore]
     public string? TenantSecurityStamp { get; set; }
 }
+
+public sealed record UserBranchSummaryDto(
+    Guid Id,
+    string Code,
+    string Name,
+    bool IsMainBranch,
+    bool IsActive,
+    Guid? DefaultWarehouseId,
+    Guid? DefaultCashBoxId);
 
 public class NavigationPermissionItemDto
 {
@@ -80,6 +93,8 @@ public class UserAccountDto
     public string RoleNameAr { get; set; } = string.Empty;
     public string? BranchId { get; set; } = null;
     public string? BranchName { get; set; } = null;
+    public bool AllBranches { get; set; } = false;
+    public List<Guid> AssignedBranchIds { get; set; } = new();
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }
@@ -98,9 +113,13 @@ public class CreateUserAccountRequestDto
     public string Phone { get; set; } = string.Empty;
     public UserRole Role { get; set; } = UserRole.Cashier;
     public string BranchId { get; set; } = "WH-01";
+    public bool AllBranches { get; set; } = false;
+    public List<Guid>? AssignedBranchIds { get; set; }
     public string? Notes { get; set; }
     public string? AvatarUrl { get; set; }
 }
+
+public sealed record UpdateUserBranchesRequestDto(bool AllBranches, List<Guid>? AssignedBranchIds);
 
 public class UpdateAvatarRequestDto
 {

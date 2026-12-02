@@ -110,6 +110,7 @@ public class ManagerOverrideResponse
 public class CreatePosInvoiceRequest
 {
     public Guid WarehouseId { get; set; }
+    public Guid? BranchId { get; set; }
     public string DispenseMode { get; set; } = "IN_STORE"; // IN_STORE, WAREHOUSE_DISPATCH
     public Guid? TargetWarehouseId { get; set; }
     public Guid? CustomerId { get; set; }

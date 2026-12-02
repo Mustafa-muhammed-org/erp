@@ -633,7 +633,8 @@ function mapDashboardPeriod(dateRangeId: string): PartnerPeriod {
 export async function fetchDashboardSummary(
   dateRangeId: string,
   warehouseId?: string,
-  customRange?: { from?: string; to?: string }
+  customRange?: { from?: string; to?: string },
+  branchId?: string
 ): Promise<DashboardSummaryResponse | null> {
   const mappedPeriod = mapDashboardPeriod(dateRangeId);
   const token = getAuthToken();
@@ -643,6 +644,9 @@ export async function fetchDashboardSummary(
     const params = new URLSearchParams({ period: mappedPeriod });
     if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
       params.set('warehouseId', warehouseId);
+    }
+    if (branchId && branchId !== 'ALL' && UUID_REGEX.test(branchId)) {
+      params.set('branchId', branchId);
     }
     if (mappedPeriod === 'custom') {
       if (customRange?.from) params.set('fromDate', customRange.from);

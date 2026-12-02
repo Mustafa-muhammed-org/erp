@@ -17,6 +17,7 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly IShiftAutomationService? _shiftAutomationService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IBranchContextService? _branchContextService;
 
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
@@ -30,7 +31,8 @@ public class DiscountEngineService : IDiscountEngineService
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
         IShiftAutomationService? shiftAutomationService = null,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IBranchContextService? branchContextService = null)
     {
         _context = context;
         _logger = logger;
@@ -40,6 +42,7 @@ public class DiscountEngineService : IDiscountEngineService
         _auditLogService = auditLogService;
         _shiftAutomationService = shiftAutomationService;
         _realtimePublisher = realtimePublisher;
+        _branchContextService = branchContextService;
     }
 
     /// <summary>
@@ -315,12 +318,33 @@ public class DiscountEngineService : IDiscountEngineService
             throw new ApplicationException("لا يمكن إتمام البيع: سلة المواد فارغة.");
         }
 
+        Guid? resolvedBranchId = request.BranchId ?? warehouse.BranchId;
+        if (_branchContextService != null)
+        {
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success)
+            {
+                if (branchAccess.HttpStatusCode == StatusCodes.Status403Forbidden &&
+                    string.Equals(branchAccess.ErrorCode, "ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED");
+                }
+                throw new ApplicationException(branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED");
+            }
+            resolvedBranchId = branchAccess.EffectiveBranchId ?? resolvedBranchId;
+        }
+
+        if (!resolvedBranchId.HasValue || resolvedBranchId.Value == Guid.Empty)
+        {
+            throw new ApplicationException("ERR_BRANCH_REQUIRED");
+        }
+
         bool isPosSource = request.Source == InvoiceSource.POS;
         if (isPosSource && _shiftAutomationService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
         {
             var shiftRes = await _shiftAutomationService.EnsureActiveShiftForPosCheckoutAsync(
                 warehouse.TenantId.Value,
-                branchId: null,
+                branchId: resolvedBranchId,
                 requestedShiftId: request.ShiftId,
                 actorId: request.CashierId,
                 actorName: request.CashierName);
@@ -474,6 +498,7 @@ public class DiscountEngineService : IDiscountEngineService
             var salesInvoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
+                BranchId = resolvedBranchId,
                 WarehouseId = request.WarehouseId,
                 DispenseMode = isWarehouseDispatch ? "WAREHOUSE_DISPATCH" : "IN_STORE",
                 FulfillmentStatus = isWarehouseDispatch ? "PENDING_DISPATCH" : "FULFILLED",
@@ -490,6 +515,7 @@ public class DiscountEngineService : IDiscountEngineService
             var stockMovement = new StockMovement
             {
                 MovementNumber = $"MOV-{invoiceNumber}",
+                BranchId = resolvedBranchId,
                 MovementType = "POS Sale",
                 FromWarehouseId = fulfillmentWarehouseId,
                 ToWarehouseId = null,
@@ -1513,7 +1539,8 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 var defaultBoxId = await _context.CashBoxes
                     .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => cb.IsDefaultPos)
+                    .OrderByDescending(cb => salesInvoice.BranchId.HasValue && cb.BranchId == salesInvoice.BranchId)
+                    .ThenByDescending(cb => cb.IsDefaultPos)
                     .ThenByDescending(cb => cb.AccountType == "Cashbox")
                     .ThenBy(cb => cb.Code)
                     .Select(cb => (Guid?)cb.Id)
@@ -1535,6 +1562,7 @@ public class DiscountEngineService : IDiscountEngineService
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     TenantId = tenantId,
+                    BranchId = salesInvoice.BranchId ?? cashBox.BranchId,
                     CashBoxId = cashBox.Id,
                     CustomerId = customer.Id,
                     TransactionType = "RECEIPT",
@@ -1566,7 +1594,8 @@ public class DiscountEngineService : IDiscountEngineService
                 var preferredType = isWallet ? "DigitalWallet" : "BankAccount";
                 var defaultBankId = await _context.CashBoxes
                     .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => cb.AccountType == preferredType)
+                    .OrderByDescending(cb => salesInvoice.BranchId.HasValue && cb.BranchId == salesInvoice.BranchId)
+                    .ThenByDescending(cb => cb.AccountType == preferredType)
                     .ThenByDescending(cb => cb.IsDefaultPos)
                     .ThenBy(cb => cb.Code)
                     .Select(cb => (Guid?)cb.Id)
@@ -1588,6 +1617,7 @@ public class DiscountEngineService : IDiscountEngineService
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     TenantId = tenantId,
+                    BranchId = salesInvoice.BranchId ?? bankAccount.BranchId,
                     CashBoxId = bankAccount.Id,
                     CustomerId = customer.Id,
                     TransactionType = "RECEIPT",
@@ -1675,7 +1705,8 @@ public class DiscountEngineService : IDiscountEngineService
                 }
                 cashBox ??= await _context.CashBoxes
                     .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => cb.IsDefaultPos)
+                    .OrderByDescending(cb => salesInvoice.BranchId.HasValue && cb.BranchId == salesInvoice.BranchId)
+                    .ThenByDescending(cb => cb.IsDefaultPos)
                     .ThenByDescending(cb => cb.AccountType == "Cashbox")
                     .ThenBy(cb => cb.Code)
                     .FirstOrDefaultAsync();
@@ -1689,6 +1720,7 @@ public class DiscountEngineService : IDiscountEngineService
                     _context.TreasuryTransactions.Add(new TreasuryTransaction
                     {
                         TenantId = tenantId,
+                        BranchId = salesInvoice.BranchId ?? cashBox.BranchId,
                         CashBoxId = cashBox.Id,
                         TransactionType = "RECEIPT",
                         Amount = downPayment,

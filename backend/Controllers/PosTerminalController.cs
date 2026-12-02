@@ -19,6 +19,7 @@ public class PosTerminalController : ControllerBase
     private readonly ISerialTrackingService _serialTrackingService;
     private readonly IShiftAutomationService _shiftAutomation;
     private readonly IFeatureGateService _featureGateService;
+    private readonly IBranchContextService _branchContext;
     private readonly AppDbContext _context;
     private readonly ILogger<PosTerminalController> _logger;
 
@@ -27,6 +28,7 @@ public class PosTerminalController : ControllerBase
         ISerialTrackingService serialTrackingService,
         IShiftAutomationService shiftAutomation,
         IFeatureGateService featureGateService,
+        IBranchContextService branchContext,
         AppDbContext context,
         ILogger<PosTerminalController> logger)
     {
@@ -34,6 +36,7 @@ public class PosTerminalController : ControllerBase
         _serialTrackingService = serialTrackingService;
         _shiftAutomation = shiftAutomation;
         _featureGateService = featureGateService;
+        _branchContext = branchContext;
         _context = context;
         _logger = logger;
     }
@@ -173,6 +176,18 @@ public class PosTerminalController : ControllerBase
 
         request.Source = InvoiceSource.POS;
 
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+        request.BranchId = branchAccess.EffectiveBranchId;
+
         try
         {
             var invoice = await _discountEngine.CreatePosInvoiceAsync(request);
@@ -180,7 +195,13 @@ public class PosTerminalController : ControllerBase
         }
         catch (ApplicationException ex)
         {
-            var errorCode = ex.Message.Contains("ERR_OUTSIDE_SHIFT_HOURS")
+            var errorCode = ex.Message.Contains("ERR_BRANCH_REQUIRED")
+                ? "ERR_BRANCH_REQUIRED"
+                : ex.Message.Contains("ERR_BRANCH_INACTIVE")
+                ? "ERR_BRANCH_INACTIVE"
+                : ex.Message.Contains("ERR_BRANCH_NOT_FOUND")
+                ? "ERR_BRANCH_NOT_FOUND"
+                : ex.Message.Contains("ERR_OUTSIDE_SHIFT_HOURS")
                 ? "ERR_OUTSIDE_SHIFT_HOURS"
                 : ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
                 ? "ERR_NO_ACTIVE_SHIFT"
@@ -234,10 +255,13 @@ public class PosTerminalController : ControllerBase
         }
         catch (UnauthorizedAccessException ex)
         {
-            _logger.LogWarning(ex, "Unauthorized tenant/PIN access during POS invoice creation");
+            _logger.LogWarning(ex, "Unauthorized tenant/PIN/branch access during POS invoice creation");
+            var errCode = ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
+                ? "ERR_BRANCH_ACCESS_DENIED"
+                : "ERR_UNAUTHORIZED_TENANT_OP";
             return StatusCode(403, new
             {
-                errorCode = "ERR_UNAUTHORIZED_TENANT_OP",
+                errorCode = errCode,
                 message = ex.Message
             });
         }
@@ -282,7 +306,13 @@ public class PosTerminalController : ControllerBase
 
         try
         {
-            var res = await _shiftAutomation.GetConfigurationAsync(tenantId.Value, ResolveAuthenticatedBranchId(), ct);
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftConfigurationDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var res = await _shiftAutomation.GetConfigurationAsync(tenantId.Value, branchAccess.EffectiveBranchId, ct);
             return Ok(res);
         }
         catch (Exception ex)
@@ -330,7 +360,13 @@ public class PosTerminalController : ControllerBase
             }
 
             var (_, actorName) = ResolveAuthenticatedActor();
-            var effectiveBranchId = request?.BranchId ?? ResolveAuthenticatedBranchId();
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request?.BranchId, requireSingleBranch: true, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftConfigurationDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var effectiveBranchId = branchAccess.EffectiveBranchId;
             var normalizedReq = request == null
                 ? null!
                 : request with { BranchId = effectiveBranchId };
@@ -365,7 +401,13 @@ public class PosTerminalController : ControllerBase
 
         try
         {
-            var res = await _shiftAutomation.GetActiveShiftStatusAsync(tenantId.Value, ResolveAuthenticatedBranchId(), ct);
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ActiveShiftStatusDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var res = await _shiftAutomation.GetActiveShiftStatusAsync(tenantId.Value, branchAccess.EffectiveBranchId, ct);
             return Ok(res);
         }
         catch (Exception ex)
@@ -394,9 +436,15 @@ public class PosTerminalController : ControllerBase
         try
         {
             var (actorId, actorName) = ResolveAuthenticatedActor();
-            if (request != null && !request.BranchId.HasValue)
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request?.BranchId, requireSingleBranch: true, ct: ct);
+            if (!branchAccess.Success)
             {
-                request.BranchId = ResolveAuthenticatedBranchId();
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftAuditRecordDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            if (request != null)
+            {
+                request.BranchId = branchAccess.EffectiveBranchId;
             }
 
             var res = await _shiftAutomation.OpenShiftManuallyAsync(tenantId.Value, request!, actorId, actorName, ct);
@@ -446,6 +494,15 @@ public class PosTerminalController : ControllerBase
             .FirstOrDefaultAsync(s =>
                 s.TenantId == tenantId.Value &&
                 (s.ShiftCode == normalizedShiftId || (parsedShiftGuid != Guid.Empty && s.Id == parsedShiftGuid)), ct);
+
+        if (shiftEntity?.BranchId != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(shiftEntity.BranchId, requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftBreakdownSummaryDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+        }
 
         var shiftCodeMatch = shiftEntity?.ShiftCode ?? normalizedShiftId;
         var shiftIdMatch = shiftEntity?.Id.ToString() ?? normalizedShiftId;
@@ -631,7 +688,13 @@ public class PosTerminalController : ControllerBase
 
         try
         {
-            var res = await _shiftAutomation.GetShiftHistoryAsync(tenantId.Value, ResolveAuthenticatedBranchId(), page, pageSize, ct);
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<List<ShiftAuditRecordDto>>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var res = await _shiftAutomation.GetShiftHistoryAsync(tenantId.Value, branchAccess.EffectiveBranchId, page, pageSize, ct);
             return Ok(res);
         }
         catch (Exception ex)

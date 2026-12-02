@@ -82,6 +82,10 @@ public class AppDbContext : DbContext
     public DbSet<DefectiveItem> DefectiveItems => Set<DefectiveItem>();
     public DbSet<UserRefreshToken> UserRefreshTokens => Set<UserRefreshToken>();
     public DbSet<OtpVerification> OtpVerifications => Set<OtpVerification>();
+    public DbSet<Branch> Branches => Set<Branch>();
+    public DbSet<UserBranch> UserBranches => Set<UserBranch>();
+    public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
+    public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -815,6 +819,71 @@ public class AppDbContext : DbContext
         {
             entity.HasIndex(o => new { o.Email, o.Purpose, o.CreatedAtUtc });
             entity.HasIndex(o => new { o.Email, o.Purpose, o.IsUsed, o.ExpiresAtUtc });
+        });
+
+        modelBuilder.Entity<Branch>(entity =>
+        {
+            entity.HasIndex(b => new { b.TenantId, b.Code }).IsUnique();
+            entity.HasIndex(b => new { b.TenantId, b.IsActive });
+        });
+
+        modelBuilder.Entity<UserBranch>(entity =>
+        {
+            entity.HasIndex(ub => new { ub.UserId, ub.BranchId }).IsUnique();
+            entity.HasIndex(ub => new { ub.TenantId, ub.UserId });
+            entity.HasIndex(ub => new { ub.TenantId, ub.BranchId });
+
+            entity.HasOne(ub => ub.User)
+                .WithMany()
+                .HasForeignKey(ub => ub.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(ub => ub.Branch)
+                .WithMany(b => b.UserAssignments)
+                .HasForeignKey(ub => ub.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockTransfer>(entity =>
+        {
+            entity.HasIndex(st => new { st.TenantId, st.TransferNumber }).IsUnique();
+            entity.HasIndex(st => new { st.TenantId, st.Status, st.CreatedAtUtc });
+
+            entity.HasOne(st => st.FromBranch)
+                .WithMany()
+                .HasForeignKey(st => st.FromBranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(st => st.ToBranch)
+                .WithMany()
+                .HasForeignKey(st => st.ToBranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(st => st.FromWarehouse)
+                .WithMany()
+                .HasForeignKey(st => st.FromWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(st => st.ToWarehouse)
+                .WithMany()
+                .HasForeignKey(st => st.ToWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockTransferItem>(entity =>
+        {
+            entity.HasIndex(sti => sti.TransferId);
+            entity.Property(sti => sti.UnitCost).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(sti => sti.Transfer)
+                .WithMany(st => st.Items)
+                .HasForeignKey(sti => sti.TransferId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(sti => sti.Product)
+                .WithMany()
+                .HasForeignKey(sti => sti.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

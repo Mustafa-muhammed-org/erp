@@ -1,579 +1,496 @@
-"use client";
-
-import React, { useState, useEffect } from 'react';
-import { 
-  X, 
-  Truck, 
-  MapPin, 
-  ArrowLeft, 
-  ArrowRight, 
-  User, 
-  Package, 
-  Plus, 
-  Trash2, 
-  AlertCircle, 
-  Send,
-  Phone,
-  FileText,
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   Boxes,
-  CheckCircle2
+  Building2,
+  Loader2,
+  Package,
+  Plus,
+  Send,
+  Trash2,
+  Warehouse as WarehouseIcon,
+  X,
 } from 'lucide-react';
-import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
+import { DialogContent, DialogOverlay, DialogPortal } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Product, Warehouse } from '../../types/warehouse';
-import { TransferItem, TransferRecord } from '../views/TransfersView';
-import { localizeWarehouse } from '../../lib/localeHelpers';
+import { getTenantAuthHeaders } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
+import { formatLatinNumber } from '../../lib/formatters';
+import {
+  BranchRecord,
+  StockTransferDto,
+  dispatchStockTransfer,
+  fetchAllBranches,
+  formatBranchErrorMessage,
+} from '../../services/branchService';
+import { useBranch } from '../../context/BranchContext';
+
+interface SimpleWarehouseOption {
+  id: string;
+  code: string;
+  name: string;
+  branchId?: string | null;
+}
+
+interface CargoDraftItem {
+  productId: string;
+  sku: string;
+  name: string;
+  quantity: number;
+  availableStock: number;
+}
 
 interface CreateTransferModalProps {
   isOpen: boolean;
   onClose: () => void;
   lang?: 'en' | 'ar';
-  warehouses: Warehouse[];
-  products: Product[];
-  onCreateTransfer: (record: TransferRecord) => void;
+  warehouses?: Warehouse[];
+  products?: Product[];
+  onCreated?: (transfer: StockTransferDto) => void;
 }
 
 export default function CreateTransferModal({
   isOpen,
   onClose,
   lang = 'ar',
-  warehouses = [],
   products = [],
-  onCreateTransfer
+  onCreated,
 }: CreateTransferModalProps) {
   const isAr = lang === 'ar';
+  const { activeBranchId, isAllBranchesMode } = useBranch();
 
-  const [fromWh, setFromWh] = useState('');
-  const [toWh, setToWh] = useState('');
-  const [driverName, setDriverName] = useState('');
-  const [driverPhone, setDriverPhone] = useState('');
-  const [truckPlate, setTruckPlate] = useState('');
+  const [branches, setBranches] = useState<BranchRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<SimpleWarehouseOption[]>([]);
+  const [isLoadingRefs, setIsLoadingRefs] = useState(false);
+
+  const [fromBranchId, setFromBranchId] = useState('');
+  const [fromWhId, setFromWhId] = useState('');
+  const [toBranchId, setToBranchId] = useState('');
+  const [toWhId, setToWhId] = useState('');
   const [notes, setNotes] = useState('');
-  const [status, setStatus] = useState<'In-Transit' | 'Pending'>('In-Transit');
 
-  // Cargo builder
   const [selectedProdId, setSelectedProdId] = useState('');
   const [itemQty, setItemQty] = useState(1);
-  const [cargoItems, setCargoItems] = useState<TransferItem[]>([]);
-  const [cargoError, setCargoError] = useState('');
+  const [cargoItems, setCargoItems] = useState<CargoDraftItem[]>([]);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Initialize and synchronize warehouses
   useEffect(() => {
-    if (isOpen && warehouses.length > 0) {
-      const defaultFrom = warehouses[0]?.id || '';
-      const otherWh = warehouses.find(w => w.id !== defaultFrom);
-      setFromWh(defaultFrom);
-      setToWh(otherWh?.id || '');
-      setCargoItems([]);
-      setCargoError('');
-      setSelectedProdId('');
-      setItemQty(1);
-      setDriverName('');
-      setDriverPhone('');
-      setTruckPlate('');
-      setNotes('');
-      setStatus('In-Transit');
-    }
-  }, [isOpen, warehouses]);
+    if (!isOpen) return;
+    let active = true;
+    setIsLoadingRefs(true);
+    setErrorMsg('');
+    setCargoItems([]);
+    setSelectedProdId('');
+    setItemQty(1);
+    setNotes('');
+
+    const headers = getTenantAuthHeaders();
+    Promise.all([
+      fetchAllBranches(false),
+      fetch('/api/v1/warehouses?allBranches=true', { headers }).then((r) => (r.ok ? r.json() : [])),
+    ])
+      .then(([branchRes, whRaw]) => {
+        if (!active) return;
+        const activeBranches = (branchRes.branches || []).filter((b) => b.isActive);
+        const whList: SimpleWarehouseOption[] = Array.isArray(whRaw)
+          ? whRaw
+              .filter((w: any) => w?.id && w.id !== 'WH-01')
+              .map((w: any) => ({
+                id: String(w.id),
+                code: String(w.code || ''),
+                name: String(w.name || w.nameAr || w.code || ''),
+                branchId: w.branchId ? String(w.branchId) : null,
+              }))
+          : [];
+
+        setBranches(activeBranches);
+        setWarehouses(whList);
+
+        const defaultFromBranch =
+          (!isAllBranchesMode &&
+            activeBranchId &&
+            activeBranches.find((b) => b.id === activeBranchId)?.id) ||
+          activeBranches[0]?.id ||
+          '';
+
+        const defaultFromObj = activeBranches.find((b) => b.id === defaultFromBranch);
+        const defaultToObj = activeBranches.find((b) => b.id !== defaultFromBranch) || defaultFromObj;
+
+        setFromBranchId(defaultFromBranch);
+        setToBranchId(defaultToObj?.id || '');
+
+        const fromDefaultWh =
+          defaultFromObj?.defaultWarehouseId ||
+          whList.find((w) => w.branchId === defaultFromBranch)?.id ||
+          whList[0]?.id ||
+          '';
+        setFromWhId(fromDefaultWh);
+
+        const toDefaultWh =
+          (defaultToObj?.defaultWarehouseId && defaultToObj.defaultWarehouseId !== fromDefaultWh
+            ? defaultToObj.defaultWarehouseId
+            : undefined) ||
+          whList.find((w) => w.branchId === defaultToObj?.id && w.id !== fromDefaultWh)?.id ||
+          whList.find((w) => w.id !== fromDefaultWh)?.id ||
+          '';
+        setToWhId(toDefaultWh);
+      })
+      .catch((err) => {
+        if (active) setErrorMsg(formatBranchErrorMessage(err, lang));
+      })
+      .finally(() => {
+        if (active) setIsLoadingRefs(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, activeBranchId, isAllBranchesMode, lang]);
+
+  const physicalProducts = useMemo(
+    () => products.filter((p) => !p.isBundle),
+    [products]
+  );
+
+  const fromWarehouses = useMemo(() => {
+    const matched = warehouses.filter((w) => !fromBranchId || !w.branchId || w.branchId === fromBranchId);
+    return matched.length > 0 ? matched : warehouses;
+  }, [warehouses, fromBranchId]);
+
+  const toWarehouses = useMemo(() => {
+    const matched = warehouses.filter((w) => !toBranchId || !w.branchId || w.branchId === toBranchId);
+    return matched.length > 0 ? matched : warehouses;
+  }, [warehouses, toBranchId]);
 
   if (!isOpen) return null;
 
-  // Filter physical products for the chosen origin warehouse (exclude virtual bundles)
-  const availableSourceProducts = products.filter(
-    p => !p.isBundle && (p.warehouseId === fromWh || !p.warehouseId)
-  );
+  const handleFromBranchChange = (nextBranchId: string) => {
+    setFromBranchId(nextBranchId);
+    const branchObj = branches.find((b) => b.id === nextBranchId);
+    const nextWh =
+      branchObj?.defaultWarehouseId ||
+      warehouses.find((w) => w.branchId === nextBranchId)?.id ||
+      fromWhId;
+    if (nextWh) setFromWhId(nextWh);
+  };
+
+  const handleToBranchChange = (nextBranchId: string) => {
+    setToBranchId(nextBranchId);
+    const branchObj = branches.find((b) => b.id === nextBranchId);
+    const nextWh =
+      (branchObj?.defaultWarehouseId && branchObj.defaultWarehouseId !== fromWhId
+        ? branchObj.defaultWarehouseId
+        : undefined) ||
+      warehouses.find((w) => w.branchId === nextBranchId && w.id !== fromWhId)?.id ||
+      toWhId;
+    if (nextWh) setToWhId(nextWh);
+  };
 
   const handleAddCargoItem = () => {
-    setCargoError('');
+    setErrorMsg('');
     if (!selectedProdId) {
-      setCargoError(isAr ? 'يرجى اختيار مادة من القائمة أولاً' : 'Please select an item first');
+      setErrorMsg(getTranslation(lang, 'stockTransfers.selectProductFirstError'));
       return;
     }
 
-    const prod = products.find(p => p.id === selectedProdId);
+    const prod = physicalProducts.find((p) => p.id === selectedProdId);
     if (!prod) return;
 
-    if (itemQty <= 0) {
-      setCargoError(isAr ? 'يجب إدخال كمية صحيحة أكبر من الصفر' : 'Quantity must be greater than zero');
+    const qtyInt = Math.floor(Number(itemQty));
+    if (!Number.isFinite(qtyInt) || qtyInt <= 0) {
+      setErrorMsg(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_INVALID_QUANTITY'));
       return;
     }
 
-    const alreadyInCargo = cargoItems.filter(i => i.sku === prod.sku).reduce((s, i) => s + i.qty, 0);
-    const totalRequested = alreadyInCargo + itemQty;
-
-    if (totalRequested > prod.currentStock) {
-      setCargoError(
-        isAr 
-          ? `الكمية المطلوبة (${totalRequested}) تتجاوز الرصيد المتوفر في المستودع (${prod.currentStock})!`
-          : `Requested qty (${totalRequested}) exceeds warehouse stock (${prod.currentStock})!`
-      );
+    if (cargoItems.some((c) => c.productId === prod.id)) {
+      setErrorMsg(getTranslation(lang, 'errors.ERR.BRANCH.ERR_DUPLICATE_TRANSFER_ITEM'));
       return;
     }
 
-    const existingIndex = cargoItems.findIndex(i => i.sku === prod.sku);
-    if (existingIndex >= 0) {
-      const updatedCargo = [...cargoItems];
-      updatedCargo[existingIndex].qty += itemQty;
-      setCargoItems(updatedCargo);
-    } else {
-      setCargoItems(prev => [
-        ...prev,
-        {
-          productId: prod.id,
-          sku: prod.sku,
-          name: prod.nameAr || prod.nameEn || prod.sku,
-          qty: itemQty,
-          unit: prod.unit || (isAr ? 'قطعة' : 'pcs')
-        }
-      ]);
-    }
-
+    setCargoItems((prev) => [
+      ...prev,
+      {
+        productId: prod.id,
+        sku: prod.sku,
+        name: isAr ? prod.nameAr : prod.nameEn || prod.nameAr,
+        quantity: qtyInt,
+        availableStock: prod.currentStock,
+      },
+    ]);
     setSelectedProdId('');
     setItemQty(1);
   };
 
-  const handleRemoveCargoItem = (sku: string) => {
-    setCargoItems(prev => prev.filter(i => i.sku !== sku));
+  const handleRemoveCargoItem = (productId: string) => {
+    setCargoItems((prev) => prev.filter((item) => item.productId !== productId));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCargoError('');
+    setErrorMsg('');
 
-    if (!fromWh || !toWh) {
-      setCargoError(isAr ? 'يرجى تحديد مستودع الشحن ومستودع الاستلام' : 'Please select origin and destination hubs');
+    if (!fromBranchId || !toBranchId || !fromWhId || !toWhId) {
+      setErrorMsg(getTranslation(lang, 'stockTransfers.selectRouteError'));
       return;
     }
 
-    if (fromWh === toWh) {
-      setCargoError(isAr ? 'لا يمكن اختيار نفس المستودع كمصدر ووجهة' : 'Origin and destination cannot be the same');
-      return;
-    }
-
-    if (!driverName.trim()) {
-      setCargoError(isAr ? 'يرجى إدخال اسم السائق المسؤول عن الشحنة' : 'Driver name is required');
+    if (fromWhId === toWhId) {
+      setErrorMsg(getTranslation(lang, 'errors.ERR.BRANCH.ERR_SAME_TRANSFER_WAREHOUSE'));
       return;
     }
 
     if (cargoItems.length === 0) {
-      setCargoError(isAr ? 'يجب إضافة صنف واحد على الأقل إلى حمولة الشاحنة' : 'Add at least one item to cargo manifest');
+      setErrorMsg(getTranslation(lang, 'errors.ERR.BRANCH.ERR_TRANSFER_ITEMS_REQUIRED'));
       return;
     }
 
-    const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
-    const estimatedArrival = new Date(Date.now() + 6 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 16);
-    const transferNum = `TRF-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`;
-
-    const newRecord: TransferRecord = {
-      id: `TR-${Date.now().toString().slice(-4)}`,
-      transferNumber: transferNum,
-      fromWarehouse: fromWh,
-      toWarehouse: toWh,
-      status: status,
-      dispatchDate: nowStr,
-      estimatedArrival: estimatedArrival,
-      driverName: driverName.trim(),
-      driverPhone: driverPhone.trim() || undefined,
-      truckPlate: truckPlate.trim() || (isAr ? 'شاحنة نقل معتمدة' : 'Standard Freight Truck'),
-      items: cargoItems,
-      notes: notes.trim() || undefined
-    };
-
-    onCreateTransfer(newRecord);
-    onClose();
+    setIsSubmitting(true);
+    try {
+      const created = await dispatchStockTransfer({
+        fromBranchId,
+        fromWarehouseId: fromWhId,
+        toBranchId,
+        toWarehouseId: toWhId,
+        items: cargoItems.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+        notes: notes.trim() || null,
+      });
+      onCreated?.(created);
+      onClose();
+    } catch (err) {
+      setErrorMsg(formatBranchErrorMessage(err, lang));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const rawWh = warehouses.find(w => w.id === fromWh)?.nameAr || warehouses.find(w => w.id === fromWh)?.nameEn || fromWh;
-  const fromWhName = localizeWarehouse(rawWh, lang);
-
-  const totalCargoUnits = cargoItems.reduce((s, i) => s + i.qty, 0);
+  const totalUnits = cargoItems.reduce((sum, i) => sum + i.quantity, 0);
 
   return (
     <DialogPortal>
       <DialogOverlay onClick={onClose} />
-      <DialogContent
-        className="w-full max-w-4xl bg-card border border-border/80 shadow-2xl rounded-2xl p-0 text-foreground overflow-hidden flex flex-col my-auto"
-        style={{
-          maxWidth: '860px',
-          width: '95%',
-          maxHeight: '92vh',
-          padding: 0,
-          borderRadius: '1rem',
-          backgroundColor: 'var(--card)',
-          color: 'var(--foreground)',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.45)'
-        }}
-        dir={isAr ? 'rtl' : 'ltr'}
-      >
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-3.5 border-b border-border bg-muted/40 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center border border-primary/20 shadow-xs shrink-0">
-              <Truck className="w-5 h-5" />
+      <DialogContent className="max-w-2xl p-0 overflow-hidden bg-card border-border shadow-2xl rounded-2xl">
+        <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+              <Send size={16} />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-foreground m-0 leading-tight">
-                  {isAr ? 'إصدار أمر مناقلة وشحن رسمي بين المستودعات' : 'Create Official Inter-Warehouse Freight Order'}
-                </h3>
-                <span 
-                  className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20"
-                  dir="ltr"
-                >
-                  TRF-WAYBILL
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground m-0 mt-0.5 leading-normal">
-                {isAr
-                  ? 'توثيق حركة النقل البري، فحص وتحديث الأرصدة، وتوليد بيان شحنة إلكتروني رسمي'
-                  : 'Digital freight waybill dispatch, live source deduction, and receiving hub ledger update'}
+              <h3 className="text-sm font-bold text-foreground m-0">
+                {getTranslation(lang, 'stockTransfers.createModalTitle')}
+              </h3>
+              <p className="text-[11px] text-muted-foreground m-0">
+                {getTranslation(lang, 'stockTransfers.createModalSubtitle')}
               </p>
             </div>
           </div>
-
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            size="icon"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
-            title={isAr ? 'إغلاق' : 'Close'}
+            className="p-1.5 rounded-lg text-muted-foreground hover:bg-muted"
           >
-            <X className="w-4 h-4" />
-          </Button>
+            <X size={16} />
+          </button>
         </div>
 
-        {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} autoComplete="off" className="flex flex-col flex-1 overflow-hidden">
-          <div className="p-5 overflow-y-auto max-h-[calc(92vh-125px)] space-y-3.5">
-            {/* Cargo Error Banner */}
-            {cargoError && (
-              <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold shadow-2xs">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{cargoError}</span>
-              </div>
-            )}
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-xs font-semibold flex items-center gap-2">
+              <AlertCircle size={15} className="shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
-            {/* SECTION 1: TRANSIT ROUTE (ORIGIN -> DESTINATION) */}
-            <div className="rounded-xl border border-border/80 bg-card p-3.5 space-y-3 shadow-2xs">
-              <div className="flex items-center justify-between text-xs font-bold text-foreground/90 pb-1 border-b border-border/50">
-                <div className="flex items-center gap-2">
-                  <MapPin className="w-3.5 h-3.5 text-primary" />
-                  <span>{isAr ? '1. مسار الشحنة والربط اللوجستي' : '1. Freight Route & Hub Connection'}</span>
-                </div>
-                <span className="text-[10px] font-semibold text-muted-foreground bg-muted/60 px-2 py-0.5 rounded-full border border-border/60">
-                  {isAr ? 'عزل المستودعين والتحقق التلقائي' : 'Hub Isolation Active'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-center">
-                {/* Origin Hub (Source) */}
-                <div className="p-3 rounded-lg border border-border/80 bg-background/50 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-muted-foreground">
-                      {isAr ? 'مستودع الشحن (المصدر)' : 'Origin Hub (Source)'}
-                    </span>
-                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/20">
-                      {isAr ? 'خصم الرصيد' : 'Deduct'}
-                    </span>
+          {isLoadingRefs ? (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Loader2 size={18} className="animate-spin text-primary" />
+              <span>{getTranslation(lang, 'branches.loadingLabel')}</span>
+            </div>
+          ) : (
+            <>
+              {/* Route: Source Branch/Warehouse -> Destination Branch/Warehouse */}
+              <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-end">
+                <div className="md:col-span-5 space-y-2 p-3 rounded-xl bg-muted/40 border border-border">
+                  <div className="text-[11px] font-bold text-muted-foreground flex items-center gap-1.5">
+                    <Building2 size={12} className="text-primary" />
+                    <span>{getTranslation(lang, 'stockTransfers.sourceSection')}</span>
                   </div>
-                  <select 
-                    value={fromWh} 
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setFromWh(val);
-                      setCargoItems([]); // Reset cargo items when source changes
-                      const remaining = warehouses.filter(w => w.id !== val);
-                      if (remaining.length > 0 && (!toWh || toWh === val || !remaining.some(w => w.id === toWh))) {
-                        setToWh(remaining[0].id);
-                      }
-                    }}
-                    className="w-full h-9 rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
+                  <select
+                    value={fromBranchId}
+                    onChange={(e) => handleFromBranchChange(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
                   >
-                    {warehouses.map(w => (
+                    <option value="">{getTranslation(lang, 'stockTransfers.chooseBranch')}</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground pt-1">
+                    <WarehouseIcon size={12} />
+                    <span>{getTranslation(lang, 'stockTransfers.sourceWarehouse')}</span>
+                  </div>
+                  <select
+                    value={fromWhId}
+                    onChange={(e) => setFromWhId(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
+                  >
+                    <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
+                    {fromWarehouses.map((w) => (
                       <option key={w.id} value={w.id}>
-                        {localizeWarehouse(w.nameAr || w.id, lang)}
+                        {w.code} — {w.name}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                {/* Transit Flow Arrow */}
-                <div className="flex sm:flex-col items-center justify-center gap-1 py-1">
-                  <div className="w-8 h-8 rounded-full bg-primary/10 text-primary border border-primary/20 flex items-center justify-center">
-                    {isAr ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
-                  </div>
-                  <span className="text-[9px] font-bold text-primary">
-                    {isAr ? 'تسيير' : 'Transit'}
-                  </span>
+                <div className="md:col-span-1 flex items-center justify-center py-2 text-primary">
+                  {isAr ? <ArrowLeft size={20} /> : <ArrowRight size={20} />}
                 </div>
 
-                {/* Destination Hub (Target) */}
-                <div className="p-3 rounded-lg border border-border/80 bg-background/50 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-muted-foreground">
-                      {isAr ? 'مستودع الاستلام (الوجهة)' : 'Destination Hub (Target)'}
-                    </span>
-                    <span className="text-[10px] font-bold text-primary bg-primary/10 px-1.5 py-0.2 rounded border border-primary/20">
-                      {isAr ? 'إيداع واستلام' : 'Receive'}
-                    </span>
+                <div className="md:col-span-5 space-y-2 p-3 rounded-xl bg-muted/40 border border-border">
+                  <div className="text-[11px] font-bold text-muted-foreground flex items-center gap-1.5">
+                    <Building2 size={12} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>{getTranslation(lang, 'stockTransfers.destinationSection')}</span>
                   </div>
-                  <select 
-                    value={toWh} 
-                    onChange={(e) => setToWh(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
+                  <select
+                    value={toBranchId}
+                    onChange={(e) => handleToBranchChange(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
                   >
-                    <option value="" disabled>{isAr ? '-- اختر مستودع الاستلام --' : '-- Choose destination warehouse --'}</option>
-                    {warehouses
-                      .filter(w => w.id !== fromWh)
-                      .map(w => (
-                        <option key={w.id} value={w.id}>
-                          {localizeWarehouse(w.nameAr || w.id, lang)}
-                        </option>
-                      ))}
+                    <option value="">{getTranslation(lang, 'stockTransfers.chooseBranch')}</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground pt-1">
+                    <WarehouseIcon size={12} />
+                    <span>{getTranslation(lang, 'stockTransfers.destinationWarehouse')}</span>
+                  </div>
+                  <select
+                    value={toWhId}
+                    onChange={(e) => setToWhId(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
+                  >
+                    <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
+                    {toWarehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.code} — {w.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
-            </div>
 
-            {/* SECTION 2: DRIVER & TRUCK DETAILS */}
-            <div className="rounded-xl border border-border/80 bg-card p-3.5 space-y-3 shadow-2xs">
-              <div className="flex items-center gap-2 text-xs font-bold text-foreground/90 pb-1 border-b border-border/50">
-                <User className="w-3.5 h-3.5 text-primary" />
-                <span>{isAr ? '2. بيانات السائق والمركبة المعتمدة' : '2. Carrier & Vehicle Dispatch Info'}</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Driver Name */}
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold text-foreground/80 block">
-                    {isAr ? 'اسم السائق المعتمد' : 'Driver Full Name'} *
+              {/* Cargo Item Picker */}
+              <div className="p-3.5 rounded-xl border border-border bg-muted/30 space-y-3">
+                <div className="flex items-center justify-between text-xs font-bold text-foreground">
+                  <span className="flex items-center gap-1.5">
+                    <Package size={14} className="text-primary" />
+                    <span>{getTranslation(lang, 'stockTransfers.itemsManifestLabel')}</span>
                   </span>
-                  <div className="relative">
-                    <Input 
-                      type="text" 
-                      required
-                      placeholder={getTranslation(lang, 'inventory.transfer.driverPlaceholder')}
-                      value={driverName}
-                      onChange={(e) => setDriverName(e.target.value)}
-                      className="h-9 bg-background border-border/80 px-2.5 text-xs font-medium"
-                    />
-                    <User className="w-3.5 h-3.5 absolute end-2.5 top-2.5 text-muted-foreground pointer-events-none" />
-                  </div>
+                  <span className="text-muted-foreground tabular-nums">
+                    {formatLatinNumber(totalUnits)} {getTranslation(lang, 'stockTransfers.unitsLabel')}
+                  </span>
                 </div>
 
-                {/* Driver Phone */}
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold text-foreground/80 block">
-                    {isAr ? 'رقم الهاتف' : 'Driver Phone'}
-                  </span>
-                  <div className="relative">
-                    <Input 
-                      type="text" 
-                      placeholder={isAr ? '0770 123 4567' : '0770 123 4567'}
-                      value={driverPhone}
-                      onChange={(e) => setDriverPhone(e.target.value)}
-                      className="h-9 bg-background border-border/80 px-2.5 text-xs font-mono"
-                      dir="ltr"
-                    />
-                    <Phone className="w-3.5 h-3.5 absolute end-2.5 top-2.5 text-muted-foreground pointer-events-none" />
-                  </div>
-                </div>
-
-                {/* Truck Plate */}
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold text-foreground/80 block">
-                    {isAr ? 'رقم اللوحة ونوع المركبة' : 'Truck Plate & Model'}
-                  </span>
-                  <div className="relative">
-                    <Input 
-                      type="text" 
-                      placeholder={isAr ? 'مثال: 12345 بغداد / شاحنة نقل' : 'e.g. TRK-8492 / Reefer Truck'}
-                      value={truckPlate}
-                      onChange={(e) => setTruckPlate(e.target.value)}
-                      className="h-9 bg-background border-border/80 px-2.5 text-xs font-medium"
-                    />
-                    <Truck className="w-3.5 h-3.5 absolute end-2.5 top-2.5 text-muted-foreground pointer-events-none" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* SECTION 3: CARGO MANIFEST BUILDER */}
-            <div className="rounded-xl border border-border/80 bg-card p-3.5 space-y-3 shadow-2xs">
-              <div className="flex items-center justify-between text-xs font-bold text-foreground/90 pb-1 border-b border-border/50">
-                <div className="flex items-center gap-2">
-                  <Package className="w-3.5 h-3.5 text-primary" />
-                  <span>{isAr ? '3. محتويات الشحنة وحمولة المركبة' : '3. Cargo Load & Freight Manifest'}</span>
-                </div>
-                <span className="text-[11px] text-muted-foreground bg-muted/60 px-2.5 py-0.5 rounded-full border border-border/60">
-                  {isAr ? 'المخزن المصدر: ' : 'Source Hub: '}
-                  <strong className="text-foreground">{fromWhName}</strong>
-                </span>
-              </div>
-
-              {/* Add Item Single Line Form */}
-              <div className="grid grid-cols-1 sm:grid-cols-[1fr_100px_auto] gap-2 items-end">
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold text-foreground/80 block">
-                    {isAr ? 'اختر الصنف من المستودع المصدر:' : 'Select Product from Source:'}
-                  </span>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                   <select
                     value={selectedProdId}
                     onChange={(e) => setSelectedProdId(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
+                    className="flex-1 min-w-[180px] h-9 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground"
                   >
-                    <option value="">{isAr ? '-- اختر مادة لتحميلها للشاحنة --' : '-- Choose product to load --'}</option>
-                    {availableSourceProducts.map(p => (
-                      <option key={p.id} value={p.id} disabled={p.currentStock <= 0}>
-                        {p.nameAr || p.nameEn || p.sku} ({p.sku}) — [{isAr ? 'الرصيد المتاح:' : 'Stock:'} {p.currentStock} {p.unit || ''}]
+                    <option value="">{getTranslation(lang, 'stockTransfers.selectProductOption')}</option>
+                    {physicalProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.sku} — {isAr ? p.nameAr : p.nameEn || p.nameAr}
                       </option>
                     ))}
                   </select>
-                </div>
 
-                <div className="space-y-1">
-                  <span className="text-[11px] font-semibold text-foreground/80 block">
-                    {isAr ? 'الكمية:' : 'Qty:'}
-                  </span>
-                  <Input 
-                    type="number" 
-                    min="1"
+                  <Input
+                    type="number"
+                    min={1}
                     value={itemQty}
-                    onChange={(e) => setItemQty(Math.max(1, parseInt(e.target.value) || 1))}
-                    className="h-9 bg-background border-border/80 px-2 text-center text-xs font-mono font-bold"
+                    onChange={(e) => setItemQty(Number(e.target.value) || 1)}
+                    className="w-24 h-9 text-xs text-center font-bold tabular-nums"
+                    dir="ltr"
                   />
-                </div>
 
-                <div>
                   <Button
                     type="button"
+                    variant="outline"
                     onClick={handleAddCargoItem}
-                    className="h-9 px-4 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs flex items-center gap-1.5"
+                    className="h-9 px-3 text-xs font-bold gap-1 shrink-0"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>{isAr ? 'إضافة للشحنة' : 'Add to Cargo'}</span>
+                    <Plus size={14} />
+                    <span>{getTranslation(lang, 'stockTransfers.addItemBtn')}</span>
                   </Button>
                 </div>
-              </div>
 
-              {/* Cargo Table / List */}
-              <div className="rounded-lg border border-border/80 bg-background overflow-hidden shadow-2xs">
-                <div className="grid grid-cols-[1.2fr_2fr_1fr_1fr_48px] px-3 py-2 bg-muted/60 text-[11px] font-bold text-muted-foreground border-b border-border/60">
-                  <span>{isAr ? 'رمز المادة (SKU)' : 'SKU'}</span>
-                  <span>{isAr ? 'اسم الصنف' : 'Product Name'}</span>
-                  <span className="text-center">{isAr ? 'الكمية' : 'Qty'}</span>
-                  <span className="text-center">{isAr ? 'الوحدة' : 'Unit'}</span>
-                  <span className="text-center">{isAr ? 'حذف' : 'Del'}</span>
-                </div>
-
-                {cargoItems.length === 0 ? (
-                  <div className="p-4 text-center text-muted-foreground flex items-center justify-center gap-2">
-                    <Package className="w-4 h-4 text-muted-foreground" />
-                    <span className="text-xs">
-                      {isAr ? 'حمولة الشاحنة فارغة حالياً — اختر الصنف والكمية واضغط "+ إضافة للشحنة"' : 'Cargo is empty — choose item and quantity above, then click Add'}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="max-h-[140px] overflow-y-auto divide-y divide-border/60">
-                    {cargoItems.map(item => (
-                      <div 
-                        key={item.sku}
-                        className="grid grid-cols-[1.2fr_2fr_1fr_1fr_48px] px-3 py-2 items-center text-xs hover:bg-muted/30 transition-colors"
+                {cargoItems.length > 0 && (
+                  <div className="divide-y divide-border/60 border border-border rounded-lg bg-background overflow-hidden">
+                    {cargoItems.map((item) => (
+                      <div
+                        key={item.productId}
+                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
                       >
-                        <span className="font-mono text-primary font-bold" dir="ltr">{item.sku}</span>
-                        <span className="font-semibold text-foreground truncate" title={item.name}>{item.name}</span>
-                        <span className="text-center text-primary font-mono font-extrabold">{item.qty}</span>
-                        <span className="text-center text-muted-foreground font-medium">{item.unit}</span>
-                        <div className="text-center">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Boxes size={13} className="text-primary shrink-0" />
+                          <span className="font-mono text-[11px] text-muted-foreground shrink-0" dir="ltr">
+                            {item.sku}
+                          </span>
+                          <span className="font-semibold text-foreground truncate" dir="auto">
+                            {item.name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="px-2 py-0.5 rounded bg-muted font-bold tabular-nums">
+                            {formatLatinNumber(item.quantity)}
+                          </span>
                           <button
                             type="button"
-                            onClick={() => handleRemoveCargoItem(item.sku)}
-                            title={isAr ? 'حذف من الشحنة' : 'Remove'}
-                            className="inline-flex items-center justify-center w-6 h-6 rounded bg-destructive/10 text-destructive hover:bg-destructive/20 transition-colors cursor-pointer"
+                            onClick={() => handleRemoveCargoItem(item.productId)}
+                            className="p-1 text-destructive hover:bg-destructive/10 rounded"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 size={13} />
                           </button>
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
-
-                {cargoItems.length > 0 && (
-                  <div className="flex items-center justify-between px-3 py-2 bg-muted/40 border-t border-border/60 text-xs font-bold text-foreground">
-                    <span>{isAr ? 'إجمالي محتويات الشحنة:' : 'Total Cargo Load:'}</span>
-                    <span className="text-primary font-mono font-extrabold">
-                      {totalCargoUnits} {isAr ? 'قطعة عبر' : 'units across'} {cargoItems.length} {isAr ? 'أصناف' : 'SKUs'}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* SECTION 4: STATUS & NOTES */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <span className="text-[11px] font-semibold text-foreground/80 block">
-                  {isAr ? 'حالة أمر النقل المبدئية' : 'Initial Dispatch State'}
-                </span>
-                <select
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as any)}
-                  className="w-full h-9 rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
-                >
-                  <option value="In-Transit">{isAr ? 'تسيير فوري (في الطريق)' : 'In-Transit (Immediate Dispatch)'}</option>
-                  <option value="Pending">{isAr ? 'قيد التجهيز في رصيف التحميل' : 'Pending (Loading Bay)'}</option>
-                </select>
               </div>
 
-              <div className="space-y-1">
-                <span className="text-[11px] font-semibold text-foreground/80 block">
-                  {isAr ? 'ملاحظات أو سبب المناقلة' : 'Transfer Reason & Notes'}
-                </span>
-                <Input 
-                  type="text" 
-                  placeholder={isAr ? 'مثال: مناقلة لتعويض نقص المخزون بناءً على طلب الفرع' : 'e.g. Urgent rebalance for customer order'}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground">
+                  {getTranslation(lang, 'stockTransfers.notesLabel')}
+                </label>
+                <Input
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="h-9 bg-background border-border/80 px-2.5 text-xs font-medium"
+                  placeholder={getTranslation(lang, 'stockTransfers.notesPlaceholder')}
+                  className="text-xs"
                 />
               </div>
-            </div>
-          </div>
+            </>
+          )}
 
-          {/* Modal Action Footer */}
-          <div className="flex items-center justify-between px-6 py-3.5 border-t border-border bg-muted/30 shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground font-medium">
-                {isAr ? 'حمولة الشحنة:' : 'Cargo Load:'}
-              </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
-                {totalCargoUnits} {isAr ? 'قطعة' : 'units'} ({cargoItems.length} {isAr ? 'أصناف' : 'SKUs'})
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onClose}
-                className="h-9 px-4 text-xs font-semibold"
-              >
-                {isAr ? 'إلغاء' : 'Cancel'}
-              </Button>
-
-              <Button
-                type="submit"
-                disabled={cargoItems.length === 0 || !driverName.trim()}
-                className="h-9 px-5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm flex items-center gap-2"
-              >
-                <Send className="w-4 h-4" />
-                <span>{isAr ? 'إصدار أمر المناقلة والشحن' : 'Issue Transfer Order'}</span>
-              </Button>
-            </div>
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+            <Button type="button" variant="outline" onClick={onClose}>
+              {getTranslation(lang, 'branches.cancelBtn')}
+            </Button>
+            <Button type="submit" disabled={isSubmitting || isLoadingRefs} className="gap-1.5">
+              {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+              <span>{getTranslation(lang, 'stockTransfers.dispatchNowBtn')}</span>
+            </Button>
           </div>
         </form>
       </DialogContent>

@@ -90,6 +90,7 @@ import { useTenantFeatures } from '../../hooks/useAuth';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { toast } from 'sonner';
 import TenantPrivacyCard from './TenantPrivacyCard';
+import BranchesManagementView from './BranchesManagementView';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -250,7 +251,7 @@ function StatusBadge({
 
 // ─── Tab IDs ──────────────────────────────────────────────────────────────────
 
-type TabId = 'company_identity' | 'financial_currency' | 'pos_hardware' | 'loyalty_program' | 'active_modules' | 'backup_restore';
+type TabId = 'company_identity' | 'branches' | 'financial_currency' | 'pos_hardware' | 'loyalty_program' | 'active_modules' | 'backup_restore';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -1225,6 +1226,12 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       icon: <Building2 className="w-4 h-4" />,
       labelAr: 'هوية المنشأة والفواتير',
       labelEn: 'Identity & Invoices',
+    },
+    {
+      id: 'branches',
+      icon: <Building2 className="w-4 h-4" />,
+      labelAr: getTranslation('ar', 'branches.tabTitle'),
+      labelEn: getTranslation('en', 'branches.tabTitle'),
     },
     {
       id: 'financial_currency',
@@ -2875,6 +2882,11 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             </>
           )}
         </div>
+      )}
+
+      {/* ── TAB 1B: Branches Management ──────────────────────────────────── */}
+      {activeTab === 'branches' && (
+        <BranchesManagementView lang={isAr ? 'ar' : 'en'} />
       )}
 
       {/* ── isDirty Sticky Action Bar ─────────────────────────────────────── */}

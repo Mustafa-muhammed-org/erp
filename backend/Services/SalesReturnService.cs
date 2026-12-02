@@ -32,6 +32,7 @@ public class SalesReturnService : ISalesReturnService
     private readonly IAuditLogService? _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IBranchContextService? _branchContext;
 
     public SalesReturnService(
         AppDbContext context,
@@ -40,7 +41,8 @@ public class SalesReturnService : ISalesReturnService
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
@@ -50,6 +52,7 @@ public class SalesReturnService : ISalesReturnService
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
+        _branchContext = branchContext;
     }
 
     public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null)
@@ -59,6 +62,26 @@ public class SalesReturnService : ISalesReturnService
             .AsNoTracking()
             .OrderByDescending(r => r.CreatedAt)
             .AsQueryable();
+
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return new List<RmaReturnResponseDto>();
+            }
+
+            if (branchAccess.EffectiveBranchId.HasValue)
+            {
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                query = query.Where(r => r.BranchId == filterBranchId);
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                query = query.Where(r => r.BranchId.HasValue && allowedIds.Contains(r.BranchId.Value));
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(decision) && !string.Equals(decision.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
         {
@@ -96,6 +119,21 @@ public class SalesReturnService : ISalesReturnService
                 ErrorCode = "ERR_INVOICE_NOT_FOUND",
                 Message = $"الفاتورة ({invoiceId}) غير موجودة."
             };
+        }
+
+        if (_branchContext != null && invoice.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return new SalesReturnOperationResult
+                {
+                    Success = false,
+                    StatusCode = branchAccess.HttpStatusCode,
+                    ErrorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    Message = "غير مصرح لك بالوصول إلى عمليات هذا الفرع."
+                };
+            }
         }
 
         // Validate product line item belongs to this invoice
@@ -262,6 +300,7 @@ public class SalesReturnService : ISalesReturnService
             var rmaRecord = new RmaReturnRequest
             {
                 RmaNumber = rmaNumber,
+                BranchId = invoice.BranchId ?? targetWarehouse.BranchId,
                 InvoiceId = invoice.Id,
                 InvoiceNumber = invoice.InvoiceNumber,
                 ProductId = invoiceItem.ProductId,
@@ -663,6 +702,7 @@ public class SalesReturnService : ISalesReturnService
         _context.TreasuryTransactions.Add(new TreasuryTransaction
         {
             TenantId = tenantId,
+            BranchId = rmaRecord.BranchId ?? invoice?.BranchId ?? cashBox.BranchId,
             CashBoxId = cashBox.Id,
             CustomerId = invoice?.CustomerId,
             TransactionType = "PAYMENT",
@@ -688,6 +728,7 @@ public class SalesReturnService : ISalesReturnService
         var stockMovement = new StockMovement
         {
             MovementNumber = $"MOV-{rmaRecord.RmaNumber}",
+            BranchId = rmaRecord.BranchId ?? targetWarehouse.BranchId,
             MovementType = "SalesReturn",
             FromWarehouseId = null,
             ToWarehouseId = targetWarehouse.Id,

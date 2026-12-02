@@ -27,6 +27,7 @@ public class InvoicesController : ControllerBase
     private readonly IDiscountEngineService _discountEngine;
     private readonly ILogger<InvoicesController> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InvoicesController(
@@ -35,6 +36,7 @@ public class InvoicesController : ControllerBase
         IDiscountEngineService discountEngine,
         ILogger<InvoicesController> logger,
         ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -42,6 +44,7 @@ public class InvoicesController : ControllerBase
         _discountEngine = discountEngine;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -59,10 +62,22 @@ public class InvoicesController : ControllerBase
     [HasPermission(Permissions.Sales.InvoicesView)]
     public async Task<ActionResult<IEnumerable<InvoiceSummaryDto>>> GetInvoices(
         [FromQuery] string? search,
-        [FromQuery] int limit = 200)
+        [FromQuery] int limit = 200,
+        [FromQuery] Guid? branchId = null)
     {
         try
         {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+
             var query = _context.SalesInvoices
                 .Include(i => i.Items)
                     .ThenInclude(it => it.Product)
@@ -70,6 +85,17 @@ public class InvoicesController : ControllerBase
                 .AsNoTracking()
                 .OrderByDescending(i => i.CreatedAt)
                 .AsQueryable();
+
+            if (branchAccess.EffectiveBranchId.HasValue)
+            {
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                query = query.Where(i => i.BranchId == filterBranchId);
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                query = query.Where(i => i.BranchId.HasValue && allowedIds.Contains(i.BranchId.Value));
+            }
 
             if (!string.IsNullOrWhiteSpace(search))
             {
@@ -84,11 +110,16 @@ public class InvoicesController : ControllerBase
             var warehouseNames = await _context.Warehouses
                 .AsNoTracking()
                 .ToDictionaryAsync(w => w.Id, w => w.Name);
+            var branchNames = await _context.Branches
+                .AsNoTracking()
+                .ToDictionaryAsync(b => b.Id, b => b.Name);
 
             var result = invoices.Select(i => new InvoiceSummaryDto
             {
                 Id = i.Id,
                 InvoiceNumber = i.InvoiceNumber,
+                BranchId = i.BranchId,
+                BranchName = i.BranchId.HasValue ? branchNames.GetValueOrDefault(i.BranchId.Value, string.Empty) : string.Empty,
                 CashierName = i.CashierName ?? "الكاشير",
                 CustomerId = i.CustomerId,
                 CustomerName = i.CustomerName ?? i.Customer?.Name,
@@ -144,14 +175,42 @@ public class InvoicesController : ControllerBase
 
         request.Source = InvoiceSource.StandardInvoice;
 
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+        request.BranchId = branchAccess.EffectiveBranchId;
+
         try
         {
             var created = await _discountEngine.CreatePosInvoiceAsync(request);
             return CreatedAtAction(nameof(GetInvoices), new { id = created.InvoiceId }, created);
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(403, new
+            {
+                errorCode = ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
+                    ? "ERR_BRANCH_ACCESS_DENIED"
+                    : "ERR_UNAUTHORIZED_TENANT_OP",
+                message = ex.Message
+            });
+        }
         catch (ApplicationException ex)
         {
-            var errorCode = ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
+            var errorCode = ex.Message.Contains("ERR_BRANCH_REQUIRED")
+                ? "ERR_BRANCH_REQUIRED"
+                : ex.Message.Contains("ERR_BRANCH_INACTIVE")
+                ? "ERR_BRANCH_INACTIVE"
+                : ex.Message.Contains("ERR_BRANCH_NOT_FOUND")
+                ? "ERR_BRANCH_NOT_FOUND"
+                : ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
                 ? "ERR_NO_ACTIVE_SHIFT"
                 : ex.Message.Contains("ERR_INSUFFICIENT_LOYALTY_POINTS")
                 ? "ERR_INSUFFICIENT_LOYALTY_POINTS"
@@ -377,6 +436,20 @@ public class InvoicesController : ControllerBase
         if (invoice == null)
             return NotFound(new { errorCode = "ERR_INVOICE_NOT_FOUND" });
 
+        if (invoice.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+        }
+
         var existingReturns = await _context.RmaReturnRequests
             .Where(r => r.InvoiceId == invoice.Id && r.Decision != "REJECTED")
             .ToListAsync();
@@ -431,6 +504,7 @@ public class InvoicesController : ControllerBase
             var stockMovement = new StockMovement
             {
                 MovementNumber = rmaNumber,
+                BranchId = invoice.BranchId ?? defaultWarehouse.BranchId,
                 MovementType = "IN",
                 ToWarehouseId = defaultWarehouse.Id,
                 ReferenceNumber = invoice.InvoiceNumber,
@@ -492,6 +566,7 @@ public class InvoicesController : ControllerBase
                 _context.RmaReturnRequests.Add(new RmaReturnRequest
                 {
                     RmaNumber = rmaNumber,
+                    BranchId = invoice.BranchId ?? defaultWarehouse.BranchId,
                     InvoiceId = invoice.Id,
                     InvoiceNumber = invoice.InvoiceNumber,
                     ProductId = invItem.ProductId,
@@ -544,6 +619,7 @@ public class InvoicesController : ControllerBase
                         cashBox.CurrentBalance -= totalRefund;
                         _context.TreasuryTransactions.Add(new TreasuryTransaction
                         {
+                            BranchId = invoice.BranchId ?? cashBox.BranchId,
                             CashBoxId = cashBox.Id,
                             CustomerId = invoice.CustomerId,
                             TransactionType = "REFUND",
@@ -679,6 +755,20 @@ public class InvoicesController : ControllerBase
         if (invoice == null)
             return NotFound(new { errorCode = "ERR_INVOICE_NOT_FOUND" });
 
+        if (invoice.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+        }
+
         if (string.Equals(invoice.ReturnStatus, "FULL_RETURN", StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { errorCode = "ERR_INVOICE_FULLY_RETURNED" });
 
@@ -794,6 +884,7 @@ public class InvoicesController : ControllerBase
                         cashBox.CurrentBalance += delta;
                         _context.TreasuryTransactions.Add(new TreasuryTransaction
                         {
+                            BranchId = invoice.BranchId ?? cashBox.BranchId,
                             CashBoxId = cashBox.Id,
                             CustomerId = invoice.CustomerId,
                             TransactionType = delta > 0 ? "RECEIPT" : "REFUND",
@@ -870,6 +961,8 @@ public class InvoiceSummaryDto
 {
     public Guid Id { get; set; }
     public string InvoiceNumber { get; set; } = string.Empty;
+    public Guid? BranchId { get; set; }
+    public string? BranchName { get; set; }
     public string CashierName { get; set; } = string.Empty;
     public Guid? CustomerId { get; set; }
     public string? CustomerName { get; set; }

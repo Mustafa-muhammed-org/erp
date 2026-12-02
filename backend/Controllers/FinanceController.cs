@@ -56,18 +56,21 @@ public class FinanceController : ControllerBase
     private readonly ILogger<FinanceController> _logger;
     private readonly IAuditLogService? _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public FinanceController(
         AppDbContext context,
         ILogger<FinanceController> logger,
         ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
         IAuditLogService? auditLogService = null,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
     }
@@ -114,18 +117,49 @@ public class FinanceController : ControllerBase
         await using var tx = await _context.Database.BeginTransactionAsync();
         try
         {
+            Guid? activeBranchId = null;
             CashBox? cashBox = null;
             if (request.CashBoxId.HasValue && request.CashBoxId.Value != Guid.Empty)
             {
                 cashBox = await _context.CashBoxes
                     .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {request.CashBoxId.Value} AND is_active = true FOR UPDATE")
                     .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
+
+                if (cashBox?.BranchId != null)
+                {
+                    var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false);
+                    if (!branchAccess.Success)
+                    {
+                        await tx.RollbackAsync();
+                        return StatusCode(branchAccess.HttpStatusCode, new
+                        {
+                            success = false,
+                            errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                            domain = branchAccess.Domain ?? "BRANCH"
+                        });
+                    }
+                    activeBranchId = branchAccess.EffectiveBranchId ?? cashBox.BranchId;
+                }
             }
             else
             {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+                if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+                {
+                    await tx.RollbackAsync();
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
+                activeBranchId = branchAccess.EffectiveBranchId.Value;
+
                 var defaultBoxId = await _context.CashBoxes
                     .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => cb.Currency.ToUpper() == resolvedCurrency)
+                    .OrderByDescending(cb => cb.BranchId == activeBranchId)
+                    .ThenByDescending(cb => cb.Currency.ToUpper() == resolvedCurrency)
                     .ThenByDescending(cb => cb.IsDefaultPos)
                     .ThenByDescending(cb => cb.AccountType == "Cashbox")
                     .ThenBy(cb => cb.Code)
@@ -203,6 +237,7 @@ public class FinanceController : ControllerBase
             _context.TreasuryTransactions.Add(new TreasuryTransaction
             {
                 TenantId = cashBox.TenantId ?? tenantId,
+                BranchId = cashBox.BranchId ?? activeBranchId,
                 CashBoxId = cashBox.Id,
                 TransactionType = "PAYMENT",
                 Amount = roundedAmount,

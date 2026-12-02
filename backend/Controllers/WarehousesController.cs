@@ -24,6 +24,7 @@ public class UpsertWarehouseRequest
     public string? StorageType { get; set; }
     public string? Type { get; set; }
     public decimal? Capacity { get; set; }
+    public Guid? BranchId { get; set; }
 }
 
 [Authorize]
@@ -36,32 +37,48 @@ public class WarehousesController : ControllerBase
     private readonly ITenantPlanService _planService;
     private readonly IAuditLogService _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
 
     public WarehousesController(
         AppDbContext context,
         ITenantPlanService planService,
         IAuditLogService auditLogService,
-        ITenantSequenceGenerator sequenceGenerator)
+        ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext)
     {
         _context = context;
         _planService = planService;
         _auditLogService = auditLogService;
         _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
     }
 
     /// <summary>
     /// GET /api/v1/warehouses
-    /// Returns warehouses strictly scoped to the authenticated tenant.
+    /// Returns warehouses scoped to the authenticated tenant and active branch context.
     /// </summary>
     [HttpGet]
-    public async Task<ActionResult<IEnumerable<object>>> GetWarehouses()
+    public async Task<ActionResult<IEnumerable<object>>> GetWarehouses(
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] bool allBranches = false)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(allBranches ? null : branchId, requireSingleBranch: false);
+        if (!allBranches && !branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         // 1. Extract tenant_id from user claims
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value 
                          ?? User.FindFirst("TenantId")?.Value;
 
-        Guid? tenantGuid = null;
-        if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
+        Guid? tenantGuid = branchAccess.TenantId != Guid.Empty ? branchAccess.TenantId : null;
+        if (!tenantGuid.HasValue && !string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
             tenantGuid = parsedGuid;
         }
@@ -83,6 +100,34 @@ public class WarehousesController : ControllerBase
             {
                 resolvedTenantId = matchedTenant.Id;
                 query = query.Where(w => w.TenantId == matchedTenant.Id);
+            }
+        }
+
+        if (!allBranches)
+        {
+            if (branchAccess.EffectiveBranchId.HasValue)
+            {
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                var sharedWarehouseId = await _context.Branches
+                    .AsNoTracking()
+                    .Where(b => b.Id == filterBranchId)
+                    .Select(b => b.DefaultWarehouseId)
+                    .FirstOrDefaultAsync();
+
+                query = sharedWarehouseId.HasValue
+                    ? query.Where(w => w.BranchId == filterBranchId || w.Id == sharedWarehouseId.Value)
+                    : query.Where(w => w.BranchId == filterBranchId);
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                var allowedDefaultWhIds = await _context.Branches
+                    .AsNoTracking()
+                    .Where(b => allowedIds.Contains(b.Id) && b.DefaultWarehouseId.HasValue)
+                    .Select(b => b.DefaultWarehouseId!.Value)
+                    .ToListAsync();
+
+                query = query.Where(w => (w.BranchId.HasValue && allowedIds.Contains(w.BranchId.Value)) || allowedDefaultWhIds.Contains(w.Id));
             }
         }
 
@@ -124,12 +169,21 @@ public class WarehousesController : ControllerBase
                         .Count()
                 });
 
+        var branchNames = resolvedTenantId.HasValue
+            ? await _context.Branches
+                .AsNoTracking()
+                .Where(b => b.TenantId == resolvedTenantId.Value)
+                .ToDictionaryAsync(b => b.Id, b => b.Name)
+            : new Dictionary<Guid, string>();
+
         var warehouses = warehouseEntities.Select(w =>
         {
             stockStats.TryGetValue(w.Id, out var stats);
             return new
             {
                 id = w.Id.ToString(),
+                branchId = w.BranchId,
+                branchName = w.BranchId.HasValue ? branchNames.GetValueOrDefault(w.BranchId.Value, string.Empty) : string.Empty,
                 code = w.Code,
                 name = w.Name,
                 nameAr = w.Name,
@@ -213,6 +267,7 @@ public class WarehousesController : ControllerBase
         return Ok(new
         {
             id = warehouse.Id.ToString(),
+            branchId = warehouse.BranchId,
             code = warehouse.Code,
             name = warehouse.Name,
             nameAr = warehouse.Name,
@@ -244,6 +299,18 @@ public class WarehousesController : ControllerBase
         {
             return Unauthorized(new { success = false, errorCode = "ERR_TENANT_REQUIRED" });
         }
+
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(input.BranchId, requireSingleBranch: true);
+        if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+        var targetBranchId = branchAccess.EffectiveBranchId.Value;
 
         var isBranch = string.Equals(input.Type, "BRANCH", StringComparison.OrdinalIgnoreCase);
         var quotaCheck = isBranch
@@ -284,6 +351,7 @@ public class WarehousesController : ControllerBase
 
         input.Id = Guid.NewGuid();
         input.TenantId = tenantGuid.Value;
+        input.BranchId = targetBranchId;
         input.Code = resolvedCode;
         input.Name = input.Name.Trim();
         input.CreatedAt = DateTime.UtcNow;
@@ -491,13 +559,39 @@ public class WarehousesController : ControllerBase
                 });
             }
 
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+
             warehouse = new ERP.Warehouse.Api.Models.Warehouse
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId.Value,
+                BranchId = branchAccess.EffectiveBranchId.Value,
                 CreatedAt = DateTime.UtcNow
             };
             _context.Warehouses.Add(warehouse);
+        }
+        else if (request.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId.Value, requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+            warehouse!.BranchId = branchAccess.EffectiveBranchId.Value;
         }
 
         var targetCode = newCode ?? warehouse!.Code;
