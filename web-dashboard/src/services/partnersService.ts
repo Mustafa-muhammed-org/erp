@@ -16,7 +16,7 @@ import { getTranslation } from '../lib/i18n';
 import { parseDateSafely } from '../utils/dateFormatter';
 import { checkUserHasPermission } from '../config/navigationSchema';
 
-export type PartnerPeriod = 'today' | 'week' | 'month' | 'all';
+export type PartnerPeriod = 'today' | 'week' | 'month' | 'last_month' | 'year' | 'custom';
 export type PartnerTransactionType = 'Withdrawal' | 'ProfitPayout' | 'CapitalInjection';
 
 export interface PartnerItemSummary {
@@ -133,41 +133,80 @@ export function formatPartnerErrorMessage(err: any, lang: string): string {
   return code;
 }
 
-function resolvePeriodBounds(period: PartnerPeriod): { from: Date; to: Date } {
+function resolvePeriodBounds(
+  period: PartnerPeriod,
+  customRange?: { from?: string; to?: string }
+): { from: Date; toExclusive: Date } {
   const now = new Date();
-  const to = new Date(now);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const tomorrowStart = new Date(todayStart.getTime() + 86400000);
   let from: Date;
+  let toExclusive = tomorrowStart;
 
   switch (period) {
     case 'today':
-      from = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      from = todayStart;
       break;
     case 'week':
       from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
       break;
-    case 'all':
-      from = new Date(2000, 0, 1, 0, 0, 0, 0);
+    case 'last_month': {
+      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      from = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      toExclusive = thisMonthStart;
       break;
+    }
+    case 'year':
+      from = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+      break;
+    case 'custom': {
+      const parsedFrom = customRange?.from ? parseDateSafely(customRange.from) : null;
+      const parsedTo = customRange?.to ? parseDateSafely(customRange.to) : null;
+      const baseFrom = parsedFrom && !isNaN(parsedFrom.getTime())
+        ? new Date(parsedFrom.getFullYear(), parsedFrom.getMonth(), parsedFrom.getDate(), 0, 0, 0, 0)
+        : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      const baseTo = parsedTo && !isNaN(parsedTo.getTime())
+        ? new Date(parsedTo.getFullYear(), parsedTo.getMonth(), parsedTo.getDate(), 0, 0, 0, 0)
+        : todayStart;
+      if (baseFrom <= baseTo) {
+        from = baseFrom;
+        toExclusive = new Date(baseTo.getTime() + 86400000);
+      } else {
+        from = baseTo;
+        toExclusive = new Date(baseFrom.getTime() + 86400000);
+      }
+      break;
+    }
     case 'month':
     default:
       from = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
       break;
   }
-  return { from, to };
+  return { from, toExclusive };
 }
 
 function normalizePeriod(period?: string): PartnerPeriod {
-  if (period === 'today' || period === 'week' || period === 'month' || period === 'all') {
+  if (
+    period === 'today' ||
+    period === 'week' ||
+    period === 'month' ||
+    period === 'last_month' ||
+    period === 'year' ||
+    period === 'custom'
+  ) {
     return period;
   }
   return 'month';
 }
 
-function computeLocalPartnersSummary(rawPeriod: string): PartnersSummaryResponse {
+function computeLocalPartnersSummary(
+  rawPeriod: string,
+  customRange?: { from?: string; to?: string }
+): PartnersSummaryResponse {
   const period = normalizePeriod(rawPeriod);
-  const { from, to } = resolvePeriodBounds(period);
+  const { from, toExclusive } = resolvePeriodBounds(period, customRange);
   const fromMs = from.getTime();
-  const toMs = to.getTime();
+  const toMs = toExclusive.getTime();
 
   const partners = safeGet<LocalPartnerRecord[]>(KEYS.PARTNERS, []);
   const transactions = safeGet<PartnerTransactionItem[]>(KEYS.PARTNER_TRANSACTIONS, []);
@@ -183,7 +222,7 @@ function computeLocalPartnersSummary(rawPeriod: string): PartnersSummaryResponse
   for (const inv of invoices) {
     if (!inv || String(inv.status || '').toLowerCase() !== 'paid') continue;
     const invDate = parseDateSafely(inv.createdAt || inv.date)?.getTime();
-    if (!invDate || invDate < fromMs || invDate > toMs) continue;
+    if (!invDate || invDate < fromMs || invDate >= toMs) continue;
 
     const invTotal = Number(inv.total) || 0;
     totalRevenue += invTotal;
@@ -203,13 +242,13 @@ function computeLocalPartnersSummary(rawPeriod: string): PartnersSummaryResponse
   for (const v of expenseVouchers) {
     if (!v || String(v.status || '') !== 'Approved') continue;
     const dt = parseDateSafely(v.approvedAt || v.createdAt)?.getTime();
-    if (!dt || dt < fromMs || dt > toMs) continue;
+    if (!dt || dt < fromMs || dt >= toMs) continue;
     totalExpenses += Number(v.amount) || 0;
   }
   for (const qe of quickExpenses) {
     if (!qe) continue;
     const dt = parseDateSafely(qe.createdAt)?.getTime();
-    if (!dt || dt < fromMs || dt > toMs) continue;
+    if (!dt || dt < fromMs || dt >= toMs) continue;
     totalExpenses += Number(qe.amount) || 0;
   }
 
@@ -221,7 +260,7 @@ function computeLocalPartnersSummary(rawPeriod: string): PartnersSummaryResponse
     if (!tx) continue;
     if (tx.transactionType !== 'Withdrawal' && tx.transactionType !== 'ProfitPayout') continue;
     const txMs = parseDateSafely(tx.createdAt)?.getTime();
-    if (!txMs || txMs < fromMs || txMs > toMs) continue;
+    if (!txMs || txMs < fromMs || txMs >= toMs) continue;
     periodWithdrawalsByPartner.set(
       tx.partnerId,
       (periodWithdrawalsByPartner.get(tx.partnerId) || 0) + (Number(tx.amount) || 0)
@@ -256,7 +295,7 @@ function computeLocalPartnersSummary(rawPeriod: string): PartnersSummaryResponse
   return {
     period,
     fromDate: from.toISOString(),
-    toDate: to.toISOString(),
+    toDate: toExclusive.toISOString(),
     totalRevenue: round4(totalRevenue),
     totalCogs: round4(totalCogs),
     totalExpenses: round4(totalExpenses),
@@ -267,11 +306,19 @@ function computeLocalPartnersSummary(rawPeriod: string): PartnersSummaryResponse
   };
 }
 
-export async function fetchPartnersSummary(period: PartnerPeriod = 'month'): Promise<PartnersSummaryResponse> {
+export async function fetchPartnersSummary(
+  period: PartnerPeriod = 'month',
+  customRange?: { from?: string; to?: string }
+): Promise<PartnersSummaryResponse> {
   const token = getAuthToken();
   if (token) {
     try {
-      const res = await fetch(`/api/partners/summary?period=${encodeURIComponent(period)}`, {
+      const params = new URLSearchParams({ period });
+      if (period === 'custom') {
+        if (customRange?.from) params.set('fromDate', customRange.from);
+        if (customRange?.to) params.set('toDate', customRange.to);
+      }
+      const res = await fetch(`/api/partners/summary?${params.toString()}`, {
         headers: authHeaders()
       });
       if (res.ok) {
@@ -288,7 +335,7 @@ export async function fetchPartnersSummary(period: PartnerPeriod = 'month'): Pro
     }
   }
 
-  return computeLocalPartnersSummary(period);
+  return computeLocalPartnersSummary(period, customRange);
 }
 
 export async function createPartner(payload: UpsertPartnerPayload): Promise<PartnerItemSummary> {
@@ -570,15 +617,23 @@ export interface DashboardSummaryResponse {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function mapDashboardPeriod(dateRangeId: string): PartnerPeriod {
-  if (dateRangeId === 'today') return 'today';
-  if (dateRangeId === 'week') return 'week';
-  if (dateRangeId === 'month') return 'month';
-  return 'all';
+  if (
+    dateRangeId === 'today' ||
+    dateRangeId === 'week' ||
+    dateRangeId === 'month' ||
+    dateRangeId === 'last_month' ||
+    dateRangeId === 'year' ||
+    dateRangeId === 'custom'
+  ) {
+    return dateRangeId;
+  }
+  return 'month';
 }
 
 export async function fetchDashboardSummary(
   dateRangeId: string,
-  warehouseId?: string
+  warehouseId?: string,
+  customRange?: { from?: string; to?: string }
 ): Promise<DashboardSummaryResponse | null> {
   const mappedPeriod = mapDashboardPeriod(dateRangeId);
   const token = getAuthToken();
@@ -588,6 +643,10 @@ export async function fetchDashboardSummary(
     const params = new URLSearchParams({ period: mappedPeriod });
     if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
       params.set('warehouseId', warehouseId);
+    }
+    if (mappedPeriod === 'custom') {
+      if (customRange?.from) params.set('fromDate', customRange.from);
+      if (customRange?.to) params.set('toDate', customRange.to);
     }
     const res = await fetch(`/api/dashboard/summary?${params.toString()}`, {
       headers: authHeaders()
@@ -606,7 +665,8 @@ export async function fetchDashboardSummary(
 
 export async function fetchDashboardPartnersSummary(
   dateRangeId: string,
-  warehouseId?: string
+  warehouseId?: string,
+  customRange?: { from?: string; to?: string }
 ): Promise<PartnersSummaryResponse | null> {
   const mappedPeriod = mapDashboardPeriod(dateRangeId);
 
@@ -616,6 +676,10 @@ export async function fetchDashboardPartnersSummary(
       const params = new URLSearchParams({ period: mappedPeriod });
       if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
         params.set('warehouseId', warehouseId);
+      }
+      if (mappedPeriod === 'custom') {
+        if (customRange?.from) params.set('fromDate', customRange.from);
+        if (customRange?.to) params.set('toDate', customRange.to);
       }
       const res = await fetch(`/api/dashboard/summary?${params.toString()}`, {
         headers: authHeaders()
@@ -636,5 +700,5 @@ export async function fetchDashboardPartnersSummary(
     return null;
   }
 
-  return computeLocalPartnersSummary(mappedPeriod);
+  return computeLocalPartnersSummary(mappedPeriod, customRange);
 }

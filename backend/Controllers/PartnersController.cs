@@ -35,11 +35,13 @@ public class PartnersController : ControllerBase
     [HttpGet("summary")]
     public async Task<ActionResult<ApiResponse<PartnersSummaryResponseDto>>> GetSummary(
         [FromQuery] string? period = "month",
+        [FromQuery] DateTime? fromDate = null,
+        [FromQuery] DateTime? toDate = null,
         CancellationToken ct = default)
     {
         try
         {
-            var summary = await _partnersService.GetSummaryAsync(period, ct);
+            var summary = await _partnersService.GetSummaryAsync(period, ct, null, fromDate, toDate);
             return Ok(ApiResponse<PartnersSummaryResponseDto>.Ok(summary));
         }
         catch (PartnerDomainException ex)

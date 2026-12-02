@@ -14,6 +14,8 @@ interface DashboardPartnersWidgetProps {
   currentUser: UserProfile | null;
   selectedDateRangeId: string;
   selectedWarehouseId?: string;
+  customDateFrom?: string;
+  customDateTo?: string;
   onNavigatePartners: () => void;
 }
 
@@ -22,6 +24,8 @@ export default function DashboardPartnersWidget({
   currentUser,
   selectedDateRangeId,
   selectedWarehouseId,
+  customDateFrom,
+  customDateTo,
   onNavigatePartners
 }: DashboardPartnersWidgetProps) {
   const isAr = lang === 'ar';
@@ -39,7 +43,11 @@ export default function DashboardPartnersWidget({
       return;
     }
 
-    fetchDashboardPartnersSummary(selectedDateRangeId, selectedWarehouseId)
+    fetchDashboardPartnersSummary(
+      selectedDateRangeId,
+      selectedWarehouseId,
+      selectedDateRangeId === 'custom' ? { from: customDateFrom, to: customDateTo } : undefined
+    )
       .then(data => {
         if (active) {
           setSummary(data);
@@ -56,7 +64,7 @@ export default function DashboardPartnersWidget({
     return () => {
       active = false;
     };
-  }, [hasPartnerPermission, selectedDateRangeId, selectedWarehouseId]);
+  }, [hasPartnerPermission, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo]);
 
   if (!hasPartnerPermission || (loaded && summary === null)) {
     return null;

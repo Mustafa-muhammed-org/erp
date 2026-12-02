@@ -188,7 +188,9 @@ const DATE_RANGE_OPTIONS = [
   { id: 'today', key: 'ui.dashboard.periodToday' },
   { id: 'week', key: 'ui.dashboard.periodWeek' },
   { id: 'month', key: 'ui.dashboard.periodMonth' },
-  { id: 'all', key: 'ui.dashboard.periodAll' }
+  { id: 'last_month', key: 'ui.dashboard.periodLastMonth' },
+  { id: 'year', key: 'ui.dashboard.periodYear' },
+  { id: 'custom', key: 'ui.dashboard.periodCustom' }
 ];
 
 const NAV_TITLES: Record<string, { ar: string; en: string }> = {
@@ -301,6 +303,11 @@ function DashboardApp() {
     return resolution.wasInvalidFallback ? 'ALL' : resolution.activeWarehouseId;
   });
   const [selectedDateRangeId, setSelectedDateRangeId] = useState<string>('today');
+  const [customDateFrom, setCustomDateFrom] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [customDateTo, setCustomDateTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [searchTerm, setSearchTerm] = useState('');
   const [expensesInitialTab, setExpensesInitialTab] = useState<'VOUCHERS' | 'RECURRING'>('VOUCHERS');
   const [dueRecurringExpenses, setDueRecurringExpenses] = useState<RecurringExpenseRule[]>([]);
@@ -1701,19 +1708,44 @@ function DashboardApp() {
   const localDashboardMetrics = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const periodStart = selectedDateRangeId === 'today'
-      ? startOfToday
-      : selectedDateRangeId === 'week'
-      ? new Date(startOfToday.getTime() - 6 * 86400000)
-      : selectedDateRangeId === 'month'
-      ? new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
-      : null;
+    const tomorrowStart = new Date(startOfToday.getTime() + 86400000);
+    let periodStart: Date;
+    let periodEndExclusive = tomorrowStart;
+
+    if (selectedDateRangeId === 'today') {
+      periodStart = startOfToday;
+    } else if (selectedDateRangeId === 'week') {
+      periodStart = new Date(startOfToday.getTime() - 6 * 86400000);
+    } else if (selectedDateRangeId === 'last_month') {
+      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      periodStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      periodEndExclusive = thisMonthStart;
+    } else if (selectedDateRangeId === 'year') {
+      periodStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+    } else if (selectedDateRangeId === 'custom') {
+      const parsedFrom = customDateFrom ? parseDateSafely(customDateFrom) : null;
+      const parsedTo = customDateTo ? parseDateSafely(customDateTo) : null;
+      const baseFrom = parsedFrom && !isNaN(parsedFrom.getTime())
+        ? new Date(parsedFrom.getFullYear(), parsedFrom.getMonth(), parsedFrom.getDate(), 0, 0, 0, 0)
+        : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      const baseTo = parsedTo && !isNaN(parsedTo.getTime())
+        ? new Date(parsedTo.getFullYear(), parsedTo.getMonth(), parsedTo.getDate(), 0, 0, 0, 0)
+        : startOfToday;
+      if (baseFrom <= baseTo) {
+        periodStart = baseFrom;
+        periodEndExclusive = new Date(baseTo.getTime() + 86400000);
+      } else {
+        periodStart = baseTo;
+        periodEndExclusive = new Date(baseFrom.getTime() + 86400000);
+      }
+    } else {
+      periodStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    }
 
     const inPeriod = (rawDate?: string) => {
-      if (!periodStart) return true;
-      if (!rawDate) return true;
+      if (!rawDate) return false;
       const d = parseDateSafely(rawDate);
-      return d && !isNaN(d.getTime()) ? d >= periodStart : true;
+      return Boolean(d && !isNaN(d.getTime()) && d >= periodStart && d < periodEndExclusive);
     };
 
     const selectedWarehouseObj = selectedWarehouseId === 'ALL'
@@ -1779,12 +1811,16 @@ function DashboardApp() {
       overdueAmount: instStats.overdueAmount,
       installmentsRemaining: instStats.totalRemainingAmount
     };
-  }, [invoices, products, selectedDateRangeId, selectedWarehouseId]);
+  }, [invoices, products, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo]);
 
   useEffect(() => {
     let active = true;
     if (!currentUser || activeNav !== 'Dashboard') return;
-    fetchDashboardSummary(selectedDateRangeId, selectedWarehouseId)
+    fetchDashboardSummary(
+      selectedDateRangeId,
+      selectedWarehouseId,
+      selectedDateRangeId === 'custom' ? { from: customDateFrom, to: customDateTo } : undefined
+    )
       .then(data => {
         if (active) setDashboardSummary(data);
       })
@@ -1794,7 +1830,7 @@ function DashboardApp() {
     return () => {
       active = false;
     };
-  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, invoices.length, transactions.length, financeVersion, inventoryVersion]);
+  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, invoices.length, transactions.length, financeVersion, inventoryVersion]);
 
   // Dynamic Shipments & Logistics counters
   const shipmentStats = useMemo(() => {
@@ -2346,25 +2382,48 @@ function DashboardApp() {
               className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border rounded-2xl px-4 py-3"
               style={{ boxShadow: 'var(--shadow-card)' }}
             >
-              {/* Segmented Period Filter (Today / Week / Month / All) */}
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-muted border border-border">
-                {DATE_RANGE_OPTIONS.map((opt) => {
-                  const isActive = selectedDateRangeId === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setSelectedDateRangeId(opt.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer border-0 ${
-                        isActive
-                          ? 'bg-card text-foreground font-bold shadow-xs'
-                          : 'bg-transparent text-muted-foreground hover:text-foreground font-medium'
-                      }`}
-                    >
-                      {getTranslation(lang, opt.key)}
-                    </button>
-                  );
-                })}
+              {/* Segmented Period Filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-muted border border-border">
+                  {DATE_RANGE_OPTIONS.map((opt) => {
+                    const isActive = selectedDateRangeId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSelectedDateRangeId(opt.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer border-0 ${
+                          isActive
+                            ? 'bg-card text-foreground font-bold shadow-xs'
+                            : 'bg-transparent text-muted-foreground hover:text-foreground font-medium'
+                        }`}
+                      >
+                        {getTranslation(lang, opt.key)}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedDateRangeId === 'custom' && (
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/50 border border-border">
+                    <span className="text-[11px] font-medium text-muted-foreground">{getTranslation(lang, 'ui.dashboard.periodFrom')}</span>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={customDateFrom}
+                      onChange={(e) => setCustomDateFrom(e.target.value)}
+                      className="bg-transparent text-xs font-mono text-foreground border-0 outline-none"
+                    />
+                    <span className="text-[11px] font-medium text-muted-foreground">{getTranslation(lang, 'ui.dashboard.periodTo')}</span>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={customDateTo}
+                      onChange={(e) => setCustomDateTo(e.target.value)}
+                      className="bg-transparent text-xs font-mono text-foreground border-0 outline-none"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Warehouse Filter */}
@@ -2612,6 +2671,8 @@ function DashboardApp() {
               currentUser={currentUser}
               selectedDateRangeId={selectedDateRangeId}
               selectedWarehouseId={selectedWarehouseId}
+              customDateFrom={customDateFrom}
+              customDateTo={customDateTo}
               onNavigatePartners={() => setActiveNav('Partners & Profit Sharing')}
             />
 

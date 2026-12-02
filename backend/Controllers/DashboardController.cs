@@ -36,6 +36,8 @@ public class DashboardController : ControllerBase
     public async Task<ActionResult<ApiResponse<DashboardSummaryDto>>> GetSummary(
         [FromQuery] string? period = "today",
         [FromQuery] Guid? warehouseId = null,
+        [FromQuery] DateTime? fromDate = null,
+        [FromQuery] DateTime? toDate = null,
         CancellationToken ct = default)
     {
         try
@@ -47,31 +49,21 @@ public class DashboardController : ControllerBase
             decimal totalExpenses;
             decimal netProfit;
 
-            var normPeriod = (period ?? "today").Trim().ToLowerInvariant();
-            DateTime? start = normPeriod switch
-            {
-                "today" => DateTime.UtcNow.Date,
-                "week" => DateTime.UtcNow.Date.AddDays(-6),
-                "all" => null,
-                _ => new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc)
-            };
+            var (normPeriod, periodStart, periodEndExclusive) =
+                PartnersService.ResolveBaghdadPeriodBounds(period, fromDate, toDate);
 
             var invQuery = _context.SalesInvoices
                 .AsNoTracking()
-                .Where(i => i.PaymentStatus == "PAID");
+                .Where(i => i.PaymentStatus == "PAID" && i.CreatedAt >= periodStart && i.CreatedAt < periodEndExclusive);
             if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
             {
                 invQuery = invQuery.Where(i => i.WarehouseId == warehouseId.Value);
-            }
-            if (start.HasValue)
-            {
-                invQuery = invQuery.Where(i => i.CreatedAt >= start.Value);
             }
             var invoicesCount = await invQuery.CountAsync(ct);
 
             if (canViewProfitsOrPartners)
             {
-                partnersSummary = await _partnersService.GetSummaryAsync(normPeriod, ct, warehouseId);
+                partnersSummary = await _partnersService.GetSummaryAsync(normPeriod, ct, warehouseId, fromDate, toDate);
                 totalRevenue = partnersSummary.TotalRevenue;
                 totalExpenses = partnersSummary.TotalExpenses;
                 netProfit = partnersSummary.TotalNetProfit;

@@ -50,6 +50,11 @@ export default function PartnersView({ lang }: PartnersViewProps) {
   const activeShift = useMemo(() => getStoredActiveShift(), []);
 
   const [period, setPeriod] = useState<PartnerPeriod>('month');
+  const [customFrom, setCustomFrom] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [customTo, setCustomTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [summary, setSummary] = useState<PartnersSummaryResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -81,10 +86,13 @@ export default function PartnersView({ lang }: PartnersViewProps) {
   const [statementPage, setStatementPage] = useState(1);
   const [isLoadingStatement, setIsLoadingStatement] = useState(false);
 
-  const loadSummary = useCallback(async (selectedPeriod: PartnerPeriod) => {
+  const loadSummary = useCallback(async (selectedPeriod: PartnerPeriod, fromStr?: string, toStr?: string) => {
     setIsLoading(true);
     try {
-      const data = await fetchPartnersSummary(selectedPeriod);
+      const data = await fetchPartnersSummary(
+        selectedPeriod,
+        selectedPeriod === 'custom' ? { from: fromStr, to: toStr } : undefined
+      );
       setSummary(data);
     } catch (err: any) {
       toast.error(formatPartnerErrorMessage(err, lang));
@@ -94,8 +102,8 @@ export default function PartnersView({ lang }: PartnersViewProps) {
   }, [lang]);
 
   useEffect(() => {
-    loadSummary(period);
-  }, [period, loadSummary]);
+    loadSummary(period, customFrom, customTo);
+  }, [period, customFrom, customTo, loadSummary]);
 
   const loadStatement = useCallback(async (partner: PartnerItemSummary, page: number) => {
     setIsLoadingStatement(true);
@@ -274,7 +282,9 @@ export default function PartnersView({ lang }: PartnersViewProps) {
     { id: 'today', labelKey: 'ui.partners.periodToday' },
     { id: 'week', labelKey: 'ui.partners.periodWeek' },
     { id: 'month', labelKey: 'ui.partners.periodMonth' },
-    { id: 'all', labelKey: 'ui.partners.periodAll' }
+    { id: 'last_month', labelKey: 'ui.partners.periodLastMonth' },
+    { id: 'year', labelKey: 'ui.partners.periodYear' },
+    { id: 'custom', labelKey: 'ui.partners.periodCustom' }
   ];
 
   const getTxBadgeTone = (type: string): 'emerald' | 'indigo' | 'amber' => {
@@ -314,7 +324,7 @@ export default function PartnersView({ lang }: PartnersViewProps) {
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Period Switcher */}
-          <div className="inline-flex items-center bg-muted/60 border border-border rounded-xl p-1">
+          <div className="inline-flex flex-wrap items-center bg-muted/60 border border-border rounded-xl p-1 gap-0.5">
             {periodOptions.map(opt => (
               <button
                 key={opt.id}
@@ -331,9 +341,30 @@ export default function PartnersView({ lang }: PartnersViewProps) {
             ))}
           </div>
 
+          {period === 'custom' && (
+            <div className="inline-flex items-center gap-1.5 bg-muted/40 border border-border rounded-xl px-2.5 py-1">
+              <span className="text-[11px] font-medium text-muted-foreground">{getTranslation(lang, 'ui.dashboard.periodFrom')}</span>
+              <input
+                type="date"
+                dir="ltr"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="bg-transparent text-xs font-mono text-foreground border-0 outline-none"
+              />
+              <span className="text-[11px] font-medium text-muted-foreground">{getTranslation(lang, 'ui.dashboard.periodTo')}</span>
+              <input
+                type="date"
+                dir="ltr"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="bg-transparent text-xs font-mono text-foreground border-0 outline-none"
+              />
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={() => loadSummary(period)}
+            onClick={() => loadSummary(period, customFrom, customTo)}
             disabled={isLoading}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-sm font-medium transition-colors"
             title={getTranslation(lang, 'actions.refresh', isAr ? 'تحديث' : 'Refresh')}
