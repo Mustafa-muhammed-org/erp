@@ -14,6 +14,12 @@ public static class WarehouseStorageTypes
             : Standard;
 }
 
+public enum WarehouseLocationType
+{
+    StoreInternal = 0,
+    RealWarehouse = 1
+}
+
 [Table("warehouses")]
 public class Warehouse : ITenantEntity
 {
@@ -30,6 +36,9 @@ public class Warehouse : ITenantEntity
 
     [Column("is_store_internal")]
     public bool IsStoreInternal { get; set; } = false;
+
+    [Column("location_type")]
+    public WarehouseLocationType LocationType { get; set; } = WarehouseLocationType.RealWarehouse;
 
     [Column("owner_branch_id")]
     public Guid? OwnerBranchId { get; set; }

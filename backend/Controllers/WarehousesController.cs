@@ -131,7 +131,7 @@ public class WarehousesController : ControllerBase
         }
 
         var warehouseEntities = await query
-            .OrderByDescending(w => w.IsStoreInternal)
+            .OrderByDescending(w => w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal)
             .ThenBy(w => w.Code)
             .ToListAsync();
 
@@ -180,6 +180,7 @@ public class WarehousesController : ControllerBase
         {
             stockStats.TryGetValue(w.Id, out var stats);
             linkedBranchesByWh.TryGetValue(w.Id, out var linkedBranchIds);
+            var isInternal = w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal;
             return new
             {
                 id = w.Id.ToString(),
@@ -187,7 +188,8 @@ public class WarehousesController : ControllerBase
                 branchName = (w.OwnerBranchId ?? w.BranchId).HasValue
                     ? branchNames.GetValueOrDefault((w.OwnerBranchId ?? w.BranchId)!.Value, string.Empty)
                     : string.Empty,
-                isStoreInternal = w.IsStoreInternal,
+                isStoreInternal = isInternal,
+                locationType = isInternal ? nameof(WarehouseLocationType.StoreInternal) : nameof(WarehouseLocationType.RealWarehouse),
                 ownerBranchId = w.OwnerBranchId,
                 ownerBranchName = w.OwnerBranchId.HasValue ? branchNames.GetValueOrDefault(w.OwnerBranchId.Value, string.Empty) : string.Empty,
                 linkedBranchIds = linkedBranchIds ?? new List<Guid>(),
@@ -246,10 +248,14 @@ public class WarehousesController : ControllerBase
             return NotFound(new { message = "المستودع غير موجود أو لا ينتمي للمنشأة الحالية" });
         }
 
+        var isInternalById = warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal;
         return Ok(new
         {
             id = warehouse.Id.ToString(),
-            branchId = warehouse.BranchId,
+            branchId = warehouse.OwnerBranchId ?? warehouse.BranchId,
+            isStoreInternal = isInternalById,
+            locationType = isInternalById ? nameof(WarehouseLocationType.StoreInternal) : nameof(WarehouseLocationType.RealWarehouse),
+            ownerBranchId = warehouse.OwnerBranchId,
             code = warehouse.Code,
             name = warehouse.Name,
             nameAr = warehouse.Name,
@@ -366,6 +372,7 @@ public class WarehousesController : ControllerBase
             TenantId = tenantGuid,
             BranchId = linkedBranchIds.FirstOrDefault() != Guid.Empty ? linkedBranchIds.First() : branchAccess.EffectiveBranchId,
             IsStoreInternal = false,
+            LocationType = WarehouseLocationType.RealWarehouse,
             OwnerBranchId = null,
             Code = resolvedCode,
             Name = input.Name.Trim(),
@@ -373,7 +380,7 @@ public class WarehousesController : ControllerBase
             ManagerName = string.IsNullOrWhiteSpace(input.ManagerName) ? null : input.ManagerName.Trim(),
             ContactPhone = string.IsNullOrWhiteSpace(input.ContactPhone) ? null : input.ContactPhone.Trim(),
             StorageType = WarehouseStorageTypes.Normalize(input.StorageType),
-            Type = string.IsNullOrWhiteSpace(input.Type) ? "WAREHOUSE" : input.Type.Trim().ToUpperInvariant(),
+            Type = "WAREHOUSE",
             TotalCapacity = input.TotalCapacity.HasValue && input.TotalCapacity.Value > 0 ? input.TotalCapacity.Value : 10000m,
             IsActive = true,
             CreatedAt = nowUtc,
@@ -408,6 +415,7 @@ public class WarehousesController : ControllerBase
                 storageType = entity.StorageType,
                 warehouseType = entity.Type,
                 isStoreInternal = entity.IsStoreInternal,
+                locationType = nameof(WarehouseLocationType.RealWarehouse),
                 linkedBranchIds,
                 isActive = entity.IsActive
             },
@@ -430,6 +438,7 @@ public class WarehousesController : ControllerBase
             storageType = entity.StorageType,
             type = entity.Type,
             isStoreInternal = entity.IsStoreInternal,
+            locationType = nameof(WarehouseLocationType.RealWarehouse),
             linkedBranchIds,
             isActive = entity.IsActive
         });
@@ -471,7 +480,7 @@ public class WarehousesController : ControllerBase
             return NotFound(new { success = false, errorCode = "ERR_WAREHOUSE_NOT_FOUND", domain = "INVENTORY" });
         }
 
-        if (warehouse.IsStoreInternal)
+        if (warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal)
         {
             return BadRequest(new { success = false, errorCode = "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", domain = "BRANCH" });
         }
@@ -577,7 +586,7 @@ public class WarehousesController : ControllerBase
             });
         }
 
-        if (warehouse.IsStoreInternal)
+        if (warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal)
         {
             return Conflict(new
             {
@@ -728,9 +737,21 @@ public class WarehousesController : ControllerBase
                 Id = Guid.NewGuid(),
                 TenantId = tenantId.Value,
                 BranchId = branchAccess.EffectiveBranchId.Value,
+                IsStoreInternal = false,
+                LocationType = WarehouseLocationType.RealWarehouse,
+                OwnerBranchId = null,
+                Type = "WAREHOUSE",
                 CreatedAt = DateTime.UtcNow
             };
             _context.Warehouses.Add(warehouse);
+            _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId.Value,
+                BranchId = branchAccess.EffectiveBranchId.Value,
+                WarehouseId = warehouse.Id,
+                CreatedAtUtc = DateTime.UtcNow
+            });
         }
         else if (request.BranchId.HasValue)
         {
@@ -815,6 +836,10 @@ public class WarehousesController : ControllerBase
             phone = warehouse.ContactPhone,
             storageType = warehouse.StorageType,
             totalCapacity = warehouse.TotalCapacity,
+            isStoreInternal = warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal,
+            locationType = (warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal)
+                ? nameof(WarehouseLocationType.StoreInternal)
+                : nameof(WarehouseLocationType.RealWarehouse),
             isActive = warehouse.IsActive
         });
     }
@@ -847,51 +872,5 @@ public class WarehousesController : ControllerBase
         }
 
         return null;
-    }
-
-    private const string DefaultWarehouseCode = "WH-01";
-
-    /// <summary>
-    /// Persists (or reactivates) the tenant's default main warehouse. Returns null when the
-    /// tenant row does not exist, since the warehouse would violate the tenant foreign key.
-    /// </summary>
-    private async Task<ERP.Warehouse.Api.Models.Warehouse?> EnsureDefaultWarehouseAsync(Guid tenantId)
-    {
-        if (!await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId))
-        {
-            return null;
-        }
-
-        var existing = await _context.Warehouses
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(w => w.TenantId == tenantId && w.Code == DefaultWarehouseCode);
-
-        var nowUtc = DateTime.UtcNow;
-        if (existing != null)
-        {
-            existing.IsActive = true;
-            existing.UpdatedAt = nowUtc;
-        }
-        else
-        {
-            existing = new ERP.Warehouse.Api.Models.Warehouse
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenantId,
-                Code = DefaultWarehouseCode,
-                Name = "المستودع الرئيسي",
-                Location = "بغداد",
-                Type = "WAREHOUSE",
-                StorageType = WarehouseStorageTypes.Standard,
-                TotalCapacity = 10000m,
-                IsActive = true,
-                CreatedAt = nowUtc,
-                UpdatedAt = nowUtc
-            };
-            _context.Warehouses.Add(existing);
-        }
-
-        await _context.SaveChangesAsync();
-        return existing;
     }
 }

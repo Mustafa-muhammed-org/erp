@@ -707,10 +707,16 @@ export default function CreatePurchaseInvoiceForm({
               className="h-10 w-full px-3 rounded-xl border border-border/80 bg-background text-foreground text-xs font-medium outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all cursor-pointer shadow-2xs"
             >
               {warehouses.map(wh => {
-                const whName = isAr ? wh.nameAr : (wh.nameEn || (wh.id === 'WH-01' ? 'Main Warehouse' : wh.nameAr));
+                const whName = isAr ? wh.nameAr : (wh.nameEn || wh.nameAr);
+                const typeTag = getTranslation(
+                  isAr ? 'ar' : 'en',
+                  (wh.isStoreInternal || wh.locationType === 'StoreInternal')
+                    ? 'branches.storeInternalBadge'
+                    : 'branches.realWarehouseBadge'
+                );
                 return (
                   <option key={wh.id} value={wh.id}>
-                    ({wh.code || wh.id}) {whName}
+                    ({wh.code || wh.id}) {whName} — [{typeTag}]
                   </option>
                 );
               })}

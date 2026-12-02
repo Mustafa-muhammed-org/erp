@@ -333,6 +333,7 @@ export interface RealWarehouseRecord {
   branchId?: string | null;
   branchName?: string;
   isStoreInternal?: boolean;
+  locationType?: 'StoreInternal' | 'RealWarehouse';
   ownerBranchId?: string | null;
   ownerBranchName?: string;
   linkedBranchIds?: string[];

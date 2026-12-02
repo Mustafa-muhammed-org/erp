@@ -20,6 +20,7 @@ import {
   getStatesForCountry
 } from '../../data/globalLocations';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { getTranslation } from '../../lib/i18n';
 import { fetchNextSequencePreviews } from '../../services/sequenceService';
 import { toLatinDigits } from '../../lib/formatters';
@@ -43,18 +44,19 @@ export default function AddWarehouseModal({
   const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
   const isAr = localeKey === 'ar';
   const { settings } = useSettings();
+  const { branches, activeBranchId, isAllBranchesMode } = useBranch();
 
   const resolvedCountryCode = initialCountryCode || settings.tenantCountryCode || 'IQ';
   const initialCountry = getCountryByCode(resolvedCountryCode) || GLOBAL_COUNTRIES[0];
   const [countryCode, setCountryCode] = useState<string>(initialCountry.code || 'IQ');
   const defaultStates = getStatesForCountry(countryCode);
   const [state, setState] = useState<string>(defaultStates[0] ? (isAr ? defaultStates[0].nameAr : defaultStates[0].nameEn) : '');
-  const [warehousePreviewCode, setWarehousePreviewCode] = useState('WH-01');
-  const [branchPreviewCode, setBranchPreviewCode] = useState('BR-01');
+  const [warehousePreviewCode, setWarehousePreviewCode] = useState('WH-AUTO');
+  const [linkedBranchIds, setLinkedBranchIds] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [form, setForm] = useState({
-    type: 'WAREHOUSE' as 'WAREHOUSE' | 'BRANCH',
+    type: 'WAREHOUSE' as const,
     nameAr: '',
     nameEn: '',
     city: defaultStates[0] ? (isAr ? defaultStates[0].nameAr : defaultStates[0].nameEn) : '',
@@ -71,22 +73,22 @@ export default function AddWarehouseModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setLinkedBranchIds(!isAllBranchesMode && activeBranchId ? [activeBranchId] : []);
     let cancelled = false;
     fetchNextSequencePreviews()
       .then((previews) => {
         if (cancelled) return;
         if (previews.Warehouse) setWarehousePreviewCode(previews.Warehouse);
-        if (previews.Branch) setBranchPreviewCode(previews.Branch);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, [isOpen, activeBranchId, isAllBranchesMode]);
 
   if (!isOpen) return null;
 
-  const activeAutoCode = form.type === 'BRANCH' ? branchPreviewCode : warehousePreviewCode;
+  const activeAutoCode = warehousePreviewCode;
 
   const availableStates = getStatesForCountry(countryCode);
 
@@ -137,7 +139,8 @@ export default function AddWarehouseModal({
         manager: form.manager.trim() || (isAr ? 'مدير العمليات' : 'Operations Manager'),
         phone: toLatinDigits(form.phone).trim(),
         capacity: Number(form.capacity) || 10000,
-        status: form.status
+        status: form.status,
+        linkedBranchIds
       });
 
       if (result !== false) {
@@ -216,14 +219,9 @@ export default function AddWarehouseModal({
                 <div className="goods-input-group">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
                     <label style={{ margin: 0 }}>{getTranslation(localeKey, 'common.autoCode.warehouseCodeLabel')}</label>
-                    <select
-                      value={form.type}
-                      onChange={(e) => setForm({ ...form, type: e.target.value as 'WAREHOUSE' | 'BRANCH' })}
-                      className="text-[11px] font-semibold bg-muted border border-border rounded px-2 py-0.5 text-foreground"
-                    >
-                      <option value="WAREHOUSE">{isAr ? 'مستودع (WH)' : 'Warehouse (WH)'}</option>
-                      <option value="BRANCH">{isAr ? 'فرع (BR)' : 'Branch (BR)'}</option>
-                    </select>
+                    <span className="text-[11px] font-bold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25 rounded px-2 py-0.5">
+                      {getTranslation(localeKey, 'branches.realWarehouseBadge')}
+                    </span>
                   </div>
                   <input
                     type="text"
@@ -434,6 +432,43 @@ export default function AddWarehouseModal({
                 </div>
               </div>
             </div>
+
+            {branches.length > 0 && (
+              <div className="goods-form-section">
+                <div className="goods-section-header">
+                  <Building2 size={16} />
+                  <span>{getTranslation(localeKey, 'branches.linkedBranchesCheckLabel')}</span>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {branches.map((b) => {
+                    const checked = linkedBranchIds.includes(b.id);
+                    return (
+                      <label
+                        key={b.id}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-primary/10 border-primary/40 text-primary'
+                            : 'bg-background border-border text-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setLinkedBranchIds((prev) =>
+                              prev.includes(b.id) ? prev.filter((id) => id !== b.id) : [...prev, b.id]
+                            )
+                          }
+                          className="rounded border-border"
+                        />
+                        <span dir="ltr" className="font-mono text-[10px] opacity-80">{b.code}</span>
+                        <span>{b.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
           </div>
 

@@ -39,6 +39,7 @@ export interface Product {
 }
 
 export type WarehouseStorageType = 'Standard' | 'ColdStorage';
+export type WarehouseLocationType = 'StoreInternal' | 'RealWarehouse';
 
 export function normalizeWarehouseStorageType(raw?: string | null): WarehouseStorageType {
   const clean = (raw || '').trim().toLowerCase();
@@ -57,6 +58,7 @@ export interface Warehouse {
   branchId?: string | null;
   branchName?: string;
   isStoreInternal?: boolean;
+  locationType?: WarehouseLocationType;
   ownerBranchId?: string | null;
   ownerBranchName?: string;
   linkedBranchIds?: string[];

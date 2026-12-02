@@ -244,6 +244,18 @@ public sealed class StockTransferService : IStockTransferService
             return Fail<StockTransferDto>(StatusCodes.Status404NotFound, "ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
         }
 
+        var fromScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, fromBranchId, ct);
+        if (!fromScope.AccessibleWarehouseIds.Contains(fromWarehouse.Id))
+        {
+            return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", "BRANCH");
+        }
+
+        var toScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, toBranch.Id, ct);
+        if (!toScope.AccessibleWarehouseIds.Contains(toWarehouse.Id))
+        {
+            return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", "BRANCH");
+        }
+
         var sortedItems = request.Items.OrderBy(i => i.ProductId).ToList();
         var productIds = sortedItems.Select(i => i.ProductId).ToList();
         var productsById = await _context.Products

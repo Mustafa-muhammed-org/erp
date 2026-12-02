@@ -830,6 +830,11 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<Models.Warehouse>(entity =>
         {
+            entity.Property(w => w.LocationType)
+                .HasConversion<string>()
+                .HasMaxLength(24)
+                .HasDefaultValue(WarehouseLocationType.RealWarehouse);
+
             entity.HasOne(w => w.Branch)
                 .WithMany()
                 .HasForeignKey(w => w.BranchId)

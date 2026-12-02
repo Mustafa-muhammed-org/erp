@@ -804,6 +804,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("48_otp_verifications.sql");
                 RunScriptSafe("49_multi_branch_architecture.sql");
                 RunScriptSafe("50_internal_store_stock_and_warehouse_links.sql");
+                RunScriptSafe("51_warehouse_location_type_and_legacy_cleanup.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -1516,6 +1517,37 @@ using (var scope = app.Services.CreateScope())
             catch (Exception ex)
             {
                 logger.LogError(ex, "Internal store stock and branch_warehouse_links startup DDL failed.");
+            }
+
+            // Always ensure warehouses.location_type + safe cleanup of legacy "المخزن/المستودع الرئيسي" records
+            try
+            {
+                string[] ltScriptPaths =
+                {
+                    Path.Combine(AppContext.BaseDirectory, "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql"),
+                    Path.Combine(AppContext.BaseDirectory, "..", "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "..", "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql")
+                };
+                var ltScriptPath = ltScriptPaths.FirstOrDefault(File.Exists);
+                if (ltScriptPath != null)
+                {
+                    ExecRaw(File.ReadAllText(ltScriptPath));
+                }
+                else
+                {
+                    ExecRaw(@"
+                        ALTER TABLE IF EXISTS warehouses
+                            ADD COLUMN IF NOT EXISTS location_type VARCHAR(24) NOT NULL DEFAULT 'RealWarehouse';
+                        UPDATE warehouses
+                        SET location_type = CASE WHEN is_store_internal = TRUE THEN 'StoreInternal' ELSE 'RealWarehouse' END
+                        WHERE location_type IS DISTINCT FROM (CASE WHEN is_store_internal = TRUE THEN 'StoreInternal' ELSE 'RealWarehouse' END);
+                    ");
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Warehouse LocationType and legacy cleanup startup DDL failed.");
             }
 
             // Always ensure warehouse_shelves table exists (runs regardless of DB init state)

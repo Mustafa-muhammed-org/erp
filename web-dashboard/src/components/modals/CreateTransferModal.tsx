@@ -34,6 +34,10 @@ interface SimpleWarehouseOption {
   code: string;
   name: string;
   branchId?: string | null;
+  isStoreInternal?: boolean;
+  locationType?: 'StoreInternal' | 'RealWarehouse' | string;
+  ownerBranchId?: string | null;
+  linkedBranchIds?: string[];
 }
 
 interface CargoDraftItem {
@@ -76,6 +80,7 @@ export default function CreateTransferModal({
   const [selectedProdId, setSelectedProdId] = useState('');
   const [itemQty, setItemQty] = useState(1);
   const [cargoItems, setCargoItems] = useState<CargoDraftItem[]>([]);
+  const [sourceStockMap, setSourceStockMap] = useState<Record<string, number> | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -105,6 +110,10 @@ export default function CreateTransferModal({
                 code: String(w.code || ''),
                 name: String(w.name || w.nameAr || w.code || ''),
                 branchId: w.branchId ? String(w.branchId) : null,
+                isStoreInternal: Boolean(w.isStoreInternal || w.locationType === 'StoreInternal'),
+                locationType: (w.isStoreInternal || w.locationType === 'StoreInternal') ? 'StoreInternal' : 'RealWarehouse',
+                ownerBranchId: w.ownerBranchId ? String(w.ownerBranchId) : null,
+                linkedBranchIds: Array.isArray(w.linkedBranchIds) ? w.linkedBranchIds.map(String) : [],
               }))
           : [];
 
@@ -118,24 +127,34 @@ export default function CreateTransferModal({
           activeBranches[0]?.id ||
           '';
 
-        const defaultFromObj = activeBranches.find((b) => b.id === defaultFromBranch);
-        const defaultToObj = activeBranches.find((b) => b.id !== defaultFromBranch) || defaultFromObj;
+        const defaultToObj = activeBranches.find((b) => b.id !== defaultFromBranch) || activeBranches.find((b) => b.id === defaultFromBranch);
 
+        const isAccessibleToBranch = (w: SimpleWarehouseOption, bid?: string) => {
+          if (!bid) return true;
+          if (w.isStoreInternal) return w.ownerBranchId === bid || w.branchId === bid;
+          return (w.linkedBranchIds && w.linkedBranchIds.includes(bid)) || w.branchId === bid;
+        };
+
+        const defaultFromObj = activeBranches.find((b) => b.id === defaultFromBranch);
         setFromBranchId(defaultFromBranch);
         setToBranchId(defaultToObj?.id || '');
 
         const fromDefaultWh =
+          defaultFromObj?.internalWarehouseId ||
           defaultFromObj?.defaultWarehouseId ||
-          whList.find((w) => w.branchId === defaultFromBranch)?.id ||
+          whList.find((w) => isAccessibleToBranch(w, defaultFromBranch))?.id ||
           whList[0]?.id ||
           '';
         setFromWhId(fromDefaultWh);
 
         const toDefaultWh =
+          (defaultToObj?.internalWarehouseId && defaultToObj.internalWarehouseId !== fromDefaultWh
+            ? defaultToObj.internalWarehouseId
+            : undefined) ||
           (defaultToObj?.defaultWarehouseId && defaultToObj.defaultWarehouseId !== fromDefaultWh
             ? defaultToObj.defaultWarehouseId
             : undefined) ||
-          whList.find((w) => w.branchId === defaultToObj?.id && w.id !== fromDefaultWh)?.id ||
+          whList.find((w) => isAccessibleToBranch(w, defaultToObj?.id) && w.id !== fromDefaultWh)?.id ||
           whList.find((w) => w.id !== fromDefaultWh)?.id ||
           '';
         setToWhId(toDefaultWh);
@@ -152,19 +171,51 @@ export default function CreateTransferModal({
     };
   }, [isOpen, activeBranchId, isAllBranchesMode, lang]);
 
+  useEffect(() => {
+    if (!isOpen || !fromWhId) {
+      setSourceStockMap(null);
+      return;
+    }
+    let cancelled = false;
+    const headers = getTenantAuthHeaders();
+    if (fromBranchId) headers['X-Branch-Id'] = fromBranchId;
+    fetch(`/api/inventory/warehouse-stock?warehouseId=${encodeURIComponent(fromWhId)}`, { headers })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const next: Record<string, number> = {};
+        rows.forEach((r: any) => {
+          if (r?.productId) {
+            next[String(r.productId)] = Number(r.availableQuantity ?? r.quantity ?? 0);
+          }
+        });
+        setSourceStockMap(next);
+      })
+      .catch(() => {
+        if (!cancelled) setSourceStockMap(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, fromWhId, fromBranchId]);
+
   const physicalProducts = useMemo(
     () => products.filter((p) => !p.isBundle),
     [products]
   );
 
+  const belongsToBranch = (w: SimpleWarehouseOption, branchId: string) => {
+    if (!branchId) return true;
+    if (w.isStoreInternal) return w.ownerBranchId === branchId || w.branchId === branchId;
+    return (w.linkedBranchIds && w.linkedBranchIds.includes(branchId)) || w.branchId === branchId;
+  };
+
   const fromWarehouses = useMemo(() => {
-    const matched = warehouses.filter((w) => !fromBranchId || !w.branchId || w.branchId === fromBranchId);
-    return matched.length > 0 ? matched : warehouses;
+    return warehouses.filter((w) => belongsToBranch(w, fromBranchId));
   }, [warehouses, fromBranchId]);
 
   const toWarehouses = useMemo(() => {
-    const matched = warehouses.filter((w) => !toBranchId || !w.branchId || w.branchId === toBranchId);
-    return matched.length > 0 ? matched : warehouses;
+    return warehouses.filter((w) => belongsToBranch(w, toBranchId));
   }, [warehouses, toBranchId]);
 
   if (!isOpen) return null;
@@ -172,23 +223,30 @@ export default function CreateTransferModal({
   const handleFromBranchChange = (nextBranchId: string) => {
     setFromBranchId(nextBranchId);
     const branchObj = branches.find((b) => b.id === nextBranchId);
+    const matchedList = warehouses.filter((w) => belongsToBranch(w, nextBranchId));
     const nextWh =
+      branchObj?.internalWarehouseId ||
       branchObj?.defaultWarehouseId ||
-      warehouses.find((w) => w.branchId === nextBranchId)?.id ||
-      fromWhId;
-    if (nextWh) setFromWhId(nextWh);
+      matchedList[0]?.id ||
+      '';
+    setFromWhId(nextWh);
   };
 
   const handleToBranchChange = (nextBranchId: string) => {
     setToBranchId(nextBranchId);
     const branchObj = branches.find((b) => b.id === nextBranchId);
+    const matchedList = warehouses.filter((w) => belongsToBranch(w, nextBranchId));
     const nextWh =
+      (branchObj?.internalWarehouseId && branchObj.internalWarehouseId !== fromWhId
+        ? branchObj.internalWarehouseId
+        : undefined) ||
       (branchObj?.defaultWarehouseId && branchObj.defaultWarehouseId !== fromWhId
         ? branchObj.defaultWarehouseId
         : undefined) ||
-      warehouses.find((w) => w.branchId === nextBranchId && w.id !== fromWhId)?.id ||
-      toWhId;
-    if (nextWh) setToWhId(nextWh);
+      matchedList.find((w) => w.id !== fromWhId)?.id ||
+      matchedList[0]?.id ||
+      '';
+    setToWhId(nextWh);
   };
 
   const handleAddCargoItem = () => {
@@ -219,7 +277,7 @@ export default function CreateTransferModal({
         sku: prod.sku,
         name: isAr ? prod.nameAr : prod.nameEn || prod.nameAr,
         quantity: qtyInt,
-        availableStock: prod.currentStock,
+        availableStock: sourceStockMap ? (sourceStockMap[prod.id] ?? 0) : prod.currentStock,
       },
     ]);
     setSelectedProdId('');
@@ -343,7 +401,7 @@ export default function CreateTransferModal({
                     <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
                     {fromWarehouses.map((w) => (
                       <option key={w.id} value={w.id}>
-                        {w.code} — {w.name}
+                        {w.code} — {w.name} [{getTranslation(lang, w.isStoreInternal ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
                       </option>
                     ))}
                   </select>
@@ -382,7 +440,7 @@ export default function CreateTransferModal({
                     <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
                     {toWarehouses.map((w) => (
                       <option key={w.id} value={w.id}>
-                        {w.code} — {w.name}
+                        {w.code} — {w.name} [{getTranslation(lang, w.isStoreInternal ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
                       </option>
                     ))}
                   </select>
@@ -408,11 +466,14 @@ export default function CreateTransferModal({
                     className="flex-1 min-w-[180px] h-9 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground"
                   >
                     <option value="">{getTranslation(lang, 'stockTransfers.selectProductOption')}</option>
-                    {physicalProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.sku} — {isAr ? p.nameAr : p.nameEn || p.nameAr}
-                      </option>
-                    ))}
+                    {physicalProducts.map((p) => {
+                      const avail = sourceStockMap ? (sourceStockMap[p.id] ?? 0) : p.currentStock;
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.sku} — {isAr ? p.nameAr : p.nameEn || p.nameAr} ({avail})
+                        </option>
+                      );
+                    })}
                   </select>
 
                   <Input

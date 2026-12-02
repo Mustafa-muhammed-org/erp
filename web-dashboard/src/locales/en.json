@@ -2594,6 +2594,7 @@
     "addRealWarehouseBtn": "Add Real Warehouse",
     "noRealWarehousesHint": "No standalone real warehouses yet. Each branch owns an internal store stock automatically; add standalone warehouses here to share across branches.",
     "realWarehouseBadge": "Real Warehouse",
+    "storeInternalBadge": "Store Stock",
     "linkedBranchesCheckLabel": "Branches linked to this warehouse:",
     "saveLinksBtn": "Save Links",
     "allowLinkedSalesLabel": "Allow POS in this branch to also sell from linked real warehouses",

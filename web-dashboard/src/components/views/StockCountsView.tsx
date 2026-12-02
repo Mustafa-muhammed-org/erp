@@ -14,9 +14,10 @@ import {
 } from 'lucide-react';
 import { Product, Warehouse } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { getStoredWarehouses, getStoredProducts } from '../../services/storageService';
 import { getTranslation } from '../../lib/i18n';
-import { getTenantAuthHeaders } from '../../lib/api-client';
+import { getTenantAuthHeaders, getStoredJwtToken } from '../../lib/api-client';
 import { toast } from 'sonner';
 
 export interface StockAuditItem {
@@ -71,9 +72,12 @@ export default function StockCountsView({
   const isAr = lang === 'ar';
   const tr = (k: string) => getTranslation(lang, `ui.stockCounts.${k}`);
   const { formatMoney } = useSettings();
+  const { activeBranchId } = useBranch();
 
   const allWarehouses = useMemo(() => {
-    return (propWarehouses && propWarehouses.length > 0) ? propWarehouses : getStoredWarehouses();
+    const hasJwt = Boolean(getStoredJwtToken());
+    if (propWarehouses && propWarehouses.length > 0) return propWarehouses;
+    return hasJwt ? [] : getStoredWarehouses();
   }, [propWarehouses]);
 
   const allProducts = useMemo(() => {
@@ -84,6 +88,16 @@ export default function StockCountsView({
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(() => {
     return allWarehouses[0]?.id || 'ALL';
   });
+
+  useEffect(() => {
+    if (allWarehouses.length === 0) {
+      setSelectedWarehouseId('ALL');
+      return;
+    }
+    if (selectedWarehouseId !== 'ALL' && !allWarehouses.some(w => w.id === selectedWarehouseId)) {
+      setSelectedWarehouseId(allWarehouses[0].id);
+    }
+  }, [allWarehouses, activeBranchId, selectedWarehouseId]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DISCREPANCY' | 'MATCHED'>('ALL');
@@ -98,27 +112,43 @@ export default function StockCountsView({
   const [physicalCounts, setPhysicalCounts] = useState<Record<string, string>>({});
 
   const fetchWarehouseItems = async (whId: string) => {
+    if (!whId || whId === 'ALL' || !getStoredJwtToken()) {
+      setApiRows(null);
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
-      const res = await fetch(`/api/v1/inventory/reconciliation?warehouseId=${encodeURIComponent(whId)}`, {
-        headers: { Accept: 'application/json' }
+      const res = await fetch(`/api/inventory/warehouse-stock?warehouseId=${encodeURIComponent(whId)}`, {
+        headers: getTenantAuthHeaders()
       });
       if (res.ok) {
-        const apiData = await res.json();
-        if (Array.isArray(apiData) && apiData.length > 0) {
+        const stockRows = await res.json();
+        if (Array.isArray(stockRows)) {
+          const qtyByProd = new Map<string, number>();
+          stockRows.forEach((sr: any) => {
+            if (sr?.productId) {
+              qtyByProd.set(String(sr.productId), Number(sr.quantity ?? 0));
+            }
+          });
           const seenKeys = new Map<string, number>();
           const initialMap: Record<string, string> = {};
-          const normalizedRows = apiData.map((it: any, idx: number) => {
-            const stocktakeItemId = it.stocktakeItemId ?? it.stockCountItemId ?? (it.id ? String(it.id) : undefined);
-            const productId = String(it.productId ?? it.id ?? it.sku ?? `row-${idx}`);
-            const warehouseId = String(it.warehouseId ?? whId ?? 'wh');
-            const baseKey = stocktakeItemId ? String(stocktakeItemId) : `${productId}-${warehouseId}`;
+          const whObj = allWarehouses.find(w => w.id === whId);
+          const normalizedRows = allProducts.map((p, idx) => {
+            const productId = String(p.id || p.sku || `row-${idx}`);
+            const baseKey = `${productId}-${whId}`;
             const rowKey = buildUniqueRowKey(baseKey, seenKeys);
-            const sysQty = Number(it.systemQty ?? it.bookQuantity ?? 0);
-            const actQty = it.actualQuantity ?? it.physicalQty;
-            const initialVal = typeof actQty === 'number' && Number.isFinite(actQty) ? actQty : sysQty;
-            initialMap[rowKey] = String(initialVal);
-            return { ...it, __rowKey: rowKey, __stocktakeItemId: stocktakeItemId, __productId: productId, __warehouseId: warehouseId };
+            const sysQty = qtyByProd.get(productId) ?? 0;
+            initialMap[rowKey] = String(sysQty);
+            return {
+              ...p,
+              __rowKey: rowKey,
+              __productId: productId,
+              __warehouseId: whId,
+              warehouseName: whObj ? (isAr ? whObj.nameAr : (whObj.nameEn || whObj.nameAr)) : p.warehouseName,
+              systemQty: sysQty,
+              unitCost: p.costPrice
+            };
           });
           setApiRows(normalizedRows);
           setPhysicalCounts(initialMap);
@@ -127,7 +157,7 @@ export default function StockCountsView({
         }
       }
     } catch {
-      // Graceful fallback to live state / local storage
+      // Fallback to loaded products if offline
     }
 
     setApiRows(null);
@@ -136,7 +166,7 @@ export default function StockCountsView({
 
   useEffect(() => {
     fetchWarehouseItems(selectedWarehouseId);
-  }, [selectedWarehouseId]);
+  }, [selectedWarehouseId, activeBranchId, allProducts.length]);
 
   // Build isolated audit items with guaranteed unique rowKey per row
   const auditItems: StockAuditItem[] = useMemo(() => {
@@ -555,10 +585,16 @@ export default function StockCountsView({
                 color: selectedWarehouseId === wh.id ? '#ffffff' : 'var(--foreground)',
                 cursor: 'pointer',
                 fontSize: '12px',
-                fontWeight: 600
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}
             >
-              {isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)}
+              <span>{isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)}</span>
+              <span style={{ fontSize: '10px', opacity: 0.85 }}>
+                [{getTranslation(lang, (wh.isStoreInternal || wh.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
+              </span>
             </button>
           ))}
         </div>

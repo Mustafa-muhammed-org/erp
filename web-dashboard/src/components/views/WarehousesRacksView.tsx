@@ -63,6 +63,7 @@ export interface WarehousesRacksViewProps {
     phone: string;
     capacity: number;
     status?: 'active' | 'maintenance';
+    linkedBranchIds?: string[];
   }) => void;
   onUpdateWarehouse: (id: string, updates: Partial<Warehouse>) => void;
   onOpenAddGoods?: (mode: 'new_product' | 'restock', warehouseId: string) => void;
@@ -317,7 +318,7 @@ export default function WarehousesRacksView({
                   <span>{tr('editHubBtn')}</span>
                 </button>
 
-                {onDeleteWarehouse && (
+                {onDeleteWarehouse && !activeWh.isStoreInternal && activeWh.locationType !== 'StoreInternal' && (
                   <button
                     type="button"
                     className="btn-secondary-flat"
@@ -619,6 +620,20 @@ export default function WarehousesRacksView({
                   <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>
                     <bdi dir="auto">{isAr ? h.nameAr : (h.nameEn || h.nameAr)}</bdi>
                   </span>
+                  <span style={{
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    background: isSelected
+                      ? 'rgba(255, 255, 255, 0.22)'
+                      : (h.isStoreInternal || h.locationType === 'StoreInternal' ? 'var(--badge-emerald-bg)' : 'var(--badge-blue-bg)'),
+                    color: isSelected
+                      ? '#ffffff'
+                      : (h.isStoreInternal || h.locationType === 'StoreInternal' ? 'var(--badge-emerald-fg)' : 'var(--badge-blue-fg)')
+                  }}>
+                    {getTranslation(lang, (h.isStoreInternal || h.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}
+                  </span>
                   <span
                     className="wh-occ-tag"
                     dir="ltr"
@@ -683,6 +698,22 @@ export default function WarehousesRacksView({
                 }}>
                   {activeWh.status === 'active' ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
                   {activeWh.status === 'active' ? tr('statusActive') : tr('statusMaintenance')}
+                </span>
+
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  background: (activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'var(--badge-emerald-bg)' : 'var(--badge-blue-bg)',
+                  border: `1px solid ${(activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'var(--badge-emerald-border)' : 'var(--badge-blue-border)'}`,
+                  color: (activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'var(--badge-emerald-fg)' : 'var(--badge-blue-fg)',
+                  padding: '3px 10px',
+                  borderRadius: '6px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700
+                }}>
+                  <Building2 size={13} />
+                  {getTranslation(lang, (activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}
                 </span>
 
                 <span style={{

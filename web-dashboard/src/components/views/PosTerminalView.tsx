@@ -1760,7 +1760,7 @@ export default function PosTerminalView({
         const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
         setSelectedWarehouseId(resolution.activeWarehouseId);
         saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-        setStockError(isAr ? 'المستودع المحدد غير موجود أو تم تعطيله. تم تحويلك تلقائياً إلى المستودع الرئيسي النشط.' : 'Selected warehouse is invalid or inactive. Switched to active main warehouse.');
+        setStockError(isAr ? 'المستودع المحدد غير موجود أو تم تعطيله. تم تحويلك تلقائياً إلى مخزون المحل النشط للفرع.' : 'Selected warehouse is invalid or inactive. Switched to the active branch internal store stock.');
         showPaymentToast(isAr ? 'المستودع غير صالح - تم اختيار المستودع النشط' : 'Invalid warehouse - switched to active warehouse', 4000);
       } else {
         setStockError(err.message || t('posMessages.transactionError', isAr ? 'حدث خطأ أثناء تنفيذ معاملة البيع وخصم المخزون' : 'Error executing sale transaction'));
@@ -1874,7 +1874,7 @@ export default function PosTerminalView({
               >
                 {availableWarehouses.map(w => (
                   <option key={w.id} value={w.id}>
-                    {w.isStoreInternal ? getTranslation(lang, 'branches.internalStoreTag') : w.nameAr} ({w.code})
+                    {w.nameAr} ({w.code}) — [{getTranslation(lang, (w.isStoreInternal || w.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
                   </option>
                 ))}
               </select>

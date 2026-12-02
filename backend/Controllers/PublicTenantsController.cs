@@ -230,7 +230,7 @@ public class PublicTenantsController : ControllerBase
             // that the EF model doesn't know about, so EF can't order these inserts itself.
             await _dbContext.SaveChangesAsync();
 
-            // Create Default Main Branch (BR-01), Default Main Warehouse (WH-01), and Default Cash Box (CB-01)
+            // Create Default Main Branch (BR-01), its dedicated StoreInternal Stock location, and Default Cash Box (CB-01)
             var defaultBranchCode = await _sequenceGenerator.NextCodeAsync(tenant.Id, SequenceEntityType.Branch, ct);
             var mainBranch = new Branch
             {
@@ -256,10 +256,11 @@ public class PublicTenantsController : ControllerBase
                 TenantId = tenant.Id,
                 BranchId = mainBranch.Id,
                 IsStoreInternal = true,
+                LocationType = WarehouseLocationType.StoreInternal,
                 OwnerBranchId = mainBranch.Id,
                 Code = defaultWarehouseCode,
                 Type = "STORE",
-                Name = "المستودع الرئيسي",
+                Name = $"مخزون {mainBranch.Name}",
                 LocationAddress = "الفرع الرئيسي - الإدارة المركزية",
                 ManagerName = dto.AdminFullName.Trim(),
                 ContactPhone = dto.ContactInfo ?? "+964 770 000 0000",
@@ -376,7 +377,7 @@ public class PublicTenantsController : ControllerBase
                         user.EmailConfirmed,
                         user.Role,
                         user.IsActive,
-                        DefaultWarehouseId = "WH-01"
+                        DefaultWarehouseId = warehouse.Code
                     },
                     token = (string?)null,
                     redirectUrl = "/verify-email"
@@ -419,7 +420,7 @@ public class PublicTenantsController : ControllerBase
                     user.EmailConfirmed,
                     user.Role,
                     user.IsActive,
-                    DefaultWarehouseId = "WH-01"
+                    DefaultWarehouseId = warehouse.Code
                 },
                 token,
                 redirectUrl = "/dashboard"

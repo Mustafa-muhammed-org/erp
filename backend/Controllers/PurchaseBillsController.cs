@@ -373,36 +373,17 @@ public class PurchaseBillsController : ControllerBase
 
                 if (warehouse == null && tenantId.HasValue && whCodeLower == "wh-01")
                 {
-                    var resolvedTenantId = tenantId.Value;
-                    var tenantExists = await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == resolvedTenantId);
-                    if (tenantExists)
+                    var fallbackAccess = await _branchContext.ResolveBranchContextAsync(dto.BranchId, requireSingleBranch: false);
+                    if (fallbackAccess.Success && fallbackAccess.EffectiveBranchId.HasValue)
                     {
-                        var existingDefault = await _context.Warehouses
-                            .IgnoreQueryFilters()
-                            .FirstOrDefaultAsync(w => w.TenantId == resolvedTenantId && w.Code == "WH-01");
-                        if (existingDefault != null)
+                        var scopeFallback = await _branchContext.ResolveAccessibleWarehousesAsync(
+                            fallbackAccess.TenantId,
+                            fallbackAccess.EffectiveBranchId.Value);
+                        if (scopeFallback.InternalWarehouseId.HasValue)
                         {
-                            existingDefault.IsActive = true;
-                            existingDefault.UpdatedAt = DateTime.UtcNow;
-                            warehouse = existingDefault;
-                        }
-                        else
-                        {
-                            warehouse = new ERP.Warehouse.Api.Models.Warehouse
-                            {
-                                Id = Guid.NewGuid(),
-                                TenantId = resolvedTenantId,
-                                Code = "WH-01",
-                                Name = "المستودع الرئيسي",
-                                Location = "بغداد",
-                                Type = "WAREHOUSE",
-                                StorageType = WarehouseStorageTypes.Standard,
-                                TotalCapacity = 10000m,
-                                IsActive = true,
-                                CreatedAt = DateTime.UtcNow,
-                                UpdatedAt = DateTime.UtcNow
-                            };
-                            _context.Warehouses.Add(warehouse);
+                            warehouse = await _context.Warehouses
+                                .IgnoreQueryFilters()
+                                .FirstOrDefaultAsync(w => w.Id == scopeFallback.InternalWarehouseId.Value && w.IsActive);
                         }
                     }
                 }

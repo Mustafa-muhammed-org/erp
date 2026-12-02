@@ -2594,6 +2594,7 @@
     "addRealWarehouseBtn": "إضافة مخزن حقيقي",
     "noRealWarehousesHint": "لا توجد مخازن حقيقية مستقلة حتى الآن. يملك كل فرع مخزون محل داخلي تلقائياً، ويمكنك إضافة مخازن حقيقية وربطها بفروع متعددة هنا.",
     "realWarehouseBadge": "مخزن حقيقي",
+    "storeInternalBadge": "مخزون محل",
     "linkedBranchesCheckLabel": "الفروع المرتبطة بهذا المخزن:",
     "saveLinksBtn": "حفظ الربط",
     "allowLinkedSalesLabel": "السماح لنقطة البيع (POS) في هذا الفرع بالبيع من المخازن الحقيقية المرتبطة",

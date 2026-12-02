@@ -951,6 +951,7 @@ function DashboardApp() {
     capacity: number;
     storageType?: string;
     status?: 'active' | 'maintenance';
+    linkedBranchIds?: string[];
   }): Promise<boolean> => {
     if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
       openUpgradeModal(
@@ -974,8 +975,9 @@ function DashboardApp() {
           managerName: data.manager?.trim() || null,
           contactPhone: data.phone?.trim() || null,
           storageType: data.storageType || 'Standard',
-          type: data.type || 'WAREHOUSE',
-          totalCapacity: Number(data.capacity) || 10000
+          type: 'WAREHOUSE',
+          totalCapacity: Number(data.capacity) || 10000,
+          linkedBranchIds: Array.isArray(data.linkedBranchIds) ? data.linkedBranchIds : undefined
         })
       });
 
@@ -995,7 +997,12 @@ function DashboardApp() {
       const createdWh: Warehouse = {
         id: String(body.id),
         code: String(body.code || ''),
-        type: (body.type as any) || data.type || 'WAREHOUSE',
+        type: 'WAREHOUSE',
+        isStoreInternal: false,
+        locationType: 'RealWarehouse',
+        linkedBranchIds: Array.isArray(body.linkedBranchIds)
+          ? body.linkedBranchIds.map(String)
+          : (Array.isArray(data.linkedBranchIds) ? data.linkedBranchIds : []),
         nameAr: String(body.name || data.nameAr.trim()),
         nameEn: data.nameEn?.trim() || String(body.name || data.nameAr.trim()),
         city: data.city?.trim() || '',
@@ -1014,6 +1021,7 @@ function DashboardApp() {
       const updatedList = [...warehouses, createdWh];
       setWarehouses(updatedList);
       saveStoredWarehouses(updatedList);
+      window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
       showToast(isAr
         ? `تم تسجيل المستودع بنجاح: ${createdWh.nameAr} (${createdWh.code})`
         : `Warehouse registered: ${createdWh.nameAr} (${createdWh.code})`);
@@ -1192,22 +1200,28 @@ function DashboardApp() {
     const token = getStoredJwtToken();
     if (!token) return;
 
-    syncWarehousesFromServer()
-      .then(synced => {
-        if (cancelled || !synced) return;
-        setWarehouses(synced);
-        setSelectedWarehouseId(prev => {
-          if (prev === 'ALL') return prev;
-          const match = synced.find(w => w.id === prev || w.code.toLowerCase() === prev.toLowerCase());
-          return match ? match.id : 'ALL';
+    const runSync = () => {
+      syncWarehousesFromServer()
+        .then(synced => {
+          if (cancelled || !synced) return;
+          setWarehouses(synced);
+          setSelectedWarehouseId(prev => {
+            if (prev === 'ALL') return prev;
+            const match = synced.find(w => w.id === prev || w.code.toLowerCase() === prev.toLowerCase());
+            return match ? match.id : 'ALL';
+          });
+        })
+        .catch(err => {
+          console.warn('[Warehouses sync]', err);
         });
-      })
-      .catch(err => {
-        console.warn('[Warehouses sync]', err);
-      });
+    };
+
+    runSync();
+    window.addEventListener('zilox_branches_mutated', runSync);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('zilox_branches_mutated', runSync);
     };
   }, [currentUser?.username, activeBranchId]);
 

@@ -996,7 +996,7 @@ export default function SelfServiceRegisterView({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#34d399', fontWeight: 800 }}>
               <ShieldCheck size={20} />
-              <span>جاهز للانطلاق — سيتم إنشاء المستودع الرئيسي وصندوق الكاش وحسابك آلياً</span>
+              <span>جاهز للانطلاق — سيتم إنشاء الفرع الرئيسي ومخزون المحل الداخلي وصندوق الكاش وحسابك آلياً</span>
             </div>
 
             <button

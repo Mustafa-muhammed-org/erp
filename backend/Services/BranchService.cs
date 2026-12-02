@@ -397,7 +397,7 @@ public sealed class BranchContextService : IBranchContextService
         var internalId = await _context.Warehouses
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(w => w.TenantId == tenantId && w.IsActive && w.IsStoreInternal && w.OwnerBranchId == bId)
+            .Where(w => w.TenantId == tenantId && w.IsActive && (w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal) && w.OwnerBranchId == bId)
             .Select(w => (Guid?)w.Id)
             .FirstOrDefaultAsync(ct);
 
@@ -409,6 +409,7 @@ public sealed class BranchContextService : IBranchContextService
                   && w.TenantId == tenantId
                   && w.IsActive
                   && !w.IsStoreInternal
+                  && w.LocationType != WarehouseLocationType.StoreInternal
             select w.Id)
             .Distinct()
             .ToListAsync(ct);
@@ -501,11 +502,11 @@ public sealed class BranchService : IBranchService
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(w => w.TenantId == tenantId.Value)
-            .Select(w => new { w.Id, w.Name, w.IsStoreInternal, w.OwnerBranchId, w.IsActive })
+            .Select(w => new { w.Id, w.Name, w.IsStoreInternal, w.LocationType, w.OwnerBranchId, w.IsActive })
             .ToListAsync(ct);
         var warehousesById = warehouseRows.ToDictionary(w => w.Id, w => w.Name);
         var internalByBranchId = warehouseRows
-            .Where(w => w.IsStoreInternal && w.OwnerBranchId.HasValue && w.IsActive)
+            .Where(w => (w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal) && w.OwnerBranchId.HasValue && w.IsActive)
             .GroupBy(w => w.OwnerBranchId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
 
@@ -779,10 +780,11 @@ public sealed class BranchService : IBranchService
                 TenantId = tenantId.Value,
                 BranchId = branch.Id,
                 IsStoreInternal = true,
+                LocationType = WarehouseLocationType.StoreInternal,
                 OwnerBranchId = branch.Id,
                 Code = whCode,
                 Type = "STORE",
-                Name = $"مخزون المحل — {cleanName}",
+                Name = $"مخزون {cleanName}",
                 Location = branch.Address ?? branch.City ?? cleanName,
                 ContactPhone = branch.Phone,
                 IsActive = true,
@@ -992,6 +994,18 @@ public sealed class BranchService : IBranchService
         branch.AllowLinkedWarehouseSales = request.AllowLinkedWarehouseSales;
         branch.UpdatedAtUtc = DateTime.UtcNow;
 
+        // Keep internal store warehouse name synchronized as "مخزون {branch.Name}"
+        var internalToRename = await _context.Warehouses
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(w => w.TenantId == tenantId.Value && w.OwnerBranchId == branch.Id && (w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal), ct);
+        if (internalToRename != null)
+        {
+            internalToRename.Name = $"مخزون {cleanName}";
+            internalToRename.LocationType = WarehouseLocationType.StoreInternal;
+            internalToRename.IsStoreInternal = true;
+            internalToRename.UpdatedAt = DateTime.UtcNow;
+        }
+
         if (request.LinkedWarehouseIds != null)
         {
             var distinctWhIds = request.LinkedWarehouseIds.Where(id => id != Guid.Empty).Distinct().ToList();
@@ -1000,7 +1014,7 @@ public sealed class BranchService : IBranchService
                 var validCount = await _context.Warehouses
                     .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .CountAsync(w => w.TenantId == tenantId.Value && w.IsActive && !w.IsStoreInternal && distinctWhIds.Contains(w.Id), ct);
+                    .CountAsync(w => w.TenantId == tenantId.Value && w.IsActive && !w.IsStoreInternal && w.LocationType != WarehouseLocationType.StoreInternal && distinctWhIds.Contains(w.Id), ct);
                 if (validCount != distinctWhIds.Count)
                 {
                     return new BranchServiceResult<BranchDto>(false, StatusCodes.Status400BadRequest, "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", "BRANCH");
@@ -1352,7 +1366,7 @@ public sealed class BranchService : IBranchService
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Where(w => w.TenantId == tenantId.Value && w.IsActive && distinctInput.Contains(w.Id))
-                .Select(w => new { w.Id, w.IsStoreInternal })
+                .Select(w => new { w.Id, IsInternal = w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal })
                 .ToListAsync(ct);
 
             if (validWarehouses.Count != distinctInput.Count)
@@ -1360,7 +1374,7 @@ public sealed class BranchService : IBranchService
                 return new BranchServiceResult<List<Guid>>(false, StatusCodes.Status404NotFound, "ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
             }
 
-            if (validWarehouses.Any(w => w.IsStoreInternal))
+            if (validWarehouses.Any(w => w.IsInternal))
             {
                 return new BranchServiceResult<List<Guid>>(false, StatusCodes.Status400BadRequest, "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", "BRANCH");
             }

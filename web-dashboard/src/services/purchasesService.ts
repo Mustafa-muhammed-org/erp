@@ -260,8 +260,11 @@ export async function syncWarehousesFromServer(): Promise<Warehouse[] | null> {
     const localMatch = localExisting.find(
       lw => lw.id === id || (lw.code || '').toLowerCase() === code.toLowerCase()
     );
-    const nameAr = String(w.nameAr || w.name || localMatch?.nameAr || 'المستودع الرئيسي');
+    const nameAr = String(w.nameAr || w.name || localMatch?.nameAr || code);
     const nameEn = String(w.nameEn || localMatch?.nameEn || w.name || nameAr);
+    const resolvedInternal = w.isStoreInternal !== undefined
+      ? Boolean(w.isStoreInternal)
+      : (w.locationType === 'StoreInternal' || localMatch?.isStoreInternal);
     return {
       ...(localMatch || {}),
       id,
@@ -270,7 +273,8 @@ export async function syncWarehousesFromServer(): Promise<Warehouse[] | null> {
       nameEn,
       branchId: w.branchId ? String(w.branchId) : (localMatch?.branchId ?? null),
       branchName: w.branchName ? String(w.branchName) : (localMatch?.branchName ?? ''),
-      isStoreInternal: w.isStoreInternal !== undefined ? Boolean(w.isStoreInternal) : localMatch?.isStoreInternal,
+      isStoreInternal: resolvedInternal,
+      locationType: resolvedInternal ? 'StoreInternal' : 'RealWarehouse',
       ownerBranchId: w.ownerBranchId ? String(w.ownerBranchId) : (localMatch?.ownerBranchId ?? null),
       ownerBranchName: w.ownerBranchName ? String(w.ownerBranchName) : (localMatch?.ownerBranchName ?? ''),
       linkedBranchIds: Array.isArray(w.linkedBranchIds) ? w.linkedBranchIds.map(String) : (localMatch?.linkedBranchIds ?? []),
