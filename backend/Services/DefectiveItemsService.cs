@@ -108,7 +108,7 @@ public class DefectiveItemsService : IDefectiveItemsService
             return ServiceOperationResult<DefectiveItemDto>.Fail("ERR_BUNDLE_NO_PHYSICAL_STOCK", 400);
         }
 
-        Warehouse? warehouse = null;
+        Models.Warehouse? warehouse = null;
         if (sourceType == DefectiveItemSourceTypes.WarehouseDamage)
         {
             if (!request.WarehouseId.HasValue || request.WarehouseId.Value == Guid.Empty)
@@ -310,7 +310,7 @@ public class DefectiveItemsService : IDefectiveItemsService
             var prevStatus = entity.Status;
             var now = DateTimeOffset.UtcNow;
             var nowUtc = now.UtcDateTime;
-            Warehouse? restockWarehouse = null;
+            Models.Warehouse? restockWarehouse = null;
 
             if (nextStatus == DefectiveItemStatuses.RepairedRestocked)
             {

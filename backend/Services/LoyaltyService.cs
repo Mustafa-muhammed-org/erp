@@ -750,6 +750,8 @@ public class LoyaltyService : ILoyaltyService
 
         // Send in-app + Web Push notification to the customer
         var tenantId = customer.TenantId ?? _tenantProvider.CurrentTenantId;
+        var settings = await _context.LoyaltySettings.AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
         var tenant = tenantId.HasValue
             ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
             : null;
