@@ -3,7 +3,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -42,6 +44,7 @@ public class PurchaseBillsController : ControllerBase
     /// NEVER mutates inventory or supplier balances.
     /// </summary>
     [HttpPost("extract-from-image")]
+    [HasPermission(Permissions.Purchases.BillsCreate)]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<IActionResult> ExtractFromImage(
         IFormFile? file,
@@ -86,6 +89,7 @@ public class PurchaseBillsController : ControllerBase
     /// Get purchase bills list with supplier, warehouse, treasury cashbox, and items summary.
     /// </summary>
     [HttpGet]
+    [HasPermission(Permissions.Purchases.BillsView)]
     public async Task<ActionResult<IEnumerable<object>>> GetPurchaseBills()
     {
         var tenantId = _context.CurrentTenantId;
@@ -157,6 +161,7 @@ public class PurchaseBillsController : ControllerBase
     /// 6. Post Supplier Ledger & Accounts Payable for RemainingAmount
     /// </summary>
     [HttpPost]
+    [HasPermission(Permissions.Purchases.BillsCreate)]
     public async Task<IActionResult> CreateAndPostPurchaseBill([FromBody] CreatePurchaseBillDto dto)
     {
         if (dto.Items == null || dto.Items.Count == 0)
@@ -851,6 +856,7 @@ public class PurchaseBillsController : ControllerBase
     /// </summary>
     [HttpPost("{id:guid}/cancel")]
     [HttpPost("{id:guid}/void")]
+    [HasPermission(Permissions.Purchases.BillsDelete)]
     public async Task<IActionResult> CancelPurchaseBill(Guid id, [FromBody] CancelPurchaseBillDto? request)
     {
         var tenantId = _context.CurrentTenantId;

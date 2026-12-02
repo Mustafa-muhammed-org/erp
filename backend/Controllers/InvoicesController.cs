@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -49,6 +50,7 @@ public class InvoicesController : ControllerBase
     /// Returns sales invoices for search and linking.
     /// </summary>
     [HttpGet]
+    [HasPermission(Permissions.Sales.InvoicesView)]
     public async Task<ActionResult<IEnumerable<InvoiceSummaryDto>>> GetInvoices(
         [FromQuery] string? search,
         [FromQuery] int limit = 200)
@@ -126,6 +128,7 @@ public class InvoicesController : ControllerBase
     /// Binds SalesInvoice.ShiftId to the active shift for unified drawer &amp; Z-Report tracking.
     /// </summary>
     [HttpPost]
+    [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<PosInvoiceResponse>> CreateStandardInvoice([FromBody] CreatePosInvoiceRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.ShiftId))
@@ -306,6 +309,7 @@ public class InvoicesController : ControllerBase
     /// Atomically increments warehouse inventory &amp; serial status inside ACID transaction when Decision is APPROVED_RESTOCKED.
     /// </summary>
     [HttpPost("{invoiceId}/returns")]
+    [HasPermission(Permissions.Sales.ReturnsManage)]
     public async Task<ActionResult<RmaReturnResponseDto>> CreateInvoiceReturn(
         [FromRoute] string invoiceId,
         [FromBody] CreateInvoiceReturnRequestDto request)
@@ -328,6 +332,7 @@ public class InvoicesController : ControllerBase
     /// Approves a pending RMA request and atomically restores returned inventory stock (including bundles &amp; serials).
     /// </summary>
     [HttpPost("returns/{rmaId:guid}/approve")]
+    [HasPermission(Permissions.Sales.ReturnsManage)]
     public async Task<ActionResult<RmaReturnResponseDto>> ApproveInvoiceReturn(
         [FromRoute] Guid rmaId,
         [FromBody] ApproveSalesReturnRequestDto? request = null)

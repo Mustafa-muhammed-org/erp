@@ -80,6 +80,7 @@ public class UserAccountDto
     public DateTime? LastLoginAt { get; set; }
     public string? Notes { get; set; }
     public string? AvatarUrl { get; set; }
+    public List<string> Permissions { get; set; } = new();
 }
 
 public class CreateUserAccountRequestDto

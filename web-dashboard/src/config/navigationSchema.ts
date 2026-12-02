@@ -91,7 +91,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'عروض الأسعار',
         titleEn: 'Sales Quotations',
         path: '/sales/quotations',
-        requiredPermission: 'invoices.manage',
+        requiredPermission: 'quotations.manage',
         requiredFeature: 'enableQuotations',
         planFeature: 'Quotations',
         requiredPlan: 'Pro'
@@ -101,7 +101,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'تسعير الكميات والحزم',
         titleEn: 'Quantity Pricing & Bundles',
         path: '/sales/price-lists',
-        requiredPermission: 'invoices.manage',
+        requiredPermission: 'pricelists.manage',
         requiredFeature: 'enablePriceLists',
         planFeature: 'VolumePricingAndBundles',
         requiredPlan: 'Pro'
@@ -152,7 +152,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'مرتجعات المشتريات',
         titleEn: 'Purchase Returns',
         path: '/purchases/returns',
-        requiredPermission: 'purchases.manage',
+        requiredPermission: 'purchases.returns',
         requiredFeature: 'enablePurchaseReturns'
       },
       {
@@ -160,7 +160,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'أوامر الشراء',
         titleEn: 'Purchase Orders',
         path: '/purchases/orders',
-        requiredPermission: 'purchases.manage',
+        requiredPermission: 'purchases.orders.manage' as PermissionKey,
         planFeature: 'PurchaseOrders',
         requiredPlan: 'Enterprise'
       },
@@ -169,7 +169,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'الموردون',
         titleEn: 'Suppliers',
         path: '/suppliers',
-        requiredPermission: 'purchases.manage'
+        requiredPermission: 'purchases.suppliers.manage' as PermissionKey
       }
     ]
   },
@@ -193,7 +193,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'الأرقام التسلسلية والضمان',
         titleEn: 'Serials & Warranty',
         path: '/inventory/serials',
-        requiredPermission: 'inventory.view',
+        requiredPermission: 'serials.manage',
         requiredFeature: 'enableSerialNumbers',
         planFeature: 'SerialTracking',
         requiredPlan: 'Pro'
@@ -228,7 +228,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'أوامر التجهيز والصرف',
         titleEn: 'Dispatch Orders',
         path: '/warehouse/dispatch-queue',
-        requiredPermission: 'inventory.view',
+        requiredPermission: 'transfers.manage',
         requiredFeature: 'multiWarehouse',
         planFeature: 'DispatchOrders',
         requiredPlan: 'Enterprise'
@@ -255,7 +255,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'المصروفات التشغيلية',
         titleEn: 'Operational Expenses',
         path: '/finance/expenses',
-        requiredPermission: 'finance.ledger',
+        requiredPermission: 'expenses.manage',
         requiredFeature: 'enableExpenses'
       },
       {
@@ -298,7 +298,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'المستخدمون والصلاحيات',
         titleEn: 'Users & Permissions',
         path: '/users-staff',
-        requiredPermission: 'settings.audit',
+        requiredPermission: 'system.users.manage',
         badge: 'أمان',
         badgeEn: 'Security',
         badgeClass: 'accent'
@@ -308,7 +308,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'سجل التدقيق والرقابة',
         titleEn: 'Audit Log',
         path: '/admin/audit-logs',
-        requiredPermission: 'settings.audit',
+        requiredPermission: 'system.audit.view',
         planFeature: 'AuditLog',
         requiredPlan: 'Enterprise'
       },
@@ -317,7 +317,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleAr: 'الإعدادات العامة',
         titleEn: 'General Settings',
         path: '/settings',
-        requiredPermission: 'settings.audit'
+        requiredPermission: 'system.settings.manage'
       }
     ]
   }
@@ -423,14 +423,31 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
     case 'purchases.bills.view':
     case 'purchases.bills.create':
       return set.has('purchases.bills.view') || set.has('purchases.bills.create') || set.has('purchases.manage');
+    case 'purchases.orders.manage':
+      return set.has('purchases.orders.manage') || set.has('purchases.manage');
+    case 'purchases.suppliers.manage':
+      return set.has('purchases.suppliers.manage') || set.has('purchases.manage');
+    case 'purchases.returns':
+    case 'purchases.returns.view':
+      return set.has('purchases.returns.view') || set.has('purchases.returns.create') || set.has('purchases.returns') || set.has('purchases.manage');
+    case 'quotations.manage':
+    case 'sales.quotations.view':
+      return set.has('sales.quotations.view') || set.has('sales.quotations.create') || set.has('quotations.manage');
+    case 'pricelists.manage':
+    case 'sales.pricelists.view':
+      return set.has('sales.pricelists.view') || set.has('sales.pricelists.manage') || set.has('pricelists.manage');
     case 'inventory.view':
     case 'inventory.items.view':
       return set.has('inventory.items.view') || set.has('inventory.view');
+    case 'serials.manage':
+    case 'inventory.serials.view':
+    case 'inventory.serials.manage':
+      return set.has('inventory.serials.view') || set.has('inventory.serials.manage') || set.has('serials.manage');
     case 'inventory.manage':
     case 'inventory.items.create':
     case 'inventory.items.edit':
     case 'inventory.items.delete':
-      return set.has('inventory.items.create') || set.has('inventory.items.edit') || set.has('inventory.items.delete') || set.has('inventory.manage');
+      return set.has('inventory.items.create') || set.has('inventory.items.edit') || set.has('inventory.items.delete') || set.has('inventory.warehouses.manage') || set.has('inventory.manage');
     case 'transfers.manage':
     case 'inventory.transfers.manage':
       return set.has('inventory.transfers.manage') || set.has('transfers.manage') || set.has('logistics.dispatch');
@@ -440,9 +457,12 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
     case 'finance.ledger':
     case 'treasury.accounts.view':
       return set.has('treasury.accounts.view') || set.has('finance.ledger');
+    case 'expenses.manage':
+    case 'treasury.expenses.view':
+      return set.has('treasury.expenses.view') || set.has('treasury.expenses.create') || set.has('treasury.expenses.approve') || set.has('expenses.manage') || set.has('finance.ledger');
     case 'finance.partners.manage':
     case 'treasury.partners.manage':
-      return set.has('treasury.partners.manage') || set.has('finance.partners.manage') || set.has('partners.manage') || set.has('system.users.manage');
+      return set.has('treasury.partners.manage') || set.has('finance.partners.manage') || set.has('partners.manage');
     case 'reports.executive':
     case 'reports.executive.view':
       return set.has('reports.executive.view') || set.has('reports.executive');
@@ -451,7 +471,11 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
       return set.has('system.dashboard.view') || set.has('dashboard.view');
     case 'settings.audit':
     case 'system.audit.view':
-      return set.has('system.audit.view') || set.has('settings.audit') || set.has('system.users.manage');
+      return set.has('system.audit.view') || set.has('settings.audit');
+    case 'system.users.manage':
+      return set.has('system.users.manage') || set.has('settings.audit');
+    case 'system.settings.manage':
+      return set.has('system.settings.manage') || set.has('settings.audit');
     default:
       return false;
   }
@@ -502,8 +526,12 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
     return checkUserHasPermission(userPerms, 'inventory.view') || checkUserHasPermission(userPerms, 'inventory.manage') || checkUserHasPermission(userPerms, 'transfers.manage');
   }
 
-  if (routeId === 'Suppliers' || routeId === 'Purchase Orders') {
-    return checkUserHasPermission(userPerms, 'purchases.manage');
+  if (routeId === 'Suppliers') {
+    return checkUserHasPermission(userPerms, 'purchases.suppliers.manage');
+  }
+
+  if (routeId === 'Purchase Orders') {
+    return checkUserHasPermission(userPerms, 'purchases.orders.manage');
   }
 
   if (routeId === 'Finance Vouchers') {

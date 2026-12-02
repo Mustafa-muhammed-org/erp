@@ -210,6 +210,16 @@ public static class Permissions
         };
     }
 
+    public static IReadOnlyList<string> GetDefaultsByRoleName(string? roleName) =>
+        (roleName ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "platformsuperadmin" or "superadmin" or "owner" => GetAll(),
+            "branchmanager" => GetBranchManagerDefaults(),
+            "accountant" => GetAccountantDefaults(),
+            "storekeeper" => GetStorekeeperDefaults(),
+            _ => GetCashierDefaults()
+        };
+
     /// <summary>
     /// Standard Default Presets for rapid role assignment.
     /// </summary>
@@ -220,7 +230,7 @@ public static class Permissions
         POS.DiscountApply,
         Sales.InvoicesView,
         Sales.InvoicesCreate,
-        Sales.ReturnsManage,
+        Sales.CustomersManage,
         Inventory.ItemsView
     };
 
@@ -232,24 +242,43 @@ public static class Permissions
         Inventory.TransfersManage,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
-        Purchases.BillsView,
-        Purchases.BillsCreate
+        Inventory.SerialsView,
+        Inventory.SerialsManage,
+        Purchases.OrdersManage,
+        Purchases.ReturnsView,
+        Purchases.ReturnsCreate
     };
 
     public static IReadOnlyList<string> GetAccountantDefaults() => new List<string>
     {
         System.DashboardView,
         Sales.InvoicesView,
+        Sales.CustomersManage,
+        Sales.QuotationsView,
+        Sales.PriceListsView,
         Purchases.BillsView,
+        Purchases.BillsCreate,
+        Purchases.BillsEdit,
+        Purchases.SuppliersManage,
+        Purchases.ReturnsView,
+        Purchases.ReturnsApprove,
         Inventory.ItemsView,
         Inventory.CostPriceView,
+        Inventory.SerialsView,
         Treasury.AccountsView,
         Treasury.VouchersManage,
-        Treasury.PartnersManage,
+        Treasury.CashBoxesManage,
         Treasury.DebtsView,
+        Treasury.ExpensesView,
+        Treasury.ExpensesCreate,
+        Treasury.ExpensesEdit,
+        Treasury.ExpensesApprove,
+        Treasury.PartnersManage,
         Reports.ExecutiveView,
         Reports.SalesReports,
-        Reports.FinancialReports
+        Reports.InventoryReports,
+        Reports.FinancialReports,
+        System.AuditLogView
     };
 
     public static IReadOnlyList<string> GetBranchManagerDefaults() => new List<string>
@@ -259,15 +288,27 @@ public static class Permissions
         POS.ShiftsManage,
         POS.DiscountApply,
         POS.PriceOverride,
+        POS.DrawerOpen,
         Sales.InvoicesView,
         Sales.InvoicesCreate,
         Sales.InvoicesEdit,
         Sales.ReturnsManage,
         Sales.CustomersManage,
+        Sales.QuotationsView,
+        Sales.QuotationsCreate,
+        Sales.QuotationsEdit,
+        Sales.QuotationsApprove,
+        Sales.QuotationsConvert,
+        Sales.PriceListsView,
+        Sales.PriceListsManage,
         Purchases.BillsView,
         Purchases.BillsCreate,
+        Purchases.BillsEdit,
         Purchases.OrdersManage,
         Purchases.SuppliersManage,
+        Purchases.ReturnsView,
+        Purchases.ReturnsCreate,
+        Purchases.ReturnsApprove,
         Inventory.ItemsView,
         Inventory.ItemsCreate,
         Inventory.ItemsEdit,
@@ -275,11 +316,20 @@ public static class Permissions
         Inventory.TransfersManage,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
+        Inventory.SerialsView,
+        Inventory.SerialsManage,
         Treasury.AccountsView,
         Treasury.VouchersManage,
-        Treasury.PartnersManage,
+        Treasury.DebtsView,
+        Treasury.ExpensesView,
+        Treasury.ExpensesCreate,
+        Treasury.ExpensesEdit,
+        Treasury.ExpensesApprove,
         Reports.ExecutiveView,
         Reports.SalesReports,
-        Reports.InventoryReports
+        Reports.InventoryReports,
+        Reports.FinancialReports,
+        System.UsersManage,
+        System.AuditLogView
     };
 }

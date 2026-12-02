@@ -7,7 +7,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Domain.Entities;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
@@ -157,6 +159,7 @@ public class EmployeesController : ControllerBase
     /// Records a new financial transaction (Debit or Credit) on an employee ledger.
     /// </summary>
     [HttpPost("{employeeId}/transactions")]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult<EmployeeFinancialTransaction>> CreateTransaction(
         [FromRoute] Guid employeeId,
         [FromBody] CreateEmployeeTransactionDto dto,

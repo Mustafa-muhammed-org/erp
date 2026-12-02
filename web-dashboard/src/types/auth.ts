@@ -18,6 +18,14 @@ export type StandardPermissionCode =
   | 'sales.invoices.delete'
   | 'sales.returns.manage'
   | 'sales.customers.manage'
+  | 'sales.quotations.view'
+  | 'sales.quotations.create'
+  | 'sales.quotations.edit'
+  | 'sales.quotations.delete'
+  | 'sales.quotations.approve'
+  | 'sales.quotations.convert'
+  | 'sales.pricelists.view'
+  | 'sales.pricelists.manage'
 
   // 3. Purchases & Suppliers (Purchases)
   | 'purchases.bills.view'
@@ -26,6 +34,11 @@ export type StandardPermissionCode =
   | 'purchases.bills.delete'
   | 'purchases.orders.manage'
   | 'purchases.suppliers.manage'
+  | 'purchases.returns.view'
+  | 'purchases.returns.create'
+  | 'purchases.returns.edit'
+  | 'purchases.returns.delete'
+  | 'purchases.returns.approve'
 
   // 4. Inventory & Warehouses (Inventory)
   | 'inventory.items.view'
@@ -36,12 +49,20 @@ export type StandardPermissionCode =
   | 'inventory.transfers.manage'
   | 'inventory.stock_counts.manage'
   | 'inventory.warehouses.manage'
+  | 'inventory.serials.view'
+  | 'inventory.serials.manage'
 
   // 5. Treasury & Cash Management (Treasury)
   | 'treasury.accounts.view'
   | 'treasury.vouchers.manage'
   | 'treasury.cashboxes.manage'
   | 'treasury.debts.view'
+  | 'treasury.expenses.view'
+  | 'treasury.expenses.create'
+  | 'treasury.expenses.edit'
+  | 'treasury.expenses.delete'
+  | 'treasury.expenses.approve'
+  | 'treasury.partners.manage'
 
   // 6. Reports & Analytics (Reports)
   | 'reports.executive.view'
@@ -95,7 +116,7 @@ export const CASHIER_DEFAULT_PERMISSIONS: string[] = [
   'pos.discount.apply',
   'sales.invoices.view',
   'sales.invoices.create',
-  'sales.returns.manage',
+  'sales.customers.manage',
   'inventory.items.view'
 ];
 
@@ -106,22 +127,42 @@ export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.transfers.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
-  'purchases.bills.view',
-  'purchases.bills.create'
+  'inventory.serials.view',
+  'inventory.serials.manage',
+  'purchases.orders.manage',
+  'purchases.returns.view',
+  'purchases.returns.create'
 ];
 
 export const ACCOUNTANT_DEFAULT_PERMISSIONS: string[] = [
   'system.dashboard.view',
   'sales.invoices.view',
+  'sales.customers.manage',
+  'sales.quotations.view',
+  'sales.pricelists.view',
   'purchases.bills.view',
+  'purchases.bills.create',
+  'purchases.bills.edit',
+  'purchases.suppliers.manage',
+  'purchases.returns.view',
+  'purchases.returns.approve',
   'inventory.items.view',
   'inventory.cost_price.view',
+  'inventory.serials.view',
   'treasury.accounts.view',
   'treasury.vouchers.manage',
+  'treasury.cashboxes.manage',
   'treasury.debts.view',
+  'treasury.expenses.view',
+  'treasury.expenses.create',
+  'treasury.expenses.edit',
+  'treasury.expenses.approve',
+  'treasury.partners.manage',
   'reports.executive.view',
   'reports.sales.view',
-  'reports.financial.view'
+  'reports.inventory.view',
+  'reports.financial.view',
+  'system.audit.view'
 ];
 
 export const BRANCH_MANAGER_DEFAULT_PERMISSIONS: string[] = [
@@ -130,15 +171,27 @@ export const BRANCH_MANAGER_DEFAULT_PERMISSIONS: string[] = [
   'pos.shifts.manage',
   'pos.discount.apply',
   'pos.price.override',
+  'pos.drawer.open',
   'sales.invoices.view',
   'sales.invoices.create',
   'sales.invoices.edit',
   'sales.returns.manage',
   'sales.customers.manage',
+  'sales.quotations.view',
+  'sales.quotations.create',
+  'sales.quotations.edit',
+  'sales.quotations.approve',
+  'sales.quotations.convert',
+  'sales.pricelists.view',
+  'sales.pricelists.manage',
   'purchases.bills.view',
   'purchases.bills.create',
+  'purchases.bills.edit',
   'purchases.orders.manage',
   'purchases.suppliers.manage',
+  'purchases.returns.view',
+  'purchases.returns.create',
+  'purchases.returns.approve',
   'inventory.items.view',
   'inventory.items.create',
   'inventory.items.edit',
@@ -146,11 +199,21 @@ export const BRANCH_MANAGER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.transfers.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
+  'inventory.serials.view',
+  'inventory.serials.manage',
   'treasury.accounts.view',
   'treasury.vouchers.manage',
+  'treasury.debts.view',
+  'treasury.expenses.view',
+  'treasury.expenses.create',
+  'treasury.expenses.edit',
+  'treasury.expenses.approve',
   'reports.executive.view',
   'reports.sales.view',
-  'reports.inventory.view'
+  'reports.inventory.view',
+  'reports.financial.view',
+  'system.users.manage',
+  'system.audit.view'
 ];
 
 export const ALL_SYSTEM_PERMISSIONS: string[] = [
@@ -166,6 +229,14 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'sales.invoices.delete',
   'sales.returns.manage',
   'sales.customers.manage',
+  'sales.quotations.view',
+  'sales.quotations.create',
+  'sales.quotations.edit',
+  'sales.quotations.delete',
+  'sales.quotations.approve',
+  'sales.quotations.convert',
+  'sales.pricelists.view',
+  'sales.pricelists.manage',
 
   'purchases.bills.view',
   'purchases.bills.create',
@@ -173,6 +244,11 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'purchases.bills.delete',
   'purchases.orders.manage',
   'purchases.suppliers.manage',
+  'purchases.returns.view',
+  'purchases.returns.create',
+  'purchases.returns.edit',
+  'purchases.returns.delete',
+  'purchases.returns.approve',
 
   'inventory.items.view',
   'inventory.items.create',
@@ -182,11 +258,19 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'inventory.transfers.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
+  'inventory.serials.view',
+  'inventory.serials.manage',
 
   'treasury.accounts.view',
   'treasury.vouchers.manage',
   'treasury.cashboxes.manage',
   'treasury.debts.view',
+  'treasury.expenses.view',
+  'treasury.expenses.create',
+  'treasury.expenses.edit',
+  'treasury.expenses.delete',
+  'treasury.expenses.approve',
+  'treasury.partners.manage',
 
   'reports.executive.view',
   'reports.sales.view',
@@ -309,6 +393,70 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Customers & Receivables',
         descriptionAr: 'إضافة وتعديل بيانات العملاء وسقف الديون الائتمانية',
         descriptionEn: 'Manage customer database, loyalty tiers, and credit limits'
+      },
+      {
+        code: 'sales.quotations.view',
+        group: 'sales',
+        nameAr: 'استعراض عروض الأسعار',
+        nameEn: 'View Quotations',
+        descriptionAr: 'الاطلاع على عروض الأسعار الصادرة للعملاء',
+        descriptionEn: 'Browse customer price quotations'
+      },
+      {
+        code: 'sales.quotations.create',
+        group: 'sales',
+        nameAr: 'إنشاء عروض أسعار',
+        nameEn: 'Create Quotations',
+        descriptionAr: 'إصدار عروض أسعار جديدة للعملاء',
+        descriptionEn: 'Create new sales quotations'
+      },
+      {
+        code: 'sales.quotations.edit',
+        group: 'sales',
+        nameAr: 'تعديل عروض الأسعار',
+        nameEn: 'Edit Quotations',
+        descriptionAr: 'تعديل بنود عروض الأسعار قبل التحويل',
+        descriptionEn: 'Update quotation items before conversion'
+      },
+      {
+        code: 'sales.quotations.delete',
+        group: 'sales',
+        nameAr: 'حذف عروض الأسعار',
+        nameEn: 'Delete Quotations',
+        descriptionAr: 'إلغاء أو حذف عروض الأسعار',
+        descriptionEn: 'Delete or cancel quotations'
+      },
+      {
+        code: 'sales.quotations.approve',
+        group: 'sales',
+        nameAr: 'اعتماد عروض الأسعار',
+        nameEn: 'Approve Quotations',
+        descriptionAr: 'اعتماد عروض الأسعار النهائية',
+        descriptionEn: 'Approve finalized quotations'
+      },
+      {
+        code: 'sales.quotations.convert',
+        group: 'sales',
+        nameAr: 'تحويل عرض السعر لفاتورة',
+        nameEn: 'Convert Quotation to Invoice',
+        descriptionAr: 'تحويل عرض السعر إلى فاتورة مبيعات معتمدة',
+        descriptionEn: 'Convert approved quotations into invoices'
+      },
+      {
+        code: 'sales.pricelists.view',
+        group: 'sales',
+        nameAr: 'استعراض قوائم الأسعار والحزم',
+        nameEn: 'View Price Lists & Bundles',
+        descriptionAr: 'الاطلاع على شرائح تسعير الكميات والعروض',
+        descriptionEn: 'View quantity pricing tiers and bundles'
+      },
+      {
+        code: 'sales.pricelists.manage',
+        group: 'sales',
+        nameAr: 'إدارة قوائم الأسعار والحزم',
+        nameEn: 'Manage Price Lists & Bundles',
+        descriptionAr: 'تعديل شرائح تسعير الكميات والحزم الترويجية',
+        descriptionEn: 'Configure volume pricing tiers and bundles'
       }
     ]
   },
@@ -367,6 +515,46 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Suppliers & Payables',
         descriptionAr: 'تسجيل الموردين ومتابعة كشوف الحساب والمستحقات المالية',
         descriptionEn: 'Manage vendor catalog, contact details, and payables ledgers'
+      },
+      {
+        code: 'purchases.returns.view',
+        group: 'purchases',
+        nameAr: 'استعراض مرتجعات المشتريات',
+        nameEn: 'View Purchase Returns',
+        descriptionAr: 'الاطلاع على إشعارات إرجاع المشتريات للموردين',
+        descriptionEn: 'View purchase returns to suppliers'
+      },
+      {
+        code: 'purchases.returns.create',
+        group: 'purchases',
+        nameAr: 'إنشاء مرتجع مشتريات',
+        nameEn: 'Create Purchase Returns',
+        descriptionAr: 'تسجيل إرجاع بضاعة تالفة أو فائضة للمورد',
+        descriptionEn: 'Create supplier return notices'
+      },
+      {
+        code: 'purchases.returns.edit',
+        group: 'purchases',
+        nameAr: 'تعديل مرتجعات المشتريات',
+        nameEn: 'Edit Purchase Returns',
+        descriptionAr: 'تعديل مرتجعات المشتريات قبل الاعتماد',
+        descriptionEn: 'Edit draft purchase returns'
+      },
+      {
+        code: 'purchases.returns.delete',
+        group: 'purchases',
+        nameAr: 'حذف مرتجعات المشتريات',
+        nameEn: 'Delete Purchase Returns',
+        descriptionAr: 'حذف مسودات مرتجعات المشتريات',
+        descriptionEn: 'Delete draft purchase returns'
+      },
+      {
+        code: 'purchases.returns.approve',
+        group: 'purchases',
+        nameAr: 'اعتماد مرتجعات المشتريات',
+        nameEn: 'Approve Purchase Returns',
+        descriptionAr: 'اعتماد إرجاع المشتريات وتسوية الرصيد والمخزون',
+        descriptionEn: 'Approve purchase returns and settle ledger'
       }
     ]
   },
@@ -441,6 +629,22 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Warehouse Layout & WMS',
         descriptionAr: 'إدارة المستودعات، الأقسام، والمواقع والرفوف التخزينية',
         descriptionEn: 'Configure warehouse facilities, aisle sections, and rack bins'
+      },
+      {
+        code: 'inventory.serials.view',
+        group: 'inventory',
+        nameAr: 'استعراض الأرقام التسلسلية والضمان',
+        nameEn: 'View Serials & Warranty',
+        descriptionAr: 'الاطلاع على سجل IMEI والأرقام التسلسلية والضمان',
+        descriptionEn: 'View tracked serial numbers and warranty periods'
+      },
+      {
+        code: 'inventory.serials.manage',
+        group: 'inventory',
+        nameAr: 'إدارة السيريال وسجل التالف',
+        nameEn: 'Manage Serials & Defective',
+        descriptionAr: 'تسجيل وتعديل الأرقام التسلسلية وحالة الضمان والتالف',
+        descriptionEn: 'Manage serial tracking, warranty, and defective items'
       }
     ]
   },
@@ -483,6 +687,54 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Debts & Aging Schedule',
         descriptionAr: 'الاطلاع على كشوفات الذمم المدينة والدائنة ومواعيد الاستحقاق',
         descriptionEn: 'Track customer and vendor aging schedules and credit obligations'
+      },
+      {
+        code: 'treasury.expenses.view',
+        group: 'treasury',
+        nameAr: 'استعراض المصروفات التشغيلية والدورية',
+        nameEn: 'View Operational Expenses',
+        descriptionAr: 'الاطلاع على سندات المصروفات والفواتير الثابتة',
+        descriptionEn: 'View expense vouchers and recurring expense rules'
+      },
+      {
+        code: 'treasury.expenses.create',
+        group: 'treasury',
+        nameAr: 'تسجيل مصروفات (نثريات / سند صرف)',
+        nameEn: 'Create Quick & Voucher Expenses',
+        descriptionAr: 'تسجيل المصروفات النثرية السريعة أو إنشاء مسودة مصروف',
+        descriptionEn: 'Record quick petty expenses or draft expense vouchers'
+      },
+      {
+        code: 'treasury.expenses.edit',
+        group: 'treasury',
+        nameAr: 'تعديل مسودات المصروفات',
+        nameEn: 'Edit Expense Vouchers',
+        descriptionAr: 'تعديل مسودات المصروفات والمصروفات الدورية',
+        descriptionEn: 'Edit draft vouchers and recurring schedules'
+      },
+      {
+        code: 'treasury.expenses.delete',
+        group: 'treasury',
+        nameAr: 'حذف / إبطال المصروفات',
+        nameEn: 'Delete / Void Expenses',
+        descriptionAr: 'حذف قواعد المصروفات أو إبطال السندات المعتمدة',
+        descriptionEn: 'Delete recurring rules or reverse vouchers'
+      },
+      {
+        code: 'treasury.expenses.approve',
+        group: 'treasury',
+        nameAr: 'اعتماد وصرف المصروفات',
+        nameEn: 'Approve Expense Vouchers',
+        descriptionAr: 'اعتماد سندات المصروفات وخصمها من الخزينة',
+        descriptionEn: 'Approve expense vouchers and deduct from treasury'
+      },
+      {
+        code: 'treasury.partners.manage',
+        group: 'treasury',
+        nameAr: 'إدارة الشركاء وتوزيع الأرباح',
+        nameEn: 'Partners & Profit Sharing',
+        descriptionAr: 'إدارة حصص الشركاء وتسجيل السحوبات وتوزيع الأرباح',
+        descriptionEn: 'Manage partner shares, withdrawals, and profit distributions'
       }
     ]
   },

@@ -3,7 +3,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -69,6 +71,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpPost]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<IActionResult> CreateSupplier([FromBody] CreateSupplierDto dto)
     {
         if (string.IsNullOrWhiteSpace(dto.CompanyName))
@@ -126,6 +129,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpGet("{id:guid}/ledger")]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<IActionResult> GetSupplierLedger(Guid id)
     {
         var tenantId = _context.CurrentTenantId;
@@ -168,6 +172,7 @@ public class SuppliersController : ControllerBase
     /// and logs SupplierLedger PAYMENT_VOUCHER.
     /// </summary>
     [HttpPost("{id:guid}/payments")]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<IActionResult> SettleSupplierDebt(Guid id, [FromBody] SupplierPaymentRequestDto dto)
     {
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);

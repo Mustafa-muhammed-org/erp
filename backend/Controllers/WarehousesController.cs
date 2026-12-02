@@ -6,7 +6,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -223,6 +225,7 @@ public class WarehousesController : ControllerBase
     /// Creates a new warehouse strictly assigned to the caller's tenant.
     /// </summary>
     [HttpPost]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult<object>> CreateWarehouse([FromBody] ERP.Warehouse.Api.Models.Warehouse input)
     {
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
@@ -316,6 +319,7 @@ public class WarehousesController : ControllerBase
     /// In accordance with ERP audit standards and accidental data loss prevention, prevents deleting active repositories.
     /// </summary>
     [HttpDelete("{id}")]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<IActionResult> DeleteWarehouse(string id)
     {
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
@@ -430,6 +434,7 @@ public class WarehousesController : ControllerBase
     /// under the caller's tenant (subject to the plan quota) instead of failing.
     /// </summary>
     [HttpPut("{idOrCode}")]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult<object>> UpsertWarehouse(string idOrCode, [FromBody] UpsertWarehouseRequest? request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Name))

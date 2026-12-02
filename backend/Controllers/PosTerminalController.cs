@@ -155,6 +155,7 @@ public class PosTerminalController : ControllerBase
     /// </summary>
     [HttpPost("invoices")]
     [HttpPost("checkout")]
+    [HasPermission(Permissions.POS.TerminalAccess)]
     public async Task<ActionResult<PosInvoiceResponse>> CreateInvoice(
         [FromBody] CreatePosInvoiceRequest request,
         [FromHeader(Name = "X-Tenant-Country")] string? countryCode)

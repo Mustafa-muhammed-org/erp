@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 using Erp.Application.Sales.Commands;
@@ -252,6 +253,7 @@ public class InstallmentsController : ControllerBase
     /// Creates a new installment contract with auto-calculated schedules.
     /// </summary>
     [HttpPost("contracts")]
+    [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<InstallmentContract>> CreateContract(
         [FromBody] CreateInstallmentContractDto dto,
         [FromServices] IAuditLogService? auditLogService = null)
@@ -301,6 +303,7 @@ public class InstallmentsController : ControllerBase
     /// Processes payment for an installment schedule item and generates a receipt voucher.
     /// </summary>
     [HttpPost("pay")]
+    [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<InstallmentScheduleItem>> PayInstallment(
         [FromBody] PayInstallmentItemDto dto,
         [FromServices] ILoyaltyService? loyaltyService,

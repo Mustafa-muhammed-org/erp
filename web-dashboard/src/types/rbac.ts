@@ -28,6 +28,10 @@ export type PermissionKey =
   | 'finance.ledger'
   | 'reports.executive'
   | 'settings.audit'
+  | 'system.users.manage'
+  | 'system.permissions.manage'
+  | 'system.audit.view'
+  | 'system.settings.manage'
   | 'quotations.manage'
   | 'pricelists.manage'
   | 'purchases.returns'
@@ -108,7 +112,7 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'pos.terminal.access',
       'shifts.manage',
       'invoices.manage',
-      'returns.manage',
+      'customers.manage',
       'inventory.view'
     ]
   },
@@ -132,7 +136,8 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'transfers.manage',
       'stock_counts.manage',
       'logistics.dispatch',
-      'purchases.manage'
+      'serials.manage',
+      'purchases.returns'
     ]
   },
 
@@ -150,12 +155,21 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
     canViewCostPrice: true,
     isReadOnlyCatalog: true,
     permissions: [
+      'dashboard.view',
       'finance.ledger',
+      'expenses.manage',
+      'finance.partners.manage',
       'customers.manage',
       'reports.executive',
       'invoices.manage',
-      'shifts.manage',
-      'inventory.cost_price.view'
+      'quotations.manage',
+      'pricelists.manage',
+      'purchases.manage',
+      'purchases.returns',
+      'inventory.view',
+      'inventory.cost_price.view',
+      'serials.manage',
+      'system.audit.view'
     ]
   },
 
@@ -178,14 +192,22 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'shifts.manage',
       'invoices.manage',
       'returns.manage',
+      'customers.manage',
+      'quotations.manage',
+      'pricelists.manage',
       'inventory.view',
       'inventory.manage',
       'transfers.manage',
+      'stock_counts.manage',
+      'serials.manage',
       'purchases.manage',
+      'purchases.returns',
+      'finance.ledger',
+      'expenses.manage',
       'reports.executive',
       'inventory.cost_price.view',
-      'finance.partners.manage',
-      'settings.audit'
+      'system.users.manage',
+      'system.audit.view'
     ]
   },
 

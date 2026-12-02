@@ -126,6 +126,19 @@ public class UsersController : ControllerBase
                 .ToListAsync(ct)
             : new List<WarehouseBranchInfo>();
 
+        var userIds = users.Select(u => u.Id).ToList();
+        var userPermsRows = userIds.Count > 0
+            ? await _context.UserPermissions
+                .AsNoTracking()
+                .Where(up => userIds.Contains(up.UserId))
+                .Select(up => new { up.UserId, up.PermissionCode })
+                .ToListAsync(ct)
+            : new();
+
+        var permsByUserId = userPermsRows
+            .GroupBy(x => x.UserId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.PermissionCode).Distinct().ToList());
+
         var dtos = users.Select(u =>
         {
             var matchedWh = warehouses.FirstOrDefault(w =>
@@ -138,6 +151,10 @@ public class UsersController : ControllerBase
                 : (matchedWh != null
                     ? matchedWh.Name
                     : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : u.BranchId));
+
+            var resolvedPerms = permsByUserId.TryGetValue(u.Id, out var customPerms) && customPerms.Count > 0
+                ? customPerms
+                : Permissions.GetDefaultsByRoleName(u.Role.ToString()).ToList();
 
             return new UserAccountDto
             {
@@ -165,7 +182,8 @@ public class UsersController : ControllerBase
                 CreatedAt = u.CreatedAt,
                 LastLoginAt = u.LastLoginAt,
                 Notes = u.Notes,
-                AvatarUrl = u.AvatarUrl
+                AvatarUrl = u.AvatarUrl,
+                Permissions = resolvedPerms
             };
         }).ToList();
 
@@ -870,7 +888,15 @@ public class UsersController : ControllerBase
                     new() { Code = Permissions.Sales.InvoicesEdit, GroupName = "Sales", NameAr = "تعديل فواتير المبيعات", NameEn = "Edit Sales Invoices", DescriptionAr = "تعديل بيانات الفواتير المعلقة قبل الاعتماد النهائي", DescriptionEn = "Update pending draft sales invoices" },
                     new() { Code = Permissions.Sales.InvoicesDelete, GroupName = "Sales", NameAr = "إلغاء وحذف فواتير المبيعات", NameEn = "Cancel & Void Invoices", DescriptionAr = "إلغاء الفواتير الصادرة وتعديل أثرها المحاسبي", DescriptionEn = "Void posted sales invoices with ledger adjustments" },
                     new() { Code = Permissions.Sales.ReturnsManage, GroupName = "Sales", NameAr = "إدارة المرتجعات والضمان", NameEn = "Returns & Warranty RMA", DescriptionAr = "قبول المرتجعات وفحص الضمان وإصدار إشعارات دائنة", DescriptionEn = "Process returns, RMA inspection, and credit notes" },
-                    new() { Code = Permissions.Sales.CustomersManage, GroupName = "Sales", NameAr = "إدارة سجل العملاء والذمم", NameEn = "Customers & Receivables", DescriptionAr = "إضافة وتعديل بيانات العملاء وسقف الديون", DescriptionEn = "Manage customer profiles, credit limits, and aging" }
+                    new() { Code = Permissions.Sales.CustomersManage, GroupName = "Sales", NameAr = "إدارة سجل العملاء والذمم", NameEn = "Customers & Receivables", DescriptionAr = "إضافة وتعديل بيانات العملاء وسقف الديون", DescriptionEn = "Manage customer profiles, credit limits, and aging" },
+                    new() { Code = Permissions.Sales.QuotationsView, GroupName = "Sales", NameAr = "استعراض عروض الأسعار", NameEn = "View Quotations", DescriptionAr = "الاطلاع على عروض الأسعار الصادرة للعملاء", DescriptionEn = "Browse customer price quotations" },
+                    new() { Code = Permissions.Sales.QuotationsCreate, GroupName = "Sales", NameAr = "إنشاء عروض أسعار", NameEn = "Create Quotations", DescriptionAr = "إنشاء عروض أسعار جديدة للعملاء", DescriptionEn = "Create new sales quotations" },
+                    new() { Code = Permissions.Sales.QuotationsEdit, GroupName = "Sales", NameAr = "تعديل عروض الأسعار", NameEn = "Edit Quotations", DescriptionAr = "تعديل بنود عروض الأسعار قبل التحويل", DescriptionEn = "Edit quotation items before conversion" },
+                    new() { Code = Permissions.Sales.QuotationsDelete, GroupName = "Sales", NameAr = "حذف عروض الأسعار", NameEn = "Delete Quotations", DescriptionAr = "حذف أو إلغاء عروض الأسعار", DescriptionEn = "Delete or cancel quotations" },
+                    new() { Code = Permissions.Sales.QuotationsApprove, GroupName = "Sales", NameAr = "اعتماد عروض الأسعار", NameEn = "Approve Quotations", DescriptionAr = "اعتماد عروض الأسعار النهائية", DescriptionEn = "Approve finalized quotations" },
+                    new() { Code = Permissions.Sales.QuotationsConvert, GroupName = "Sales", NameAr = "تحويل عرض السعر لفاتورة", NameEn = "Convert Quotation to Invoice", DescriptionAr = "تحويل عرض السعر إلى فاتورة مبيعات معتمدة", DescriptionEn = "Convert quotations into sales invoices" },
+                    new() { Code = Permissions.Sales.PriceListsView, GroupName = "Sales", NameAr = "استعراض قوائم الأسعار والحزم", NameEn = "View Price Lists & Bundles", DescriptionAr = "الاطلاع على شرائح تسعير الكميات والعروض", DescriptionEn = "View volume pricing tiers and bundles" },
+                    new() { Code = Permissions.Sales.PriceListsManage, GroupName = "Sales", NameAr = "إدارة قوائم الأسعار والحزم", NameEn = "Manage Price Lists & Bundles", DescriptionAr = "تعديل شرائح الأسعار الخاصة بالكميات والحزم", DescriptionEn = "Configure volume pricing tiers and bundles" }
                 }
             },
             new()
@@ -885,7 +911,12 @@ public class UsersController : ControllerBase
                     new() { Code = Permissions.Purchases.BillsEdit, GroupName = "Purchases", NameAr = "تعديل فواتير المشتريات", NameEn = "Edit Purchase Bills", DescriptionAr = "تعديل بنود وتكاليف فواتير الشراء", DescriptionEn = "Update purchase bill items and landing costs" },
                     new() { Code = Permissions.Purchases.BillsDelete, GroupName = "Purchases", NameAr = "حذف أو إلغاء فواتير الشراء", NameEn = "Delete Purchase Bills", DescriptionAr = "إلغاء فاتورة شراء وإرجاع الأثر المخزني والمالي", DescriptionEn = "Delete or cancel purchase bills" },
                     new() { Code = Permissions.Purchases.OrdersManage, GroupName = "Purchases", NameAr = "إدارة أوامر الشراء المجدولة", NameEn = "Purchase Orders (PO)", DescriptionAr = "إنشاء ومتابعة أوامر الشراء ومذكرات التوريد", DescriptionEn = "Create and approve scheduled vendor POs" },
-                    new() { Code = Permissions.Purchases.SuppliersManage, GroupName = "Purchases", NameAr = "إدارة دليل الموردين والديون", NameEn = "Suppliers & Payables", DescriptionAr = "تسجيل الموردين ومتابعة كشوف الحساب والمستحقات", DescriptionEn = "Manage supplier accounts and payables ledgers" }
+                    new() { Code = Permissions.Purchases.SuppliersManage, GroupName = "Purchases", NameAr = "إدارة دليل الموردين والديون", NameEn = "Suppliers & Payables", DescriptionAr = "تسجيل الموردين ومتابعة كشوف الحساب والمستحقات", DescriptionEn = "Manage supplier accounts and payables ledgers" },
+                    new() { Code = Permissions.Purchases.ReturnsView, GroupName = "Purchases", NameAr = "استعراض مرتجعات المشتريات", NameEn = "View Purchase Returns", DescriptionAr = "الاطلاع على إشعارات إرجاع المشتريات للموردين", DescriptionEn = "View purchase returns to suppliers" },
+                    new() { Code = Permissions.Purchases.ReturnsCreate, GroupName = "Purchases", NameAr = "إنشاء مرتجع مشتريات", NameEn = "Create Purchase Returns", DescriptionAr = "تسجيل إرجاع بضاعة تالفة أو فائضة للمورد", DescriptionEn = "Create return notices for suppliers" },
+                    new() { Code = Permissions.Purchases.ReturnsEdit, GroupName = "Purchases", NameAr = "تعديل مرتجعات المشتريات", NameEn = "Edit Purchase Returns", DescriptionAr = "تعديل مرتجعات المشتريات قبل الاعتماد", DescriptionEn = "Edit pending purchase returns" },
+                    new() { Code = Permissions.Purchases.ReturnsDelete, GroupName = "Purchases", NameAr = "حذف مرتجعات المشتريات", NameEn = "Delete Purchase Returns", DescriptionAr = "حذف مسودات مرتجعات المشتريات", DescriptionEn = "Delete draft purchase returns" },
+                    new() { Code = Permissions.Purchases.ReturnsApprove, GroupName = "Purchases", NameAr = "اعتماد مرتجعات المشتريات", NameEn = "Approve Purchase Returns", DescriptionAr = "اعتماد إرجاع المشتريات وتسوية الرصيد والمخزون", DescriptionEn = "Approve purchase returns and settle ledger" }
                 }
             },
             new()
@@ -902,7 +933,9 @@ public class UsersController : ControllerBase
                     new() { Code = Permissions.Inventory.CostPriceView, GroupName = "Inventory", NameAr = "الاطلاع على أسعار التكلفة وهامش الربح", NameEn = "View Cost Price & Margins", DescriptionAr = "فك حجب تكلفة الشراء وهامش الربح الإجمالي", DescriptionEn = "Unmask purchasing cost price and gross margins" },
                     new() { Code = Permissions.Inventory.TransfersManage, GroupName = "Inventory", NameAr = "إدارة المناقلات وتتبع الطريق", NameEn = "Transfers & In-Transit", DescriptionAr = "إنشاء واعتماد ومطابقة شحنات النقل بين المستودعات", DescriptionEn = "Initiate and approve inter-warehouse transfers" },
                     new() { Code = Permissions.Inventory.StockCountsManage, GroupName = "Inventory", NameAr = "الجرد المخزني وتسوية الفروقات", NameEn = "Stock Audits & Reconciliation", DescriptionAr = "تنفيذ جرد الأصناف وإقرار قيود التسوية المخزنية", DescriptionEn = "Perform physical inventory count audits and variance posts" },
-                    new() { Code = Permissions.Inventory.WarehousesManage, GroupName = "Inventory", NameAr = "تخطيط المستودعات والرفوف WMS", NameEn = "Warehouse Layout & WMS", DescriptionAr = "إدارة المستودعات، الأقسام، والمواقع والرفوف التخزينية", DescriptionEn = "Configure warehouse hubs, bin locations, and racks" }
+                    new() { Code = Permissions.Inventory.WarehousesManage, GroupName = "Inventory", NameAr = "تخطيط المستودعات والرفوف WMS", NameEn = "Warehouse Layout & WMS", DescriptionAr = "إدارة المستودعات، الأقسام، والمواقع والرفوف التخزينية", DescriptionEn = "Configure warehouse hubs, bin locations, and racks" },
+                    new() { Code = Permissions.Inventory.SerialsView, GroupName = "Inventory", NameAr = "استعراض الأرقام التسلسلية والضمان", NameEn = "View Serials & Warranty", DescriptionAr = "الاطلاع على سجل IMEI والأرقام التسلسلية والضمان", DescriptionEn = "View tracked serial numbers and warranty periods" },
+                    new() { Code = Permissions.Inventory.SerialsManage, GroupName = "Inventory", NameAr = "إدارة السيريال وسجل التالف", NameEn = "Manage Serials & Defective", DescriptionAr = "تسجيل وتعديل الأرقام التسلسلية والضمان", DescriptionEn = "Manage serial tracking and warranty states" }
                 }
             },
             new()
@@ -915,7 +948,13 @@ public class UsersController : ControllerBase
                     new() { Code = Permissions.Treasury.AccountsView, GroupName = "Treasury", NameAr = "استعراض الصناديق والمحافظ المالية", NameEn = "View Cash & Bank Accounts", DescriptionAr = "الاطلاع على أرصدة الصناديق النقدية والمحافظ الإلكترونية", DescriptionEn = "View balances of physical drawers and bank accounts" },
                     new() { Code = Permissions.Treasury.VouchersManage, GroupName = "Treasury", NameAr = "إنشاء سندات القبض والصرف", NameEn = "Receipt & Payment Vouchers", DescriptionAr = "تسجيل سندات القبض وسندات الصرف المالي ومطابقتها", DescriptionEn = "Create and disburse payment/receipt vouchers" },
                     new() { Code = Permissions.Treasury.CashBoxesManage, GroupName = "Treasury", NameAr = "إدارة وتعديل الصناديق النقدية", NameEn = "Manage Cash Boxes", DescriptionAr = "إضافة صناديق ومحافظ جديدة وتعيين المسؤولين عنها", DescriptionEn = "Configure sub-cashboxes and custodian assignments" },
-                    new() { Code = Permissions.Treasury.DebtsView, GroupName = "Treasury", NameAr = "متابعة سجل الديون والمستحقات", NameEn = "Debts & Aging Ledger", DescriptionAr = "الاطلاع على كشوفات الذمم المدينة والدائنة", DescriptionEn = "Monitor customer/supplier aging balance schedules" }
+                    new() { Code = Permissions.Treasury.DebtsView, GroupName = "Treasury", NameAr = "متابعة سجل الديون والمستحقات", NameEn = "Debts & Aging Ledger", DescriptionAr = "الاطلاع على كشوفات الذمم المدينة والدائنة", DescriptionEn = "Monitor customer/supplier aging balance schedules" },
+                    new() { Code = Permissions.Treasury.ExpensesView, GroupName = "Treasury", NameAr = "استعراض المصروفات التشغيلية والدورية", NameEn = "View Operational Expenses", DescriptionAr = "الاطلاع على سندات المصروفات والفواتير الثابتة", DescriptionEn = "View expense vouchers and recurring expenses" },
+                    new() { Code = Permissions.Treasury.ExpensesCreate, GroupName = "Treasury", NameAr = "تسجيل مصروفات (نثريات / سند صرف)", NameEn = "Create Quick & Voucher Expenses", DescriptionAr = "تسجيل المصروفات النثرية السريعة أو إنشاء مسودة مصروف", DescriptionEn = "Record petty cash expenses or draft expense vouchers" },
+                    new() { Code = Permissions.Treasury.ExpensesEdit, GroupName = "Treasury", NameAr = "تعديل مسودات المصروفات", NameEn = "Edit Expense Vouchers", DescriptionAr = "تعديل مسودات المصروفات والمصروفات الدورية", DescriptionEn = "Modify draft vouchers and recurring schedules" },
+                    new() { Code = Permissions.Treasury.ExpensesDelete, GroupName = "Treasury", NameAr = "حذف / إبطال المصروفات", NameEn = "Delete / Void Expenses", DescriptionAr = "حذف قواعد المصروفات أو إبطال السندات المعتمدة", DescriptionEn = "Delete recurring rules or reverse vouchers" },
+                    new() { Code = Permissions.Treasury.ExpensesApprove, GroupName = "Treasury", NameAr = "اعتماد وصرف المصروفات", NameEn = "Approve Expense Vouchers", DescriptionAr = "اعتماد سندات المصروفات وخصمها من الخزينة", DescriptionEn = "Approve expense vouchers and deduct from treasury" },
+                    new() { Code = Permissions.Treasury.PartnersManage, GroupName = "Treasury", NameAr = "إدارة الشركاء وتوزيع الأرباح", NameEn = "Partners & Profit Sharing", DescriptionAr = "الاطلاع على حصص الشركاء وتسجيل السحوبات وتوزيع الأرباح", DescriptionEn = "Manage partners, capital shares, and profit payouts" }
                 }
             },
             new()

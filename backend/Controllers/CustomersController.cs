@@ -1,7 +1,9 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -67,6 +69,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpGet("{id:guid}/ledger")]
+    [HasPermission(Permissions.Sales.CustomersManage)]
     public async Task<IActionResult> GetCustomerLedger([FromRoute] Guid id, CancellationToken ct)
     {
         var tenantId = _context.CurrentTenantId;
@@ -191,6 +194,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpPost]
+    [HasPermission(Permissions.Sales.CustomersManage)]
     public async Task<ActionResult<object>> CreateCustomer([FromBody] QuickCreateCustomerDto dto)
     {
         var trimmedName = dto.Name?.Trim();
@@ -266,6 +270,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpPost("sync-loyalty-cards")]
+    [HasPermission(Permissions.Sales.CustomersManage)]
     public async Task<ActionResult<ApiResponse<List<PosCustomerLookupDto>>>> SyncLoyaltyCards(
         [FromBody] List<QuickCreateCustomerDto> items,
         CancellationToken ct)

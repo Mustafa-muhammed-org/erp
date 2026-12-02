@@ -3,7 +3,9 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -69,6 +71,7 @@ public class FinanceController : ControllerBase
     /// Registers an immediate petty/operational cash expense and deducts it atomically from the selected/default treasury box.
     /// </summary>
     [HttpPost("expenses/quick")]
+    [HasPermission(Permissions.Treasury.ExpensesCreate)]
     public async Task<ActionResult<QuickExpenseResponse>> QuickExpense([FromBody] QuickExpenseRequest request)
     {
         if (request.Amount <= 0)
@@ -308,6 +311,7 @@ public class FinanceController : ControllerBase
     /// Lists recent treasury cashbox inflows, outflows, supplier settlements, purchase deductions, and refunds.
     /// </summary>
     [HttpGet("treasury-transactions")]
+    [HasPermission(Permissions.Treasury.AccountsView)]
     public async Task<ActionResult<IEnumerable<object>>> GetTreasuryTransactions()
     {
         var tenantId = _context.CurrentTenantId;
@@ -352,6 +356,7 @@ public class FinanceController : ControllerBase
     /// Net Profit = Gross Profit (Total Sales Revenue - COGS) - Operational Expenses.
     /// </summary>
     [HttpGet("kpis")]
+    [HasPermission(Permissions.Reports.FinancialReports)]
     public async Task<ActionResult<ApiResponse<object>>> GetFinancialKpis([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
     {
         var start = fromDate?.ToUniversalTime() ?? new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);

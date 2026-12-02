@@ -1017,13 +1017,7 @@ public class AuthController : ControllerBase
                 DefaultWarehouseId = matchedAccount?.DefaultWarehouseId,
                 DefaultRoute = "Cloud POS",
                 CanViewCostPrice = false,
-                PermissionsList = new List<string>
-                {
-                    Permissions.PosTerminalAccess,
-                    Permissions.ShiftsManage,
-                    Permissions.ReturnsManage,
-                    Permissions.InventoryView // Read-only without cost price
-                }
+                PermissionsList = Permissions.GetCashierDefaults().ToList()
             },
 
 
@@ -1041,15 +1035,7 @@ public class AuthController : ControllerBase
                 DefaultWarehouseId = matchedAccount?.DefaultWarehouseId,
                 DefaultRoute = "Inventory & Items",
                 CanViewCostPrice = false,
-                PermissionsList = new List<string>
-                {
-                    Permissions.InventoryView,
-                    Permissions.InventoryManage,
-                    Permissions.TransfersManage,
-                    Permissions.StockCountsManage,
-                    Permissions.LogisticsDispatch,
-                    Permissions.PurchasesManage
-                }
+                PermissionsList = Permissions.GetStorekeeperDefaults().ToList()
             },
 
             UserRole.Accountant => new UserProfileDto
@@ -1066,15 +1052,7 @@ public class AuthController : ControllerBase
                 DefaultWarehouseId = matchedAccount?.DefaultWarehouseId,
                 DefaultRoute = "Finance & Treasury",
                 CanViewCostPrice = true,
-                PermissionsList = new List<string>
-                {
-                    Permissions.FinanceLedger,
-                    Permissions.CustomersManage,
-                    Permissions.ReportsExecutive,
-                    Permissions.InvoicesManage,
-                    Permissions.ShiftsManage,
-                    Permissions.InventoryCostPriceView
-                }
+                PermissionsList = Permissions.GetAccountantDefaults().ToList()
             },
 
             UserRole.BranchManager => new UserProfileDto
@@ -1091,21 +1069,7 @@ public class AuthController : ControllerBase
                 DefaultWarehouseId = matchedAccount?.DefaultWarehouseId,
                 DefaultRoute = "Dashboard",
                 CanViewCostPrice = true,
-                PermissionsList = new List<string>
-                {
-                    Permissions.DashboardView,
-                    Permissions.PosTerminalAccess,
-                    Permissions.ShiftsManage,
-                    Permissions.InvoicesManage,
-                    Permissions.ReturnsManage,
-                    Permissions.InventoryView,
-                    Permissions.InventoryManage,
-                    Permissions.TransfersManage,
-                    Permissions.PurchasesManage,
-                    Permissions.ReportsExecutive,
-                    Permissions.InventoryCostPriceView,
-                    Permissions.Treasury.PartnersManage
-                }
+                PermissionsList = Permissions.GetBranchManagerDefaults().ToList()
             },
 
             _ => new UserProfileDto // SuperAdmin
@@ -1122,26 +1086,7 @@ public class AuthController : ControllerBase
                 DefaultWarehouseId = matchedAccount?.DefaultWarehouseId,
                 DefaultRoute = "Dashboard",
                 CanViewCostPrice = true,
-                PermissionsList = new List<string>
-                {
-                    Permissions.DashboardView,
-                    Permissions.InventoryView,
-                    Permissions.InventoryManage,
-                    Permissions.InventoryCostPriceView,
-                    Permissions.TransfersManage,
-                    Permissions.StockCountsManage,
-                    Permissions.LogisticsDispatch,
-                    Permissions.PurchasesManage,
-                    Permissions.PosTerminalAccess,
-                    Permissions.ShiftsManage,
-                    Permissions.InvoicesManage,
-                    Permissions.ReturnsManage,
-                    Permissions.FinanceLedger,
-                    Permissions.CustomersManage,
-                    Permissions.ReportsExecutive,
-                    Permissions.SettingsAudit,
-                    Permissions.Treasury.PartnersManage
-                }
+                PermissionsList = Permissions.GetAll().ToList()
             }
         };
 

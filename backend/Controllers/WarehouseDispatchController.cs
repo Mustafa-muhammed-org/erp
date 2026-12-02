@@ -5,12 +5,14 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
 [Authorize]
+[HasPermission(Permissions.Inventory.TransfersManage)]
 [RequiresPlanFeature(PlanFeatureKeys.DispatchOrders)]
 [ApiController]
 [Route("api/warehouse/dispatches")]
