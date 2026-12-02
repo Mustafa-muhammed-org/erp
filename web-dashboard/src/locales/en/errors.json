@@ -321,6 +321,12 @@
       "ERR_PASSWORD_CHANGE_REQUIRED": "You must set a new password before continuing.",
       "ERR_RESET_CODE_INVALID_OR_EXPIRED": "The password reset code is invalid or has expired."
     },
+    "SYSTEM": {
+      "ERR_RESET_SELECTION_EMPTY": "Please select at least one data module to reset.",
+      "ERR_INVALID_PASSWORD": "Incorrect owner password; reset request rejected.",
+      "ERR_FORBIDDEN_ACTION": "Access denied: selective reset is restricted to the Store Owner (SuperAdmin).",
+      "ERR_TENANT_RESET_FAILED": "Selective data reset failed on the server and was safely rolled back."
+    },
     "COMMON": {
       "ERR_UNKNOWN": "An unexpected error occurred while processing the request.",
       "ERR_NETWORK": "Could not reach the server. Please check your connection and try again.",

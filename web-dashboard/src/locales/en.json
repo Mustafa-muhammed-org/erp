@@ -2360,7 +2360,8 @@
       "TREASURY_RECEIPT": "Treasury Receipt",
       "TREASURY_PAYMENT": "Treasury Payment",
       "TREASURY_TRANSFER": "Treasury Transfer",
-      "CREATE_TREASURY_ACC": "Create Treasury Account"
+      "CREATE_TREASURY_ACC": "Create Treasury Account",
+      "TENANT_SELECTIVE_RESET": "Selective Tenant Data Reset"
     }
   },
   "staffManagement": {
@@ -2459,5 +2460,55 @@
     "returnNoItemsSelected": "Please select at least one item quantity to return.",
     "returnSuccess": "Invoice returned successfully (RMA: {{rma}}).",
     "returnFailed": "Failed to process invoice return."
+  },
+  "dangerZone": {
+    "sectionTitle": "Selective System Data Reset",
+    "sectionDesc": "Choose exactly which modules to permanently erase from the server while keeping users, warehouses, and system settings.",
+    "openModalBtn": "Reset Organization Data",
+    "modalTitle": "Selective Organization Data Reset",
+    "modalSubtitle": "Choose the exact data modules to wipe permanently from PostgreSQL — this cannot be undone.",
+    "selectModulesTitle": "Modules Eligible for Reset",
+    "selectAllBtn": "Select All",
+    "clearAllBtn": "Clear Selection",
+    "preservedNote": "Always preserved: Organization profile, staff users & permissions, warehouses, cashbox accounts structure, system settings, and audit logs.",
+    "ownerPasswordLabel": "Owner Password (Security Verification):",
+    "ownerPasswordPlaceholder": "Enter SuperAdmin password...",
+    "confirmKeywordLabel": "Type \"CONFIRM\" below to authorize:",
+    "confirmKeywordPlaceholder": "Type \"CONFIRM\"",
+    "executeResetBtn": "Execute Permanent Reset",
+    "resettingBtn": "Wiping data...",
+    "resetSuccessToast": "Selected modules have been wiped on the server successfully.",
+    "modules": {
+      "salesAndReturns": {
+        "title": "Sales, Returns & Shifts",
+        "desc": "Sales invoices, RMA returns, quotations, installment contracts, dispatch orders, shifts + reset INV/RTN sequences.",
+        "cascadeHint": "Auto-included"
+      },
+      "purchases": {
+        "title": "Purchases & Supplier Ledgers",
+        "desc": "Purchase bills, purchase returns, FIFO batches, and supplier ledgers (zeros supplier payable balances).",
+        "cascadeHint": "Auto-included"
+      },
+      "suppliers": {
+        "title": "Delete Suppliers Master List",
+        "desc": "Delete supplier directory records themselves in addition to purchase history."
+      },
+      "treasuryAndExpenses": {
+        "title": "Treasury, Vouchers & Expenses",
+        "desc": "Receipt/payment vouchers, cash & recurring expenses, treasury ledger, and zeros cashbox balances while keeping accounts."
+      },
+      "productsAndStock": {
+        "title": "Products, Catalog & Stock",
+        "desc": "Products, categories, price lists, stock balances, serials, movements (auto-includes Sales & Purchases)."
+      },
+      "customersAndLoyalty": {
+        "title": "Customers & Loyalty",
+        "desc": "Customers (except default walk-in customer), loyalty points, vouchers, ledgers (auto-includes Sales)."
+      },
+      "partners": {
+        "title": "Partners & Profit Distribution",
+        "desc": "Partner records, capital shares, withdrawals, and profit payouts."
+      }
+    }
   }
 }

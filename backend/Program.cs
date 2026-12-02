@@ -129,6 +129,7 @@ builder.Services.AddScoped<IRealtimeEventPublisher, RealtimeEventPublisher>();
 builder.Services.AddScoped<ITenantSequenceGenerator, TenantSequenceGenerator>();
 builder.Services.AddScoped<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
+builder.Services.AddScoped<ITenantResetService, TenantResetService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 builder.Services.AddScoped<IDefectiveItemsService, DefectiveItemsService>();
 

@@ -2147,28 +2147,93 @@ export function resetAllClientTenantState(): void {
 }
 
 // --- SYSTEM RESET HANDLERS ---
-export function resetToCleanSlate(): void {
-  safeSet(KEYS.PRODUCTS, []);
-  safeSet(KEYS.INVOICES, []);
-  safeSet(KEYS.PURCHASE_INVOICES, []);
-  safeSet(KEYS.TRANSACTIONS, []);
-  safeSet(KEYS.INBOUND, []);
-  safeSet(KEYS.OUTBOUND, []);
-  safeSet(KEYS.STOCK_COUNTS, []);
-  safeSet(KEYS.SUPPLIERS, []);
-  safeSet(KEYS.WAREHOUSES, []);
-  safeSet(KEYS.TREASURY_ACCOUNTS, []);
-  safeSet(KEYS.TREASURY_VOUCHERS, []);
-  safeSet(KEYS.CUSTOMERS, []);
-  safeSet(KEYS.RMA, []);
-  safeSet(KEYS.DELIVERIES, []);
-  safeSet(KEYS.TRANSFERS, []);
-  safeSet(KEYS.PO_LIST, []);
-  safeSet(KEYS.SHIFTS_HISTORY, []);
-  safeSet(KEYS.LOYALTY_TRANSACTIONS, []);
+export interface SelectiveResetOptions {
+  salesAndReturns?: boolean;
+  purchases?: boolean;
+  suppliers?: boolean;
+  treasuryAndExpenses?: boolean;
+  productsAndStock?: boolean;
+  customersAndLoyalty?: boolean;
+  partners?: boolean;
+}
 
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem(KEYS.ACTIVE_SHIFT);
+export function resetToCleanSlate(options?: SelectiveResetOptions): void {
+  const resetAll = !options;
+  const effectiveSales = resetAll || Boolean(options.salesAndReturns || options.productsAndStock || options.customersAndLoyalty);
+  const effectivePurchases = resetAll || Boolean(options.purchases || options.productsAndStock || options.suppliers);
+  const effectiveSuppliers = resetAll || Boolean(options.suppliers);
+  const effectiveTreasury = resetAll || Boolean(options.treasuryAndExpenses);
+  const effectiveProducts = resetAll || Boolean(options.productsAndStock);
+  const effectiveCustomers = resetAll || Boolean(options.customersAndLoyalty);
+  const effectivePartners = resetAll || Boolean(options.partners);
+
+  if (effectiveSales) {
+    safeSet(KEYS.INVOICES, []);
+    safeSet(KEYS.RMA, []);
+    safeSet(KEYS.SALES_QUOTATIONS, []);
+    safeSet(KEYS.INSTALLMENT_CONTRACTS, []);
+    safeSet(KEYS.DISPATCH_ORDERS, []);
+    safeSet(KEYS.DELIVERIES, []);
+    safeSet(KEYS.SHIFTS_HISTORY, []);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(KEYS.ACTIVE_SHIFT);
+    }
+  }
+
+  if (effectivePurchases) {
+    safeSet(KEYS.PURCHASE_INVOICES, []);
+    safeSet(KEYS.PURCHASE_RETURNS, []);
+    safeSet(KEYS.PO_LIST, []);
+    safeSet(KEYS.INBOUND, []);
+  }
+
+  if (effectiveSuppliers) {
+    safeSet(KEYS.SUPPLIERS, []);
+  }
+
+  if (effectiveTreasury) {
+    safeSet(KEYS.TRANSACTIONS, []);
+    safeSet(KEYS.TREASURY_VOUCHERS, []);
+    safeSet(KEYS.EXPENSE_VOUCHERS, []);
+    safeSet(KEYS.RECURRING_EXPENSES, []);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('zilox_quick_expenses');
+    }
+    const accounts = safeGet<Array<Record<string, unknown>>>(KEYS.TREASURY_ACCOUNTS, []);
+    if (Array.isArray(accounts) && accounts.length > 0) {
+      safeSet(
+        KEYS.TREASURY_ACCOUNTS,
+        accounts.map((acc) => ({
+          ...acc,
+          balance: 0,
+          currentBalance: 0,
+        }))
+      );
+    }
+  }
+
+  if (effectiveProducts) {
+    safeSet(KEYS.PRODUCTS, []);
+    safeSet(KEYS.CATEGORIES, []);
+    safeSet(KEYS.PRICE_LISTS, []);
+    safeSet(KEYS.PRODUCT_QUANTITY_TIERS, []);
+    safeSet(KEYS.PRODUCT_BUNDLES, []);
+    safeSet(KEYS.PRODUCT_SERIALS, []);
+    safeSet(KEYS.STOCK_COUNTS, []);
+    safeSet(KEYS.STOCK_ADJUSTMENTS, []);
+    safeSet(KEYS.TRANSFERS, []);
+    safeSet(KEYS.OUTBOUND, []);
+  }
+
+  if (effectiveCustomers) {
+    safeSet(KEYS.CUSTOMERS, []);
+    safeSet(KEYS.LOYALTY_TRANSACTIONS, []);
+    safeSet(KEYS.LOYALTY_VOUCHERS, []);
+  }
+
+  if (effectivePartners) {
+    safeSet(KEYS.PARTNERS, []);
+    safeSet(KEYS.PARTNER_TRANSACTIONS, []);
   }
 }
 

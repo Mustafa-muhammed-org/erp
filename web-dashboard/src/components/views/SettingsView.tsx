@@ -68,6 +68,7 @@ import {
   saveStoredLoyaltySettings,
   getStoredWarehouses,
   resetToCleanSlate,
+  SelectiveResetOptions,
   getStoredProducts,
   saveStoredProducts,
   getStoredInvoices,
@@ -283,6 +284,18 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   // ── Danger zone state ─────────────────────────────────────────────────────
   const [isDangerModalOpen, setIsDangerModalOpen] = useState(false);
   const [confirmKeyword, setConfirmKeyword] = useState('');
+  const [resetOwnerPassword, setResetOwnerPassword] = useState('');
+  const [isResettingData, setIsResettingData] = useState(false);
+  const [resetErrorMsg, setResetErrorMsg] = useState('');
+  const [resetSelection, setResetSelection] = useState<SelectiveResetOptions>({
+    salesAndReturns: false,
+    purchases: false,
+    suppliers: false,
+    treasuryAndExpenses: false,
+    productsAndStock: false,
+    customersAndLoyalty: false,
+    partners: false,
+  });
 
   // ── Scale test state ──────────────────────────────────────────────────────
   const [testScaleBarcode, setTestScaleBarcode] = useState('2100105012503');
@@ -831,9 +844,148 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     updateSetting('secondaryCurrencies', updatedList);
   };
 
-  const handleExecuteCleanSlate = () => {
-    resetToCleanSlate();
-    window.location.reload();
+  const resetUiLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
+
+  const effectiveResetSelection: SelectiveResetOptions = {
+    salesAndReturns: Boolean(
+      resetSelection.salesAndReturns ||
+      resetSelection.productsAndStock ||
+      resetSelection.customersAndLoyalty
+    ),
+    purchases: Boolean(
+      resetSelection.purchases ||
+      resetSelection.productsAndStock ||
+      resetSelection.suppliers
+    ),
+    suppliers: Boolean(resetSelection.suppliers),
+    treasuryAndExpenses: Boolean(resetSelection.treasuryAndExpenses),
+    productsAndStock: Boolean(resetSelection.productsAndStock),
+    customersAndLoyalty: Boolean(resetSelection.customersAndLoyalty),
+    partners: Boolean(resetSelection.partners),
+  };
+
+  const anyResetModuleSelected = Boolean(
+    effectiveResetSelection.salesAndReturns ||
+    effectiveResetSelection.purchases ||
+    effectiveResetSelection.suppliers ||
+    effectiveResetSelection.treasuryAndExpenses ||
+    effectiveResetSelection.productsAndStock ||
+    effectiveResetSelection.customersAndLoyalty ||
+    effectiveResetSelection.partners
+  );
+
+  const allResetModulesSelected = Boolean(
+    effectiveResetSelection.salesAndReturns &&
+    effectiveResetSelection.purchases &&
+    effectiveResetSelection.suppliers &&
+    effectiveResetSelection.treasuryAndExpenses &&
+    effectiveResetSelection.productsAndStock &&
+    effectiveResetSelection.customersAndLoyalty &&
+    effectiveResetSelection.partners
+  );
+
+  const handleOpenDangerModal = () => {
+    setConfirmKeyword('');
+    setResetOwnerPassword('');
+    setResetErrorMsg('');
+    setResetSelection({
+      salesAndReturns: false,
+      purchases: false,
+      suppliers: false,
+      treasuryAndExpenses: false,
+      productsAndStock: false,
+      customersAndLoyalty: false,
+      partners: false,
+    });
+    setIsDangerModalOpen(true);
+  };
+
+  const handleToggleAllResetModules = () => {
+    const nextValue = !allResetModulesSelected;
+    setResetSelection({
+      salesAndReturns: nextValue,
+      purchases: nextValue,
+      suppliers: nextValue,
+      treasuryAndExpenses: nextValue,
+      productsAndStock: nextValue,
+      customersAndLoyalty: nextValue,
+      partners: nextValue,
+    });
+    setResetErrorMsg('');
+  };
+
+  const resolveResetErrorMessage = (code?: string | null): string => {
+    if (!code) {
+      return getTranslation(resetUiLang, 'errors.ERR.SYSTEM.ERR_TENANT_RESET_FAILED');
+    }
+    return getTranslation(
+      resetUiLang,
+      `errors.ERR.SYSTEM.${code}`,
+      getTranslation(
+        resetUiLang,
+        `errors.ERR.AUTH.${code}`,
+        getTranslation(
+          resetUiLang,
+          `errors.ERR.PRIVACY.${code}`,
+          getTranslation(
+            resetUiLang,
+            `errors.ERR.SECURITY.${code}`,
+            getTranslation(resetUiLang, `errors.${code}`, code)
+          )
+        )
+      )
+    );
+  };
+
+  const handleExecuteCleanSlate = async () => {
+    if (isResettingData) return;
+    if (!anyResetModuleSelected) {
+      setResetErrorMsg(resolveResetErrorMessage('ERR_RESET_SELECTION_EMPTY'));
+      return;
+    }
+    if (!resetOwnerPassword.trim()) {
+      setResetErrorMsg(resolveResetErrorMessage('ERR_AUTH_PASSWORD_REQUIRED'));
+      return;
+    }
+
+    setIsResettingData(true);
+    setResetErrorMsg('');
+
+    try {
+      const headers = {
+        ...getTenantAuthHeaders(),
+        'Content-Type': 'application/json',
+      };
+      const res = await fetch('/api/company/reset-data', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          salesAndReturns: Boolean(effectiveResetSelection.salesAndReturns),
+          purchases: Boolean(effectiveResetSelection.purchases),
+          suppliers: Boolean(effectiveResetSelection.suppliers),
+          treasuryAndExpenses: Boolean(effectiveResetSelection.treasuryAndExpenses),
+          productsAndStock: Boolean(effectiveResetSelection.productsAndStock),
+          customersAndLoyalty: Boolean(effectiveResetSelection.customersAndLoyalty),
+          partners: Boolean(effectiveResetSelection.partners),
+          ownerPassword: resetOwnerPassword,
+        }),
+      });
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        setResetErrorMsg(resolveResetErrorMessage(json?.errorCode));
+        return;
+      }
+
+      resetToCleanSlate(effectiveResetSelection);
+      toast.success(getTranslation(resetUiLang, 'dangerZone.resetSuccessToast'));
+      setIsDangerModalOpen(false);
+      window.location.reload();
+    } catch {
+      setResetErrorMsg(getTranslation(resetUiLang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsResettingData(false);
+    }
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1420,21 +1572,19 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             <div className="flex items-center justify-between flex-wrap gap-3">
               <div>
                 <p className="text-sm font-semibold text-red-800 dark:text-red-400">
-                  {isAr ? 'إعادة ضبط المنظومة وتصفير البيانات' : 'System Reset & Data Wipe'}
+                  {getTranslation(resetUiLang, 'dangerZone.sectionTitle')}
                 </p>
                 <p className="text-xs text-red-600/80 dark:text-red-500/80 mt-0.5">
-                  {isAr
-                    ? 'إجراء لا رجعة فيه يؤدي إلى حذف كافة الأصناف، الفواتير، والحركات.'
-                    : 'Irreversible action that wipes all products, invoices, and transactions.'}
+                  {getTranslation(resetUiLang, 'dangerZone.sectionDesc')}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => { setConfirmKeyword(''); setIsDangerModalOpen(true); }}
+                onClick={handleOpenDangerModal}
                 className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
-                <span>{isAr ? 'إعادة ضبط المنظومة بالكامل' : 'Wipe & Reset System'}</span>
+                <span>{getTranslation(resetUiLang, 'dangerZone.openModalBtn')}</span>
               </button>
             </div>
           </div>
@@ -2769,152 +2919,238 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
           }}
         >
           <div
-            style={{
-              background: 'var(--card)',
-              borderRadius: '14px',
-              maxWidth: '480px',
-              width: '100%',
-              padding: '24px',
-              boxShadow: 'var(--shadow-elevated)',
-              border: '1px solid var(--badge-red-border)',
-            }}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-card border border-red-300/70 dark:border-red-800/60 p-6 shadow-2xl space-y-4"
           >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: '14px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div
-                  style={{
-                    width: '38px',
-                    height: '38px',
-                    borderRadius: '10px',
-                    background: 'var(--badge-red-bg)',
-                    color: 'var(--badge-red-fg)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <AlertTriangle size={20} />
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
                 </div>
-                <h3
-                  style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: 'var(--badge-red-fg)' }}
-                >
-                  {isAr ? 'تأكيد تصفير المنظومة بالكامل' : 'Confirm System Wipe'}
-                </h3>
+                <div>
+                  <h3 className="m-0 text-base font-bold text-red-700 dark:text-red-400">
+                    {getTranslation(resetUiLang, 'dangerZone.modalTitle')}
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {getTranslation(resetUiLang, 'dangerZone.modalSubtitle')}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
+                disabled={isResettingData}
                 onClick={() => setIsDangerModalOpen(false)}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--muted-foreground)',
-                  cursor: 'pointer',
-                }}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50"
               >
-                <X size={18} />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p
-              style={{
-                fontSize: '0.85rem',
-                color: 'var(--muted-foreground)',
-                lineHeight: 1.5,
-                margin: '0 0 16px',
-              }}
-            >
-              {isAr
-                ? 'تحذير أمني: هذا الإجراء سيقوم بحذف جميع الأصناف، الفواتير، الحركات المخزنية، ودفاتر الموردين فوراً ولا يمكن التراجع عنه بأي وسيلة.'
-                : 'Security Warning: This action will permanently erase all inventory items, invoices, movements, and ledgers.'}
-            </p>
-
-            <div style={{ marginBottom: '18px' }}>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '0.82rem',
-                  fontWeight: 600,
-                  color: 'var(--foreground)',
-                  marginBottom: '6px',
-                }}
-              >
-                {isAr
-                  ? 'لتأكيد الحذف النهائي، اكتب كلمة "تأكيد" في الحقل أدناه:'
-                  : 'To confirm final deletion, type "CONFIRM" below:'}
-              </label>
-              <input
-                type="text"
-                value={confirmKeyword}
-                onChange={(e) => setConfirmKeyword(e.target.value)}
-                placeholder={isAr ? 'اكتب "تأكيد"' : 'Type "CONFIRM"'}
-                style={{
-                  width: '100%',
-                  height: '40px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--background)',
-                  padding: '0 12px',
-                  fontSize: '13px',
-                  color: 'var(--foreground)',
-                  fontWeight: 600,
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-muted/60 border border-border">
+              <span className="text-xs font-semibold text-foreground">
+                {getTranslation(resetUiLang, 'dangerZone.selectModulesTitle')}
+              </span>
               <button
                 type="button"
-                onClick={() => setIsDangerModalOpen(false)}
-                style={{
-                  padding: '9px 16px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--card)',
-                  color: 'var(--foreground)',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
+                disabled={isResettingData}
+                onClick={handleToggleAllResetModules}
+                className="text-xs font-semibold text-primary hover:underline disabled:opacity-50"
               >
-                {isAr ? 'إلغاء' : 'Cancel'}
+                {allResetModulesSelected
+                  ? getTranslation(resetUiLang, 'dangerZone.clearAllBtn')
+                  : getTranslation(resetUiLang, 'dangerZone.selectAllBtn')}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {(
+                [
+                  {
+                    key: 'salesAndReturns',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.salesAndReturns.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.salesAndReturns.desc'),
+                    checked: Boolean(effectiveResetSelection.salesAndReturns),
+                    lockedByCascade: Boolean(
+                      resetSelection.productsAndStock || resetSelection.customersAndLoyalty
+                    ),
+                    cascadeHint: getTranslation(
+                      resetUiLang,
+                      'dangerZone.modules.salesAndReturns.cascadeHint'
+                    ),
+                  },
+                  {
+                    key: 'purchases',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.purchases.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.purchases.desc'),
+                    checked: Boolean(effectiveResetSelection.purchases),
+                    lockedByCascade: Boolean(
+                      resetSelection.productsAndStock || resetSelection.suppliers
+                    ),
+                    cascadeHint: getTranslation(
+                      resetUiLang,
+                      'dangerZone.modules.purchases.cascadeHint'
+                    ),
+                  },
+                  {
+                    key: 'suppliers',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.suppliers.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.suppliers.desc'),
+                    checked: Boolean(effectiveResetSelection.suppliers),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'treasuryAndExpenses',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.treasuryAndExpenses.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.treasuryAndExpenses.desc'),
+                    checked: Boolean(effectiveResetSelection.treasuryAndExpenses),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'productsAndStock',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.productsAndStock.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.productsAndStock.desc'),
+                    checked: Boolean(effectiveResetSelection.productsAndStock),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'customersAndLoyalty',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.customersAndLoyalty.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.customersAndLoyalty.desc'),
+                    checked: Boolean(effectiveResetSelection.customersAndLoyalty),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'partners',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.partners.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.partners.desc'),
+                    checked: Boolean(effectiveResetSelection.partners),
+                    lockedByCascade: false,
+                  },
+                ] as Array<{
+                  key: keyof SelectiveResetOptions;
+                  title: string;
+                  desc: string;
+                  checked: boolean;
+                  lockedByCascade: boolean;
+                  cascadeHint?: string;
+                }>
+              ).map((mod) => (
+                <label
+                  key={mod.key}
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border transition-colors ${
+                    mod.checked
+                      ? 'border-red-400/70 bg-red-50/60 dark:border-red-700/60 dark:bg-red-950/25'
+                      : 'border-border bg-background hover:bg-muted/40'
+                  } ${mod.lockedByCascade || isResettingData ? 'cursor-not-allowed opacity-90' : 'cursor-pointer'}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={mod.checked}
+                    disabled={mod.lockedByCascade || isResettingData}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      setResetSelection((prev) => ({
+                        ...prev,
+                        [mod.key]: nextChecked,
+                      }));
+                      setResetErrorMsg('');
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-border accent-red-600"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-foreground">{mod.title}</span>
+                      {mod.lockedByCascade && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          {mod.cascadeHint}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground m-0">
+                      {mod.desc}
+                    </p>
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              {getTranslation(resetUiLang, 'dangerZone.preservedNote')}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1.5">
+                  {getTranslation(resetUiLang, 'dangerZone.ownerPasswordLabel')}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={resetOwnerPassword}
+                  disabled={isResettingData}
+                  onChange={(e) => {
+                    setResetOwnerPassword(e.target.value);
+                    setResetErrorMsg('');
+                  }}
+                  placeholder={getTranslation(resetUiLang, 'dangerZone.ownerPasswordPlaceholder')}
+                  className={INPUT_CLS}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1.5">
+                  {getTranslation(resetUiLang, 'dangerZone.confirmKeywordLabel')}
+                </label>
+                <input
+                  type="text"
+                  value={confirmKeyword}
+                  disabled={isResettingData}
+                  onChange={(e) => {
+                    setConfirmKeyword(e.target.value);
+                    setResetErrorMsg('');
+                  }}
+                  placeholder={getTranslation(resetUiLang, 'dangerZone.confirmKeywordPlaceholder')}
+                  className={INPUT_CLS}
+                />
+              </div>
+            </div>
+
+            {resetErrorMsg && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{resetErrorMsg}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-border">
+              <button
+                type="button"
+                disabled={isResettingData}
+                onClick={() => setIsDangerModalOpen(false)}
+                className="h-9 px-4 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted transition-colors disabled:opacity-50"
+              >
+                {getTranslation(resetUiLang, 'common.cancel')}
               </button>
 
               <button
                 type="button"
                 disabled={
-                  confirmKeyword.trim() !== (isAr ? 'تأكيد' : 'CONFIRM') &&
-                  confirmKeyword.trim() !== 'تأكيد'
+                  isResettingData ||
+                  !anyResetModuleSelected ||
+                  !resetOwnerPassword.trim() ||
+                  (confirmKeyword.trim() !== 'تأكيد' && confirmKeyword.trim() !== 'CONFIRM')
                 }
                 onClick={handleExecuteCleanSlate}
-                style={{
-                  padding: '9px 18px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background:
-                    confirmKeyword.trim() === (isAr ? 'تأكيد' : 'CONFIRM') ||
-                    confirmKeyword.trim() === 'تأكيد'
-                      ? '#dc2626'
-                      : '#fca5a5',
-                  color: '#ffffff',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor:
-                    confirmKeyword.trim() === (isAr ? 'تأكيد' : 'CONFIRM') ||
-                    confirmKeyword.trim() === 'تأكيد'
-                      ? 'pointer'
-                      : 'not-allowed',
-                  transition: 'all 0.15s ease',
-                }}
+                className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-red-300 dark:disabled:bg-red-950/60 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
               >
-                {isAr ? 'نعم، قم بتصفير المنظومة' : 'Yes, Wipe Everything'}
+                {isResettingData && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isResettingData
+                    ? getTranslation(resetUiLang, 'dangerZone.resettingBtn')
+                    : getTranslation(resetUiLang, 'dangerZone.executeResetBtn')}
+                </span>
               </button>
             </div>
           </div>
