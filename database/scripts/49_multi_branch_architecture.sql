@@ -229,18 +229,46 @@ SET branch_id = COALESCE(
 FROM main_branches mb
 WHERE tt.tenant_id = mb.tenant_id AND tt.branch_id IS NULL;
 
-WITH main_branches AS (
-    SELECT DISTINCT ON (tenant_id) tenant_id, id AS main_branch_id
-    FROM branches
-    ORDER BY tenant_id, is_main_branch DESC, created_at_utc ASC
-)
-UPDATE stock_movements sm
-SET branch_id = COALESCE(
-    (SELECT w.branch_id FROM warehouses w WHERE w.id = COALESCE(sm.from_warehouse_id, sm.to_warehouse_id) LIMIT 1),
-    mb.main_branch_id
-)
-FROM main_branches mb
-WHERE sm.tenant_id = mb.tenant_id AND sm.branch_id IS NULL;
+DO $$
+DECLARE
+    has_immutable_trigger BOOLEAN := FALSE;
+    has_unassigned_rows BOOLEAN := FALSE;
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'stock_movements') THEN
+        SELECT EXISTS (SELECT 1 FROM stock_movements WHERE branch_id IS NULL AND tenant_id IS NOT NULL)
+        INTO has_unassigned_rows;
+
+        IF has_unassigned_rows THEN
+            SELECT EXISTS (
+                SELECT 1 FROM pg_trigger
+                WHERE tgname = 'trg_stock_movements_immutable'
+                  AND tgrelid = 'stock_movements'::regclass
+                  AND tgenabled <> 'D'
+            ) INTO has_immutable_trigger;
+
+            IF has_immutable_trigger THEN
+                EXECUTE 'ALTER TABLE stock_movements DISABLE TRIGGER trg_stock_movements_immutable';
+            END IF;
+
+            WITH main_branches AS (
+                SELECT DISTINCT ON (tenant_id) tenant_id, id AS main_branch_id
+                FROM branches
+                ORDER BY tenant_id, is_main_branch DESC, created_at_utc ASC
+            )
+            UPDATE stock_movements sm
+            SET branch_id = COALESCE(
+                (SELECT w.branch_id FROM warehouses w WHERE w.id = COALESCE(sm.from_warehouse_id, sm.to_warehouse_id) LIMIT 1),
+                mb.main_branch_id
+            )
+            FROM main_branches mb
+            WHERE sm.tenant_id = mb.tenant_id AND sm.branch_id IS NULL;
+
+            IF has_immutable_trigger THEN
+                EXECUTE 'ALTER TABLE stock_movements ENABLE TRIGGER trg_stock_movements_immutable';
+            END IF;
+        END IF;
+    END IF;
+END $$;
 
 WITH main_branches AS (
     SELECT DISTINCT ON (tenant_id) tenant_id, id AS main_branch_id
@@ -257,7 +285,7 @@ UPDATE users
 SET all_branches = TRUE
 WHERE tenant_id IS NOT NULL
   AND (
-      UPPER(COALESCE(role, '')) IN ('SUPERADMIN', 'PLATFORMSUPERADMIN')
+      UPPER(COALESCE(role::text, '')) IN ('SUPERADMIN', 'PLATFORMSUPERADMIN')
       OR UPPER(COALESCE(branch_id, '')) = 'ALL'
   );
 
