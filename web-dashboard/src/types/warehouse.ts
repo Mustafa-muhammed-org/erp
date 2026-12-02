@@ -125,6 +125,9 @@ export interface SalesInvoice {
   customerPhone?: string;
   customerAddress?: string;
   customerTaxNo?: string;
+  warehouseId?: string;
+  targetWarehouseId?: string;
+  branchId?: string;
   warehouseName: string;
   items?: InvoiceLineItem[];
   itemsCount: number;

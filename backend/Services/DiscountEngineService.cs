@@ -386,38 +386,62 @@ public class DiscountEngineService : IDiscountEngineService
         bool isCreditSale = methodNormUpper is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT";
 
         bool isWarehouseDispatch = string.Equals(request.DispenseMode, "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase);
+        bool deferStockForDispatchQueue = isWarehouseDispatch && isPosSource;
         var fulfillmentWarehouseId = (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty)
             ? request.TargetWarehouseId.Value
             : request.WarehouseId;
 
-        if (_branchContextService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
-        {
-            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(warehouse.TenantId.Value, resolvedBranchId.Value);
-            if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id) ||
-                !scope.AccessibleWarehouseIds.Contains(fulfillmentWarehouseId))
-            {
-                throw new UnauthorizedAccessException("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH");
-            }
-
-            if (!isWarehouseDispatch &&
-                scope.InternalWarehouseId.HasValue &&
-                fulfillmentWarehouseId != scope.InternalWarehouseId.Value &&
-                !scope.AllowLinkedWarehouseSales)
-            {
-                throw new ApplicationException("ERR_LINKED_WAREHOUSE_SALES_DISABLED");
-            }
-        }
-
         ERP.Warehouse.Api.Models.Warehouse fulfillmentWarehouse = warehouse;
-        if (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty && request.TargetWarehouseId.Value != warehouse.Id)
+        if (fulfillmentWarehouseId != warehouse.Id)
         {
             var targetWh = await _context.Warehouses
-                .FirstOrDefaultAsync(w => w.Id == request.TargetWarehouseId.Value && w.IsActive);
+                .FirstOrDefaultAsync(w => w.Id == fulfillmentWarehouseId && w.IsActive);
             if (targetWh == null)
             {
                 throw new ApplicationException("INVALID_WAREHOUSE: المستودع المحدد غير موجود أو تم تعطيله. يرجى اختيار مستودع نشط.");
             }
             fulfillmentWarehouse = targetWh;
+        }
+
+        if (_branchContextService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
+        {
+            var explicitWhRestriction = await _branchContextService.GetExplicitUserWarehouseRestrictionAsync(warehouse.TenantId.Value);
+            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(warehouse.TenantId.Value, resolvedBranchId.Value);
+
+            if (explicitWhRestriction != null)
+            {
+                if (!explicitWhRestriction.Contains(warehouse.Id) || !explicitWhRestriction.Contains(fulfillmentWarehouseId))
+                {
+                    throw new UnauthorizedAccessException("ERR_WAREHOUSE_ACCESS_DENIED");
+                }
+            }
+            else
+            {
+                bool isRealWhTarget = !fulfillmentWarehouse.IsStoreInternal &&
+                    fulfillmentWarehouse.LocationType != WarehouseLocationType.StoreInternal &&
+                    fulfillmentWarehouse.TenantId == warehouse.TenantId;
+
+                if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id) &&
+                    !(isWarehouseDispatch && !warehouse.IsStoreInternal && warehouse.TenantId == fulfillmentWarehouse.TenantId))
+                {
+                    throw new UnauthorizedAccessException("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH");
+                }
+
+                if (!scope.AccessibleWarehouseIds.Contains(fulfillmentWarehouseId) &&
+                    !((isWarehouseDispatch || !isPosSource) && isRealWhTarget))
+                {
+                    throw new UnauthorizedAccessException("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH");
+                }
+
+                if (isPosSource &&
+                    !isWarehouseDispatch &&
+                    scope.InternalWarehouseId.HasValue &&
+                    fulfillmentWarehouseId != scope.InternalWarehouseId.Value &&
+                    !scope.AllowLinkedWarehouseSales)
+                {
+                    throw new ApplicationException("ERR_LINKED_WAREHOUSE_SALES_DISABLED");
+                }
+            }
         }
 
         // Pre-resolve physical stock demand (expanding bundles into their physical components and aggregating shared items)
@@ -563,9 +587,9 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 InvoiceNumber = invoiceNumber,
                 BranchId = resolvedBranchId,
-                WarehouseId = request.WarehouseId,
+                WarehouseId = fulfillmentWarehouseId,
                 DispenseMode = isWarehouseDispatch ? "WAREHOUSE_DISPATCH" : "IN_STORE",
-                FulfillmentStatus = isWarehouseDispatch ? "PENDING_DISPATCH" : "FULFILLED",
+                FulfillmentStatus = deferStockForDispatchQueue ? "PENDING_DISPATCH" : "FULFILLED",
                 CashierId = request.CashierId,
                 CashierName = request.CashierName,
                 ShiftId = request.ShiftId.Trim(),
@@ -582,11 +606,14 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 MovementNumber = $"MOV-{invoiceNumber}",
                 BranchId = resolvedBranchId,
-                MovementType = "POS Sale",
+                MovementType = isPosSource ? "POS Sale" : "Sales Invoice",
                 FromWarehouseId = fulfillmentWarehouseId,
                 ToWarehouseId = null,
+                ReferenceType = isPosSource ? "POS_SALE" : "SALES_INVOICE",
                 ReferenceNumber = invoiceNumber,
-                Notes = $"خروج مبيعات كاشير POS - فاتورة {invoiceNumber} من مستودع {fulfillmentWarehouse.Name}",
+                Notes = isPosSource
+                    ? $"خروج مبيعات كاشير POS - فاتورة {invoiceNumber} من مستودع {fulfillmentWarehouse.Name}"
+                    : $"صرف مخزني لفاتورة مبيعات {invoiceNumber} من مستودع {fulfillmentWarehouse.Name}",
                 CreatedBy = request.CashierName ?? request.CashierId,
                 MovementDate = DateTime.UtcNow,
                 Items = new List<StockMovementItem>()
@@ -651,7 +678,7 @@ public class DiscountEngineService : IDiscountEngineService
                         var compStock = await _context.WarehouseStocks
                             .FirstAsync(ws => ws.WarehouseId == fulfillmentWarehouseId && ws.ProductId == comp.ComponentProductId);
 
-                        if (isWarehouseDispatch)
+                        if (deferStockForDispatchQueue)
                         {
                             compStock.ReservedQuantity += requiredCompQty;
                             bundleFifoCost += (comp.ComponentProduct?.CostPrice ?? 0m) * comp.Quantity;
@@ -674,7 +701,7 @@ public class DiscountEngineService : IDiscountEngineService
                         }
                         compStock.LastCountedAt = DateTime.UtcNow;
 
-                        if (isWarehouseDispatch)
+                        if (deferStockForDispatchQueue)
                         {
                             dispatchItemsSnapshot.Add(new
                             {
@@ -697,7 +724,7 @@ public class DiscountEngineService : IDiscountEngineService
 
                     primaryShelfLocation = string.IsNullOrWhiteSpace(stock.ShelfLocation) ? null : stock.ShelfLocation.Trim();
 
-                    if (isWarehouseDispatch)
+                    if (deferStockForDispatchQueue)
                     {
                         // Reserve stock to prevent overselling while keeper picks items
                         stock.ReservedQuantity += itemReq.Quantity;
@@ -972,7 +999,7 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             WarehouseDispatchOrder? dispatchOrder = null;
-            if (isWarehouseDispatch)
+            if (deferStockForDispatchQueue)
             {
                 dispatchOrder = new WarehouseDispatchOrder
                 {

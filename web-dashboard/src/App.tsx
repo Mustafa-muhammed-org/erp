@@ -1354,18 +1354,107 @@ function DashboardApp() {
       : `Received & saved ${qtyToAdd} ${matchedUnit} into warehouse under (${poRef})!`);
   };
 
-  const handleCreateInvoice = (newInvoice: SalesInvoice) => {
-    // 1. Resolve authentic operator from invoice or logged in user session (strictly prevent 'Mustafa Operations' fallback)
-    const effectiveOperator = newInvoice.operator?.trim() 
-      || currentUser?.fullName?.trim() 
-      || currentUser?.username?.trim() 
+  const handleCreateInvoice = async (newInvoice: SalesInvoice): Promise<boolean> => {
+    if (!hasPermission('sales.invoices.create')) {
+      showToast(getTranslation(lang, 'ui.salesInvoiceForm.forbiddenCreate'));
+      return false;
+    }
+
+    // 1. Resolve authentic operator from invoice or logged in user session
+    const effectiveOperator = newInvoice.operator?.trim()
+      || currentUser?.fullName?.trim()
+      || currentUser?.username?.trim()
       || (isAr ? 'أمين الصندوق' : 'Cashier');
 
     // Strictly bind Standard Sales Invoice to the current active open shift
     const liveShift = getStoredActiveShift();
     if (!liveShift || liveShift.status !== 'ACTIVE') {
       showToast(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
-      return;
+      return false;
+    }
+
+    const token = getStoredJwtToken();
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const isWarehouseDispatch = newInvoice.dispenseMode === 'WAREHOUSE_DISPATCH';
+    const matchedWh =
+      warehouses.find((w) => w.id === (newInvoice.targetWarehouseId || newInvoice.warehouseId)) ||
+      warehouses.find((w) => w.nameAr === newInvoice.warehouseName || w.nameEn === newInvoice.warehouseName);
+
+    const requestWarehouseId =
+      (newInvoice.warehouseId && uuidRegex.test(newInvoice.warehouseId) ? newInvoice.warehouseId : null) ||
+      (matchedWh && uuidRegex.test(matchedWh.id) ? matchedWh.id : null);
+    const requestTargetWarehouseId = isWarehouseDispatch
+      ? ((newInvoice.targetWarehouseId && uuidRegex.test(newInvoice.targetWarehouseId) ? newInvoice.targetWarehouseId : null) ||
+         requestWarehouseId)
+      : null;
+
+    let serverInvoiceId: string | null = null;
+    let serverInvoiceNo: string | null = null;
+    let serverWarehouseName: string | null = null;
+    let serverFulfillmentStatus: SalesInvoice['fulfillmentStatus'] | null = null;
+
+    if (token && requestWarehouseId) {
+      const apiPayload = {
+        branchId:
+          (newInvoice.branchId && uuidRegex.test(newInvoice.branchId) ? newInvoice.branchId : null) ||
+          (activeBranchId && activeBranchId !== 'ALL' && uuidRegex.test(activeBranchId) ? activeBranchId : null),
+        warehouseId: requestWarehouseId,
+        targetWarehouseId: requestTargetWarehouseId,
+        dispenseMode: newInvoice.dispenseMode || 'IN_STORE',
+        customerId: uuidRegex.test(newInvoice.customerId || '') ? newInvoice.customerId : null,
+        customerName: newInvoice.customerName || null,
+        shiftId: newInvoice.shiftId || liveShift.id,
+        source: 'StandardInvoice',
+        treasuryAccountId: uuidRegex.test(newInvoice.treasuryAccountId || '') ? newInvoice.treasuryAccountId : null,
+        cashierId: currentUser?.username || 'ADMIN',
+        cashierName: effectiveOperator,
+        paymentMethod: (newInvoice.paymentMethod || 'CASH').toUpperCase(),
+        invoiceDiscountAmount: Math.max(0, (Number(newInvoice.discount) || 0) - (Number(newInvoice.loyaltyDiscountAmount) || 0)),
+        redeemPoints: Number(newInvoice.loyaltyPointsRedeemed) || 0,
+        prepNotes: newInvoice.notes || null,
+        items: (newInvoice.items || [])
+          .filter(it => uuidRegex.test(it.productId))
+          .map(it => ({
+            productId: it.productId,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+            pricingSource: it.baseUnitPrice !== undefined && it.unitPrice !== it.baseUnitPrice && !it.isQuantityTierApplied
+              ? 'manual_override'
+              : (it.isQuantityTierApplied ? 'volume_tier' : 'retail'),
+            discountType: 'NONE',
+            discountValue: 0
+          }))
+      };
+
+      try {
+        const apiRes = await fetch('/api/invoices', {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify(apiPayload)
+        });
+        const body = await apiRes.json().catch(() => null);
+        if (!apiRes.ok) {
+          const code = body?.errorCode || 'ERR_CREATE_STANDARD_INVOICE_FAILED';
+          const directErr = getTranslation(lang, `errors.${code}`, '');
+          const authErr = getTranslation(lang, `auth.errors.${code}`, '');
+          const branchErr = getTranslation(lang, `errors.ERR.BRANCH.${code}`, '');
+          const errMsg =
+            (directErr && directErr !== `errors.${code}` ? directErr : '') ||
+            (authErr && authErr !== `auth.errors.${code}` ? authErr : '') ||
+            (branchErr && branchErr !== `errors.ERR.BRANCH.${code}` ? branchErr : '') ||
+            body?.message ||
+            getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          showToast(errMsg);
+          return false;
+        }
+        serverInvoiceId = body?.invoiceId ? String(body.invoiceId) : null;
+        serverInvoiceNo = body?.invoiceNumber ? String(body.invoiceNumber) : null;
+        serverWarehouseName = body?.warehouseName ? String(body.warehouseName) : null;
+        serverFulfillmentStatus = body?.fulfillmentStatus === 'PENDING_DISPATCH' ? 'PENDING_DISPATCH' : 'FULFILLED';
+      } catch {
+        showToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        return false;
+      }
     }
 
     const storedBundlesForLoyalty = getStoredProductBundles();
@@ -1403,6 +1492,10 @@ function DashboardApp() {
 
     const finalizedInvoice: SalesInvoice = {
       ...newInvoice,
+      id: serverInvoiceId || newInvoice.id,
+      invoiceNo: serverInvoiceNo || newInvoice.invoiceNo,
+      warehouseName: serverWarehouseName || newInvoice.warehouseName,
+      fulfillmentStatus: serverFulfillmentStatus || newInvoice.fulfillmentStatus,
       shiftId: newInvoice.shiftId || liveShift.id,
       sourceModule: 'STANDARD_INVOICE',
       loyaltyPointsEarned: loyaltyOutcome.pointsEarned,
@@ -1454,10 +1547,11 @@ function DashboardApp() {
       });
     }
 
-    const isWarehouseDispatch = finalizedInvoice.dispenseMode === 'WAREHOUSE_DISPATCH';
+    const isWarehouseDispatchMode = finalizedInvoice.dispenseMode === 'WAREHOUSE_DISPATCH';
+    const isStockDeductedImmediately = finalizedInvoice.fulfillmentStatus !== 'PENDING_DISPATCH';
 
-    // 2. Deduct stock and generate movements ONLY for direct in-store (for warehouse dispatch, stock is deducted when keeper approves dispatch)
-    if (!isWarehouseDispatch) {
+    // 2. Deduct stock and record movements immediately whenever fulfilled (including RealWarehouse invoices)
+    if (isStockDeductedImmediately) {
       const storedBundles = getStoredProductBundles();
 
       setProducts(prevProducts => {
@@ -1595,53 +1689,13 @@ function DashboardApp() {
       );
     }
 
-    // Optional background API persistence for Standard Sales Invoices bound to the active Shift
-    try {
-      const token = getStoredJwtToken();
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const matchedWh = warehouses.find(
-        w => w.nameAr === finalizedInvoice.warehouseName || w.nameEn === finalizedInvoice.warehouseName
-      );
-      if (token && matchedWh && uuidRegex.test(matchedWh.id)) {
-        fetch('/api/invoices', {
-          method: 'POST',
-          headers: getTenantAuthHeaders(),
-          body: JSON.stringify({
-            warehouseId: matchedWh.id,
-            dispenseMode: finalizedInvoice.dispenseMode || 'IN_STORE',
-            customerId: uuidRegex.test(finalizedInvoice.customerId || '') ? finalizedInvoice.customerId : null,
-            customerName: finalizedInvoice.customerName || null,
-            shiftId: finalizedInvoice.shiftId,
-            source: 'StandardInvoice',
-            treasuryAccountId: uuidRegex.test(finalizedInvoice.treasuryAccountId || '') ? finalizedInvoice.treasuryAccountId : null,
-            cashierId: currentUser?.username || 'ADMIN',
-            cashierName: effectiveOperator,
-            paymentMethod: (finalizedInvoice.paymentMethod || 'CASH').toUpperCase(),
-            invoiceDiscountAmount: Math.max(0, (Number(finalizedInvoice.discount) || 0) - (Number(finalizedInvoice.loyaltyDiscountAmount) || 0)),
-            redeemPoints: Number(finalizedInvoice.loyaltyPointsRedeemed) || 0,
-            items: (finalizedInvoice.items || [])
-              .filter(it => uuidRegex.test(it.productId))
-              .map(it => ({
-                productId: it.productId,
-                quantity: it.quantity,
-                unitPrice: it.unitPrice,
-                pricingSource: it.baseUnitPrice !== undefined && it.unitPrice !== it.baseUnitPrice && !it.isQuantityTierApplied
-                  ? 'manual_override'
-                  : (it.isQuantityTierApplied ? 'volume_tier' : 'retail'),
-                discountType: 'NONE',
-                discountValue: 0
-              }))
-          })
-        }).catch(() => {});
-      }
-    } catch {}
-
     setSelectedInvoiceForModal(finalizedInvoice);
     showToast(
-      isWarehouseDispatch
+      isWarehouseDispatchMode && finalizedInvoice.fulfillmentStatus === 'PENDING_DISPATCH'
         ? (lang === 'ar' ? `تم إصدار الفاتورة رقم ${finalizedInvoice.invoiceNo} وإرسال أمر التجهيز لطابور المستودع بنجاح!` : `Invoice ${finalizedInvoice.invoiceNo} issued & queued for warehouse dispatch!`)
-        : (lang === 'ar' ? `تم إصدار الفاتورة رقم ${finalizedInvoice.invoiceNo} وصرف البضاعة بنجاح!` : `Invoice ${finalizedInvoice.invoiceNo} issued & dispensed successfully!`)
+        : (lang === 'ar' ? `تم إصدار الفاتورة رقم ${finalizedInvoice.invoiceNo} وخصم المخزون من ${finalizedInvoice.warehouseName} بنجاح!` : `Invoice ${finalizedInvoice.invoiceNo} issued & stock deducted from ${finalizedInvoice.warehouseName}!`)
     );
+    return true;
   };
 
   const handleTransferStock = (data: {
@@ -2876,16 +2930,19 @@ function DashboardApp() {
           />
         )}
 
-        {/* View: Create Invoice Screen */}
-        {activeNav === 'Create Invoice' && (
+        {/* View: Create Invoice Screen (strictly blocked for Storekeeper-only accounts) */}
+        {activeNav === 'Create Invoice' && hasPermission('sales.invoices.create') && (
           <CreateInvoiceView 
             products={products}
             warehouses={warehouses}
             lang={lang}
             currentUser={currentUser}
-            onInvoiceCreated={(newInvoice) => {
-              handleCreateInvoice(newInvoice);
-              setActiveNav('Sales Invoices');
+            onInvoiceCreated={async (newInvoice) => {
+              const ok = await handleCreateInvoice(newInvoice);
+              if (ok) {
+                setActiveNav('Sales Invoices');
+              }
+              return ok;
             }}
             onCancel={() => setActiveNav('Sales Invoices')}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
@@ -3221,7 +3278,7 @@ function DashboardApp() {
       />
 
       {/* Create Sales Invoice Modal */}
-      {isCreateInvoiceOpen && (
+      {isCreateInvoiceOpen && hasPermission('sales.invoices.create') && (
         <CreateInvoiceModal
           isOpen={isCreateInvoiceOpen}
           onClose={() => setIsCreateInvoiceOpen(false)}
@@ -3347,7 +3404,13 @@ function DashboardApp() {
           setSerialLookupQuery(serial);
           setActiveNav('Serial & Warranty Tracking');
         }}
-        onNewSale={() => setIsCreateInvoiceOpen(true)}
+        onNewSale={() => {
+          if (hasPermission('sales.invoices.create')) {
+            setIsCreateInvoiceOpen(true);
+          } else {
+            showToast(getTranslation(lang, 'ui.salesInvoiceForm.forbiddenCreate'));
+          }
+        }}
         onNewExpense={() => setIsQuickExpenseOpen(true)}
         onNewProduct={() => {
           setAddProductModalMode('new_product');

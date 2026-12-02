@@ -425,8 +425,9 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
     case 'invoices.manage':
       return set.has('sales.invoices.view') || set.has('sales.invoices.create') || set.has('invoices.manage');
     case 'sales.invoices.view':
+      return set.has('sales.invoices.view') || set.has('invoices.manage');
     case 'sales.invoices.create':
-      return set.has('sales.invoices.view') || set.has('sales.invoices.create') || set.has('invoices.manage');
+      return set.has('sales.invoices.create') || set.has('invoices.manage');
     case 'returns.manage':
     case 'sales.returns.manage':
       return set.has('sales.returns.manage') || set.has('returns.manage');
@@ -536,7 +537,11 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
   }
 
   // Supporting views & aliases
-  if (routeId === 'Sales Invoices' || routeId === 'Create Invoice' || routeId === 'Invoices & Billing') {
+  if (routeId === 'Create Invoice') {
+    return checkUserHasPermission(userPerms, 'sales.invoices.create');
+  }
+
+  if (routeId === 'Sales Invoices' || routeId === 'Invoices & Billing') {
     return checkUserHasPermission(userPerms, 'invoices.manage');
   }
 

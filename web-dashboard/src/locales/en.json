@@ -875,6 +875,18 @@
       "openShiftActionBtn": "Go to Open Shift",
       "dismissBtn": "Dismiss"
     },
+    "salesInvoiceForm": {
+      "realWarehousesGroup": "Real Warehouses",
+      "branchWarehousesGroup": "Branch Stores",
+      "realWarehousePrefix": "Real Warehouse",
+      "selectWarehousePlaceholder": "Select warehouse...",
+      "selectDispatchPlaceholder": "Select target warehouse...",
+      "phonePlaceholder": "Phone number (e.g. +964 770 000 0000)",
+      "barcodePlaceholder": "Scan barcode or SKU...",
+      "warehousesLoadFailed": "Failed to load warehouses from the server.",
+      "forbiddenCreate": "You do not have permission to create sales invoices.",
+      "issuingBtn": "Issuing Invoice..."
+    },
     "loyalty": {
       "tabTitle": "Loyalty & Points",
       "sectionTitle": "Profit-Based Customer Loyalty Settings",

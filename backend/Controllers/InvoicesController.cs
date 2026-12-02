@@ -196,7 +196,9 @@ public class InvoicesController : ControllerBase
         {
             return StatusCode(403, new
             {
-                errorCode = ex.Message.Contains("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", StringComparison.Ordinal)
+                errorCode = ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED", StringComparison.Ordinal)
+                    ? "ERR_WAREHOUSE_ACCESS_DENIED"
+                    : ex.Message.Contains("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", StringComparison.Ordinal)
                     ? "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH"
                     : ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
                     ? "ERR_BRANCH_ACCESS_DENIED"

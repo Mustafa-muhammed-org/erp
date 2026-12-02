@@ -875,6 +875,18 @@
       "openShiftActionBtn": "الانتقال لفتح وردية الآن",
       "dismissBtn": "إغلاق التنبيه"
     },
+    "salesInvoiceForm": {
+      "realWarehousesGroup": "المخازن الحقيقية",
+      "branchWarehousesGroup": "مخازن الفروع",
+      "realWarehousePrefix": "مخزن حقيقي",
+      "selectWarehousePlaceholder": "اختر المستودع...",
+      "selectDispatchPlaceholder": "اختر مستودع التجهيز...",
+      "phonePlaceholder": "0770 000 0000 أو رقم الاتصال...",
+      "barcodePlaceholder": "امسح الباركود أو الرمز...",
+      "warehousesLoadFailed": "تعذر تحميل قائمة المستودعات من الخادم.",
+      "forbiddenCreate": "ليس لديك صلاحية إصدار فواتير المبيعات.",
+      "issuingBtn": "جاري الإصدار والحفظ..."
+    },
     "loyalty": {
       "tabTitle": "نظام الولاء والنقاط",
       "sectionTitle": "إعدادات برنامج الولاء المبني على الربح الفعلي",

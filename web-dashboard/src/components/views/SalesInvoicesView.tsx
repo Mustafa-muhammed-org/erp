@@ -28,6 +28,7 @@ import { localizeWarehouse } from '../../lib/localeHelpers';
 import { getTranslation } from '../../lib/i18n';
 import { apiClient } from '../../lib/api-client';
 import { ActiveShift, getStoredActiveShift, getStoredAuthSession } from '../../services/storageService';
+import { formatActiveShiftLabel } from '../../lib/salesWarehouseUtils';
 import { formatInvoiceWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
 import { toast } from 'sonner';
 
@@ -268,7 +269,7 @@ export default function SalesInvoicesView({
               {isShiftActive && activeShift ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
                   <Unlock size={11} />
-                  <span>{gt('activeShiftLinkedBadge').replace('{shiftId}', activeShift.id)}</span>
+                  <span>{gt('activeShiftLinkedBadge').replace('{shiftId}', formatActiveShiftLabel(activeShift))}</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25">

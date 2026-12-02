@@ -546,6 +546,44 @@ public sealed class BranchContextService : IBranchContextService
             accessibleSet.Add(internalId.Value);
         }
 
+        if (explicitRestriction == null)
+        {
+            var allActiveRealIds = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == tenantId && w.IsActive && !w.IsStoreInternal && w.LocationType != WarehouseLocationType.StoreInternal)
+                .Select(w => w.Id)
+                .ToListAsync(ct);
+
+            if (linkedIds.Count == 0)
+            {
+                // Branch has no explicit BranchWarehouseLink restriction: include all active tenant RealWarehouses
+                foreach (var rwId in allActiveRealIds)
+                {
+                    accessibleSet.Add(rwId);
+                }
+            }
+            else
+            {
+                // Always include standalone RealWarehouses that have zero explicit BranchWarehouseLinks anywhere
+                var explicitlyLinkedAcrossTenant = await _context.BranchWarehouseLinks
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(l => l.TenantId == tenantId)
+                    .Select(l => l.WarehouseId)
+                    .Distinct()
+                    .ToListAsync(ct);
+                var linkedAnySet = explicitlyLinkedAcrossTenant.ToHashSet();
+                foreach (var rwId in allActiveRealIds)
+                {
+                    if (!linkedAnySet.Contains(rwId))
+                    {
+                        accessibleSet.Add(rwId);
+                    }
+                }
+            }
+        }
+
         if (explicitRestriction != null)
         {
             var restrictedSet = explicitRestriction.ToHashSet();

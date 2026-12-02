@@ -237,11 +237,12 @@ export async function fetchTreasuryTransactions(): Promise<TreasuryTransactionRe
   return [];
 }
 
-export async function syncWarehousesFromServer(): Promise<Warehouse[] | null> {
+export async function syncWarehousesFromServer(options?: { includeRealWarehouses?: boolean }): Promise<Warehouse[] | null> {
   const token = getAuthToken();
   if (!token) return null;
 
-  const res = await fetch('/api/warehouses', {
+  const qs = options?.includeRealWarehouses ? '?includeRealWarehouses=true' : '';
+  const res = await fetch(`/api/warehouses${qs}`, {
     headers: authHeaders()
   });
   if (!res.ok) return null;

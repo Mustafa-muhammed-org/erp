@@ -78,7 +78,8 @@ public class WarehousesController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IEnumerable<object>>> GetWarehouses(
         [FromQuery] Guid? branchId = null,
-        [FromQuery] bool allBranches = false)
+        [FromQuery] bool allBranches = false,
+        [FromQuery] bool includeRealWarehouses = false)
     {
         var branchAccess = await _branchContext.ResolveBranchContextAsync(
             allBranches ? null : branchId,
@@ -116,8 +117,18 @@ public class WarehousesController : ControllerBase
                 var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
                     resolvedTenantId,
                     branchAccess.EffectiveBranchId.Value);
+                var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(resolvedTenantId);
                 var accessibleIds = scope.AccessibleWarehouseIds;
-                query = query.Where(w => accessibleIds.Contains(w.Id));
+                if (includeRealWarehouses && explicitRestriction == null)
+                {
+                    query = query.Where(w =>
+                        accessibleIds.Contains(w.Id) ||
+                        (!w.IsStoreInternal && w.LocationType != WarehouseLocationType.StoreInternal));
+                }
+                else
+                {
+                    query = query.Where(w => accessibleIds.Contains(w.Id));
+                }
             }
             else if (!branchAccess.AllBranchesAllowed)
             {
