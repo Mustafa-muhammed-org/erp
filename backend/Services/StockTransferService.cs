@@ -269,13 +269,13 @@ public sealed class StockTransferService : IStockTransferService
             foreach (var reqItem in sortedItems)
             {
                 var stockRow = await _context.WarehouseStocks
-                    .IgnoreQueryFilters()
                     .FromSqlInterpolated($@"
                         SELECT * FROM warehouse_stock
                         WHERE tenant_id = {tenantId}
                           AND warehouse_id = {fromWarehouse.Id}
                           AND product_id = {reqItem.ProductId}
                         FOR UPDATE")
+                    .IgnoreQueryFilters()
                     .FirstOrDefaultAsync(ct);
 
                 var available = (stockRow?.Quantity ?? 0) - (stockRow?.ReservedQuantity ?? 0);
@@ -410,8 +410,8 @@ public sealed class StockTransferService : IStockTransferService
         try
         {
             var transfer = await _context.StockTransfers
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT * FROM stock_transfers WHERE id = {transferId} AND tenant_id = {tenantId} FOR UPDATE")
+                .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(ct);
 
             if (transfer == null)
@@ -443,13 +443,13 @@ public sealed class StockTransferService : IStockTransferService
             foreach (var item in items)
             {
                 var destStock = await _context.WarehouseStocks
-                    .IgnoreQueryFilters()
                     .FromSqlInterpolated($@"
                         SELECT * FROM warehouse_stock
                         WHERE tenant_id = {tenantId}
                           AND warehouse_id = {transfer.ToWarehouseId}
                           AND product_id = {item.ProductId}
                         FOR UPDATE")
+                    .IgnoreQueryFilters()
                     .FirstOrDefaultAsync(ct);
 
                 if (destStock == null)
@@ -549,8 +549,8 @@ public sealed class StockTransferService : IStockTransferService
         try
         {
             var transfer = await _context.StockTransfers
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT * FROM stock_transfers WHERE id = {transferId} AND tenant_id = {tenantId} FOR UPDATE")
+                .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(ct);
 
             if (transfer == null)
@@ -583,13 +583,13 @@ public sealed class StockTransferService : IStockTransferService
             foreach (var item in items)
             {
                 var sourceStock = await _context.WarehouseStocks
-                    .IgnoreQueryFilters()
                     .FromSqlInterpolated($@"
                         SELECT * FROM warehouse_stock
                         WHERE tenant_id = {tenantId}
                           AND warehouse_id = {transfer.FromWarehouseId}
                           AND product_id = {item.ProductId}
                         FOR UPDATE")
+                    .IgnoreQueryFilters()
                     .FirstOrDefaultAsync(ct);
 
                 if (sourceStock == null)

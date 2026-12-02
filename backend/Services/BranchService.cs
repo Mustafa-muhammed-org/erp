@@ -790,8 +790,8 @@ public sealed class BranchService : IBranchService
         try
         {
             var branch = await _context.Branches
-                .IgnoreQueryFilters()
                 .FromSqlInterpolated($"SELECT * FROM branches WHERE id = {branchId} AND tenant_id = {tenantId.Value} FOR UPDATE")
+                .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(ct);
 
             if (branch == null)

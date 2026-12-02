@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
