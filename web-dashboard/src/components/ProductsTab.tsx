@@ -16,6 +16,7 @@ import {
 import { Product } from '../types/warehouse';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
 import { useSettings } from '../context/settings-context';
+import { usePermissions } from '../hooks/usePermissions';
 
 interface ProductsTabProps {
   products: Product[];
@@ -38,6 +39,8 @@ export default function ProductsTab({
 }: ProductsTabProps) {
   const isAr = lang === 'ar';
   const { formatMoney } = useSettings();
+  const { hasPermission } = usePermissions();
+  const effectiveCanViewCost = canViewCostPrice && hasPermission('inventory.cost_price.view');
 
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
@@ -175,9 +178,9 @@ export default function ProductsTab({
               <th>{isAr ? 'رمز الصنف' : 'SKU'}</th>
               <th>{isAr ? 'الباركود' : 'Barcode'}</th>
               <th>{isAr ? 'اسم المنتج والتصنيف' : 'Product & Category'}</th>
-              <th>{isAr ? 'سعر التكلفة' : 'Cost Price'}</th>
+              {effectiveCanViewCost && <th>{isAr ? 'سعر التكلفة' : 'Cost Price'}</th>}
               <th>{isAr ? 'سعر البيع' : 'Selling Price'}</th>
-              <th>{isAr ? 'هامش الربح' : 'Margin'}</th>
+              {effectiveCanViewCost && <th>{isAr ? 'هامش الربح' : 'Margin'}</th>}
               <th>{isAr ? 'الرصيد الفعلي' : 'Current Stock'}</th>
               <th>{isAr ? 'المستودع والرف' : 'Warehouse & Shelf'}</th>
               <th>{isAr ? 'الحالة' : 'Status'}</th>
@@ -186,7 +189,10 @@ export default function ProductsTab({
           </thead>
           <tbody>
             {filteredProducts.map((p) => {
-              const profitMargin = Math.round(((p.sellingPrice - p.costPrice) / p.sellingPrice) * 100);
+              const rawCost = Number(p.costPrice ?? 0);
+              const profitMargin = effectiveCanViewCost && p.sellingPrice > 0 && rawCost > 0
+                ? Math.round(((p.sellingPrice - rawCost) / p.sellingPrice) * 100)
+                : 0;
               return (
                 <tr key={p.id}>
                   <td><span className="code-badge">{p.sku}</span></td>
@@ -202,23 +208,15 @@ export default function ProductsTab({
                       <span className="category-pill">{localizeCategory(p.category, lang)}</span>
                     </div>
                   </td>
-                  <td>
-                    {canViewCostPrice ? (
-                      formatMoney(p.costPrice)
-                    ) : (
-                      <span style={{ color: '#64748b', fontSize: '11px', fontStyle: 'italic', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                         {isAr ? 'محجوب' : 'Masked'}
-                      </span>
-                    )}
-                  </td>
+                  {effectiveCanViewCost && (
+                    <td>{formatMoney(rawCost)}</td>
+                  )}
                   <td><strong className="selling-price">{formatMoney(p.sellingPrice)}</strong></td>
-                  <td>
-                    {canViewCostPrice ? (
+                  {effectiveCanViewCost && (
+                    <td>
                       <span className="margin-pill green">+{profitMargin}%</span>
-                    ) : (
-                      <span style={{ color: '#64748b', fontSize: '11px' }}>—</span>
-                    )}
-                  </td>
+                    </td>
+                  )}
                   <td>
                     <div className="stock-level-cell">
                       <strong className={`stock-number ${p.currentStock <= p.minStockAlert ? 'text-warning' : ''}`}>

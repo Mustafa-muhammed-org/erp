@@ -60,6 +60,11 @@ import { getTranslation } from '../../lib/i18n';
 import { PlanFeatureKey } from '../../types/subscription';
 import { formatLatinDateTime } from '../../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import {
+  getInstalledPrintersNative,
+  isDesktopApp,
+  testPrinterNative,
+} from '../../services/desktopBridgeService';
 import { getAuthToken } from '../../services/purchasesService';
 import ShiftAutomationSettingsCard from '../settings/ShiftAutomationSettingsCard';
 import {
@@ -323,6 +328,8 @@ export default function SettingsView({
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   // ── Feature flags & Subscription Plan ─────────────────────────────────────
+  const [installedPrinters, setInstalledPrinters] = useState<string[]>([]);
+  const [isLoadingPrinters, setIsLoadingPrinters] = useState(false);
   const { isFeatureEnabled } = useTenantFeatures();
   const {
     plan: activePlan,
@@ -627,11 +634,76 @@ export default function SettingsView({
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
+  const loadInstalledPrinters = React.useCallback(async () => {
+    if (!isDesktopApp()) {
+      setInstalledPrinters([]);
+      return;
+    }
+    setIsLoadingPrinters(true);
+    try {
+      const list = await getInstalledPrintersNative();
+      setInstalledPrinters(Array.isArray(list) ? list : []);
+    } catch {
+      setInstalledPrinters([]);
+    } finally {
+      setIsLoadingPrinters(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (activeTab === 'pos_hardware') {
+      loadInstalledPrinters();
+    }
+  }, [activeTab, loadInstalledPrinters]);
+
   const handleSaveAll = async () => {
+    const prepFieldsChanged =
+      Boolean(localSettings.enablePrepSlipPrint) !== Boolean(settings.enablePrepSlipPrint) ||
+      (localSettings.prepPrinterName || '') !== (settings.prepPrinterName || '') ||
+      (localSettings.prepSlipPaperWidth || '80mm') !== (settings.prepSlipPaperWidth || '80mm');
+
+    if (prepFieldsChanged && canManageSystemSettings && !isPersonalMode && getStoredJwtToken()) {
+      const prepRes = await fetch('/api/company/settings', {
+        method: 'PUT',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
+          prepPrinterName: (localSettings.prepPrinterName || '').trim(),
+          prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+        }),
+      }).catch(() => null);
+
+      if (!prepRes || !prepRes.ok) {
+        toast.error(getTranslation(settingsLang, 'prepSlip.saveFailed'));
+        return;
+      }
+
+      const currentSession = getStoredAuthSession();
+      if (currentSession) {
+        currentSession.features = {
+          ...(currentSession.features || {}),
+          enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
+          prepPrinterName: (localSettings.prepPrinterName || '').trim() || null,
+          prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+        } as any;
+        saveStoredAuthSession(currentSession);
+        safeSet(KEYS.AUTH_SESSION, currentSession);
+      }
+      window.dispatchEvent(
+        new CustomEvent('zilox_features_updated', {
+          detail: {
+            enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
+            prepPrinterName: (localSettings.prepPrinterName || '').trim() || null,
+            prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          },
+        })
+      );
+    }
+
     // Persist all localSettings fields that differ from saved settings
     for (const key of Object.keys(localSettings) as (keyof typeof localSettings)[]) {
       if (JSON.stringify(localSettings[key]) !== JSON.stringify(settings[key])) {
-        await updateSetting(key as any, localSettings[key]);
+        await updateSetting(key as any, localSettings[key], { silent: true });
       }
     }
     window.dispatchEvent(
@@ -708,7 +780,9 @@ export default function SettingsView({
       window.dispatchEvent(new StorageEvent('storage', { key: KEYS.AUTH_SESSION }));
     }
 
-    toast.success(isAr ? 'تم تحديث إعدادات الميزان' : 'Scale settings updated');
+    toast.success(
+      getTranslation(settingsLang, 'common.saving', isAr ? 'تم اختبار الباركود بنجاح' : 'Done')
+    );
   };
 
   const handleToggleSerialModule = async (nextVal: boolean) => {
@@ -2068,6 +2142,100 @@ export default function SettingsView({
                 onToggle={() => setLocal('autoPrintReceipt', !localSettings.autoPrintReceipt)}
                 isAr={isAr}
               />
+            </div>
+          </SectionCard>
+
+          {/* Card B2 — Optional Commercial Warehouse / Prep Slip Auto-Printing */}
+          <SectionCard
+            icon={<Printer className="w-4 h-4" />}
+            title={getTranslation(settingsLang, 'prepSlip.settingsCardTitle')}
+          >
+            <div className="space-y-4">
+              <SwitchRow
+                title={getTranslation(settingsLang, 'prepSlip.enableToggleTitle')}
+                description={getTranslation(settingsLang, 'prepSlip.enableToggleDesc')}
+                checked={Boolean(localSettings.enablePrepSlipPrint)}
+                onToggle={() => setLocal('enablePrepSlipPrint', !localSettings.enablePrepSlipPrint)}
+                isAr={isAr}
+              />
+
+              {Boolean(localSettings.enablePrepSlipPrint) && (
+                <div className="space-y-3 pt-2 border-t border-border/60">
+                  <FieldRow label={getTranslation(settingsLang, 'prepSlip.printerSelectLabel')}>
+                    <div className="flex items-center gap-2">
+                      {installedPrinters.length > 0 ? (
+                        <select
+                          className={INPUT_CLS}
+                          value={localSettings.prepPrinterName || ''}
+                          onChange={(e) => setLocal('prepPrinterName', e.target.value)}
+                        >
+                          <option value="">
+                            {getTranslation(settingsLang, 'prepSlip.printerDefaultOption')}
+                          </option>
+                          {installedPrinters.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          className={INPUT_CLS}
+                          value={localSettings.prepPrinterName || ''}
+                          onChange={(e) => setLocal('prepPrinterName', e.target.value)}
+                          placeholder={getTranslation(settingsLang, 'prepSlip.printerManualPlaceholder')}
+                        />
+                      )}
+                      {isDesktopApp() && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={loadInstalledPrinters}
+                            disabled={isLoadingPrinters}
+                            className="h-10 px-3 rounded-lg border border-border bg-background hover:bg-muted text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            {getTranslation(settingsLang, 'prepSlip.refreshPrintersBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const msg = await testPrinterNative(localSettings.prepPrinterName || undefined);
+                              if (msg.startsWith('OK')) {
+                                toast.success(msg);
+                              } else {
+                                toast.error(msg);
+                              }
+                            }}
+                            className="h-10 px-3 rounded-lg border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            {getTranslation(settingsLang, 'prepSlip.testPrintBtn')}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </FieldRow>
+
+                  <FieldRow label={getTranslation(settingsLang, 'prepSlip.paperWidthLabel')}>
+                    <div className="flex gap-2">
+                      {(['80mm', '58mm'] as const).map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => setLocal('prepSlipPaperWidth', w)}
+                          className={`flex-1 h-10 rounded-lg border text-sm font-semibold transition-all cursor-pointer ${
+                            (localSettings.prepSlipPaperWidth || '80mm') === w
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {w}
+                        </button>
+                      ))}
+                    </div>
+                  </FieldRow>
+                </div>
+              )}
             </div>
           </SectionCard>
 

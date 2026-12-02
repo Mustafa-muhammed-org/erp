@@ -805,6 +805,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("49_multi_branch_architecture.sql");
                 RunScriptSafe("50_internal_store_stock_and_warehouse_links.sql");
                 RunScriptSafe("51_warehouse_location_type_and_legacy_cleanup.sql");
+                RunScriptSafe("52_categories_default_protection.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -1548,6 +1549,89 @@ using (var scope = app.Services.CreateScope())
             catch (Exception ex)
             {
                 logger.LogError(ex, "Warehouse LocationType and legacy cleanup startup DDL failed.");
+            }
+
+            // Always ensure categories.is_default protection and default "عام" category per tenant
+            try
+            {
+                string[] catScriptPaths =
+                {
+                    Path.Combine(AppContext.BaseDirectory, "database", "scripts", "52_categories_default_protection.sql"),
+                    Path.Combine(AppContext.BaseDirectory, "..", "database", "scripts", "52_categories_default_protection.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "database", "scripts", "52_categories_default_protection.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "..", "database", "scripts", "52_categories_default_protection.sql")
+                };
+                var catScriptPath = catScriptPaths.FirstOrDefault(File.Exists);
+                if (catScriptPath != null)
+                {
+                    ExecRaw(File.ReadAllText(catScriptPath));
+                }
+                else
+                {
+                    ExecRaw(@"
+                        ALTER TABLE IF EXISTS categories
+                            ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT FALSE;
+                        CREATE UNIQUE INDEX IF NOT EXISTS ux_categories_tenant_default
+                            ON categories (tenant_id)
+                            WHERE is_default = TRUE;
+                    ");
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Categories default protection startup DDL failed.");
+            }
+
+            // Always ensure user_warehouses and commercial prep slip schema exist
+            try
+            {
+                string[] prepScriptPaths =
+                {
+                    Path.Combine(AppContext.BaseDirectory, "database", "scripts", "53_staff_warehouse_scope_and_prep_slip.sql"),
+                    Path.Combine(AppContext.BaseDirectory, "..", "database", "scripts", "53_staff_warehouse_scope_and_prep_slip.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "database", "scripts", "53_staff_warehouse_scope_and_prep_slip.sql"),
+                    Path.Combine(Directory.GetCurrentDirectory(), "..", "database", "scripts", "53_staff_warehouse_scope_and_prep_slip.sql")
+                };
+                var prepScriptPath = prepScriptPaths.FirstOrDefault(File.Exists);
+                if (prepScriptPath != null)
+                {
+                    ExecRaw(File.ReadAllText(prepScriptPath));
+                }
+                else
+                {
+                    ExecRaw(@"
+                        CREATE TABLE IF NOT EXISTS user_warehouses (
+                            id UUID PRIMARY KEY,
+                            tenant_id UUID NULL,
+                            user_id UUID NOT NULL,
+                            warehouse_id UUID NOT NULL,
+                            created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            CONSTRAINT uq_user_warehouses_user_wh UNIQUE (user_id, warehouse_id)
+                        );
+                        CREATE INDEX IF NOT EXISTS ix_user_warehouses_tenant_user
+                            ON user_warehouses (tenant_id, user_id);
+                        CREATE INDEX IF NOT EXISTS ix_user_warehouses_tenant_wh
+                            ON user_warehouses (tenant_id, warehouse_id);
+                        ALTER TABLE IF EXISTS sales_invoices
+                            ADD COLUMN IF NOT EXISTS daily_prep_number INTEGER NULL,
+                            ADD COLUMN IF NOT EXISTS prep_notes TEXT NULL;
+                        CREATE TABLE IF NOT EXISTS branch_daily_prep_sequences (
+                            id UUID PRIMARY KEY,
+                            tenant_id UUID NULL,
+                            branch_id UUID NOT NULL,
+                            business_date DATE NOT NULL,
+                            last_number INTEGER NOT NULL DEFAULT 0,
+                            updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                            CONSTRAINT uq_branch_daily_prep_seq UNIQUE (tenant_id, branch_id, business_date)
+                        );
+                        CREATE INDEX IF NOT EXISTS ix_branch_daily_prep_seq_lookup
+                            ON branch_daily_prep_sequences (tenant_id, branch_id, business_date);
+                    ");
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Staff warehouse scope & prep slip startup DDL failed.");
             }
 
             // Always ensure warehouse_shelves table exists (runs regardless of DB init state)

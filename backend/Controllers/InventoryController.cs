@@ -74,7 +74,7 @@ public class InventoryController : ControllerBase
     /// Creates an immutable audit transaction and safely updates warehouse stock.
     /// </summary>
     [HttpPost("adjustments")]
-    [HasPermission(Permissions.Inventory.ItemsEdit)]
+    [HasPermission(Permissions.Inventory.StockAdjust)]
     public async Task<ActionResult> CreateStockAdjustment([FromBody] StockAdjustmentRequest request)
     {
         if (request == null)
@@ -454,6 +454,7 @@ public class InventoryController : ControllerBase
             .Take(cappedLimit)
             .ToListAsync();
 
+        var canViewCost = ProductsController.HasCostPricePermission(User);
         var warehouseNames = await _context.Warehouses
             .AsNoTracking()
             .ToDictionaryAsync(w => w.Id, w => w.Name);
@@ -485,7 +486,7 @@ public class InventoryController : ControllerBase
                     rawType = m.MovementType,
                     qty = 0,
                     unit = "قطعة",
-                    unitCost = 0m,
+                    unitCost = canViewCost ? (decimal?)0m : null,
                     location = toName ?? fromName ?? string.Empty,
                     fromLocation = fromName ?? (normalizedType == "Inbound" ? "مورد / إرجاع" : string.Empty),
                     toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
@@ -516,7 +517,7 @@ public class InventoryController : ControllerBase
                     rawType = m.MovementType,
                     qty = signedQty,
                     unit = item.Product?.UnitOfMeasure ?? "قطعة",
-                    unitCost = item.UnitCost,
+                    unitCost = canViewCost ? (decimal?)item.UnitCost : null,
                     location = toName ?? fromName ?? string.Empty,
                     fromLocation = fromName ?? (normalizedType == "Inbound" ? "مورد / إرجاع" : string.Empty),
                     toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),

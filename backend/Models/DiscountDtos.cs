@@ -127,6 +127,7 @@ public class CreatePosInvoiceRequest
     public decimal RedeemPoints { get; set; } = 0.0000m;
     public string? CustomerLoyaltyPin { get; set; }
     public string? ApplyPointsPolicy { get; set; } // Default | FreezeUntilPaid | NoPoints
+    public string? PrepNotes { get; set; }
     public PosInstallmentPlanRequest? InstallmentPlan { get; set; }
     public List<PosInvoiceItemRequest> Items { get; set; } = new();
 }
@@ -184,13 +185,22 @@ public class PosInvoiceResponse
     public DateTime CreatedAt { get; set; }
     public int DiscounterItemsCount { get; set; }
     public int OverriddenItemsCount { get; set; }
+    public Guid? BranchId { get; set; }
+    public string? BranchName { get; set; }
+    public Guid WarehouseId { get; set; }
+    public string? WarehouseName { get; set; }
+    public int? DailyPrepNumber { get; set; }
+    public string? DailyPrepNumberFormatted { get; set; }
+    public string? PrepNotes { get; set; }
     public List<PosInvoiceItemResponse> Items { get; set; } = new();
 }
 
 public class PosInvoiceItemResponse
 {
     public Guid ProductId { get; set; }
+    public string? Sku { get; set; }
     public string ProductName { get; set; } = string.Empty;
+    public string? ShelfLocation { get; set; }
     public int Quantity { get; set; }
     public decimal OriginalPrice { get; set; }
     public decimal DiscountAmount { get; set; }
@@ -228,6 +238,7 @@ public class PosCategoryDto
     public string Name { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public string? Description { get; set; }
+    public bool IsDefault { get; set; }
 }
 
 public class WarehouseDispatchOrderDto

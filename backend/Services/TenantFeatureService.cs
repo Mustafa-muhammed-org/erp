@@ -152,6 +152,18 @@ public class TenantFeatureService : ITenantFeatureService
         if (request.EnableCreditLimits.HasValue) currentFeatures.EnableCreditLimits = request.EnableCreditLimits.Value;
         if (request.EnableBarcodeScales.HasValue) currentFeatures.EnableBarcodeScales = request.EnableBarcodeScales.Value;
         if (request.EnableExpiryDates.HasValue) currentFeatures.EnableExpiryDates = request.EnableExpiryDates.Value;
+        if (request.EnablePrepSlipPrint.HasValue) currentFeatures.EnablePrepSlipPrint = request.EnablePrepSlipPrint.Value;
+        if (request.PrepPrinterName != null)
+        {
+            currentFeatures.PrepPrinterName = string.IsNullOrWhiteSpace(request.PrepPrinterName)
+                ? null
+                : request.PrepPrinterName.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(request.PrepSlipPaperWidth))
+        {
+            var normalizedWidth = request.PrepSlipPaperWidth.Trim();
+            currentFeatures.PrepSlipPaperWidth = normalizedWidth == "58mm" ? "58mm" : "80mm";
+        }
 
         tenant.BusinessPreset = BusinessPreset.Custom;
         tenant.Features = currentFeatures;

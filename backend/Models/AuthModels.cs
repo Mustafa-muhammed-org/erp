@@ -96,6 +96,7 @@ public class UserAccountDto
     public string? BranchName { get; set; } = null;
     public bool AllBranches { get; set; } = false;
     public List<Guid> AssignedBranchIds { get; set; } = new();
+    public List<Guid> AssignedWarehouseIds { get; set; } = new();
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }
@@ -116,11 +117,26 @@ public class CreateUserAccountRequestDto
     public string BranchId { get; set; } = "WH-01";
     public bool AllBranches { get; set; } = false;
     public List<Guid>? AssignedBranchIds { get; set; }
+    public List<Guid>? AssignedWarehouseIds { get; set; }
     public string? Notes { get; set; }
     public string? AvatarUrl { get; set; }
 }
 
-public sealed record UpdateUserBranchesRequestDto(bool AllBranches, List<Guid>? AssignedBranchIds);
+public class UpdateUserAccountRequestDto
+{
+    public string? FullName { get; set; }
+    public string? Email { get; set; }
+    public string? Phone { get; set; }
+    public UserRole? Role { get; set; }
+    public string? BranchId { get; set; }
+    public bool AllBranches { get; set; } = false;
+    public List<Guid>? AssignedBranchIds { get; set; }
+    public List<Guid>? AssignedWarehouseIds { get; set; }
+    public string? Notes { get; set; }
+    public bool ResetPermissionsToRoleDefaults { get; set; } = true;
+}
+
+public sealed record UpdateUserBranchesRequestDto(bool AllBranches, List<Guid>? AssignedBranchIds, List<Guid>? AssignedWarehouseIds = null);
 
 public class UpdateAvatarRequestDto
 {

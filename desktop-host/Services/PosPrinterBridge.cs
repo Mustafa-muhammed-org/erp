@@ -90,10 +90,12 @@ public class PosPrinterBridge
 
         try
         {
-            byte[] receiptBytes = BuildReceiptBytes(request);
-            bool printed = RawPrinterHelper.SendBytesToPrinter(targetPrinter, receiptBytes, $"Invoice_{request.InvoiceNumber}");
+            var isPrepSlip = string.Equals(request.ReceiptType, "WAREHOUSE_PREP_SLIP", StringComparison.OrdinalIgnoreCase);
+            byte[] receiptBytes = isPrepSlip ? BuildPrepSlipBytes(request) : BuildReceiptBytes(request);
+            string docTitle = isPrepSlip ? $"PrepSlip_{request.InvoiceNumber}" : $"Invoice_{request.InvoiceNumber}";
+            bool printed = RawPrinterHelper.SendBytesToPrinter(targetPrinter, receiptBytes, docTitle);
 
-            if (printed && request.OpenDrawer)
+            if (printed && request.OpenDrawer && !isPrepSlip)
             {
                 KickCashDrawer(targetPrinter);
             }
@@ -103,6 +105,43 @@ public class PosPrinterBridge
         catch (Exception ex)
         {
             Console.WriteLine($"[PosPrinterBridge] Printing error: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Silently prints a price-free commercial Warehouse / Prep Slip without kicking the cash drawer.
+    /// </summary>
+    public bool PrintPrepSlip(string prepSlipJson)
+    {
+        if (string.IsNullOrWhiteSpace(prepSlipJson)) return false;
+
+        PrintJobRequest? request;
+        try
+        {
+            request = JsonSerializer.Deserialize<PrintJobRequest>(prepSlipJson);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PosPrinterBridge] Failed to deserialize prep slip JSON: {ex.Message}");
+            return false;
+        }
+
+        if (request == null) return false;
+        request.ReceiptType = "WAREHOUSE_PREP_SLIP";
+        request.OpenDrawer = false;
+
+        string targetPrinter = ResolvePrinterName(request.PrinterName);
+        if (string.IsNullOrEmpty(targetPrinter)) return false;
+
+        try
+        {
+            byte[] slipBytes = BuildPrepSlipBytes(request);
+            return RawPrinterHelper.SendBytesToPrinter(targetPrinter, slipBytes, $"PrepSlip_{request.InvoiceNumber}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PosPrinterBridge] Prep slip printing error: {ex.Message}");
             return false;
         }
     }
@@ -250,6 +289,95 @@ public class PosPrinterBridge
         bw.Write(Encoding.UTF8.GetBytes("شكراً لزيارتكم • ZiloX ERP\n"));
 
         // 8. Feed and Cut
+        bw.Write(EscFeedLines);
+        if (req.CutPaper)
+        {
+            bw.Write(EscCutPaper);
+        }
+
+        return ms.ToArray();
+    }
+
+    private byte[] BuildPrepSlipBytes(PrintJobRequest req)
+    {
+        var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+
+        string divider = string.Equals(req.PaperWidth, "58mm", StringComparison.OrdinalIgnoreCase)
+            ? "------------------------\n"
+            : "--------------------------------\n";
+        string doubleDivider = string.Equals(req.PaperWidth, "58mm", StringComparison.OrdinalIgnoreCase)
+            ? "========================\n"
+            : "================================\n";
+
+        bw.Write(EscInit);
+
+        bw.Write(EscAlignCenter);
+        bw.Write(EscBoldOn);
+        bw.Write(Encoding.UTF8.GetBytes("وصل تجهيز بضاعة للمخزن\n"));
+        if (!string.IsNullOrWhiteSpace(req.DailyPrepNumber))
+        {
+            bw.Write(EscDoubleSize);
+            bw.Write(Encoding.UTF8.GetBytes($"رقم التجهيز: {req.DailyPrepNumber}\n"));
+            bw.Write(EscNormalSize);
+        }
+        bw.Write(EscBoldOff);
+
+        if (!string.IsNullOrWhiteSpace(req.CompanyName))
+        {
+            bw.Write(Encoding.UTF8.GetBytes($"{req.CompanyName}\n"));
+        }
+        bw.Write(Encoding.UTF8.GetBytes(doubleDivider));
+
+        bw.Write(EscAlignLeft);
+        if (!string.IsNullOrWhiteSpace(req.BranchName))
+        {
+            bw.Write(Encoding.UTF8.GetBytes($"الفرع: {req.BranchName}\n"));
+        }
+        if (!string.IsNullOrWhiteSpace(req.WarehouseName))
+        {
+            bw.Write(Encoding.UTF8.GetBytes($"المستودع: {req.WarehouseName}\n"));
+        }
+        bw.Write(Encoding.UTF8.GetBytes($"رقم الفاتورة: {req.InvoiceNumber}\n"));
+        bw.Write(Encoding.UTF8.GetBytes($"التاريخ: {req.InvoiceDate}\n"));
+        bw.Write(Encoding.UTF8.GetBytes($"الكاشير: {req.CashierName}\n"));
+        if (!string.IsNullOrWhiteSpace(req.CustomerName))
+        {
+            bw.Write(Encoding.UTF8.GetBytes($"العميل: {req.CustomerName}\n"));
+        }
+
+        bw.Write(Encoding.UTF8.GetBytes(divider));
+        bw.Write(EscBoldOn);
+        bw.Write(Encoding.UTF8.GetBytes("الأصناف المطلوب تجهيزها (بدون أسعار)\n"));
+        bw.Write(EscBoldOff);
+        bw.Write(Encoding.UTF8.GetBytes(divider));
+
+        foreach (var item in req.Items)
+        {
+            string qty = item.Quantity.ToString("0.###");
+            string unitPart = string.IsNullOrWhiteSpace(item.Unit) ? "" : $" {item.Unit}";
+            bw.Write(EscBoldOn);
+            bw.Write(Encoding.UTF8.GetBytes($"[ ] {item.Name}  × {qty}{unitPart}\n"));
+            bw.Write(EscBoldOff);
+
+            if (!string.IsNullOrWhiteSpace(item.Sku) || !string.IsNullOrWhiteSpace(item.ShelfLocation))
+            {
+                var skuText = !string.IsNullOrWhiteSpace(item.Sku) ? $"SKU: {item.Sku}" : "";
+                var shelfText = !string.IsNullOrWhiteSpace(item.ShelfLocation) ? $"الرف: {item.ShelfLocation}" : "";
+                var joined = string.Join(" | ", new[] { skuText, shelfText }.Where(s => !string.IsNullOrEmpty(s)));
+                bw.Write(Encoding.UTF8.GetBytes($"    {joined}\n"));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(req.Notes))
+        {
+            bw.Write(Encoding.UTF8.GetBytes(divider));
+            bw.Write(EscBoldOn);
+            bw.Write(Encoding.UTF8.GetBytes($"ملاحظات التجهيز: {req.Notes}\n"));
+            bw.Write(EscBoldOff);
+        }
+
+        bw.Write(Encoding.UTF8.GetBytes(doubleDivider));
         bw.Write(EscFeedLines);
         if (req.CutPaper)
         {

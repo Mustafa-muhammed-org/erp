@@ -84,7 +84,9 @@ public class AppDbContext : DbContext
     public DbSet<OtpVerification> OtpVerifications => Set<OtpVerification>();
     public DbSet<Branch> Branches => Set<Branch>();
     public DbSet<UserBranch> UserBranches => Set<UserBranch>();
+    public DbSet<UserWarehouse> UserWarehouses => Set<UserWarehouse>();
     public DbSet<BranchWarehouseLink> BranchWarehouseLinks => Set<BranchWarehouseLink>();
+    public DbSet<BranchDailyPrepSequence> BranchDailyPrepSequences => Set<BranchDailyPrepSequence>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
 
@@ -878,6 +880,34 @@ public class AppDbContext : DbContext
                 .WithMany(b => b.UserAssignments)
                 .HasForeignKey(ub => ub.BranchId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<UserWarehouse>(entity =>
+        {
+            entity.HasIndex(uw => new { uw.UserId, uw.WarehouseId }).IsUnique();
+            entity.HasIndex(uw => new { uw.TenantId, uw.UserId });
+            entity.HasIndex(uw => new { uw.TenantId, uw.WarehouseId });
+
+            entity.HasOne(uw => uw.User)
+                .WithMany()
+                .HasForeignKey(uw => uw.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(uw => uw.Warehouse)
+                .WithMany()
+                .HasForeignKey(uw => uw.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<BranchDailyPrepSequence>(entity =>
+        {
+            entity.HasIndex(s => new { s.TenantId, s.BranchId, s.BusinessDate }).IsUnique();
+            entity.HasIndex(s => new { s.TenantId, s.BranchId });
+
+            entity.HasOne(s => s.Branch)
+                .WithMany()
+                .HasForeignKey(s => s.BranchId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<StockTransfer>(entity =>

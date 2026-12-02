@@ -9,7 +9,9 @@ import { Product } from '../types/warehouse';
 import BarcodeSvg from './BarcodeSvg';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
 import { useSettings } from '../context/settings-context';
+import { usePermissions } from '../hooks/usePermissions';
 import { ModalBackdropPortal } from './ui/dialog';
+import { getTranslation } from '../lib/i18n';
 
 interface ProductDetailsModalProps {
   product: Product | null;
@@ -28,17 +30,24 @@ export default function ProductDetailsModal({
   onAdjustStock,
   onOpenAdjustment
 }: ProductDetailsModalProps) {
-  if (!isOpen || !product) return null;
-
   const isAr = lang === 'ar';
+  const uiLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
   const { formatMoney } = useSettings();
+  const { hasPermission } = usePermissions();
   const [copied, setCopied] = useState(false);
   const [adjustAmount, setAdjustAmount] = useState<number>(1);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
-  const profitMargin = product.sellingPrice - product.costPrice;
-  const marginPercent = product.costPrice > 0 
-    ? ((profitMargin / product.costPrice) * 100).toFixed(1) 
+  if (!isOpen || !product) return null;
+
+  const canViewCost = hasPermission('inventory.cost_price.view');
+  const canAdjustStock = hasPermission('inventory.stock.adjust');
+
+  const rawCostPrice = Number(product.costPrice ?? 0);
+  const rawSellingPrice = Number(product.sellingPrice ?? 0);
+  const profitMargin = canViewCost ? rawSellingPrice - rawCostPrice : 0;
+  const marginPercent = canViewCost && rawCostPrice > 0
+    ? ((profitMargin / rawCostPrice) * 100).toFixed(1)
     : '0';
 
   const isLowStock = product.currentStock <= product.minStockAlert;
@@ -275,10 +284,10 @@ export default function ProductDetailsModal({
           {/* Printable Barcode Label Card */}
           <div className="pdm-barcode-card">
             <div className="barcode-card-header">
-              <div className="flex-center gap-6 text-muted">
-                <BarcodeIcon size={16} />
-                <span className="text-xs font-semibold">
-                  {isAr ? 'ملصق الباركود المعتمد' : 'Official Barcode Label'}
+              <div className="barcode-card-title">
+                <BarcodeIcon size={16} className="text-primary shrink-0" />
+                <span>
+                  {getTranslation(uiLang, 'productDetails.officialBarcodeLabel')}
                 </span>
               </div>
               <div className="barcode-actions-btns">
@@ -350,21 +359,29 @@ export default function ProductDetailsModal({
             <div className="pdm-stat-card">
               <div className="stat-card-label">
                 <DollarSign size={15} className="text-emerald" />
-                <span>{isAr ? 'الأسعار وهوامش الربح' : 'Pricing & Margin'}</span>
+                <span>
+                  {canViewCost
+                    ? getTranslation(uiLang, 'productDetails.pricingAndMargin')
+                    : getTranslation(uiLang, 'productDetails.sellingPriceOnly')}
+                </span>
               </div>
               <div className="pdm-prices-row">
+                {canViewCost && product.costPrice !== null && product.costPrice !== undefined && (
+                  <div>
+                    <span className="sub-label">{getTranslation(uiLang, 'productDetails.costLabel')}</span>
+                    <span className="val-text">{formatMoney(rawCostPrice)}</span>
+                  </div>
+                )}
                 <div>
-                  <span className="sub-label">{isAr ? 'التكلفة:' : 'Cost:'}</span>
-                  <span className="val-text">{formatMoney(Number(product.costPrice))}</span>
+                  <span className="sub-label">{getTranslation(uiLang, 'productDetails.sellingLabel')}</span>
+                  <span className="val-text text-emerald font-bold">{formatMoney(rawSellingPrice)}</span>
                 </div>
-                <div>
-                  <span className="sub-label">{isAr ? 'البيع:' : 'Selling:'}</span>
-                  <span className="val-text text-emerald font-bold">{formatMoney(Number(product.sellingPrice))}</span>
-                </div>
-                <div className="profit-margin-pill">
-                  <TrendingUp size={12} />
-                  <span>+{marginPercent}%</span>
-                </div>
+                {canViewCost && product.costPrice !== null && product.costPrice !== undefined && (
+                  <div className="profit-margin-pill">
+                    <TrendingUp size={12} />
+                    <span>+{marginPercent}%</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -377,11 +394,11 @@ export default function ProductDetailsModal({
               <div className="stock-breakdown-row">
                 <div className="stock-col">
                   <span className="sub-label">{isAr ? 'الرصيد الفعلي' : 'On Hand'}</span>
-                  <strong className="stock-num text-white">{product.currentStock}</strong>
+                  <strong className="stock-num text-slate-900">{product.currentStock}</strong>
                 </div>
                 <div className="stock-col">
                   <span className="sub-label">{isAr ? 'محجوز' : 'Reserved'}</span>
-                  <strong className="stock-num text-muted">0.00</strong>
+                  <strong className="stock-num text-slate-500">0.00</strong>
                 </div>
                 <div className="stock-col">
                   <span className="sub-label">{isAr ? 'المتاح للبيع' : 'Available'}</span>
@@ -396,8 +413,9 @@ export default function ProductDetailsModal({
           </div>
         </div>
 
-        {/* Audited Stock Adjustment Action & Policy Banner */}
-        <div 
+        {/* Audited Stock Adjustment Action & Policy Banner (Visible strictly with StockAdjust permission) */}
+        {canAdjustStock && onOpenAdjustment && (
+        <div
           className="pdm-footer-actions"
           style={{
             display: 'flex',
@@ -479,10 +497,11 @@ export default function ProductDetailsModal({
               }}
             >
               <Scale size={16} />
-              <span>{isAr ? 'تسوية مخزنية (Stock Adjustment)' : 'Stock Adjustment'}</span>
+              <span>{getTranslation(uiLang, 'productDetails.stockAdjustmentBtn')}</span>
             </button>
           </div>
         </div>
+        )}
       </div>
     </ModalBackdropPortal>
   );

@@ -714,7 +714,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
                                 }}
                                 className="flex items-center justify-between p-2 rounded-lg text-xs cursor-pointer hover:bg-muted font-medium"
                               >
-                                <span>{isAr ? 'تعديل الرتبة والفرع' : 'Edit Role & Branch'}</span>
+                                <span>{isAr ? 'تعديل البيانات والرتبة والنطاق' : 'Edit Details, Role & Scope'}</span>
                                 <Edit size={14} className="text-muted-foreground" />
                               </DropdownMenuItem>
                             )}
@@ -883,6 +883,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         }}
         targetUser={selectedUserForPromote ? (usersList.find(u => u.id === selectedUserForPromote.id) || selectedUserForPromote) : null}
         currentUser={currentUser}
+        warehouses={warehouses}
         lang={lang}
         showToast={showToast}
         onPromotionSuccess={async (updated) => {

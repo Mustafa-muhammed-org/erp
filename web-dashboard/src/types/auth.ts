@@ -47,6 +47,8 @@ export type StandardPermissionCode =
   | 'inventory.items.delete'
   | 'inventory.cost_price.view'
   | 'inventory.transfers.manage'
+  | 'inventory.stock.adjust'
+  | 'inventory.categories.manage'
   | 'inventory.stock_counts.manage'
   | 'inventory.warehouses.manage'
   | 'inventory.serials.view'
@@ -125,6 +127,8 @@ export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.items.create',
   'inventory.items.edit',
   'inventory.transfers.manage',
+  'inventory.stock.adjust',
+  'inventory.categories.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
   'inventory.serials.view',
@@ -197,6 +201,8 @@ export const BRANCH_MANAGER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.items.edit',
   'inventory.cost_price.view',
   'inventory.transfers.manage',
+  'inventory.stock.adjust',
+  'inventory.categories.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
   'inventory.serials.view',
@@ -256,6 +262,8 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'inventory.items.delete',
   'inventory.cost_price.view',
   'inventory.transfers.manage',
+  'inventory.stock.adjust',
+  'inventory.categories.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
   'inventory.serials.view',
@@ -613,6 +621,22 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Transfers & In-Transit',
         descriptionAr: 'إنشاء واعتماد ومطابقة شحنات النقل بين الفروع والمستودعات',
         descriptionEn: 'Dispatch, track, and receive inter-warehouse inventory transfers'
+      },
+      {
+        code: 'inventory.stock.adjust',
+        group: 'inventory',
+        nameAr: 'تنفيذ التسوية المخزنية',
+        nameEn: 'Stock Adjustment',
+        descriptionAr: 'تنفيذ قيود التسوية المخزنية المعتمدة للفائض والعجز والتالف',
+        descriptionEn: 'Execute audited stock adjustment entries for surplus, deficit, or write-off'
+      },
+      {
+        code: 'inventory.categories.manage',
+        group: 'inventory',
+        nameAr: 'إدارة وتعديل تصنيفات الأصناف',
+        nameEn: 'Manage Product Categories',
+        descriptionAr: 'إنشاء وإعادة تسمية وحذف تصنيفات الأصناف المخصصة',
+        descriptionEn: 'Create, rename, and delete custom product categories'
       },
       {
         code: 'inventory.stock_counts.manage',

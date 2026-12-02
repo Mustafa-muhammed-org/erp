@@ -1,11 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
-import { getStoredCategories, getActiveTenantSlug } from '../services/storageService';
+import { getTenantAuthHeaders } from '../lib/api-client';
+import { getTranslation } from '../lib/i18n';
 
 export interface Category {
   id: string;
   name: string;
   code?: string;
   description?: string;
+  isDefault?: boolean;
+  productCount?: number;
   nameAr?: string;
   nameEn?: string;
 }
@@ -18,72 +21,70 @@ export interface UseCategoriesResult {
 }
 
 /**
- * Enterprise API Hook for Tenant Categories
- * Strictly complies with Zero-Mock Rule: connects to real backend API or tenant-isolated storage.
+ * Fetches tenant-scoped product categories from the backend API (/api/categories).
  */
-export function useCategories(tenantSlug?: string): UseCategoriesResult {
+export function useCategories(): UseCategoriesResult {
   const [data, setData] = useState<Category[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<Error | null>(null);
-
-  const activeSlug = tenantSlug || getActiveTenantSlug();
 
   const fetchCategories = useCallback(async () => {
     setIsLoading(true);
     setError(null);
 
     try {
-      const token = typeof window !== 'undefined' ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token')) : null;
-      const response = await fetch('/api/pos/categories', {
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+      const response = await fetch('/api/categories', {
+        headers: getTenantAuthHeaders(),
       });
 
-      if (response.ok) {
-        const json = await response.json();
-        if (Array.isArray(json)) {
-          const mapped: Category[] = json.map((item: any) => ({
-            id: String(item.id || item.Id || item.code || item.name),
-            name: String(item.name || item.Name || item.categoryName || ''),
-            code: item.code || item.Code || '',
-            description: item.description || item.Description || ''
-          }));
-          setData(mapped);
-          setIsLoading(false);
-          return;
-        }
+      const json = await response.json().catch(() => null);
+      if (!response.ok) {
+        const lang = typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en' : 'ar';
+        const errCode = typeof json?.errorCode === 'string' ? json.errorCode : 'ERR_UNKNOWN';
+        const domain = typeof json?.domain === 'string' ? json.domain : 'COMMON';
+        const translated = getTranslation(
+          lang,
+          `errors.ERR.${domain}.${errCode}`,
+          getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')
+        );
+        setError(new Error(translated));
+        setData([]);
+        return;
       }
-    } catch {
-      // Network failure or offline mode: proceed to tenant storage
-    }
 
-    try {
-      // 2. Fetch tenant-isolated database storage
-      const stored = getStoredCategories(activeSlug);
-      setData(stored);
-    } catch (err: unknown) {
-      const parsedError = err instanceof Error ? err : new Error(String(err));
-      setError(parsedError);
+      const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+      const mapped: Category[] = rows.map((item: Record<string, unknown>) => ({
+        id: String(item.id || item.Id || item.code || item.name || ''),
+        name: String(item.name || item.Name || item.categoryName || ''),
+        code: item.code ? String(item.code) : item.Code ? String(item.Code) : '',
+        description: item.description ? String(item.description) : item.Description ? String(item.Description) : '',
+        isDefault: Boolean(item.isDefault ?? item.IsDefault ?? false),
+        productCount: Number(item.productCount ?? item.ProductCount ?? 0),
+      }));
+      setData(mapped);
+    } catch {
+      const lang = typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en' : 'ar';
+      setError(new Error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK')));
       setData([]);
     } finally {
       setIsLoading(false);
     }
-  }, [activeSlug]);
+  }, []);
 
   useEffect(() => {
-    fetchCategories();
+    void fetchCategories();
 
     const handleUpdate = () => {
-      fetchCategories();
+      void fetchCategories();
     };
 
     window.addEventListener('erp_categories_updated', handleUpdate);
+    window.addEventListener('zilox_branch_changed', handleUpdate);
     window.addEventListener('storage', handleUpdate);
 
     return () => {
       window.removeEventListener('erp_categories_updated', handleUpdate);
+      window.removeEventListener('zilox_branch_changed', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
     };
   }, [fetchCategories]);
@@ -92,6 +93,6 @@ export function useCategories(tenantSlug?: string): UseCategoriesResult {
     data,
     isLoading,
     error,
-    refetch: fetchCategories
+    refetch: fetchCategories,
   };
 }

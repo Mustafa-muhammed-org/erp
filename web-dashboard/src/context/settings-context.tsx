@@ -107,6 +107,9 @@ export interface UserSettings {
   paperWidth?: '80mm' | '58mm';
   autoPrintReceipt?: boolean;
   openCashDrawerOnCashSale?: boolean;
+  enablePrepSlipPrint?: boolean;
+  prepPrinterName?: string;
+  prepSlipPaperWidth?: '80mm' | '58mm';
   // Tab 4: Profit-Based Loyalty
   loyaltySettings?: LoyaltySettings;
 }
@@ -192,6 +195,9 @@ const DEFAULT_SETTINGS: UserSettings = {
   paperWidth: '80mm',
   autoPrintReceipt: true,
   openCashDrawerOnCashSale: true,
+  enablePrepSlipPrint: false,
+  prepPrinterName: '',
+  prepSlipPaperWidth: '80mm',
   loyaltySettings: {
     isLoyaltyEnabled: true,
     isRewardsCatalogEnabled: true,
@@ -383,6 +389,24 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setSettings((prev) => ({
           ...prev,
           loyaltySettings: syncedLoyalty
+        }));
+      })
+      .catch(() => { /* ignore background sync failure on anonymous routes */ });
+
+    fetch('/api/company/settings', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((companyRes) => {
+        const feats = companyRes?.data?.features;
+        if (!active || !feats || typeof feats !== 'object') return;
+        setSettings((prev) => ({
+          ...prev,
+          enablePrepSlipPrint: Boolean(feats.enablePrepSlipPrint),
+          prepPrinterName: typeof feats.prepPrinterName === 'string' && feats.prepPrinterName.trim()
+            ? feats.prepPrinterName.trim()
+            : prev.prepPrinterName || '',
+          prepSlipPaperWidth: feats.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm'
         }));
       })
       .catch(() => { /* ignore background sync failure on anonymous routes */ });

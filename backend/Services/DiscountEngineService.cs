@@ -534,6 +534,31 @@ public class DiscountEngineService : IDiscountEngineService
             var sequenceTenantId = fulfillmentWarehouse.TenantId ?? warehouse.TenantId ?? _context.CurrentTenantId
                 ?? throw new ApplicationException("ERR_TENANT_REQUIRED");
             var invoiceNumber = await _sequenceGenerator.NextCodeAsync(sequenceTenantId, SequenceEntityType.Invoice);
+
+            var tenantMeta = await _context.Tenants
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(t => t.Id == sequenceTenantId)
+                .Select(t => new { t.IsTaxEnabled, t.TaxRate, t.Features })
+                .FirstOrDefaultAsync();
+
+            var branchDisplayName = resolvedBranchId.HasValue
+                ? await _context.Branches
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(b => b.Id == resolvedBranchId.Value)
+                    .Select(b => b.Name)
+                    .FirstOrDefaultAsync()
+                : null;
+
+            bool shouldGeneratePrepNumber = isWarehouseDispatch || (tenantMeta?.Features?.EnablePrepSlipPrint == true);
+            int? dailyPrepNumber = null;
+            if (shouldGeneratePrepNumber)
+            {
+                var seqBranchId = resolvedBranchId ?? warehouse.OwnerBranchId ?? warehouse.BranchId ?? fulfillmentWarehouseId;
+                dailyPrepNumber = await AllocateDailyPrepNumberInTransactionAsync(sequenceTenantId, seqBranchId);
+            }
+
             var salesInvoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
@@ -547,6 +572,8 @@ public class DiscountEngineService : IDiscountEngineService
                 Source = isPosSource ? nameof(InvoiceSource.POS) : nameof(InvoiceSource.StandardInvoice),
                 PaymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "CASH" : request.PaymentMethod.Trim().ToUpperInvariant(),
                 PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
+                DailyPrepNumber = dailyPrepNumber,
+                PrepNotes = string.IsNullOrWhiteSpace(request.PrepNotes) ? null : request.PrepNotes.Trim(),
                 CreatedBy = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : (string.IsNullOrWhiteSpace(request.CashierId) ? "System" : request.CashierId),
                 CreatedAt = DateTime.UtcNow
             };
@@ -574,6 +601,7 @@ public class DiscountEngineService : IDiscountEngineService
             var invoiceItems = new List<SalesInvoiceItem>();
             var invoiceTierFlags = new List<bool>();
             var invoiceSerialLists = new List<List<string>>();
+            var invoiceShelfLocations = new List<string?>();
             var soldSerialsToUpdate = new List<(ProductSerial Serial, SalesInvoiceItem Item, Product Product, decimal FinalUnitPrice)>();
             var seenInvoiceSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var auditLogs = new List<DiscountAuditLog>();
@@ -608,7 +636,7 @@ public class DiscountEngineService : IDiscountEngineService
                     }
                 }
 
-                string primaryShelfLocation = "A-01";
+                string? primaryShelfLocation = null;
 
                 decimal resolvedLineUnitCost = (product.IsBundle && product.BundleComponents.Count > 0)
                     ? product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
@@ -667,7 +695,7 @@ public class DiscountEngineService : IDiscountEngineService
                     var stock = await _context.WarehouseStocks
                         .FirstAsync(ws => ws.WarehouseId == fulfillmentWarehouseId && ws.ProductId == itemReq.ProductId);
 
-                    primaryShelfLocation = stock.ShelfLocation ?? "A-01";
+                    primaryShelfLocation = string.IsNullOrWhiteSpace(stock.ShelfLocation) ? null : stock.ShelfLocation.Trim();
 
                     if (isWarehouseDispatch)
                     {
@@ -791,6 +819,7 @@ public class DiscountEngineService : IDiscountEngineService
 
                 invoiceTierFlags.Add(matchedTier != null);
                 invoiceSerialLists.Add(itemSerials);
+                invoiceShelfLocations.Add(primaryShelfLocation);
                 var invItem = new SalesInvoiceItem
                 {
                     InvoiceId = salesInvoice.Id,
@@ -1053,7 +1082,7 @@ public class DiscountEngineService : IDiscountEngineService
                 var invId = salesInvoice.Id.ToString();
                 await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InventoryUpdated, invId);
 
-                if (rtTenantId != Guid.Empty && !warehouse.IsStoreInternal)
+                if (rtTenantId != Guid.Empty && !warehouse.IsStoreInternal && resolvedBranchId.HasValue)
                 {
                     var linkedBranchIds = await _context.BranchWarehouseLinks
                         .IgnoreQueryFilters()
@@ -1103,10 +1132,19 @@ public class DiscountEngineService : IDiscountEngineService
                 CreatedAt = salesInvoice.CreatedAt,
                 DiscounterItemsCount = discountedCount,
                 OverriddenItemsCount = overriddenCount,
+                BranchId = salesInvoice.BranchId,
+                BranchName = branchDisplayName,
+                WarehouseId = fulfillmentWarehouseId,
+                WarehouseName = fulfillmentWarehouse.Name,
+                DailyPrepNumber = salesInvoice.DailyPrepNumber,
+                DailyPrepNumberFormatted = salesInvoice.DailyPrepNumber.HasValue ? $"#{salesInvoice.DailyPrepNumber.Value:00}" : null,
+                PrepNotes = salesInvoice.PrepNotes,
                 Items = invoiceItems.Select((i, idx) => new PosInvoiceItemResponse
                 {
                     ProductId = i.ProductId,
+                    Sku = i.Product?.Sku,
                     ProductName = i.Product?.Name ?? string.Empty,
+                    ShelfLocation = idx < invoiceShelfLocations.Count ? invoiceShelfLocations[idx] : null,
                     Quantity = i.Quantity,
                     OriginalPrice = i.OriginalPrice,
                     DiscountAmount = i.DiscountAmount,
@@ -1184,6 +1222,93 @@ public class DiscountEngineService : IDiscountEngineService
             }).ToListAsync();
     }
 
+    private static DateOnly ResolveTenantBusinessDate(DateTime utcNow)
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Baghdad");
+            return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utcNow, tz));
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            try
+            {
+                var tzWin = TimeZoneInfo.FindSystemTimeZoneById("Arabic Standard Time");
+                return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utcNow, tzWin));
+            }
+            catch
+            {
+                return DateOnly.FromDateTime(utcNow.AddHours(3));
+            }
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return DateOnly.FromDateTime(utcNow.AddHours(3));
+        }
+    }
+
+    private async Task<int> AllocateDailyPrepNumberInTransactionAsync(Guid tenantId, Guid branchId)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var businessDate = ResolveTenantBusinessDate(nowUtc);
+
+        if (_context.Database.IsRelational())
+        {
+            var conn = _context.Database.GetDbConnection();
+            if (conn.State != System.Data.ConnectionState.Open)
+            {
+                await conn.OpenAsync();
+            }
+
+            await using var cmd = conn.CreateCommand();
+            if (_context.Database.CurrentTransaction != null)
+            {
+                cmd.Transaction = Microsoft.EntityFrameworkCore.Storage.DbContextTransactionExtensions.GetDbTransaction(_context.Database.CurrentTransaction);
+            }
+
+            cmd.CommandText = @"
+                INSERT INTO branch_daily_prep_sequences (id, tenant_id, branch_id, business_date, last_number, updated_at_utc)
+                VALUES (@id, @tenantId, @branchId, @businessDate, 1, @updatedAt)
+                ON CONFLICT (tenant_id, branch_id, business_date)
+                DO UPDATE SET
+                    last_number = branch_daily_prep_sequences.last_number + 1,
+                    updated_at_utc = EXCLUDED.updated_at_utc
+                RETURNING last_number;";
+
+            var pId = cmd.CreateParameter(); pId.ParameterName = "@id"; pId.Value = Guid.NewGuid(); cmd.Parameters.Add(pId);
+            var pTenant = cmd.CreateParameter(); pTenant.ParameterName = "@tenantId"; pTenant.Value = tenantId; cmd.Parameters.Add(pTenant);
+            var pBranch = cmd.CreateParameter(); pBranch.ParameterName = "@branchId"; pBranch.Value = branchId; cmd.Parameters.Add(pBranch);
+            var pDate = cmd.CreateParameter(); pDate.ParameterName = "@businessDate"; pDate.Value = businessDate.ToDateTime(TimeOnly.MinValue); cmd.Parameters.Add(pDate);
+            var pUpdated = cmd.CreateParameter(); pUpdated.ParameterName = "@updatedAt"; pUpdated.Value = nowUtc; cmd.Parameters.Add(pUpdated);
+
+            var result = await cmd.ExecuteScalarAsync();
+            return Convert.ToInt32(result, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        var existing = await _context.BranchDailyPrepSequences
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.BranchId == branchId && s.BusinessDate == businessDate);
+
+        if (existing == null)
+        {
+            existing = new BranchDailyPrepSequence
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                BranchId = branchId,
+                BusinessDate = businessDate,
+                LastNumber = 1,
+                UpdatedAtUtc = nowUtc
+            };
+            _context.BranchDailyPrepSequences.Add(existing);
+            return 1;
+        }
+
+        existing.LastNumber += 1;
+        existing.UpdatedAtUtc = nowUtc;
+        return existing.LastNumber;
+    }
+
     // Helper: Compute discount amounts
     private static (decimal discountAmount, decimal discountPercent, decimal finalPrice) CalculateDiscount(
         decimal originalPrice, string discountType, decimal discountValue)
@@ -1242,13 +1367,15 @@ public class DiscountEngineService : IDiscountEngineService
     {
         return await _context.Categories
             .AsNoTracking()
-            .OrderBy(c => c.Name)
+            .OrderByDescending(c => c.IsDefault)
+            .ThenBy(c => c.Name)
             .Select(c => new PosCategoryDto
             {
                 Id = c.Id,
                 Name = c.Name,
                 Code = c.Code,
-                Description = c.Description
+                Description = c.Description,
+                IsDefault = c.IsDefault
             })
             .ToListAsync();
     }
@@ -1261,13 +1388,20 @@ public class DiscountEngineService : IDiscountEngineService
         HashSet<Guid>? accessibleWhIds = null;
         if (_branchContextService != null)
         {
-            var branchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: false);
-            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+            if (!branchAccess.Success)
             {
                 return Array.Empty<WarehouseDispatchOrderDto>();
             }
-            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId.Value);
-            accessibleWhIds = scope.AccessibleWarehouseIds;
+            if (!branchAccess.AllBranchesAllowed || branchAccess.EffectiveBranchId.HasValue)
+            {
+                var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+                accessibleWhIds = scope.AccessibleWarehouseIds;
+                if (warehouseId.HasValue && warehouseId.Value != Guid.Empty && !accessibleWhIds.Contains(warehouseId.Value))
+                {
+                    throw new ApplicationException("ERR_WAREHOUSE_ACCESS_DENIED: غير مصرح لك بالوصول إلى طلبات تجهيز هذا المستودع.");
+                }
+            }
         }
 
         var query = _context.WarehouseDispatchOrders
@@ -1328,6 +1462,23 @@ public class DiscountEngineService : IDiscountEngineService
             if (order.Warehouse == null || !order.Warehouse.IsActive)
             {
                 throw new ApplicationException("المستودع المحدد غير موجود أو تم تعطيله. يرجى اختيار مستودع نشط.");
+            }
+
+            if (_branchContextService != null)
+            {
+                var dispatchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+                if (!dispatchAccess.Success)
+                {
+                    throw new ApplicationException(dispatchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED");
+                }
+                if (!dispatchAccess.AllBranchesAllowed)
+                {
+                    var dispatchScope = await _branchContextService.ResolveAccessibleWarehousesAsync(dispatchAccess.TenantId, dispatchAccess.EffectiveBranchId);
+                    if (!dispatchScope.AccessibleWarehouseIds.Contains(order.WarehouseId))
+                    {
+                        throw new ApplicationException("ERR_WAREHOUSE_ACCESS_DENIED: غير مصرح لك باعتماد أمر تجهيز لهذا المستودع.");
+                    }
+                }
             }
 
             if (order.Status == "FULFILLED")

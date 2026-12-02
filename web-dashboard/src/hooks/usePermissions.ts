@@ -182,6 +182,18 @@ function checkAliases(target: string, perms: Set<string>): boolean {
         perms.has('permissions.inventory.costprice.view')
       );
 
+    case 'inventory.stock.adjust':
+      return (
+        perms.has('inventory.stock.adjust') ||
+        perms.has('permissions.inventory.stockadjust')
+      );
+
+    case 'inventory.categories.manage':
+      return (
+        perms.has('inventory.categories.manage') ||
+        perms.has('permissions.inventory.categoriesmanage')
+      );
+
     case 'transfers.manage':
     case 'inventory.transfers.manage':
     case 'logistics.dispatch':

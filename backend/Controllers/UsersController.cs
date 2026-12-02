@@ -22,6 +22,7 @@ public class UsersController : ControllerBase
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IRefreshTokenService? _refreshTokenService;
     private readonly ISessionValidationService? _sessionValidationService;
+    private readonly IBranchContextService? _branchContext;
 
     public UsersController(
         AppDbContext context,
@@ -29,7 +30,8 @@ public class UsersController : ControllerBase
         IAuditLogService auditLogService,
         IRealtimeEventPublisher? realtimePublisher = null,
         IRefreshTokenService? refreshTokenService = null,
-        ISessionValidationService? sessionValidationService = null)
+        ISessionValidationService? sessionValidationService = null,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _planService = planService;
@@ -37,9 +39,218 @@ public class UsersController : ControllerBase
         _realtimePublisher = realtimePublisher;
         _refreshTokenService = refreshTokenService;
         _sessionValidationService = sessionValidationService;
+        _branchContext = branchContext;
     }
 
-    private sealed record WarehouseBranchInfo(Guid Id, Guid? TenantId, string Code, string Name);
+    private sealed record WarehouseBranchInfo(
+        Guid Id,
+        Guid? TenantId,
+        string Code,
+        string Name,
+        bool IsStoreInternal,
+        Guid? OwnerBranchId,
+        Guid? BranchId);
+
+    private sealed record StaffScopeResolution(
+        bool Success,
+        int HttpStatusCode,
+        string? ErrorCode,
+        bool AllBranches,
+        string BranchId,
+        string DefaultWarehouseId,
+        string ResolvedBranchName,
+        List<Branch> AssignedBranches,
+        List<Models.Warehouse> AssignedWarehouses);
+
+    private static string GetRoleNameAr(UserRole role) => role switch
+    {
+        UserRole.PlatformSuperAdmin => "المدير العام للمنصة",
+        UserRole.SuperAdmin => "المدير العام",
+        UserRole.BranchManager => "مدير الفرع",
+        UserRole.Accountant => "المحاسب المالي",
+        UserRole.Storekeeper => "أمين المخزن",
+        UserRole.Cashier => "كاشير مبيعات",
+        _ => role.ToString()
+    };
+
+    private async Task<StaffScopeResolution> ResolveStaffLocationScopeAsync(
+        Guid tenantId,
+        bool allBranchesRequested,
+        UserRole targetRole,
+        string? branchIdRaw,
+        List<Guid>? requestedBranchIds,
+        List<Guid>? requestedWarehouseIds,
+        CancellationToken ct)
+    {
+        var tenantBranches = await _context.Branches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.TenantId == tenantId && b.IsActive)
+            .OrderByDescending(b => b.IsMainBranch)
+            .ThenBy(b => b.Code)
+            .ToListAsync(ct);
+
+        var requestedAll = IsCallerSuperAdmin && (
+            allBranchesRequested ||
+            targetRole == UserRole.SuperAdmin ||
+            string.Equals(branchIdRaw?.Trim(), "ALL", StringComparison.OrdinalIgnoreCase));
+
+        if (!IsCallerSuperAdmin && (allBranchesRequested || string.Equals(branchIdRaw?.Trim(), "ALL", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new StaffScopeResolution(false, StatusCodes.Status403Forbidden, "ERR_FORBIDDEN_ROLE_ASSIGNMENT", false, "", "", "", new(), new());
+        }
+
+        if (requestedAll)
+        {
+            return new StaffScopeResolution(
+                true, StatusCodes.Status200OK, null, true,
+                "ALL", "WH-01", "كافة الفروع والمستودعات",
+                new List<Branch>(), new List<Models.Warehouse>());
+        }
+
+        var cleanWarehouseIds = (requestedWarehouseIds ?? new List<Guid>()).Where(id => id != Guid.Empty).Distinct().ToList();
+        var cleanBranchIds = (requestedBranchIds ?? new List<Guid>()).Where(id => id != Guid.Empty).Distinct().ToList();
+
+        // Check if caller passed a RealWarehouse GUID or code via legacy BranchId string when arrays are empty
+        if (cleanWarehouseIds.Count == 0 && cleanBranchIds.Count == 0 && !string.IsNullOrWhiteSpace(branchIdRaw))
+        {
+            var trimmed = branchIdRaw.Trim();
+            Guid.TryParse(trimmed, out var rawGuid);
+            var matchedDirectWh = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(w =>
+                    w.TenantId == tenantId &&
+                    w.IsActive &&
+                    !w.IsStoreInternal &&
+                    w.LocationType != WarehouseLocationType.StoreInternal &&
+                    ((rawGuid != Guid.Empty && w.Id == rawGuid) || w.Code.ToLower() == trimmed.ToLower()), ct);
+            if (matchedDirectWh != null)
+            {
+                cleanWarehouseIds.Add(matchedDirectWh.Id);
+            }
+        }
+
+        if (cleanWarehouseIds.Count > 0)
+        {
+            var warehouses = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == tenantId && w.IsActive && cleanWarehouseIds.Contains(w.Id))
+                .ToListAsync(ct);
+
+            if (warehouses.Count != cleanWarehouseIds.Count)
+            {
+                return new StaffScopeResolution(false, StatusCodes.Status404NotFound, "ERR_WAREHOUSE_NOT_FOUND", false, "", "", "", new(), new());
+            }
+
+            if (warehouses.Any(w => w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal))
+            {
+                return new StaffScopeResolution(false, StatusCodes.Status400BadRequest, "ERR_INVALID_WAREHOUSE_SCOPE", false, "", "", "", new(), new());
+            }
+
+            if (!IsCallerSuperAdmin && _branchContext != null)
+            {
+                var callerAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct, allowAllBranchesMode: true);
+                if (!callerAccess.Success)
+                {
+                    return new StaffScopeResolution(false, callerAccess.HttpStatusCode, callerAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", false, "", "", "", new(), new());
+                }
+                if (!callerAccess.AllBranchesAllowed)
+                {
+                    var callerScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, callerAccess.EffectiveBranchId, ct);
+                    if (warehouses.Any(w => !callerScope.AccessibleWarehouseIds.Contains(w.Id)))
+                    {
+                        return new StaffScopeResolution(false, StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_ACCESS_DENIED", false, "", "", "", new(), new());
+                    }
+                }
+            }
+
+            var linkedBranchIds = await _context.BranchWarehouseLinks
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(l => l.TenantId == tenantId && cleanWarehouseIds.Contains(l.WarehouseId))
+                .Select(l => l.BranchId)
+                .ToListAsync(ct);
+
+            var associatedBranchIdSet = cleanBranchIds
+                .Concat(linkedBranchIds)
+                .Concat(warehouses.Where(w => w.OwnerBranchId.HasValue).Select(w => w.OwnerBranchId!.Value))
+                .Concat(warehouses.Where(w => w.BranchId.HasValue).Select(w => w.BranchId!.Value))
+                .ToHashSet();
+
+            var associatedBranches = tenantBranches.Where(b => associatedBranchIdSet.Contains(b.Id)).ToList();
+            if (associatedBranches.Count == 0 && tenantBranches.FirstOrDefault() is { } mainBr)
+            {
+                associatedBranches.Add(mainBr);
+            }
+
+            var primaryWh = warehouses[0];
+            return new StaffScopeResolution(
+                true, StatusCodes.Status200OK, null, false,
+                primaryWh.Id.ToString(),
+                primaryWh.Code,
+                $"مخزن حقيقي: {primaryWh.Code} — {primaryWh.Name}",
+                associatedBranches,
+                warehouses);
+        }
+
+        var assignedBranches = new List<Branch>();
+        if (cleanBranchIds.Count > 0)
+        {
+            assignedBranches = tenantBranches.Where(b => cleanBranchIds.Contains(b.Id)).ToList();
+            if (assignedBranches.Count != cleanBranchIds.Count)
+            {
+                return new StaffScopeResolution(false, StatusCodes.Status404NotFound, "ERR_BRANCH_NOT_FOUND", false, "", "", "", new(), new());
+            }
+        }
+        else if (tenantBranches.Count > 0)
+        {
+            var requestedClean = branchIdRaw?.Trim() ?? string.Empty;
+            var matchedBranch = tenantBranches.FirstOrDefault(b =>
+                string.Equals(b.Id.ToString(), requestedClean, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(b.Code, requestedClean, StringComparison.OrdinalIgnoreCase));
+            assignedBranches.Add(matchedBranch ?? tenantBranches[0]);
+        }
+
+        if (!IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId))
+        {
+            var callerMatchedBranch = tenantBranches.FirstOrDefault(b =>
+                string.Equals(b.Id.ToString(), CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(b.Code, CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (callerMatchedBranch != null && assignedBranches.Any(b => b.Id != callerMatchedBranch.Id))
+            {
+                return new StaffScopeResolution(false, StatusCodes.Status403Forbidden, "ERR_BRANCH_ACCESS_DENIED", false, "", "", "", new(), new());
+            }
+        }
+
+        var primaryBranch = assignedBranches.FirstOrDefault();
+        if (primaryBranch != null)
+        {
+            var internalWh = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == tenantId && w.IsActive && (w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal) && w.OwnerBranchId == primaryBranch.Id)
+                .Select(w => new { w.Code })
+                .FirstOrDefaultAsync(ct);
+
+            return new StaffScopeResolution(
+                true, StatusCodes.Status200OK, null, false,
+                primaryBranch.Id.ToString(),
+                internalWh?.Code ?? primaryBranch.Code,
+                $"{primaryBranch.Code} - {primaryBranch.Name}",
+                assignedBranches,
+                new List<Models.Warehouse>());
+        }
+
+        return new StaffScopeResolution(
+            true, StatusCodes.Status200OK, null, false,
+            string.IsNullOrWhiteSpace(branchIdRaw) ? "WH-01" : branchIdRaw.Trim(),
+            "WH-01",
+            "الفرع الرئيسي",
+            assignedBranches,
+            new List<Models.Warehouse>());
+    }
 
     private Guid? ResolveTokenTenantId()
     {
@@ -135,7 +346,14 @@ public class UsersController : ControllerBase
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Where(w => w.TenantId.HasValue && tenantIds.Contains(w.TenantId.Value))
-                .Select(w => new WarehouseBranchInfo(w.Id, w.TenantId, w.Code, w.Name))
+                .Select(w => new WarehouseBranchInfo(
+                    w.Id,
+                    w.TenantId,
+                    w.Code,
+                    w.Name,
+                    w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal,
+                    w.OwnerBranchId,
+                    w.BranchId))
                 .ToListAsync(ct)
             : new List<WarehouseBranchInfo>();
 
@@ -174,6 +392,19 @@ public class UsersController : ControllerBase
             .GroupBy(x => x.UserId)
             .ToDictionary(g => g.Key, g => g.Select(x => x.BranchId).Distinct().ToList());
 
+        var userWarehouseRows = userIds.Count > 0
+            ? await _context.UserWarehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(uw => userIds.Contains(uw.UserId))
+                .Select(uw => new { uw.UserId, uw.WarehouseId })
+                .ToListAsync(ct)
+            : new();
+
+        var warehousesByUserId = userWarehouseRows
+            .GroupBy(x => x.UserId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.WarehouseId).Distinct().ToList());
+
         var dtos = users.Select(u =>
         {
             var matchedBranch = tenantBranches.FirstOrDefault(b =>
@@ -181,7 +412,12 @@ public class UsersController : ControllerBase
                 (string.Equals(b.Id.ToString(), u.BranchId, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(b.Code, u.BranchId, StringComparison.OrdinalIgnoreCase)));
 
-            var matchedWh = warehouses.FirstOrDefault(w =>
+            var assignedWhIds = warehousesByUserId.TryGetValue(u.Id, out var whList) ? whList : new List<Guid>();
+            var matchedDirectWh = assignedWhIds.Count > 0
+                ? warehouses.FirstOrDefault(w => w.Id == assignedWhIds[0])
+                : null;
+
+            var matchedWh = matchedDirectWh ?? warehouses.FirstOrDefault(w =>
                 w.TenantId == u.TenantId &&
                 (string.Equals(w.Id.ToString(), u.BranchId, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(w.Code, u.BranchId, StringComparison.OrdinalIgnoreCase)));
@@ -195,11 +431,17 @@ public class UsersController : ControllerBase
 
             var branchName = isAllBranches
                 ? "كافة الفروع والمستودعات"
-                : (matchedBranch != null
-                    ? $"{matchedBranch.Code} - {matchedBranch.Name}"
-                    : (matchedWh != null
-                        ? matchedWh.Name
-                        : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : u.BranchId)));
+                : (matchedDirectWh != null
+                    ? $"مخزن حقيقي: {matchedDirectWh.Code} — {matchedDirectWh.Name}"
+                    : (matchedBranch != null
+                        ? $"{matchedBranch.Code} - {matchedBranch.Name}"
+                        : (matchedWh != null
+                            ? (!matchedWh.IsStoreInternal ? $"مخزن حقيقي: {matchedWh.Code} — {matchedWh.Name}" : matchedWh.Name)
+                            : (string.IsNullOrWhiteSpace(u.BranchId) ? "الفرع الرئيسي" : u.BranchId))));
+
+            var effectiveDtoBranchId = isAllBranches
+                ? "ALL"
+                : (assignedWhIds.Count > 0 ? assignedWhIds[0].ToString() : u.BranchId);
 
             var resolvedPerms = permsByUserId.TryGetValue(u.Id, out var customPerms) && customPerms.Count > 0
                 ? customPerms
@@ -215,20 +457,12 @@ public class UsersController : ControllerBase
                 Email = u.Email ?? string.Empty,
                 Phone = u.Phone ?? string.Empty,
                 Role = u.Role,
-                RoleNameAr = u.Role switch
-                {
-                    UserRole.PlatformSuperAdmin => "المدير العام للمنصة",
-                    UserRole.SuperAdmin => "المدير العام",
-                    UserRole.BranchManager => "مدير الفرع",
-                    UserRole.Accountant => "المحاسب المالي",
-                    UserRole.Storekeeper => "أمين المخزن",
-                    UserRole.Cashier => "كاشير مبيعات",
-                    _ => u.Role.ToString()
-                },
-                BranchId = u.BranchId,
+                RoleNameAr = GetRoleNameAr(u.Role),
+                BranchId = effectiveDtoBranchId,
                 BranchName = branchName,
                 AllBranches = isAllBranches,
                 AssignedBranchIds = assignedIds,
+                AssignedWarehouseIds = assignedWhIds,
                 IsActive = u.IsActive,
                 CreatedAt = u.CreatedAt,
                 LastLoginAt = u.LastLoginAt,
@@ -429,84 +663,30 @@ public class UsersController : ControllerBase
         }
 
         var requestedBranch = string.IsNullOrWhiteSpace(dto.BranchId) ? "WH-01" : dto.BranchId.Trim();
-        var effectiveBranchId = !IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId)
-            ? CallerBranchId!.Trim()
-            : requestedBranch;
+        var scopeResolution = await ResolveStaffLocationScopeAsync(
+            targetTenant.Id,
+            dto.AllBranches,
+            dto.Role,
+            requestedBranch,
+            dto.AssignedBranchIds,
+            dto.AssignedWarehouseIds,
+            ct);
 
-        if (!IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId) &&
-            !string.Equals(requestedBranch, CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (!scopeResolution.Success)
         {
-            return StatusCode(StatusCodes.Status403Forbidden, new
+            return StatusCode(scopeResolution.HttpStatusCode, new
             {
                 success = false,
-                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+                errorCode = scopeResolution.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED"
             });
         }
 
-        var matchedWh = effectiveBranchId != "ALL"
-            ? await _context.Warehouses
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .FirstOrDefaultAsync(w =>
-                    w.TenantId == targetTenant.Id &&
-                    (w.Id.ToString() == effectiveBranchId || w.Code.ToLower() == effectiveBranchId.ToLower()), ct)
-            : null;
-
-        var defaultWarehouseId = matchedWh != null ? matchedWh.Code : (effectiveBranchId == "ALL" ? "WH-01" : effectiveBranchId);
-        var resolvedBranchName = effectiveBranchId == "ALL"
-            ? "كافة الفروع والمستودعات"
-            : (matchedWh?.Name ?? effectiveBranchId);
-
-        var tenantBranches = await _context.Branches
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(b => b.TenantId == targetTenant.Id && b.IsActive)
-            .OrderByDescending(b => b.IsMainBranch)
-            .ThenBy(b => b.Code)
-            .ToListAsync(ct);
-
-        var requestedAllBranches = IsCallerSuperAdmin && (dto.AllBranches || dto.Role == UserRole.SuperAdmin || string.Equals(effectiveBranchId, "ALL", StringComparison.OrdinalIgnoreCase));
-        var assignedBranchEntities = new List<Branch>();
-        if (dto.AssignedBranchIds != null && dto.AssignedBranchIds.Count > 0)
-        {
-            var requestedIds = dto.AssignedBranchIds.Where(id => id != Guid.Empty).Distinct().ToList();
-            assignedBranchEntities = tenantBranches.Where(b => requestedIds.Contains(b.Id)).ToList();
-            if (assignedBranchEntities.Count != requestedIds.Count)
-            {
-                return NotFound(new { success = false, errorCode = "ERR_BRANCH_NOT_FOUND" });
-            }
-            if (!IsCallerSuperAdmin && !string.IsNullOrWhiteSpace(CallerBranchId))
-            {
-                var callerMatchedBranch = tenantBranches.FirstOrDefault(b =>
-                    string.Equals(b.Id.ToString(), CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(b.Code, CallerBranchId.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (callerMatchedBranch != null && assignedBranchEntities.Any(b => b.Id != callerMatchedBranch.Id))
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_BRANCH_ACCESS_DENIED" });
-                }
-            }
-        }
-        else if (tenantBranches.Count > 0)
-        {
-            var matchedBranch = tenantBranches.FirstOrDefault(b =>
-                string.Equals(b.Id.ToString(), effectiveBranchId, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(b.Code, effectiveBranchId, StringComparison.OrdinalIgnoreCase));
-            if (matchedBranch != null)
-            {
-                assignedBranchEntities.Add(matchedBranch);
-            }
-            else if (tenantBranches.FirstOrDefault() is { } mainBranch)
-            {
-                assignedBranchEntities.Add(mainBranch);
-            }
-        }
-
-        var primaryBranch = assignedBranchEntities.FirstOrDefault();
-        if (primaryBranch != null && !requestedAllBranches)
-        {
-            effectiveBranchId = primaryBranch.Id.ToString();
-            resolvedBranchName = $"{primaryBranch.Code} - {primaryBranch.Name}";
-        }
+        var effectiveBranchId = scopeResolution.BranchId;
+        var defaultWarehouseId = scopeResolution.DefaultWarehouseId;
+        var resolvedBranchName = scopeResolution.ResolvedBranchName;
+        var requestedAllBranches = scopeResolution.AllBranches;
+        var assignedBranchEntities = scopeResolution.AssignedBranches;
+        var assignedWarehouseEntities = scopeResolution.AssignedWarehouses;
 
         var nowUtc = DateTime.UtcNow;
         var userId = Guid.NewGuid();
@@ -562,6 +742,18 @@ public class UsersController : ControllerBase
                 });
             }
 
+            foreach (var wh in assignedWarehouseEntities)
+            {
+                _context.UserWarehouses.Add(new UserWarehouse
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = targetTenant.Id,
+                    UserId = newUser.Id,
+                    WarehouseId = wh.Id,
+                    CreatedAtUtc = nowUtc
+                });
+            }
+
             _auditLogService.QueueLog(
                 action: "CREATE_EMPLOYEE",
                 entityName: "users",
@@ -575,6 +767,7 @@ public class UsersController : ControllerBase
                     branchName = resolvedBranchName,
                     allBranches = newUser.AllBranches,
                     assignedBranchIds = assignedBranchEntities.Select(b => b.Id).ToList(),
+                    assignedWarehouseIds = assignedWarehouseEntities.Select(w => w.Id).ToList(),
                     phone = newUser.Phone,
                     isActive = newUser.IsActive
                 },
@@ -593,18 +786,12 @@ public class UsersController : ControllerBase
                 Email = newUser.Email ?? string.Empty,
                 Phone = newUser.Phone ?? string.Empty,
                 Role = newUser.Role,
-                RoleNameAr = newUser.Role switch
-                {
-                    UserRole.BranchManager => "مدير الفرع",
-                    UserRole.Accountant => "المحاسب المالي",
-                    UserRole.Storekeeper => "أمين المخزن",
-                    UserRole.Cashier => "كاشير مبيعات",
-                    _ => newUser.Role.ToString()
-                },
+                RoleNameAr = GetRoleNameAr(newUser.Role),
                 BranchId = newUser.BranchId,
                 BranchName = resolvedBranchName,
                 AllBranches = newUser.AllBranches,
                 AssignedBranchIds = assignedBranchEntities.Select(b => b.Id).ToList(),
+                AssignedWarehouseIds = assignedWarehouseEntities.Select(w => w.Id).ToList(),
                 IsActive = newUser.IsActive,
                 CreatedAt = newUser.CreatedAt,
                 Notes = newUser.Notes,
@@ -1099,6 +1286,8 @@ public class UsersController : ControllerBase
                     new() { Code = Permissions.Inventory.ItemsDelete, GroupName = "Inventory", NameAr = "حذف الأصناف من الدليل", NameEn = "Delete Products", DescriptionAr = "حذف أو أرشفة الأصناف نهائياً من دليل المنتجات", DescriptionEn = "Permanently remove or archive products from catalog" },
                     new() { Code = Permissions.Inventory.CostPriceView, GroupName = "Inventory", NameAr = "الاطلاع على أسعار التكلفة وهامش الربح", NameEn = "View Cost Price & Margins", DescriptionAr = "فك حجب تكلفة الشراء وهامش الربح الإجمالي", DescriptionEn = "Unmask purchasing cost price and gross margins" },
                     new() { Code = Permissions.Inventory.TransfersManage, GroupName = "Inventory", NameAr = "إدارة المناقلات وتتبع الطريق", NameEn = "Transfers & In-Transit", DescriptionAr = "إنشاء واعتماد ومطابقة شحنات النقل بين المستودعات", DescriptionEn = "Initiate and approve inter-warehouse transfers" },
+                    new() { Code = Permissions.Inventory.StockAdjust, GroupName = "Inventory", NameAr = "تنفيذ التسوية المخزنية", NameEn = "Stock Adjustment", DescriptionAr = "إجراء قيود التسوية المخزنية للفائض والعجز والتالف", DescriptionEn = "Execute audited stock adjustments for surplus, deficit, or damage" },
+                    new() { Code = Permissions.Inventory.CategoriesManage, GroupName = "Inventory", NameAr = "إدارة وتعديل تصنيفات الأصناف", NameEn = "Manage Product Categories", DescriptionAr = "إنشاء، إعادة تسمية، وحذف تصنيفات المنتجات المخصصة", DescriptionEn = "Create, rename, and delete custom product categories" },
                     new() { Code = Permissions.Inventory.StockCountsManage, GroupName = "Inventory", NameAr = "الجرد المخزني وتسوية الفروقات", NameEn = "Stock Audits & Reconciliation", DescriptionAr = "تنفيذ جرد الأصناف وإقرار قيود التسوية المخزنية", DescriptionEn = "Perform physical inventory count audits and variance posts" },
                     new() { Code = Permissions.Inventory.WarehousesManage, GroupName = "Inventory", NameAr = "تخطيط المستودعات والرفوف WMS", NameEn = "Warehouse Layout & WMS", DescriptionAr = "إدارة المستودعات، الأقسام، والمواقع والرفوف التخزينية", DescriptionEn = "Configure warehouse hubs, bin locations, and racks" },
                     new() { Code = Permissions.Inventory.SerialsView, GroupName = "Inventory", NameAr = "استعراض الأرقام التسلسلية والضمان", NameEn = "View Serials & Warranty", DescriptionAr = "الاطلاع على سجل IMEI والأرقام التسلسلية والضمان", DescriptionEn = "View tracked serial numbers and warranty periods" },
@@ -1156,6 +1345,329 @@ public class UsersController : ControllerBase
         return Ok(matrix);
     }
 
+    /// <summary>
+    /// PUT /api/v1/users/{id}
+    /// Atomically updates an employee's profile, role, and branch/warehouse scope inside one ACID transaction.
+    /// </summary>
+    [HttpPut("{id}")]
+    [HasPermission(Permissions.System.UsersManage)]
+    public async Task<ActionResult<UserAccountDto>> UpdateUser(
+        string id,
+        [FromBody] UpdateUserAccountRequestDto dto,
+        CancellationToken ct)
+    {
+        if (dto == null)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD" });
+        }
+
+        var callerTenantId = ResolveTokenTenantId();
+        var targetUser = await FindScopedUserAsync(id, callerTenantId, ct);
+        if (targetUser == null || !targetUser.TenantId.HasValue)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
+        }
+
+        if (targetUser.Role == UserRole.PlatformSuperAdmin ||
+            (targetUser.Role == UserRole.SuperAdmin && !IsCallerSuperAdmin))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        var nextRole = dto.Role ?? targetUser.Role;
+        if (targetUser.Role == UserRole.SuperAdmin && nextRole != UserRole.SuperAdmin)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        if (nextRole == UserRole.PlatformSuperAdmin || (nextRole == UserRole.SuperAdmin && targetUser.Role != UserRole.SuperAdmin))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        if (!IsCallerSuperAdmin && nextRole != UserRole.Cashier && nextRole != UserRole.Storekeeper)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT"
+            });
+        }
+
+        var nextFullName = dto.FullName != null ? dto.FullName.Trim() : targetUser.FullName;
+        if (string.IsNullOrWhiteSpace(nextFullName))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_NAME_REQUIRED" });
+        }
+
+        string? cleanEmail = dto.Email == null
+            ? targetUser.Email
+            : (string.IsNullOrWhiteSpace(dto.Email)
+                ? null
+                : DigitNormalizer.ToLatinDigits(dto.Email).Trim().ToLowerInvariant());
+
+        if (cleanEmail != null && !System.Text.RegularExpressions.Regex.IsMatch(cleanEmail, @"^[^\s@]+@[^\s@]+\.[^\s@]+$"))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID" });
+        }
+
+        string? cleanPhone = dto.Phone == null
+            ? targetUser.Phone
+            : AccountValidationHelper.NormalizePhone(dto.Phone);
+
+        if (!AccountValidationHelper.IsValidPhone(cleanPhone))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_PHONE_INVALID" });
+        }
+
+        var tenantId = targetUser.TenantId.Value;
+        if (cleanEmail != null)
+        {
+            var emailExists = await _context.Users
+                .IgnoreQueryFilters()
+                .AnyAsync(u => u.TenantId == tenantId && u.Id != targetUser.Id && u.Email != null && u.Email.ToLower() == cleanEmail, ct);
+            if (emailExists)
+            {
+                return Conflict(new { success = false, errorCode = "ERR_PHONE_OR_EMAIL_ALREADY_EXISTS" });
+            }
+        }
+
+        if (cleanPhone != null)
+        {
+            var otherPhones = await _context.Users
+                .IgnoreQueryFilters()
+                .Where(u => u.TenantId == tenantId && u.Id != targetUser.Id && u.Phone != null && u.Phone != "")
+                .Select(u => u.Phone!)
+                .ToListAsync(ct);
+            if (otherPhones.Any(p => AccountValidationHelper.PhonesMatch(p, cleanPhone)))
+            {
+                return Conflict(new { success = false, errorCode = "ERR_PHONE_OR_EMAIL_ALREADY_EXISTS" });
+            }
+        }
+
+        var hasScopeUpdate = dto.AllBranches
+            || dto.BranchId != null
+            || dto.AssignedBranchIds != null
+            || dto.AssignedWarehouseIds != null;
+
+        StaffScopeResolution? scopeResolution = null;
+        if (hasScopeUpdate)
+        {
+            scopeResolution = await ResolveStaffLocationScopeAsync(
+                tenantId,
+                dto.AllBranches,
+                nextRole,
+                dto.BranchId ?? targetUser.BranchId,
+                dto.AssignedBranchIds,
+                dto.AssignedWarehouseIds,
+                ct);
+            if (!scopeResolution.Success)
+            {
+                return StatusCode(scopeResolution.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = scopeResolution.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED"
+                });
+            }
+        }
+
+        var roleChanged = targetUser.Role != nextRole;
+        var nowUtc = DateTime.UtcNow;
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        try
+        {
+            targetUser.FullName = nextFullName;
+            targetUser.Email = cleanEmail;
+            targetUser.Phone = cleanPhone;
+            targetUser.Role = nextRole;
+            if (dto.Notes != null)
+            {
+                targetUser.Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
+            }
+
+            if (scopeResolution != null)
+            {
+                var existingBranches = await _context.UserBranches
+                    .IgnoreQueryFilters()
+                    .Where(ub => ub.UserId == targetUser.Id)
+                    .ToListAsync(ct);
+                _context.UserBranches.RemoveRange(existingBranches);
+                foreach (var b in scopeResolution.AssignedBranches)
+                {
+                    _context.UserBranches.Add(new UserBranch
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        UserId = targetUser.Id,
+                        BranchId = b.Id,
+                        CreatedAtUtc = nowUtc
+                    });
+                }
+
+                var existingWarehouses = await _context.UserWarehouses
+                    .IgnoreQueryFilters()
+                    .Where(uw => uw.UserId == targetUser.Id)
+                    .ToListAsync(ct);
+                _context.UserWarehouses.RemoveRange(existingWarehouses);
+                foreach (var wh in scopeResolution.AssignedWarehouses)
+                {
+                    _context.UserWarehouses.Add(new UserWarehouse
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        UserId = targetUser.Id,
+                        WarehouseId = wh.Id,
+                        CreatedAtUtc = nowUtc
+                    });
+                }
+
+                targetUser.AllBranches = scopeResolution.AllBranches;
+                targetUser.BranchId = scopeResolution.BranchId;
+                targetUser.DefaultWarehouseId = scopeResolution.DefaultWarehouseId;
+            }
+
+            var staffProfile = await _context.StaffUsers
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(s => s.Id == targetUser.Id, ct);
+            if (staffProfile != null)
+            {
+                staffProfile.FullName = targetUser.FullName;
+                staffProfile.Role = MapToStaffRole(targetUser.Role);
+                if (roleChanged)
+                {
+                    staffProfile.MaxDiscountPercent = targetUser.Role == UserRole.Cashier ? 5.0m : 15.0m;
+                }
+            }
+
+            List<string> effectivePermissions;
+            if (roleChanged && dto.ResetPermissionsToRoleDefaults)
+            {
+                var existingPerms = await _context.UserPermissions
+                    .Where(up => up.UserId == targetUser.Id)
+                    .ToListAsync(ct);
+                _context.UserPermissions.RemoveRange(existingPerms);
+
+                effectivePermissions = Permissions.GetDefaultsByRoleName(nextRole.ToString()).ToList();
+                var actorIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value;
+                Guid? actorGuid = Guid.TryParse(actorIdStr, out var parsedActor) ? parsedActor : null;
+                foreach (var code in effectivePermissions)
+                {
+                    _context.UserPermissions.Add(new UserPermission
+                    {
+                        UserId = targetUser.Id,
+                        PermissionCode = code,
+                        GrantedBy = actorGuid,
+                        CreatedAt = nowUtc
+                    });
+                }
+            }
+            else
+            {
+                effectivePermissions = await _context.UserPermissions
+                    .AsNoTracking()
+                    .Where(up => up.UserId == targetUser.Id)
+                    .Select(up => up.PermissionCode)
+                    .ToListAsync(ct);
+                if (effectivePermissions.Count == 0)
+                {
+                    effectivePermissions = Permissions.GetDefaultsByRoleName(targetUser.Role.ToString()).ToList();
+                }
+            }
+
+            if (roleChanged || hasScopeUpdate)
+            {
+                targetUser.SecurityStamp = Guid.NewGuid().ToString("N");
+            }
+
+            var finalBranchIds = scopeResolution != null
+                ? scopeResolution.AssignedBranches.Select(b => b.Id).ToList()
+                : await _context.UserBranches.IgnoreQueryFilters().AsNoTracking().Where(ub => ub.UserId == targetUser.Id).Select(ub => ub.BranchId).ToListAsync(ct);
+            var finalWarehouseIds = scopeResolution != null
+                ? scopeResolution.AssignedWarehouses.Select(w => w.Id).ToList()
+                : await _context.UserWarehouses.IgnoreQueryFilters().AsNoTracking().Where(uw => uw.UserId == targetUser.Id).Select(uw => uw.WarehouseId).ToListAsync(ct);
+
+            _auditLogService.QueueLog(
+                action: "UPDATE_EMPLOYEE",
+                entityName: "users",
+                entityId: targetUser.Id.ToString(),
+                newValues: new
+                {
+                    fullName = targetUser.FullName,
+                    role = targetUser.Role.ToString(),
+                    branchId = targetUser.BranchId,
+                    allBranches = targetUser.AllBranches,
+                    assignedBranchIds = finalBranchIds,
+                    assignedWarehouseIds = finalWarehouseIds,
+                    phone = targetUser.Phone,
+                    email = targetUser.Email
+                },
+                tenantIdOverride: tenantId);
+
+            await _context.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            if ((roleChanged || hasScopeUpdate) && _sessionValidationService != null)
+            {
+                await _sessionValidationService.FinalizeUserInvalidationAsync(
+                    targetUser.Id,
+                    isActive: targetUser.IsActive,
+                    targetUser.SecurityStamp,
+                    tenantId,
+                    "ERR_SESSION_REFRESH_REQUIRED",
+                    ct);
+            }
+
+            var tenant = await _context.Tenants.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId, ct);
+            var resolvedLabel = scopeResolution?.ResolvedBranchName ?? targetUser.BranchId;
+
+            return Ok(new UserAccountDto
+            {
+                Id = targetUser.Id.ToString(),
+                FullName = targetUser.FullName,
+                Username = targetUser.Username,
+                TenantSlug = tenant?.Slug ?? string.Empty,
+                TenantName = tenant?.Name ?? string.Empty,
+                Email = targetUser.Email ?? string.Empty,
+                Phone = targetUser.Phone ?? string.Empty,
+                Role = targetUser.Role,
+                RoleNameAr = GetRoleNameAr(targetUser.Role),
+                BranchId = targetUser.BranchId,
+                BranchName = resolvedLabel,
+                AllBranches = targetUser.AllBranches,
+                AssignedBranchIds = finalBranchIds,
+                AssignedWarehouseIds = finalWarehouseIds,
+                IsActive = targetUser.IsActive,
+                CreatedAt = targetUser.CreatedAt,
+                LastLoginAt = targetUser.LastLoginAt,
+                Notes = targetUser.Notes,
+                AvatarUrl = targetUser.AvatarUrl,
+                Permissions = effectivePermissions
+            });
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                success = false,
+                errorCode = "ERR_STAFF_UPDATE_FAILED"
+            });
+        }
+    }
+
     [HttpPut("{id}/branches")]
     [HasPermission(Permissions.System.UsersManage)]
     public async Task<IActionResult> UpdateUserBranches(
@@ -1170,28 +1682,27 @@ public class UsersController : ControllerBase
 
         var callerTenantId = ResolveTokenTenantId();
         var targetUser = await FindScopedUserAsync(id, callerTenantId, ct);
-        if (targetUser == null)
+        if (targetUser == null || !targetUser.TenantId.HasValue)
         {
             return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND" });
         }
 
-        if (!IsCallerSuperAdmin && dto.AllBranches)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_FORBIDDEN_ROLE_ASSIGNMENT" });
-        }
+        var scopeResolution = await ResolveStaffLocationScopeAsync(
+            targetUser.TenantId.Value,
+            dto.AllBranches,
+            targetUser.Role,
+            null,
+            dto.AssignedBranchIds,
+            dto.AssignedWarehouseIds,
+            ct);
 
-        var requestedIds = (dto.AssignedBranchIds ?? new List<Guid>()).Where(g => g != Guid.Empty).Distinct().ToList();
-        var validBranches = requestedIds.Count > 0 && targetUser.TenantId.HasValue
-            ? await _context.Branches
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(b => b.TenantId == targetUser.TenantId.Value && requestedIds.Contains(b.Id))
-                .ToListAsync(ct)
-            : new List<Branch>();
-
-        if (validBranches.Count != requestedIds.Count)
+        if (!scopeResolution.Success)
         {
-            return NotFound(new { success = false, errorCode = "ERR_BRANCH_NOT_FOUND" });
+            return StatusCode(scopeResolution.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = scopeResolution.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED"
+            });
         }
 
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
@@ -1199,10 +1710,10 @@ public class UsersController : ControllerBase
             .IgnoreQueryFilters()
             .Where(ub => ub.UserId == targetUser.Id)
             .ToListAsync(ct);
-
         _context.UserBranches.RemoveRange(existing);
+
         var nowUtc = DateTime.UtcNow;
-        foreach (var b in validBranches)
+        foreach (var b in scopeResolution.AssignedBranches)
         {
             _context.UserBranches.Add(new UserBranch
             {
@@ -1214,10 +1725,30 @@ public class UsersController : ControllerBase
             });
         }
 
-        targetUser.AllBranches = dto.AllBranches || targetUser.Role == UserRole.SuperAdmin;
-        targetUser.BranchId = targetUser.AllBranches
-            ? "ALL"
-            : (validBranches.FirstOrDefault()?.Id.ToString() ?? targetUser.BranchId);
+        var existingWarehouses = await _context.UserWarehouses
+            .IgnoreQueryFilters()
+            .Where(uw => uw.UserId == targetUser.Id)
+            .ToListAsync(ct);
+        _context.UserWarehouses.RemoveRange(existingWarehouses);
+
+        foreach (var wh in scopeResolution.AssignedWarehouses)
+        {
+            _context.UserWarehouses.Add(new UserWarehouse
+            {
+                Id = Guid.NewGuid(),
+                TenantId = targetUser.TenantId,
+                UserId = targetUser.Id,
+                WarehouseId = wh.Id,
+                CreatedAtUtc = nowUtc
+            });
+        }
+
+        targetUser.AllBranches = scopeResolution.AllBranches;
+        targetUser.BranchId = scopeResolution.BranchId;
+        targetUser.DefaultWarehouseId = scopeResolution.DefaultWarehouseId;
+
+        var finalBranchIds = scopeResolution.AssignedBranches.Select(b => b.Id).ToList();
+        var finalWarehouseIds = scopeResolution.AssignedWarehouses.Select(w => w.Id).ToList();
 
         _auditLogService.QueueLog(
             action: "UPDATE_USER_BRANCHES",
@@ -1226,7 +1757,8 @@ public class UsersController : ControllerBase
             newValues: new
             {
                 allBranches = targetUser.AllBranches,
-                assignedBranchIds = validBranches.Select(b => b.Id).ToList()
+                assignedBranchIds = finalBranchIds,
+                assignedWarehouseIds = finalWarehouseIds
             },
             tenantIdOverride: targetUser.TenantId);
 
@@ -1238,7 +1770,9 @@ public class UsersController : ControllerBase
             success = true,
             userId = targetUser.Id,
             allBranches = targetUser.AllBranches,
-            assignedBranchIds = validBranches.Select(b => b.Id).ToList()
+            assignedBranchIds = finalBranchIds,
+            assignedWarehouseIds = finalWarehouseIds,
+            branchName = scopeResolution.ResolvedBranchName
         });
     }
 }

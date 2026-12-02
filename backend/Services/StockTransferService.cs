@@ -152,6 +152,12 @@ public sealed class StockTransferService : IStockTransferService
             query = query.Where(t => allowed.Contains(t.FromBranchId) || allowed.Contains(t.ToBranchId));
         }
 
+        var restrictedWhs = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(access.TenantId, ct);
+        if (restrictedWhs != null)
+        {
+            query = query.Where(t => restrictedWhs.Contains(t.FromWarehouseId) || restrictedWhs.Contains(t.ToWarehouseId));
+        }
+
         if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "ALL", StringComparison.OrdinalIgnoreCase))
         {
             var normStatus = status.Trim();
@@ -244,13 +250,19 @@ public sealed class StockTransferService : IStockTransferService
             return Fail<StockTransferDto>(StatusCodes.Status404NotFound, "ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
         }
 
-        var fromScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, fromBranchId, ct);
+        var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(tenantId, ct);
+        if (explicitRestriction != null && !explicitRestriction.Contains(fromWarehouse.Id))
+        {
+            return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_ACCESS_DENIED", "INVENTORY");
+        }
+
+        var fromScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, fromBranchId, applyUserWarehouseRestriction: true, ct);
         if (!fromScope.AccessibleWarehouseIds.Contains(fromWarehouse.Id))
         {
             return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", "BRANCH");
         }
 
-        var toScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, toBranch.Id, ct);
+        var toScope = await _branchContext.ResolveAccessibleWarehousesAsync(tenantId, toBranch.Id, applyUserWarehouseRestriction: false, ct);
         if (!toScope.AccessibleWarehouseIds.Contains(toWarehouse.Id))
         {
             return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", "BRANCH");
@@ -439,6 +451,13 @@ public sealed class StockTransferService : IStockTransferService
                 return Fail<StockTransferDto>(toAccess.HttpStatusCode, toAccess.ErrorCode!, toAccess.Domain!);
             }
 
+            var receiveWhRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(tenantId, ct);
+            if (receiveWhRestriction != null && !receiveWhRestriction.Contains(transfer.ToWarehouseId))
+            {
+                await tx.RollbackAsync(ct);
+                return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_ACCESS_DENIED", "INVENTORY");
+            }
+
             if (!string.Equals(transfer.Status, StockTransferStatuses.InTransit, StringComparison.Ordinal))
             {
                 await tx.RollbackAsync(ct);
@@ -577,6 +596,15 @@ public sealed class StockTransferService : IStockTransferService
             {
                 await tx.RollbackAsync(ct);
                 return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_BRANCH_ACCESS_DENIED", "BRANCH");
+            }
+
+            var cancelWhRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(tenantId, ct);
+            if (cancelWhRestriction != null &&
+                !cancelWhRestriction.Contains(transfer.FromWarehouseId) &&
+                !cancelWhRestriction.Contains(transfer.ToWarehouseId))
+            {
+                await tx.RollbackAsync(ct);
+                return Fail<StockTransferDto>(StatusCodes.Status403Forbidden, "ERR_WAREHOUSE_ACCESS_DENIED", "INVENTORY");
             }
 
             if (!string.Equals(transfer.Status, StockTransferStatuses.InTransit, StringComparison.Ordinal))

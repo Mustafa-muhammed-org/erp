@@ -121,6 +121,9 @@ public class Category : ITenantEntity
     [Column("description")]
     public string? Description { get; set; }
 
+    [Column("is_default")]
+    public bool IsDefault { get; set; } = false;
+
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -640,6 +643,12 @@ public class SalesInvoice : ITenantEntity
 
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [Column("daily_prep_number")]
+    public int? DailyPrepNumber { get; set; }
+
+    [Column("prep_notes")]
+    public string? PrepNotes { get; set; }
 
     public ICollection<SalesInvoiceItem> Items { get; set; } = new List<SalesInvoiceItem>();
 }
@@ -3789,6 +3798,52 @@ public class UserBranch : ITenantEntity
 
     [Column("created_at_utc")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+[Table("user_warehouses")]
+public class UserWarehouse : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("user_id")]
+    public Guid UserId { get; set; }
+    public User? User { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+[Table("branch_daily_prep_sequences")]
+public class BranchDailyPrepSequence : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid BranchId { get; set; }
+    public Branch? Branch { get; set; }
+
+    [Column("business_date", TypeName = "date")]
+    public DateOnly BusinessDate { get; set; }
+
+    [Column("last_number")]
+    public int LastNumber { get; set; }
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 public static class StockTransferStatuses

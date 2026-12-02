@@ -8,6 +8,21 @@ public class PrintJobRequest
     [JsonPropertyName("printerName")]
     public string? PrinterName { get; set; }
 
+    [JsonPropertyName("receiptType")]
+    public string? ReceiptType { get; set; }
+
+    [JsonPropertyName("paperWidth")]
+    public string? PaperWidth { get; set; }
+
+    [JsonPropertyName("dailyPrepNumber")]
+    public string? DailyPrepNumber { get; set; }
+
+    [JsonPropertyName("branchName")]
+    public string? BranchName { get; set; }
+
+    [JsonPropertyName("warehouseName")]
+    public string? WarehouseName { get; set; }
+
     [JsonPropertyName("companyName")]
     public string CompanyName { get; set; } = "ZiloX Store";
 
@@ -79,5 +94,11 @@ public class PrintJobItem
 
     [JsonPropertyName("unit")]
     public string? Unit { get; set; }
+
+    [JsonPropertyName("sku")]
+    public string? Sku { get; set; }
+
+    [JsonPropertyName("shelfLocation")]
+    public string? ShelfLocation { get; set; }
 }
 

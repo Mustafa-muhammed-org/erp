@@ -43,6 +43,19 @@ public class WarehouseDispatchController : ControllerBase
             var queue = await _discountEngine.GetPendingDispatchOrdersAsync(warehouseId);
             return Ok(queue);
         }
+        catch (ApplicationException ex)
+        {
+            var errorCode = ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED")
+                ? "ERR_WAREHOUSE_ACCESS_DENIED"
+                : ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED")
+                ? "ERR_BRANCH_ACCESS_DENIED"
+                : "ERR_DISPATCH_QUEUE_FORBIDDEN";
+            return StatusCode(403, new
+            {
+                errorCode,
+                message = ex.Message
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to fetch warehouse dispatch queue");
@@ -72,6 +85,14 @@ public class WarehouseDispatchController : ControllerBase
         }
         catch (ApplicationException ex)
         {
+            if (ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED") || ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED"))
+            {
+                return StatusCode(403, new
+                {
+                    errorCode = ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED") ? "ERR_WAREHOUSE_ACCESS_DENIED" : "ERR_BRANCH_ACCESS_DENIED",
+                    message = ex.Message
+                });
+            }
             return BadRequest(new
             {
                 errorCode = "ERR_DISPATCH_APPROVAL_FAILED",

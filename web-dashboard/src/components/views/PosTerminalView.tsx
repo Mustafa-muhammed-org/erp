@@ -103,7 +103,7 @@ import { useCategories } from '../../hooks/useCategories';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { localizeWarehouse } from '../../lib/localeHelpers';
-import { isDesktopApp, printReceiptNative } from '../../services/desktopBridgeService';
+import { isDesktopApp, printReceiptNative, printPrepSlipNative, openPrepSlipPrintWindow } from '../../services/desktopBridgeService';
 
 interface PosTerminalViewProps {
   products: Product[];
@@ -497,6 +497,11 @@ export default function PosTerminalView({
     timestamp: string;
     cashierName: string;
     warehouseName?: string;
+    branchName?: string;
+    dailyPrepNumber?: number | null;
+    dailyPrepNumberFormatted?: string | null;
+    prepNotes?: string | null;
+    prepItemMeta?: Record<string, { sku?: string; shelfLocation?: string }>;
     dispenseMode?: 'IN_STORE' | 'WAREHOUSE_DISPATCH';
     targetWarehouseName?: string;
     receiptNotice?: string;
@@ -529,6 +534,7 @@ export default function PosTerminalView({
   const [pendingCustomerVouchers, setPendingCustomerVouchers] = useState<PosVoucherLookupResult[]>([]);
   const [isManualHandoverModalOpen, setIsManualHandoverModalOpen] = useState(false);
   const [manualInitialVouchers, setManualInitialVouchers] = useState<PosVoucherLookupResult[] | undefined>(undefined);
+  const [prepNotes, setPrepNotes] = useState<string>('');
 
   // Installment POS Modal States
   const [isInstallmentModalOpen, setIsInstallmentModalOpen] = useState(false);
@@ -1423,6 +1429,7 @@ export default function PosTerminalView({
             redeemPoints: loyaltySettings.isLoyaltyEnabled ? redeemPoints : 0,
             applyPointsPolicy,
             customerLoyaltyPin: customerLoyaltyPin || undefined,
+            prepNotes: prepNotes.trim() || undefined,
             items: resolvedCartItems.map(it => {
               const resolved = resolveCartItemPricing(it);
               const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
@@ -1666,6 +1673,18 @@ export default function PosTerminalView({
           (c.id === result.invoice.customerId || c.id === selectedCustomerId)
       );
 
+      const prepItemMeta: Record<string, { sku?: string; shelfLocation?: string }> = {};
+      if (Array.isArray(serverInvoiceData?.items)) {
+        for (const sItem of serverInvoiceData.items) {
+          if (sItem?.productId) {
+            prepItemMeta[String(sItem.productId)] = {
+              sku: sItem.sku || undefined,
+              shelfLocation: sItem.shelfLocation || undefined,
+            };
+          }
+        }
+      }
+
       const orderData: CompletedOrderReceipt = {
         orderNumber: confirmedInvoiceNumber,
         items: [...cart],
@@ -1675,7 +1694,12 @@ export default function PosTerminalView({
         paymentMethod: method,
         timestamp: formatLatinDateTime(new Date(), isAr ? 'ar' : 'en'),
         cashierName: effectiveCashierName,
-        warehouseName: selectedWarehouse?.nameAr || selectedWarehouse?.nameEn || selectedWarehouse?.code || 'WH-01',
+        branchName: serverInvoiceData?.branchName || activeBranch?.name || undefined,
+        warehouseName: serverInvoiceData?.warehouseName || selectedWarehouse?.nameAr || selectedWarehouse?.nameEn || selectedWarehouse?.code || 'WH-01',
+        dailyPrepNumber: serverInvoiceData?.dailyPrepNumber ?? null,
+        dailyPrepNumberFormatted: serverInvoiceData?.dailyPrepNumberFormatted ?? null,
+        prepNotes: serverInvoiceData?.prepNotes ?? (prepNotes.trim() || null),
+        prepItemMeta,
         dispenseMode,
         targetWarehouseName: targetWhLabel,
         receiptNotice: isWarehouseDispatch
@@ -1712,7 +1736,54 @@ export default function PosTerminalView({
       setPosCustomerName('');
       setRedeemPoints(0);
       setCustomerLoyaltyPin('');
+      setPrepNotes('');
       setCustomerErrorHighlight(false);
+
+      const isPrepSlipAutoEnabled = Boolean(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint);
+      if (isPrepSlipAutoEnabled && isDesktopApp()) {
+        const prepNumberText =
+          orderData.dailyPrepNumberFormatted ||
+          (orderData.dailyPrepNumber ? `#${String(orderData.dailyPrepNumber).padStart(2, '0')}` : '');
+        const prepPayload = {
+          printerName: settings?.prepPrinterName || features?.prepPrinterName || undefined,
+          receiptType: 'WAREHOUSE_PREP_SLIP' as const,
+          paperWidth: (settings?.prepSlipPaperWidth || features?.prepSlipPaperWidth || '80mm') as '80mm' | '58mm',
+          dailyPrepNumber: prepNumberText,
+          branchName: orderData.branchName || activeBranch?.name || undefined,
+          warehouseName: isWarehouseDispatch ? targetWhLabel : (orderData.warehouseName || undefined),
+          companyName: (settings as any)?.organizationName || (settings as any)?.companyName || 'Bontu ERP',
+          invoiceNumber: toLatinDigits(confirmedInvoiceNumber),
+          invoiceDate: toLatinDigits(orderData.timestamp),
+          cashierName: effectiveCashierName,
+          customerName: checkoutCustomerLabel,
+          items: (orderData.items || []).map((it) => {
+            const meta = orderData.prepItemMeta?.[it.product.id];
+            return {
+              name: getProductName(it.product),
+              quantity: Number(it.quantity) || 1,
+              unitPrice: 0,
+              totalPrice: 0,
+              unit: it.product?.unit,
+              sku: meta?.sku || it.product?.sku,
+              shelfLocation: meta?.shelfLocation,
+            };
+          }),
+          subtotal: 0,
+          discount: 0,
+          tax: 0,
+          grandTotal: 0,
+          currency: '',
+          paymentMethod: method,
+          notes: orderData.prepNotes || undefined,
+          openDrawer: false,
+          cutPaper: true,
+        };
+        void printPrepSlipNative(prepPayload).then((res) => {
+          if (!res.printed && res.error && res.error !== 'NO_BRIDGE') {
+            showPaymentToast(getTranslation(lang, 'prepSlip.printWarning'), 4500);
+          }
+        });
+      }
       const warehouseLabel = isAr ? selectedWarehouse.nameAr : (selectedWarehouse.nameEn || selectedWarehouse.nameAr);
       showPaymentToast(
         isWarehouseDispatch
@@ -2654,6 +2725,18 @@ export default function PosTerminalView({
                 <span>{getTranslation(lang, 'ui.digitalWallet.cardModalBtn')}</span>
               </button>
             )}
+            {(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint || dispenseMode === 'WAREHOUSE_DISPATCH') && (
+              <div className="mt-2">
+                <input
+                  type="text"
+                  value={prepNotes}
+                  onChange={(e) => setPrepNotes(e.target.value)}
+                  placeholder={getTranslation(lang, 'prepSlip.posNotePlaceholder')}
+                  aria-label={getTranslation(lang, 'prepSlip.posNoteLabel')}
+                  className="w-full h-8 px-2.5 rounded-lg border border-border bg-background text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
+            )}
           </div>
 
           {/* Cart Items List */}
@@ -3364,6 +3447,15 @@ export default function PosTerminalView({
                   </>
                 )}
               </div>
+              {(lastCompletedOrder.dailyPrepNumberFormatted || lastCompletedOrder.dailyPrepNumber) && (
+                <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 border border-primary/25 text-primary text-xs font-extrabold tabular-nums">
+                  <span>{getTranslation(lang, 'prepSlip.dailyNumberLabel')}:</span>
+                  <span>
+                    {lastCompletedOrder.dailyPrepNumberFormatted ||
+                      `#${String(lastCompletedOrder.dailyPrepNumber).padStart(2, '0')}`}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div style={{ maxHeight: '180px', overflowY: 'auto', marginBottom: '14px' }}>
@@ -3542,7 +3634,7 @@ export default function PosTerminalView({
               )}
             </div>
 
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 onClick={async () => {
                   if (lastCompletedOrder && isDesktopApp()) {
@@ -3585,6 +3677,80 @@ export default function PosTerminalView({
                 <Printer size={16} />
                 <span>{isAr ? 'طباعة حرارية ESC/POS (صامتة)' : 'Print Receipt (Silent)'}</span>
               </button>
+
+              {(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint || lastCompletedOrder.dailyPrepNumber) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!lastCompletedOrder) return;
+                    const prepNumberText =
+                      lastCompletedOrder.dailyPrepNumberFormatted ||
+                      (lastCompletedOrder.dailyPrepNumber
+                        ? `#${String(lastCompletedOrder.dailyPrepNumber).padStart(2, '0')}`
+                        : '');
+                    const prepPayload = {
+                      printerName: settings?.prepPrinterName || features?.prepPrinterName || undefined,
+                      receiptType: 'WAREHOUSE_PREP_SLIP' as const,
+                      paperWidth: (settings?.prepSlipPaperWidth || features?.prepSlipPaperWidth || '80mm') as '80mm' | '58mm',
+                      dailyPrepNumber: prepNumberText,
+                      branchName: lastCompletedOrder.branchName || activeBranch?.name || undefined,
+                      warehouseName:
+                        lastCompletedOrder.dispenseMode === 'WAREHOUSE_DISPATCH'
+                          ? lastCompletedOrder.targetWarehouseName || lastCompletedOrder.warehouseName
+                          : lastCompletedOrder.warehouseName,
+                      companyName: (settings as any)?.organizationName || (settings as any)?.companyName || 'Bontu ERP',
+                      invoiceNumber: toLatinDigits(lastCompletedOrder.orderNumber || ''),
+                      invoiceDate: toLatinDigits(lastCompletedOrder.timestamp || formatLatinDateTime(new Date(), isAr ? 'ar' : 'en')),
+                      cashierName: lastCompletedOrder.cashierName,
+                      customerName: (lastCompletedOrder as any).customerName || lastCompletedOrder.installmentDetails?.guarantorName || undefined,
+                      items: (lastCompletedOrder.items || []).map((it: any) => {
+                        const meta = lastCompletedOrder.prepItemMeta?.[it.product?.id];
+                        return {
+                          name: it.product?.nameAr || it.product?.name || 'صنف',
+                          quantity: Number(it.quantity) || 1,
+                          unitPrice: 0,
+                          totalPrice: 0,
+                          unit: it.product?.unit,
+                          sku: meta?.sku || it.product?.sku,
+                          shelfLocation: meta?.shelfLocation,
+                        };
+                      }),
+                      subtotal: 0,
+                      discount: 0,
+                      tax: 0,
+                      grandTotal: 0,
+                      currency: '',
+                      paymentMethod: lastCompletedOrder.paymentMethod || 'CASH',
+                      notes: lastCompletedOrder.prepNotes || undefined,
+                      openDrawer: false,
+                      cutPaper: true,
+                    };
+                    if (isDesktopApp()) {
+                      const res = await printPrepSlipNative(prepPayload);
+                      if (!res.printed) {
+                        openPrepSlipPrintWindow(prepPayload, isAr ? 'ar' : 'en');
+                      }
+                    } else {
+                      openPrepSlipPrintWindow(prepPayload, isAr ? 'ar' : 'en');
+                    }
+                  }}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: 'var(--radius)',
+                    border: '1px solid var(--primary)',
+                    background: 'var(--primary)/10',
+                    color: 'var(--primary)',
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Printer size={15} />
+                  <span>{getTranslation(lang, 'prepSlip.reprintBtn')}</span>
+                </button>
+              )}
 
               <button
                 onClick={() => setShowReceiptModal(false)}

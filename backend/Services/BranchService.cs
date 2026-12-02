@@ -100,6 +100,16 @@ public interface IBranchContextService
         Guid tenantId,
         Guid? branchId,
         CancellationToken ct = default);
+
+    Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
+        Guid tenantId,
+        Guid? branchId,
+        bool applyUserWarehouseRestriction,
+        CancellationToken ct = default);
+
+    Task<IReadOnlySet<Guid>?> GetExplicitUserWarehouseRestrictionAsync(
+        Guid tenantId,
+        CancellationToken ct = default);
 }
 
 public interface IBranchService
@@ -230,6 +240,7 @@ public sealed class BranchContextService : IBranchContextService
             .ToListAsync(ct);
 
         List<Guid> assignedBranchIds;
+        var explicitWarehouseIds = new List<Guid>();
         if (allBranchesAllowed)
         {
             assignedBranchIds = activeTenantBranches.Select(b => b.Id).ToList();
@@ -245,11 +256,58 @@ public sealed class BranchContextService : IBranchContextService
 
             var activeSet = activeTenantBranches.Select(b => b.Id).ToHashSet();
             assignedBranchIds = assignedBranchIds.Where(id => activeSet.Contains(id)).Distinct().ToList();
+
+            explicitWarehouseIds = await _context.UserWarehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Join(
+                    _context.Warehouses.IgnoreQueryFilters().AsNoTracking().Where(w => w.TenantId == tenantId && w.IsActive),
+                    uw => uw.WarehouseId,
+                    w => w.Id,
+                    (uw, w) => new { uw.TenantId, uw.UserId, uw.WarehouseId, w.OwnerBranchId, w.BranchId })
+                .Where(x => x.TenantId == tenantId && x.UserId == userId)
+                .Select(x => x.WarehouseId)
+                .Distinct()
+                .ToListAsync(ct);
+
+            if (assignedBranchIds.Count == 0 && explicitWarehouseIds.Count > 0)
+            {
+                var linkedWhBranchIds = await _context.BranchWarehouseLinks
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(l => l.TenantId == tenantId && explicitWarehouseIds.Contains(l.WarehouseId))
+                    .Select(l => l.BranchId)
+                    .ToListAsync(ct);
+
+                var ownerWhBranchIds = await _context.Warehouses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(w => w.TenantId == tenantId && explicitWarehouseIds.Contains(w.Id))
+                    .Select(w => w.OwnerBranchId ?? w.BranchId)
+                    .ToListAsync(ct);
+
+                foreach (var candidateId in linkedWhBranchIds.Concat(ownerWhBranchIds.Where(id => id.HasValue).Select(id => id!.Value)))
+                {
+                    if (activeSet.Contains(candidateId) && !assignedBranchIds.Contains(candidateId))
+                    {
+                        assignedBranchIds.Add(candidateId);
+                    }
+                }
+
+                if (assignedBranchIds.Count == 0 && activeTenantBranches.Count > 0)
+                {
+                    assignedBranchIds.Add(activeTenantBranches[0].Id);
+                }
+            }
         }
         else
         {
             assignedBranchIds = new List<Guid>();
         }
+
+        Dictionary<string, object>? extraMetadata = explicitWarehouseIds.Count > 0
+            ? new Dictionary<string, object> { ["assignedWarehouseIds"] = explicitWarehouseIds }
+            : null;
 
         if (targetBranchId.HasValue)
         {
@@ -285,7 +343,8 @@ public sealed class BranchContextService : IBranchContextService
                 AllBranchesAllowed: allBranchesAllowed,
                 IsAllBranchesMode: false,
                 EffectiveBranchId: matchedBranch.Id,
-                AllowedBranchIds: new[] { matchedBranch.Id });
+                AllowedBranchIds: new[] { matchedBranch.Id },
+                Metadata: extraMetadata);
         }
 
         // Resolve primary assigned branch when header is omitted
@@ -327,7 +386,8 @@ public sealed class BranchContextService : IBranchContextService
                 AllBranchesAllowed: false,
                 IsAllBranchesMode: false,
                 EffectiveBranchId: chosenId.Value,
-                AllowedBranchIds: new[] { chosenId.Value });
+                AllowedBranchIds: new[] { chosenId.Value },
+                Metadata: extraMetadata);
         }
 
         if (requireSingleBranch || !allowAllBranchesMode)
@@ -364,9 +424,64 @@ public sealed class BranchContextService : IBranchContextService
             AllowedBranchIds: assignedBranchIds);
     }
 
+    public async Task<IReadOnlySet<Guid>?> GetExplicitUserWarehouseRestrictionAsync(
+        Guid tenantId,
+        CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty) return null;
+
+        var user = _httpContextAccessor.HttpContext?.User;
+        if (user?.Identity?.IsAuthenticated != true) return null;
+
+        var rawUser = user.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? user.FindFirst("sub")?.Value;
+        if (!Guid.TryParse(rawUser, out var userId) || userId == Guid.Empty) return null;
+
+        if (user.IsInRole("SuperAdmin") || user.IsInRole("PlatformSuperAdmin"))
+        {
+            return null;
+        }
+
+        var dbUser = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.Id == userId && u.TenantId == tenantId)
+            .Select(u => new { u.Role, u.AllBranches })
+            .FirstOrDefaultAsync(ct);
+
+        if (dbUser == null ||
+            dbUser.AllBranches ||
+            dbUser.Role == UserRole.SuperAdmin ||
+            dbUser.Role == UserRole.PlatformSuperAdmin)
+        {
+            return null;
+        }
+
+        var whIds = await _context.UserWarehouses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Join(
+                _context.Warehouses.IgnoreQueryFilters().AsNoTracking().Where(w => w.TenantId == tenantId && w.IsActive),
+                uw => uw.WarehouseId,
+                w => w.Id,
+                (uw, w) => new { uw.TenantId, uw.UserId, uw.WarehouseId })
+            .Where(x => x.TenantId == tenantId && x.UserId == userId)
+            .Select(x => x.WarehouseId)
+            .Distinct()
+            .ToListAsync(ct);
+
+        return whIds.Count > 0 ? whIds.ToHashSet() : null;
+    }
+
+    public Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
+        Guid tenantId,
+        Guid? branchId,
+        CancellationToken ct = default)
+        => ResolveAccessibleWarehousesAsync(tenantId, branchId, applyUserWarehouseRestriction: true, ct);
+
     public async Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
         Guid tenantId,
         Guid? branchId,
+        bool applyUserWarehouseRestriction,
         CancellationToken ct = default)
     {
         if (tenantId == Guid.Empty)
@@ -374,8 +489,18 @@ public sealed class BranchContextService : IBranchContextService
             return new BranchWarehouseScope(null, false, new HashSet<Guid>(), new HashSet<Guid>());
         }
 
+        var explicitRestriction = applyUserWarehouseRestriction
+            ? await GetExplicitUserWarehouseRestrictionAsync(tenantId, ct)
+            : null;
+
         if (!branchId.HasValue || branchId.Value == Guid.Empty)
         {
+            if (explicitRestriction != null)
+            {
+                var restrictedSet = explicitRestriction.ToHashSet();
+                return new BranchWarehouseScope(null, false, restrictedSet, restrictedSet);
+            }
+
             var allActiveIds = await _context.Warehouses
                 .IgnoreQueryFilters()
                 .AsNoTracking()
@@ -419,6 +544,16 @@ public sealed class BranchContextService : IBranchContextService
         if (internalId.HasValue)
         {
             accessibleSet.Add(internalId.Value);
+        }
+
+        if (explicitRestriction != null)
+        {
+            var restrictedSet = explicitRestriction.ToHashSet();
+            return new BranchWarehouseScope(
+                InternalWarehouseId: internalId.HasValue && restrictedSet.Contains(internalId.Value) ? internalId : null,
+                AllowLinkedWarehouseSales: branchRow?.AllowLinkedWarehouseSales ?? false,
+                LinkedWarehouseIds: linkedSet.Where(restrictedSet.Contains).ToHashSet(),
+                AccessibleWarehouseIds: restrictedSet);
         }
 
         return new BranchWarehouseScope(

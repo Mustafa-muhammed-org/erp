@@ -110,7 +110,10 @@ public class CompanySettingsController : ControllerBase
                         enableVariants = previousSettings.Features.EnableVariants,
                         enableMultiCurrency = previousSettings.Features.EnableMultiCurrency,
                         enableCreditLimits = previousSettings.Features.EnableCreditLimits,
-                        enableExpiryDates = previousSettings.Features.EnableExpiryDates
+                        enableExpiryDates = previousSettings.Features.EnableExpiryDates,
+                        enablePrepSlipPrint = previousSettings.Features.EnablePrepSlipPrint,
+                        prepPrinterName = previousSettings.Features.PrepPrinterName,
+                        prepSlipPaperWidth = previousSettings.Features.PrepSlipPaperWidth
                     } : null,
                     newValues: new
                     {
@@ -123,7 +126,10 @@ public class CompanySettingsController : ControllerBase
                         enableVariants = freshSettings.Features.EnableVariants,
                         enableMultiCurrency = freshSettings.Features.EnableMultiCurrency,
                         enableCreditLimits = freshSettings.Features.EnableCreditLimits,
-                        enableExpiryDates = freshSettings.Features.EnableExpiryDates
+                        enableExpiryDates = freshSettings.Features.EnableExpiryDates,
+                        enablePrepSlipPrint = freshSettings.Features.EnablePrepSlipPrint,
+                        prepPrinterName = freshSettings.Features.PrepPrinterName,
+                        prepSlipPaperWidth = freshSettings.Features.PrepSlipPaperWidth
                     },
                     tenantIdOverride: tenantId,
                     ct: ct);

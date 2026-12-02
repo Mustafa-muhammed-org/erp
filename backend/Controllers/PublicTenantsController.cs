@@ -291,6 +291,19 @@ public class PublicTenantsController : ControllerBase
 
             await _dbContext.CashBoxes.AddAsync(cashBox, ct);
 
+            // Seed the protected system default category ("عام") for the new tenant
+            await _dbContext.Categories.AddAsync(new Category
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenant.Id,
+                Code = "DEFAULT-GENERAL",
+                Name = "عام",
+                Description = "التصنيف الافتراضي للنظام (محمي من الحذف)",
+                IsDefault = true,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            }, ct);
+
             mainBranch.DefaultWarehouseId = warehouse.Id;
             mainBranch.DefaultCashBoxId = cashBox.Id;
 

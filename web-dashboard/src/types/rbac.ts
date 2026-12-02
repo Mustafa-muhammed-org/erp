@@ -16,6 +16,8 @@ export type PermissionKey =
   | 'inventory.view'
   | 'inventory.manage'
   | 'inventory.cost_price.view'
+  | 'inventory.stock.adjust'
+  | 'inventory.categories.manage'
   | 'transfers.manage'
   | 'stock_counts.manage'
   | 'pos.terminal.access'
@@ -63,6 +65,9 @@ export interface CompanyFeatures {
   enablePriceLists?: boolean;
   enablePurchaseReturns?: boolean;
   enableExpenses?: boolean;
+  enablePrepSlipPrint?: boolean;
+  prepPrinterName?: string | null;
+  prepSlipPaperWidth?: '80mm' | '58mm';
 }
 
 export interface BranchSummaryOption {
@@ -150,6 +155,8 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.view',
       'inventory.manage',
       'transfers.manage',
+      'inventory.stock.adjust',
+      'inventory.categories.manage',
       'stock_counts.manage',
       'logistics.dispatch',
       'serials.manage',
@@ -214,6 +221,8 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.view',
       'inventory.manage',
       'transfers.manage',
+      'inventory.stock.adjust',
+      'inventory.categories.manage',
       'stock_counts.manage',
       'serials.manage',
       'purchases.manage',
@@ -268,6 +277,8 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.manage',
       'inventory.cost_price.view',
       'transfers.manage',
+      'inventory.stock.adjust',
+      'inventory.categories.manage',
       'stock_counts.manage',
       'pos.terminal.access',
       'shifts.manage',
@@ -298,6 +309,7 @@ export interface UserAccount {
   assignedBranches?: string[];
   allBranches?: boolean;
   assignedBranchIds?: string[];
+  assignedWarehouseIds?: string[];
   tenantId?: string;
   tenantSlug?: string;
   tenantName?: string;

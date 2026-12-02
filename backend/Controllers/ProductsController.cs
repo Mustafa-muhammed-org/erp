@@ -47,6 +47,63 @@ public class ProductsController : ControllerBase
         ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
         ?? "System";
 
+    internal static bool HasCostPricePermission(ClaimsPrincipal? user)
+    {
+        if (user == null) return false;
+
+        var role = user.FindFirst(ClaimTypes.Role)?.Value ?? user.FindFirst("role")?.Value;
+        if (string.Equals(role, nameof(UserRole.SuperAdmin), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(role, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var perms = user.FindAll("permissions")
+            .Select(c => c.Value)
+            .Concat(user.FindAll("permission").Select(c => c.Value))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return perms.Contains(Permissions.Inventory.CostPriceView) ||
+               perms.Contains("Permissions.Inventory.CostPrice.View") ||
+               perms.Contains("*") ||
+               perms.Contains("all");
+    }
+
+    internal static object ToRedactedProductDto(Product p, bool canViewCost)
+    {
+        decimal? costPrice = canViewCost ? p.CostPrice : null;
+        decimal? profitMargin = canViewCost && p.CostPrice > 0m
+            ? Math.Round(((p.SellingPrice - p.CostPrice) / p.CostPrice) * 100m, 1, MidpointRounding.AwayFromZero)
+            : null;
+        decimal? minProfitMargin = canViewCost ? p.MinProfitMargin : null;
+
+        return new
+        {
+            p.Id,
+            p.Sku,
+            p.Barcode,
+            p.Name,
+            p.CategoryId,
+            CategoryName = p.Category != null ? p.Category.Name : (p.IsBundle ? "حزم المنتجات" : "عام"),
+            CostPrice = costPrice,
+            ProfitMargin = profitMargin,
+            MinProfitMargin = minProfitMargin,
+            RetailPrice = p.SellingPrice,
+            p.SellingPrice,
+            p.MinSellingPrice,
+            p.UnitOfMeasure,
+            p.MinStockLevel,
+            p.MaxStockLevel,
+            p.MaxCashierDiscountPercent,
+            p.IsActive,
+            p.IsBundle,
+            p.RequiresSerialNumber,
+            p.RequiresSerialTracking,
+            p.WarrantyMonths,
+            p.WarehouseStocks
+        };
+    }
+
     [HttpGet]
     public async Task<ActionResult<IEnumerable<object>>> GetProducts(
         [FromQuery] string? search, 
@@ -95,6 +152,8 @@ public class ProductsController : ControllerBase
             query = query.Where(p => p.CategoryId == categoryId.Value);
         }
 
+        var canViewCost = HasCostPricePermission(User);
+        var exposeCost = includeCost && canViewCost;
         var products = await query.ToListAsync();
 
         var results = products.Select(p =>
@@ -129,6 +188,12 @@ public class ProductsController : ControllerBase
                 ? p.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
                 : p.CostPrice;
 
+            decimal? maskedCost = exposeCost ? effectiveCost : null;
+            decimal? maskedMargin = exposeCost && effectiveCost > 0m
+                ? Math.Round(((p.SellingPrice - effectiveCost) / effectiveCost) * 100m, 1, MidpointRounding.AwayFromZero)
+                : null;
+            decimal? maskedMinProfitMargin = exposeCost ? p.MinProfitMargin : null;
+
             return new
             {
                 p.Id,
@@ -136,8 +201,10 @@ public class ProductsController : ControllerBase
                 p.Barcode,
                 p.Name,
                 CategoryName = p.Category != null ? p.Category.Name : (p.IsBundle ? "حزم المنتجات" : "عام"),
-                // Strict Cost Masking: Only return cost price if specifically privileged
-                CostPrice = includeCost ? (decimal?)effectiveCost : null,
+                // Strict Cost Masking: Only return cost price & profit margin if JWT authorizes CostPriceView
+                CostPrice = maskedCost,
+                ProfitMargin = maskedMargin,
+                MinProfitMargin = maskedMinProfitMargin,
                 RetailPrice = p.SellingPrice,
                 p.SellingPrice,
                 UnitOfMeasure = p.IsBundle ? "حزمة" : p.UnitOfMeasure,
@@ -174,11 +241,11 @@ public class ProductsController : ControllerBase
     }
 
     [HttpGet("barcode/{barcode}")]
-    public async Task<ActionResult<Product>> GetByBarcode(string barcode)
+    public async Task<ActionResult<object>> GetByBarcode(string barcode)
     {
         var product = await _inventoryService.GetProductByBarcodeAsync(barcode);
         if (product == null) return NotFound(new { errorCode = "ERR_PRODUCT_NOT_FOUND" });
-        return Ok(product);
+        return Ok(ToRedactedProductDto(product, HasCostPricePermission(User)));
     }
 
     public sealed class CreateProductRequestDto
@@ -240,25 +307,46 @@ public class ProductsController : ControllerBase
         var resolvedBarcode = string.IsNullOrWhiteSpace(dto.Barcode) ? null : dto.Barcode.Trim();
 
         var cleanCategoryId = dto.CategoryId;
-        if ((!cleanCategoryId.HasValue || cleanCategoryId.Value == Guid.Empty) && !string.IsNullOrWhiteSpace(dto.CategoryName))
+        if (!cleanCategoryId.HasValue || cleanCategoryId.Value == Guid.Empty)
         {
-            var catName = dto.CategoryName.Trim();
-            var existingCat = await _context.Categories.FirstOrDefaultAsync(c => c.Name.ToLower() == catName.ToLower());
-            if (existingCat != null)
+            var targetCatName = !string.IsNullOrWhiteSpace(dto.CategoryName) ? dto.CategoryName.Trim() : null;
+            if (targetCatName != null)
             {
-                cleanCategoryId = existingCat.Id;
+                var existingCat = await _context.Categories.FirstOrDefaultAsync(c => c.Name.ToLower() == targetCatName.ToLower());
+                if (existingCat != null)
+                {
+                    cleanCategoryId = existingCat.Id;
+                }
+                else
+                {
+                    var newCat = new Category
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = effectiveTenantId.Value,
+                        Name = targetCatName,
+                        Code = $"CAT-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}"
+                    };
+                    _context.Categories.Add(newCat);
+                    cleanCategoryId = newCat.Id;
+                }
             }
             else
             {
-                var newCat = new Category
+                var defaultCat = await _context.Categories
+                    .FirstOrDefaultAsync(c => c.IsDefault || c.Name == "عام" || c.Name == "General");
+                if (defaultCat == null)
                 {
-                    Id = Guid.NewGuid(),
-                    TenantId = effectiveTenantId.Value,
-                    Name = catName,
-                    Code = $"CAT-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}"
-                };
-                _context.Categories.Add(newCat);
-                cleanCategoryId = newCat.Id;
+                    defaultCat = new Category
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = effectiveTenantId.Value,
+                        Name = CategoriesController.DefaultGeneralCategoryName,
+                        Code = CategoriesController.DefaultGeneralCategoryCode,
+                        IsDefault = true
+                    };
+                    _context.Categories.Add(defaultCat);
+                }
+                cleanCategoryId = defaultCat.Id;
             }
         }
 
@@ -587,7 +675,8 @@ public class ProductsController : ControllerBase
     public async Task<ActionResult> GetLowStock()
     {
         var alerts = await _inventoryService.GetLowStockAlertsAsync();
-        return Ok(alerts);
+        var canViewCost = HasCostPricePermission(User);
+        return Ok(alerts.Select(p => ToRedactedProductDto(p, canViewCost)).ToList());
     }
 }
 

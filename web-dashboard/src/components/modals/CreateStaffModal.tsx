@@ -24,11 +24,123 @@ import {
   SelectTrigger,
   SelectValue,
   SelectContent,
-  SelectItem
+  SelectItem,
+  SelectGroup,
+  SelectLabel
 } from '../ui/select';
+import type { BranchSummaryOption } from '../../types/rbac';
 
 export function resolveStaffErrorMessage(errorCodeOrMsg: unknown, lang: 'ar' | 'en'): string {
   return resolveAuthErrorMessage(errorCodeOrMsg, lang, 'ERR_STAFF_CREATE_FAILED');
+}
+
+export interface StaffLocationOption {
+  id: string;
+  label: string;
+  kind: 'all' | 'branch' | 'real_warehouse';
+}
+
+export function buildStaffLocationOptions(
+  branches: BranchSummaryOption[],
+  warehouses: Warehouse[],
+  currentUser: UserProfile,
+  lang: 'ar' | 'en'
+) {
+  const realWhPrefix = getTranslation(lang, 'staffManagement.realWarehousePrefix', lang === 'ar' ? 'مخزن حقيقي' : 'Warehouse');
+  const activeBranches = (branches || []).filter((b) => (b as { isActive?: boolean }).isActive !== false);
+  const activeRealWarehouses = (warehouses || []).filter(
+    (w) =>
+      (w as { isActive?: boolean }).isActive !== false &&
+      w.status !== 'maintenance' &&
+      !(w.isStoreInternal || w.locationType === 'StoreInternal')
+  );
+
+  const isCallerSuperAdmin =
+    currentUser.role === 'SuperAdmin' || currentUser.role === 'PlatformSuperAdmin';
+
+  const branchOptions: StaffLocationOption[] = isCallerSuperAdmin
+    ? activeBranches.map((b) => ({
+        id: b.id,
+        label: b.code ? `${b.code} — ${b.name}` : b.name,
+        kind: 'branch'
+      }))
+    : activeBranches
+        .filter((b) => b.id === currentUser.branchId || b.code === currentUser.branchId)
+        .map((b) => ({
+          id: b.id,
+          label: b.code ? `${b.code} — ${b.name}` : b.name,
+          kind: 'branch'
+        }));
+
+  if (!isCallerSuperAdmin && branchOptions.length === 0 && currentUser.branchId && currentUser.branchName) {
+    branchOptions.push({
+      id: currentUser.branchId,
+      label: currentUser.branchName,
+      kind: 'branch'
+    });
+  }
+
+  const allowedBranchIds = new Set(branchOptions.map((b) => b.id));
+  const realWarehouseOptions: StaffLocationOption[] = activeRealWarehouses
+    .filter((w) => isCallerSuperAdmin || !w.branchId || allowedBranchIds.has(w.branchId))
+    .map((w) => {
+      const name = lang === 'ar' ? w.nameAr : (w.nameEn || w.nameAr);
+      const codePrefix = w.code ? `${w.code} — ` : '';
+      return {
+        id: w.id,
+        label: `${realWhPrefix}: ${codePrefix}${name}`,
+        kind: 'real_warehouse'
+      };
+    });
+
+  const defaultLocationId = isCallerSuperAdmin
+    ? branchOptions[0]?.id || realWarehouseOptions[0]?.id || 'ALL'
+    : currentUser.branchId || branchOptions[0]?.id || realWarehouseOptions[0]?.id || '';
+
+  return {
+    isCallerSuperAdmin,
+    branchOptions,
+    realWarehouseOptions,
+    defaultLocationId
+  };
+}
+
+export function resolveStaffScopePayload(
+  targetLocationId: string,
+  branchOptions: StaffLocationOption[],
+  realWarehouseOptions: StaffLocationOption[],
+  lang: 'ar' | 'en'
+) {
+  const allLabel = getTranslation(lang, 'staffManagement.allBranchesOption');
+  if (targetLocationId === 'ALL') {
+    return {
+      branchId: 'ALL',
+      allBranches: true,
+      assignedBranchIds: [] as string[],
+      assignedWarehouseIds: [] as string[],
+      resolvedBranchName: allLabel
+    };
+  }
+
+  const matchedWh = realWarehouseOptions.find((w) => w.id === targetLocationId);
+  if (matchedWh) {
+    return {
+      branchId: matchedWh.id,
+      allBranches: false,
+      assignedBranchIds: [] as string[],
+      assignedWarehouseIds: [matchedWh.id],
+      resolvedBranchName: matchedWh.label
+    };
+  }
+
+  const matchedBranch = branchOptions.find((b) => b.id === targetLocationId);
+  return {
+    branchId: targetLocationId,
+    allBranches: false,
+    assignedBranchIds: targetLocationId ? [targetLocationId] : ([] as string[]),
+    assignedWarehouseIds: [] as string[],
+    resolvedBranchName: matchedBranch?.label || targetLocationId
+  };
 }
 
 export interface CreateStaffModalProps {
@@ -54,15 +166,22 @@ export default function CreateStaffModal({
 }: CreateStaffModalProps) {
   const t = (key: string) => getTranslation(lang, `staffManagement.${key}`);
   const { branches } = useBranch();
+  const {
+    isCallerSuperAdmin,
+    branchOptions,
+    realWarehouseOptions,
+    defaultLocationId
+  } = React.useMemo(
+    () => buildStaffLocationOptions(branches, warehouses, currentUser, lang),
+    [branches, warehouses, currentUser, lang]
+  );
 
   const [newFullName, setNewFullName] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [newRole, setNewRole] = useState<UserRole>('Cashier');
-  const [newBranchId, setNewBranchId] = useState<string>(() => {
-    return warehouses[0]?.id || 'WH-01';
-  });
+  const [newBranchId, setNewBranchId] = useState<string>(() => defaultLocationId);
   const [newPhone, setNewPhone] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newNotes, setNewNotes] = useState('');
@@ -79,15 +198,14 @@ export default function CreateStaffModal({
   const [isUsernameReadOnly, setIsUsernameReadOnly] = useState(true);
 
   useEffect(() => {
-    if (!warehouses || warehouses.length === 0) return;
-    setNewBranchId(prev => {
-      if (prev === 'ALL') return prev;
-      const matched = warehouses.find(
-        w => w.id === prev || (w.code || '').toLowerCase() === prev.toLowerCase()
-      );
-      return matched ? matched.id : warehouses[0].id;
+    setNewBranchId((prev) => {
+      if (prev === 'ALL' && isCallerSuperAdmin) return prev;
+      if (branchOptions.some((b) => b.id === prev) || realWarehouseOptions.some((w) => w.id === prev)) {
+        return prev;
+      }
+      return defaultLocationId;
     });
-  }, [warehouses]);
+  }, [branchOptions, realWarehouseOptions, defaultLocationId, isCallerSuperAdmin]);
 
   if (!isOpen) return null;
 
@@ -97,7 +215,7 @@ export default function CreateStaffModal({
     setNewPassword('');
     setShowPassword(false);
     setNewRole('Cashier');
-    setNewBranchId(warehouses[0]?.id || 'WH-01');
+    setNewBranchId(defaultLocationId);
     setNewPhone('');
     setNewEmail('');
     setNewNotes('');
@@ -200,14 +318,16 @@ export default function CreateStaffModal({
       return;
     }
 
-    const targetBranch =
-      currentUser.role === 'BranchManager' ? currentUser.branchId : newBranchId;
-    const branchObj = warehouses.find((w) => w.id === targetBranch);
-    const resolvedBranchName = branchObj
-      ? (lang === 'ar' ? branchObj.nameAr : (branchObj.nameEn || branchObj.nameAr))
-      : targetBranch === 'ALL'
-      ? t('allBranchesOption')
-      : targetBranch;
+    const targetLocationId =
+      !isCallerSuperAdmin && newBranchId === 'ALL'
+        ? currentUser.branchId
+        : (newBranchId || defaultLocationId);
+    const scopePayload = resolveStaffScopePayload(
+      targetLocationId,
+      branchOptions,
+      realWarehouseOptions,
+      lang
+    );
 
     const token = getStoredJwtToken();
     if (!token) {
@@ -219,8 +339,11 @@ export default function CreateStaffModal({
         phone: cleanedPhone,
         role: newRole,
         avatarUrl: getRoleDefaultAvatar(newRole),
-        branchId: targetBranch,
-        branchName: resolvedBranchName,
+        branchId: scopePayload.branchId,
+        branchName: scopePayload.resolvedBranchName,
+        allBranches: scopePayload.allBranches,
+        assignedBranchIds: scopePayload.assignedBranchIds,
+        assignedWarehouseIds: scopePayload.assignedWarehouseIds,
         isActive: true,
         notes: newNotes.trim(),
         tenantSlug: currentUser.tenantSlug
@@ -244,9 +367,10 @@ export default function CreateStaffModal({
           email: cleanedEmail,
           phone: cleanedPhone,
           role: newRole,
-          branchId: targetBranch,
-          allBranches: targetBranch === 'ALL',
-          assignedBranchIds: targetBranch && targetBranch !== 'ALL' ? [targetBranch] : [],
+          branchId: scopePayload.branchId,
+          allBranches: scopePayload.allBranches,
+          assignedBranchIds: scopePayload.assignedBranchIds,
+          assignedWarehouseIds: scopePayload.assignedWarehouseIds,
           notes: newNotes.trim() || null,
           avatarUrl: getRoleDefaultAvatar(newRole)
         })
@@ -260,7 +384,7 @@ export default function CreateStaffModal({
 
       const createdUser: UserAccount = {
         ...payload,
-        branchName: payload?.branchName || resolvedBranchName
+        branchName: payload?.branchName || scopePayload.resolvedBranchName
       };
 
       resetForm();
@@ -444,13 +568,9 @@ export default function CreateStaffModal({
                 {t('branchLabel')}
               </Label>
               <Select
-                value={
-                  currentUser.role === 'BranchManager'
-                    ? currentUser.branchId
-                    : newBranchId
-                }
+                value={newBranchId || defaultLocationId}
                 onValueChange={setNewBranchId}
-                disabled={currentUser.role === 'BranchManager'}
+                disabled={!isCallerSuperAdmin && branchOptions.length <= 1 && realWarehouseOptions.length === 0}
               >
                 <SelectTrigger
                   id="branch"
@@ -459,24 +579,33 @@ export default function CreateStaffModal({
                   <SelectValue placeholder={t('branchPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                  {currentUser.role === 'SuperAdmin' ? (
-                    <>
-                      {(branches.length > 0
-                        ? branches.map((b) => ({ id: b.id, label: `${b.code} — ${b.name}` }))
-                        : warehouses.map((wh) => ({ id: wh.id, label: lang === 'ar' ? wh.nameAr : (wh.nameEn || wh.nameAr) }))
-                      ).map((opt) => (
+                  {isCallerSuperAdmin && (
+                    <SelectGroup>
+                      <SelectLabel>{t('scopeGeneralGroup')}</SelectLabel>
+                      <SelectItem value="ALL">
+                        {t('allBranchesOption')}
+                      </SelectItem>
+                    </SelectGroup>
+                  )}
+                  {branchOptions.length > 0 && (
+                    <SelectGroup>
+                      <SelectLabel>{t('scopeBranchesGroup')}</SelectLabel>
+                      {branchOptions.map((opt) => (
                         <SelectItem key={opt.id} value={opt.id}>
                           {opt.label}
                         </SelectItem>
                       ))}
-                      <SelectItem value="ALL">
-                        {t('allBranchesOption')}
-                      </SelectItem>
-                    </>
-                  ) : (
-                    <SelectItem value={currentUser.branchId}>
-                      {currentUser.branchName}
-                    </SelectItem>
+                    </SelectGroup>
+                  )}
+                  {realWarehouseOptions.length > 0 && (
+                    <SelectGroup>
+                      <SelectLabel>{t('scopeRealWarehousesGroup')}</SelectLabel>
+                      {realWarehouseOptions.map((opt) => (
+                        <SelectItem key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
                   )}
                 </SelectContent>
               </Select>
@@ -490,15 +619,20 @@ export default function CreateStaffModal({
                 {t('phoneLabel')}
               </span>
               <Input
-                type="text"
-                dir="ltr"
+                type="tel"
+                dir={newPhone ? 'ltr' : (lang === 'ar' ? 'rtl' : 'ltr')}
                 autoComplete="new-password"
                 value={newPhone}
-                onChange={(e) => setNewPhone(e.target.value)}
+                onChange={(e) => {
+                  setNewPhone(toLatinDigits(e.target.value));
+                  if (fieldErrors.phone) setFieldErrors(prev => ({ ...prev, phone: undefined }));
+                }}
                 placeholder={t('phonePlaceholder')}
-                style={{ direction: 'ltr', textAlign: 'left' }}
-                className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs text-left placeholder:text-left"
+                className={`h-10 border bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs text-xs text-start font-sans ${fieldErrors.phone ? 'border-destructive' : 'border-border/80'}`}
               />
+              {fieldErrors.phone && (
+                <p className="text-[11px] font-medium text-destructive m-0">{fieldErrors.phone}</p>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -506,15 +640,20 @@ export default function CreateStaffModal({
                 {t('emailLabel')}
               </span>
               <Input
-                type="text"
+                type="email"
                 dir="ltr"
                 autoComplete="new-password"
                 value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
+                onChange={(e) => {
+                  setNewEmail(toLatinDigits(e.target.value));
+                  if (fieldErrors.email) setFieldErrors(prev => ({ ...prev, email: undefined }));
+                }}
                 placeholder={t('emailPlaceholder')}
-                style={{ direction: 'ltr', textAlign: 'left' }}
-                className="h-10 border border-border/80 bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs font-mono text-xs text-left placeholder:text-left"
+                className={`h-10 border bg-background focus:border-primary focus:ring-1 focus:ring-primary shadow-xs text-xs text-left font-sans ${fieldErrors.email ? 'border-destructive' : 'border-border/80'}`}
               />
+              {fieldErrors.email && (
+                <p className="text-[11px] font-medium text-destructive m-0">{fieldErrors.email}</p>
+              )}
             </div>
           </div>
 

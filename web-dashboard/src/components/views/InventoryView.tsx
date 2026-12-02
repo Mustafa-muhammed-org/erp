@@ -95,8 +95,11 @@ export default function InventoryView({
   };
 
   // 1. Critical Financial Security: Hide Cost & Margin by default; permanently locked if not permitted
+  const effectiveCanViewCostPrice = canViewCostPrice && hasPermission('inventory.cost_price.view');
   const [showCostMargin, setShowCostMargin] = useState<boolean>(false);
-  const effectiveShowCostMargin = canViewCostPrice ? showCostMargin : false;
+  const effectiveShowCostMargin = effectiveCanViewCostPrice ? showCostMargin : false;
+  const canAdjustStock = !isReadOnly && hasPermission('inventory.stock.adjust');
+  const canManageCategories = !isReadOnly && hasPermission('inventory.categories.manage');
 
 
   // 2. Search & Category Filter
@@ -770,7 +773,8 @@ export default function InventoryView({
                       </div>
                     );
                   })}
-                <div 
+                {canManageCategories && (
+                <div
                   className="category-dropdown-manage-action"
                   onClick={() => {
                     setIsCatDropdownOpen(false);
@@ -794,11 +798,13 @@ export default function InventoryView({
                   <FolderTree size={14} />
                   <span>{isAr ? 'إدارة وتعديل أسماء التصنيفات' : 'Manage & Rename Categories'}</span>
                 </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Manage Categories Trigger Button */}
+          {/* Manage Categories Trigger Button (Hidden unless CategoriesManage) */}
+          {canManageCategories && (
           <button
             type="button"
             className="category-manage-btn"
@@ -823,6 +829,7 @@ export default function InventoryView({
             <FolderTree size={15} />
             <span>{isAr ? 'تعديل التصنيفات' : 'Categories'}</span>
           </button>
+          )}
 
           {/* Quick Status Filter Tabs (Modern Pill Chips) */}
           <div className="inventory-status-chips">
@@ -1155,7 +1162,7 @@ export default function InventoryView({
                                   {formatMoney(price)}
                                 </strong>
                               </div>
-                              {effectiveShowCostMargin ? (
+                              {effectiveShowCostMargin && (
                                 <div className="inv-cost-sub" style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <span>{isAr ? 'التكلفة:' : 'Cost:'} <strong style={{ color: '#ef4444' }}>{formatMoney(cost)}</strong></span>
@@ -1167,13 +1174,6 @@ export default function InventoryView({
                                   </div>
                                   <span style={{ fontSize: '10px', color: '#f59e0b' }}>
                                     {isAr ? 'أقل سعر مسموح:' : 'Floor:'} <strong>{formatMoney(p.minSellingPrice || Math.round(price * 0.88))}</strong>
-                                  </span>
-                                </div>
-                              ) : (
-                                <div style={{ marginTop: '3px' }}>
-                                  <span className="confidential-cost-masked" title={isAr ? 'التكلفة وهوامش الربح محجوبة لحماية السرية التجارية' : 'Cost & Margin masked for security'}>
-                                    <Lock size={10} />
-                                    <span>{isAr ? 'التكلفة محجوبة' : 'Cost Confidential'}</span>
                                   </span>
                                 </div>
                               )}
@@ -1188,7 +1188,7 @@ export default function InventoryView({
                                   {p.currentStock.toLocaleString()}
                                 </span>
                                 <span className="inv-unit-text">{localizeUnit(p.unit, lang)}</span>
-                                {!isReadOnly && hasPermission('inventory.items.edit') && (
+                                {canAdjustStock && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1241,9 +1241,9 @@ export default function InventoryView({
                               )}
 
                               {/* 2.2 Stock Adjustment Action (Strict Audit Control) */}
-                              {!isReadOnly && hasPermission('inventory.items.edit') && (
-                                <button 
-                                  type="button" 
+                              {canAdjustStock && (
+                                <button
+                                  type="button"
                                   className="row-action-icon-btn cyan"
                                   onClick={() => setAdjustingProduct(p)}
                                   title={isAr ? 'تسوية مخزنية (Stock Adjustment)' : 'Stock Adjustment'}
@@ -1548,14 +1548,14 @@ export default function InventoryView({
           onClose={() => setEditingProduct(null)}
           lang={lang}
           onSave={handleSaveProductEdit}
-          onOpenAdjustment={(prod) => {
+          onOpenAdjustment={canAdjustStock ? (prod) => {
             setEditingProduct(null);
             setAdjustingProduct(prod);
-          }}
+          } : undefined}
         />
       )}
 
-      {adjustingProduct && (
+      {canAdjustStock && adjustingProduct && (
         <StockAdjustmentModal
           product={adjustingProduct}
           isOpen={true}
@@ -1636,7 +1636,8 @@ export default function InventoryView({
         </ModalBackdropPortal>
       )}
 
-      {/* Manage Categories Modal */}
+      {/* Manage Categories Modal (Mounted only with CategoriesManage permission) */}
+      {canManageCategories && (
       <ManageCategoriesModal
         isOpen={isManageCategoriesOpen}
         onClose={() => setIsManageCategoriesOpen(false)}
@@ -1644,6 +1645,7 @@ export default function InventoryView({
         onUpdateProducts={onUpdateProducts}
         lang={lang}
       />
+      )}
 
       {/* Bulk Excel / CSV Import Modal */}
       <BulkImportProductsModal

@@ -248,6 +248,31 @@ public class WarehousesController : ControllerBase
             return NotFound(new { message = "المستودع غير موجود أو لا ينتمي للمنشأة الحالية" });
         }
 
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!access.Success)
+        {
+            return StatusCode(access.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = access.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = access.Domain ?? "BRANCH"
+            });
+        }
+
+        if (!access.AllBranchesAllowed)
+        {
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(access.TenantId, access.EffectiveBranchId);
+            if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                    domain = "INVENTORY"
+                });
+            }
+        }
+
         var isInternalById = warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal;
         return Ok(new
         {
@@ -596,6 +621,30 @@ public class WarehousesController : ControllerBase
             });
         }
 
+        var delAccess = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!delAccess.Success)
+        {
+            return StatusCode(delAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = delAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = delAccess.Domain ?? "BRANCH"
+            });
+        }
+        if (!delAccess.AllBranchesAllowed)
+        {
+            var delScope = await _branchContext.ResolveAccessibleWarehousesAsync(delAccess.TenantId, delAccess.EffectiveBranchId);
+            if (!delScope.AccessibleWarehouseIds.Contains(warehouse.Id))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                    domain = "INVENTORY"
+                });
+            }
+        }
+
         // 1. Prevent deleting the last active warehouse
         var activeWarehousesCount = await query.CountAsync(w => w.IsActive);
         if (activeWarehousesCount <= 1)
@@ -753,19 +802,35 @@ public class WarehousesController : ControllerBase
                 CreatedAtUtc = DateTime.UtcNow
             });
         }
-        else if (request.BranchId.HasValue)
+        else
         {
-            var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId.Value, requireSingleBranch: true);
-            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            var editAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: false, allowAllBranchesMode: true);
+            if (!editAccess.Success)
             {
-                return StatusCode(branchAccess.HttpStatusCode, new
+                return StatusCode(editAccess.HttpStatusCode, new
                 {
                     success = false,
-                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
-                    domain = branchAccess.Domain ?? "BRANCH"
+                    errorCode = editAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = editAccess.Domain ?? "BRANCH"
                 });
             }
-            warehouse!.BranchId = branchAccess.EffectiveBranchId.Value;
+            if (!editAccess.AllBranchesAllowed)
+            {
+                var editScope = await _branchContext.ResolveAccessibleWarehousesAsync(editAccess.TenantId, editAccess.EffectiveBranchId);
+                if (!editScope.AccessibleWarehouseIds.Contains(warehouse!.Id))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                        domain = "INVENTORY"
+                    });
+                }
+            }
+            if (request.BranchId.HasValue && editAccess.EffectiveBranchId.HasValue)
+            {
+                warehouse!.BranchId = editAccess.EffectiveBranchId.Value;
+            }
         }
 
         var targetCode = newCode ?? warehouse!.Code;

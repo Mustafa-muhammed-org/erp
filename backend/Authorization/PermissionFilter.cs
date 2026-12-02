@@ -102,6 +102,8 @@ public class PermissionAuthorizationFilter : IAsyncAuthorizationFilter
             "inventory.items.create" or "inventory.items.edit" => userPerms.Contains("inventory.manage") || userPerms.Contains("Permissions.Inventory.Manage"),
             "inventory.items.delete" => userPerms.Contains("inventory.manage") || userPerms.Contains("Permissions.Inventory.Manage"),
             "inventory.cost_price.view" => userPerms.Contains("Permissions.Inventory.CostPrice.View"),
+            "inventory.stock.adjust" => userPerms.Contains("Permissions.Inventory.StockAdjust"),
+            "inventory.categories.manage" => userPerms.Contains("Permissions.Inventory.CategoriesManage"),
             "inventory.transfers.manage" => userPerms.Contains("transfers.manage") || userPerms.Contains("Permissions.Transfers.Manage"),
             "inventory.stock_counts.manage" => userPerms.Contains("stock_counts.manage") || userPerms.Contains("Permissions.StockCounts.Manage"),
             "sales.invoices.view" or "sales.invoices.create" => userPerms.Contains("invoices.manage") || userPerms.Contains("Permissions.Invoices.Manage"),

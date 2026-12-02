@@ -1162,7 +1162,10 @@ function DashboardApp() {
         console.warn('[Movements sync]', err);
       });
 
-    const canReadProductCost = currentUser?.role !== 'Cashier' && currentUser?.role !== 'Storekeeper';
+    const canReadProductCost =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'inventory.cost_price.view');
     fetch(`/api/products${canReadProductCost ? '?includeCost=true' : ''}`, { headers })
       .then(res => (res.ok ? res.json() : null))
       .then((rows: any[] | null) => {
@@ -3175,10 +3178,10 @@ function DashboardApp() {
         initialBarcode={scannerInitialBarcode}
         lang={lang}
         onAdjustStock={handleAdjustStock}
-        onOpenAdjustment={(prod) => {
+        onOpenAdjustment={hasPermission('inventory.stock.adjust') ? (prod) => {
           setIsScannerOpen(false);
           setAdjustingProductForModal(prod);
-        }}
+        } : undefined}
       />
 
       {/* Product Details & Printable Barcode Modal */}
@@ -3188,24 +3191,26 @@ function DashboardApp() {
         onClose={() => setSelectedProductForModal(null)}
         lang={lang}
         onAdjustStock={handleAdjustStock}
-        onOpenAdjustment={(prod) => {
+        onOpenAdjustment={hasPermission('inventory.stock.adjust') ? (prod) => {
           setSelectedProductForModal(null);
           setAdjustingProductForModal(prod);
-        }}
+        } : undefined}
       />
 
       {/* Certified Stock Adjustment Modal (Audit Compliant) */}
-      <StockAdjustmentModal
-        product={adjustingProductForModal}
-        isOpen={adjustingProductForModal !== null}
-        onClose={() => setAdjustingProductForModal(null)}
-        warehouses={warehouses}
-        lang={lang}
-        onAdjustmentSuccess={(updatedProduct) => {
-          setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
-          setAdjustingProductForModal(null);
-        }}
-      />
+      {hasPermission('inventory.stock.adjust') && (
+        <StockAdjustmentModal
+          product={adjustingProductForModal}
+          isOpen={adjustingProductForModal !== null}
+          onClose={() => setAdjustingProductForModal(null)}
+          warehouses={warehouses}
+          lang={lang}
+          onAdjustmentSuccess={(updatedProduct) => {
+            setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+            setAdjustingProductForModal(null);
+          }}
+        />
+      )}
 
       {/* Invoice Details & Printable A4 Tax Modal */}
       <InvoiceDetailsModal

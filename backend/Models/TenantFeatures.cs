@@ -67,6 +67,15 @@ public class CompanyFeatures
     [JsonPropertyName("enableExpenses")]
     public bool EnableExpenses { get; set; } = true;
 
+    [JsonPropertyName("enablePrepSlipPrint")]
+    public bool EnablePrepSlipPrint { get; set; } = false;
+
+    [JsonPropertyName("prepPrinterName")]
+    public string? PrepPrinterName { get; set; }
+
+    [JsonPropertyName("prepSlipPaperWidth")]
+    public string PrepSlipPaperWidth { get; set; } = "80mm";
+
     public CompanyFeatures Clone()
     {
         return new CompanyFeatures
@@ -84,7 +93,10 @@ public class CompanyFeatures
             EnableQuotations = this.EnableQuotations,
             EnablePriceLists = this.EnablePriceLists,
             EnablePurchaseReturns = this.EnablePurchaseReturns,
-            EnableExpenses = this.EnableExpenses
+            EnableExpenses = this.EnableExpenses,
+            EnablePrepSlipPrint = this.EnablePrepSlipPrint,
+            PrepPrinterName = this.PrepPrinterName,
+            PrepSlipPaperWidth = this.PrepSlipPaperWidth
         };
     }
 }
@@ -107,6 +119,9 @@ public class UpdateFeaturesRequestDto
     public bool? EnableCreditLimits { get; set; }
     public bool? EnableBarcodeScales { get; set; }
     public bool? EnableExpiryDates { get; set; }
+    public bool? EnablePrepSlipPrint { get; set; }
+    public string? PrepPrinterName { get; set; }
+    public string? PrepSlipPaperWidth { get; set; }
 }
 
 public class TenantFeaturesResponseDto
