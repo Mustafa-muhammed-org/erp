@@ -23,19 +23,22 @@ public class PublicTenantsController : ControllerBase
     private readonly ILogger<PublicTenantsController> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRefreshTokenService? _refreshTokenService;
+    private readonly IOtpVerificationService? _otpVerificationService;
 
     public PublicTenantsController(
         AppDbContext dbContext,
         IConfiguration configuration,
         ILogger<PublicTenantsController> logger,
         ITenantSequenceGenerator sequenceGenerator,
-        IRefreshTokenService? refreshTokenService = null)
+        IRefreshTokenService? refreshTokenService = null,
+        IOtpVerificationService? otpVerificationService = null)
     {
         _dbContext = dbContext;
         _configuration = configuration;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
         _refreshTokenService = refreshTokenService;
+        _otpVerificationService = otpVerificationService;
     }
 
     /// <summary>
@@ -269,6 +272,7 @@ public class PublicTenantsController : ControllerBase
                 ? cleanAdminUsername
                 : $"{cleanAdminUsername}@{cleanSlug}";
 
+            var hasExplicitEmail = !string.IsNullOrWhiteSpace(explicitEmail);
             var user = new User
             {
                 Id = Guid.NewGuid(),
@@ -282,6 +286,7 @@ public class PublicTenantsController : ControllerBase
                 BranchId = "WH-01",
                 DefaultWarehouseId = "WH-01",
                 IsActive = true,
+                EmailConfirmed = !hasExplicitEmail,
                 CreatedAt = DateTime.UtcNow,
                 Notes = "Tenant Owner created via Self-Service Registration"
             };
@@ -295,7 +300,55 @@ public class PublicTenantsController : ControllerBase
             _logger.LogInformation("Successfully provisioned tenant {TenantName} ({Slug}) with initial user {Username}",
                 tenant.Name, tenant.Slug, displayUsername);
 
-            // Generate JWT Token for Immediate Frictionless Login
+            if (hasExplicitEmail && _otpVerificationService != null)
+            {
+                var otpIssue = await _otpVerificationService.IssueAndSendAsync(
+                    user.Email!,
+                    OtpPurpose.EmailVerification,
+                    user.FullName,
+                    sendEmail: true,
+                    ct);
+
+                return Created(string.Empty, new
+                {
+                    success = true,
+                    requiresEmailVerification = true,
+                    verificationEmailSent = otpIssue.Success,
+                    verificationErrorCode = otpIssue.Success ? null : otpIssue.ErrorCode,
+                    email = user.Email,
+                    tenant = new
+                    {
+                        tenant.Id,
+                        tenant.Name,
+                        tenant.Slug,
+                        tenant.CountryCode,
+                        tenant.Currency,
+                        tenant.Plan,
+                        tenant.PlanType,
+                        tenant.MaxBranches,
+                        tenant.MaxUsers,
+                        tenant.TrialEndsAt,
+                        tenant.IsActive,
+                        tenant.CreatedAt,
+                        Features = new { dto.WmsEnabled, dto.PosEnabled }
+                    },
+                    user = new
+                    {
+                        user.Id,
+                        user.FullName,
+                        Username = displayUsername,
+                        user.Email,
+                        user.EmailConfirmed,
+                        user.Role,
+                        user.IsActive,
+                        DefaultWarehouseId = "WH-01"
+                    },
+                    token = (string?)null,
+                    redirectUrl = "/verify-email"
+                });
+            }
+
+            // Generate JWT Token for Immediate Frictionless Login when no explicit email verification is needed
             var token = GenerateOnboardingToken(user, tenant);
             if (_refreshTokenService != null)
             {
@@ -305,6 +358,7 @@ public class PublicTenantsController : ControllerBase
             return Created(string.Empty, new
             {
                 success = true,
+                requiresEmailVerification = false,
                 tenant = new
                 {
                     tenant.Id,
@@ -326,6 +380,8 @@ public class PublicTenantsController : ControllerBase
                     user.Id,
                     user.FullName,
                     Username = displayUsername,
+                    user.Email,
+                    user.EmailConfirmed,
                     user.Role,
                     user.IsActive,
                     DefaultWarehouseId = "WH-01"

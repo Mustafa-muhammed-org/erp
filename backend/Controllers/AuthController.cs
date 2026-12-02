@@ -20,19 +20,25 @@ public class AuthController : ControllerBase
     private readonly IPlanEntitlementResolver? _entitlementResolver;
     private readonly IRefreshTokenService? _refreshTokenService;
     private readonly ISessionValidationService? _sessionValidationService;
+    private readonly IOtpVerificationService? _otpVerificationService;
+    private readonly ILogger<AuthController>? _logger;
 
     public AuthController(
         AppDbContext context,
         IConfiguration configuration,
         IPlanEntitlementResolver? entitlementResolver = null,
         IRefreshTokenService? refreshTokenService = null,
-        ISessionValidationService? sessionValidationService = null)
+        ISessionValidationService? sessionValidationService = null,
+        IOtpVerificationService? otpVerificationService = null,
+        ILogger<AuthController>? logger = null)
     {
         _context = context;
         _configuration = configuration;
         _entitlementResolver = entitlementResolver;
         _refreshTokenService = refreshTokenService;
         _sessionValidationService = sessionValidationService;
+        _otpVerificationService = otpVerificationService;
+        _logger = logger;
     }
     private static readonly List<NavigationPermissionItemDto> FullNavigationSchema = new()
     {
@@ -672,6 +678,18 @@ public class AuthController : ControllerBase
             return StatusCode(403, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE" });
         }
 
+        if (!dbUser.EmailConfirmed && !string.IsNullOrWhiteSpace(dbUser.Email))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                requiresEmailVerification = true,
+                errorCode = "ERR_EMAIL_NOT_VERIFIED",
+                domain = "AUTH",
+                email = dbUser.Email
+            });
+        }
+
         if (dbUser.MustChangePassword || resetCodeMatch)
         {
             var effectiveSlug = (dbTenant ?? dbUser.Tenant)?.Slug;
@@ -695,12 +713,25 @@ public class AuthController : ControllerBase
         dbUser.LastLoginAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
 
+        var effectiveTenant = dbTenant ?? dbUser.Tenant;
+        return Ok(await IssueAuthenticatedSessionAsync(dbUser, effectiveTenant, ct));
+    }
+
+    private async Task<LoginResponseDto> IssueAuthenticatedSessionAsync(
+        User dbUser,
+        Tenant? effectiveTenant,
+        CancellationToken ct)
+    {
+        if (dbUser.Role == UserRole.PlatformSuperAdmin && dbUser.TenantId == null)
+        {
+            return await BuildPlatformSuperAdminLoginResponseAsync(dbUser, ct);
+        }
+
         if (_refreshTokenService != null)
         {
             await _refreshTokenService.IssueRefreshCookieAsync(HttpContext, dbUser.Id, dbUser.TenantId, ct: ct);
         }
 
-        var effectiveTenant = dbTenant ?? dbUser.Tenant;
         var userProfile = await BuildLiveDbUserProfileAsync(dbUser, effectiveTenant, null, ct);
 
         var token = GenerateJwtToken(userProfile);
@@ -708,13 +739,13 @@ public class AuthController : ControllerBase
             .Where(item => userProfile.PermissionsList.Contains(item.RequiredPermission))
             .ToList();
 
-        return Ok(new LoginResponseDto
+        return new LoginResponseDto
         {
             Token = token,
             ExpiresAt = DateTime.UtcNow.AddHours(8),
             User = userProfile,
             PermittedNavigation = permittedNav
-        });
+        };
     }
 
     [HttpPost("refresh")]
@@ -828,6 +859,7 @@ public class AuthController : ControllerBase
         userProfile.TenantName = effectiveTenant?.Name ?? string.Empty;
         userProfile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
         userProfile.AvatarUrl = dbUser.AvatarUrl;
+        userProfile.EmailConfirmed = dbUser.EmailConfirmed;
         userProfile.SecurityStamp = dbUser.SecurityStamp;
 
         if (effectiveTenant != null)
@@ -878,6 +910,7 @@ public class AuthController : ControllerBase
             CanViewCostPrice = false,
             IsReadOnlyCatalog = true,
             AvatarUrl = platformDbUser?.AvatarUrl,
+            EmailConfirmed = platformDbUser?.EmailConfirmed ?? true,
             SecurityStamp = platformDbUser?.SecurityStamp,
             BusinessPreset = BusinessPreset.Custom,
             BusinessPresetName = "لوحة تحكم المنصة",
@@ -1765,7 +1798,349 @@ public class AuthController : ControllerBase
             expiresAt = matchedSupportToken?.ExpiresAt ?? now.AddMinutes(30)
         });
     }
+
+    [AllowAnonymous]
+    [HttpPost("send-verification-code")]
+    [HttpPost("/api/auth/send-verification-code")]
+    public async Task<ActionResult> SendVerificationCode(
+        [FromBody] EmailOtpRequestDto request,
+        CancellationToken ct = default)
+    {
+        if (_otpVerificationService is null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, errorCode = "ERR_UNKNOWN", domain = "AUTH" });
+        }
+
+        var cleanEmail = _otpVerificationService.NormalizeEmail(request?.Email);
+        if (!_otpVerificationService.IsValidEmail(cleanEmail))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID", domain = "AUTH" });
+        }
+
+        var candidates = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(u => u.Tenant)
+            .Where(u => u.Email != null && u.Email.ToLower() == cleanEmail)
+            .ToListAsync(ct);
+
+        var targetUser = candidates.FirstOrDefault(u =>
+            u.IsActive && !u.EmailConfirmed && (u.Tenant == null || u.Tenant.IsActive));
+
+        bool shouldSend = targetUser != null && candidates.Count == 1;
+        var issueResult = await _otpVerificationService.IssueAndSendAsync(
+            cleanEmail,
+            OtpPurpose.EmailVerification,
+            targetUser?.FullName,
+            sendEmail: shouldSend,
+            ct);
+
+        if (!issueResult.Success)
+        {
+            if (issueResult.ErrorCode == "ERR_OTP_RATE_LIMITED")
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, new
+                {
+                    success = false,
+                    errorCode = "ERR_OTP_RATE_LIMITED",
+                    domain = "AUTH",
+                    retryAfterSeconds = issueResult.RetryAfterSeconds
+                });
+            }
+
+            if (shouldSend)
+            {
+                return StatusCode(issueResult.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = issueResult.ErrorCode ?? "ERR_EMAIL_SEND_FAILED",
+                    domain = "AUTH"
+                });
+            }
+        }
+
+        return Ok(new
+        {
+            success = true,
+            domain = "AUTH",
+            messageKey = "auth.otp.verificationCodeSent"
+        });
+    }
+
+    [AllowAnonymous]
+    [HttpPost("verify-email")]
+    [HttpPost("/api/auth/verify-email")]
+    public async Task<ActionResult<LoginResponseDto>> VerifyEmailOtp(
+        [FromBody] VerifyEmailOtpRequestDto request,
+        CancellationToken ct = default)
+    {
+        if (_otpVerificationService is null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, errorCode = "ERR_UNKNOWN", domain = "AUTH" });
+        }
+
+        var cleanEmail = _otpVerificationService.NormalizeEmail(request?.Email);
+        if (!_otpVerificationService.IsValidEmail(cleanEmail))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID", domain = "AUTH" });
+        }
+
+        var candidates = await _context.Users
+            .IgnoreQueryFilters()
+            .Include(u => u.Tenant)
+            .Where(u => u.Email != null && u.Email.ToLower() == cleanEmail)
+            .ToListAsync(ct);
+
+        if (candidates.Count > 1)
+        {
+            return Conflict(new { success = false, errorCode = "ERR_AMBIGUOUS_EMAIL_ACCOUNT", domain = "AUTH" });
+        }
+
+        var verifyResult = await _otpVerificationService.VerifyAndConsumeAsync(
+            cleanEmail,
+            OtpPurpose.EmailVerification,
+            request?.Code ?? string.Empty,
+            ct);
+
+        if (!verifyResult.Success)
+        {
+            return StatusCode(verifyResult.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = verifyResult.ErrorCode ?? "ERR_OTP_INVALID",
+                domain = "AUTH",
+                remainingAttempts = verifyResult.RemainingAttempts
+            });
+        }
+
+        var targetUser = candidates.FirstOrDefault();
+        if (targetUser == null)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_OTP_INVALID", domain = "AUTH" });
+        }
+
+        if (!targetUser.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE", domain = "AUTH" });
+        }
+
+        if (targetUser.Tenant != null)
+        {
+            var tenantStatusError = ValidateTenantStatus(targetUser.Tenant);
+            if (tenantStatusError != null) return tenantStatusError;
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        targetUser.EmailConfirmed = true;
+        targetUser.LastLoginAt = nowUtc;
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            TenantId = targetUser.TenantId,
+            UserId = targetUser.Id.ToString(),
+            Username = targetUser.Username,
+            Action = "USER_EMAIL_VERIFIED",
+            EntityName = "users",
+            EntityId = targetUser.Id.ToString(),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return Ok(await IssueAuthenticatedSessionAsync(targetUser, targetUser.Tenant, ct));
+    }
+
+    [AllowAnonymous]
+    [HttpPost("forgot-password")]
+    [HttpPost("/api/auth/forgot-password")]
+    public async Task<ActionResult> ForgotPassword(
+        [FromBody] EmailOtpRequestDto request,
+        CancellationToken ct = default)
+    {
+        if (_otpVerificationService is null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, errorCode = "ERR_UNKNOWN", domain = "AUTH" });
+        }
+
+        var cleanEmail = _otpVerificationService.NormalizeEmail(request?.Email);
+        if (!_otpVerificationService.IsValidEmail(cleanEmail))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID", domain = "AUTH" });
+        }
+
+        var candidates = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(u => u.Tenant)
+            .Where(u => u.Email != null && u.Email.ToLower() == cleanEmail && u.IsActive)
+            .ToListAsync(ct);
+
+        var eligibleUser = candidates.Count == 1 && (candidates[0].Tenant == null || candidates[0].Tenant.IsActive)
+            ? candidates[0]
+            : null;
+
+        var issueResult = await _otpVerificationService.IssueAndSendAsync(
+            cleanEmail,
+            OtpPurpose.PasswordReset,
+            eligibleUser?.FullName,
+            sendEmail: eligibleUser != null,
+            ct);
+
+        if (!issueResult.Success)
+        {
+            if (issueResult.ErrorCode == "ERR_OTP_RATE_LIMITED")
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, new
+                {
+                    success = false,
+                    errorCode = "ERR_OTP_RATE_LIMITED",
+                    domain = "AUTH",
+                    retryAfterSeconds = issueResult.RetryAfterSeconds
+                });
+            }
+
+            // Log SMTP/issue failure internally without disclosing whether the email is registered
+            _logger?.LogError(
+                "Password reset email dispatch failed for {Email} with code {ErrorCode}",
+                cleanEmail,
+                issueResult.ErrorCode);
+        }
+
+        return Ok(new
+        {
+            success = true,
+            domain = "AUTH",
+            messageKey = "auth.otp.resetCodeSent"
+        });
+    }
+
+    [AllowAnonymous]
+    [HttpPost("reset-password")]
+    [HttpPost("/api/auth/reset-password")]
+    public async Task<ActionResult> ResetPasswordWithOtp(
+        [FromBody] ResetPasswordWithOtpRequestDto request,
+        CancellationToken ct = default)
+    {
+        if (_otpVerificationService is null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, errorCode = "ERR_UNKNOWN", domain = "AUTH" });
+        }
+
+        var cleanEmail = _otpVerificationService.NormalizeEmail(request?.Email);
+        if (!_otpVerificationService.IsValidEmail(cleanEmail))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_STAFF_EMAIL_INVALID", domain = "AUTH" });
+        }
+
+        var (isStrongPw, pwErr, minLen) = AccountValidationHelper.ValidateStrongPassword(request?.NewPassword);
+        if (!isStrongPw)
+        {
+            return BadRequest(new
+            {
+                success = false,
+                errorCode = pwErr ?? "ERR_PASSWORD_TOO_WEAK",
+                domain = "AUTH",
+                details = new { minLength = minLen }
+            });
+        }
+
+        var candidates = await _context.Users
+            .IgnoreQueryFilters()
+            .Include(u => u.Tenant)
+            .Where(u => u.Email != null && u.Email.ToLower() == cleanEmail)
+            .ToListAsync(ct);
+
+        if (candidates.Count > 1)
+        {
+            return Conflict(new { success = false, errorCode = "ERR_AMBIGUOUS_EMAIL_ACCOUNT", domain = "AUTH" });
+        }
+
+        var verifyResult = await _otpVerificationService.VerifyAndConsumeAsync(
+            cleanEmail,
+            OtpPurpose.PasswordReset,
+            request?.Code ?? string.Empty,
+            ct);
+
+        if (!verifyResult.Success)
+        {
+            return StatusCode(verifyResult.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = verifyResult.ErrorCode ?? "ERR_OTP_INVALID",
+                domain = "AUTH",
+                remainingAttempts = verifyResult.RemainingAttempts
+            });
+        }
+
+        var targetUser = candidates.FirstOrDefault();
+        if (targetUser == null || !targetUser.IsActive)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_OTP_INVALID", domain = "AUTH" });
+        }
+
+        if (targetUser.Tenant != null && !targetUser.Tenant.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_TENANT_SUSPENDED", domain = "AUTH" });
+        }
+
+        var cleanNewPassword = AccountValidationHelper.NormalizePassword(request?.NewPassword);
+        var rotatedStamp = Guid.NewGuid().ToString("N");
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        targetUser.PasswordHash = PasswordHasher.Hash(cleanNewPassword);
+        targetUser.MustChangePassword = false;
+        targetUser.PasswordResetTokenHash = null;
+        targetUser.PasswordResetExpiresAt = null;
+        targetUser.EmailConfirmed = true;
+        targetUser.SecurityStamp = rotatedStamp;
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            TenantId = targetUser.TenantId,
+            UserId = targetUser.Id.ToString(),
+            Username = targetUser.Username,
+            Action = "USER_PASSWORD_RESET_OTP",
+            EntityName = "users",
+            EntityId = targetUser.Id.ToString(),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "PASSWORD_RESET_OTP", ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (_sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                targetUser.Id,
+                targetUser.IsActive,
+                rotatedStamp,
+                targetUser.TenantId,
+                "ERR_SESSION_REVOKED",
+                ct);
+        }
+
+        return Ok(new
+        {
+            success = true,
+            domain = "AUTH",
+            messageKey = "auth.resetPassword.successNotice"
+        });
+    }
 }
+
+public sealed record EmailOtpRequestDto(string Email);
+
+public sealed record VerifyEmailOtpRequestDto(string Email, string Code);
+
+public sealed record ResetPasswordWithOtpRequestDto(string Email, string Code, string NewPassword);
 
 public sealed record SupportSessionRequestDto(string? SupportCode);
 

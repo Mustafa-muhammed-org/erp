@@ -1596,6 +1596,9 @@ public class User : ITenantEntity
     [Column("must_change_password")]
     public bool MustChangePassword { get; set; } = false;
 
+    [Column("email_confirmed")]
+    public bool EmailConfirmed { get; set; } = true;
+
     [MaxLength(255)]
     [Column("password_reset_token_hash")]
     public string? PasswordResetTokenHash { get; set; }
@@ -3594,4 +3597,45 @@ public class UserRefreshToken : ITenantEntity
     [MaxLength(100)]
     [Column("revoked_reason")]
     public string? RevokedReason { get; set; }
+}
+
+public enum OtpPurpose
+{
+    EmailVerification,
+    PasswordReset
+}
+
+[Table("otp_verifications")]
+public class OtpVerification
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Required]
+    [MaxLength(150)]
+    [Column("email")]
+    public string Email { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(32)]
+    [Column("purpose")]
+    public string Purpose { get; set; } = nameof(OtpPurpose.EmailVerification);
+
+    [Required]
+    [MaxLength(128)]
+    [Column("code_hash")]
+    public string CodeHash { get; set; } = string.Empty;
+
+    [Column("expires_at_utc")]
+    public DateTime ExpiresAtUtc { get; set; }
+
+    [Column("attempts_count")]
+    public int AttemptsCount { get; set; } = 0;
+
+    [Column("is_used")]
+    public bool IsUsed { get; set; } = false;
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }

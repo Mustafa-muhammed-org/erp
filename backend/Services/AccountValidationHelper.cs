@@ -9,6 +9,7 @@ namespace ERP.Warehouse.Api.Services;
 public static class AccountValidationHelper
 {
     public const int DefaultMinPasswordLength = 6;
+    public const int StrongPasswordMinLength = 8;
     public const int CashierPinMinLength = 4;
 
     private static readonly Regex UsernamePattern = new(
@@ -77,6 +78,24 @@ public static class AccountValidationHelper
         }
 
         return (true, null, minLength);
+    }
+
+    public static (bool IsValid, string? ErrorCode, int MinLength) ValidateStrongPassword(string? rawPassword)
+    {
+        var normalized = NormalizePassword(rawPassword);
+        if (string.IsNullOrWhiteSpace(normalized) || normalized.Length < StrongPasswordMinLength)
+        {
+            return (false, "ERR_PASSWORD_TOO_WEAK", StrongPasswordMinLength);
+        }
+
+        bool hasLetter = normalized.Any(char.IsLetter);
+        bool hasDigit = normalized.Any(char.IsDigit);
+        if (!hasLetter || !hasDigit)
+        {
+            return (false, "ERR_PASSWORD_TOO_WEAK", StrongPasswordMinLength);
+        }
+
+        return (true, null, StrongPasswordMinLength);
     }
 
     public static string? NormalizePhone(string? raw)

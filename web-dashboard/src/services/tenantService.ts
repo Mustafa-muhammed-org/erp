@@ -469,6 +469,10 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   userAccount?: UserAccount;
   userProfile?: import('../types/rbac').UserProfile;
   token?: string;
+  requiresEmailVerification?: boolean;
+  verificationEmailSent?: boolean;
+  verificationErrorCode?: string;
+  email?: string;
   /** false when the server could not be reached and the tenant exists only in this browser */
   savedOnServer?: boolean;
   errorCode?: string;
@@ -505,6 +509,10 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   let backendTenantId: string | undefined;
   let backendUserId: string | undefined;
   let backendUsername: string | undefined;
+  let requiresEmailVerification = false;
+  let verificationEmailSent = false;
+  let verificationErrorCode: string | undefined;
+  let verificationEmail: string | undefined;
   try {
     const res = await fetch('/api/v1/public/tenants/register', {
       method: 'POST',
@@ -538,7 +546,17 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
       };
     }
     const data = await res.json();
-    if (data.token) {
+    requiresEmailVerification = Boolean(data?.requiresEmailVerification);
+    verificationEmailSent = Boolean(data?.verificationEmailSent);
+    if (typeof data?.verificationErrorCode === 'string' && data.verificationErrorCode) {
+      verificationErrorCode = data.verificationErrorCode;
+    }
+    if (typeof data?.email === 'string' && data.email) {
+      verificationEmail = data.email;
+    } else if (typeof data?.user?.email === 'string' && data.user.email) {
+      verificationEmail = data.user.email;
+    }
+    if (data.token && !requiresEmailVerification) {
       backendToken = data.token;
       saveStoredJwtToken(data.token);
     }
@@ -686,6 +704,10 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
     userAccount: newAdminAccount,
     userProfile,
     token: backendToken,
+    requiresEmailVerification,
+    verificationEmailSent,
+    verificationErrorCode,
+    email: verificationEmail,
     savedOnServer: Boolean(backendTenantId),
     message: `تهانينا! تم إنشاء حساب منشأة "${newTenant.name}" بنجاح، وتفعيل فترة التجربة المجانية لمدة 14 يوماً.`
   };

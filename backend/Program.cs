@@ -134,6 +134,8 @@ builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
 builder.Services.AddScoped<ITenantResetService, TenantResetService>();
 builder.Services.AddScoped<IRefreshTokenService, RefreshTokenService>();
 builder.Services.AddScoped<ISessionValidationService, SessionValidationService>();
+builder.Services.AddScoped<IEmailSender, SmtpEmailSender>();
+builder.Services.AddScoped<IOtpVerificationService, OtpVerificationService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 builder.Services.AddScoped<IDefectiveItemsService, DefectiveItemsService>();
 
@@ -795,6 +797,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("45_tenant_sequences.sql");
                 RunScriptSafe("46_user_refresh_tokens.sql");
                 RunScriptSafe("47_security_stamp_revocation.sql");
+                RunScriptSafe("48_otp_verifications.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -996,9 +999,25 @@ using (var scope = app.Services.CreateScope())
                         ON user_refresh_tokens (user_id, expires_at DESC)
                         WHERE revoked_at IS NULL;
                     ALTER TABLE IF EXISTS users
-                        ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
+                        ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
+                        ADD COLUMN IF NOT EXISTS email_confirmed BOOLEAN NOT NULL DEFAULT TRUE;
                     ALTER TABLE IF EXISTS tenants
                         ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
+                    CREATE TABLE IF NOT EXISTS otp_verifications (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        email VARCHAR(150) NOT NULL,
+                        purpose VARCHAR(32) NOT NULL CHECK (purpose IN ('EmailVerification', 'PasswordReset')),
+                        code_hash VARCHAR(128) NOT NULL,
+                        expires_at_utc TIMESTAMPTZ NOT NULL,
+                        attempts_count INT NOT NULL DEFAULT 0 CHECK (attempts_count >= 0),
+                        is_used BOOLEAN NOT NULL DEFAULT FALSE,
+                        created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS ix_otp_verifications_email_purpose_created
+                        ON otp_verifications (email, purpose, created_at_utc DESC);
+                    CREATE INDEX IF NOT EXISTS ix_otp_verifications_active_lookup
+                        ON otp_verifications (email, purpose, is_used, expires_at_utc DESC)
+                        WHERE is_used = FALSE;
                 ");
             }
             catch (Exception ex)

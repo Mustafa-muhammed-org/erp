@@ -23,10 +23,12 @@ import {
   Loader2
 } from 'lucide-react';
 import { checkSlugAvailabilityApi, registerSelfServiceTenant, SelfServiceRegisterInput } from '../../services/tenantService';
-import { UserProfile, UserAccount } from '../../types/rbac';
+import { UserProfile, UserAccount, PermissionKey } from '../../types/rbac';
 import { PRICING_TIERS, PlanTierId } from '../../lib/pricing-tiers';
 import { saveStoredJwtToken } from '../../lib/api-client';
+import { getRoleDefaultNav } from '../../auth/login-handler';
 import { getTranslation } from '../../lib/i18n';
+import OtpVerificationPanel from '../auth/OtpVerificationPanel';
 import { toLatinDigits } from '../../lib/formatters';
 import {
   isValidPracticalUsername,
@@ -148,6 +150,12 @@ export default function SelfServiceRegisterView({
   const lang: 'ar' | 'en' = 'ar';
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [pendingVerification, setPendingVerification] = useState<{
+    email: string;
+    initialCooldownSeconds: number;
+    initialErrorCode?: string;
+    fallbackAccount: UserAccount;
+  } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{
     companyName?: string;
     slug?: string;
@@ -295,6 +303,17 @@ export default function SelfServiceRegisterView({
 
       const result = await registerSelfServiceTenant(input);
 
+      if (result.success && result.requiresEmailVerification && result.email && result.userAccount) {
+        setIsSubmitting(false);
+        setPendingVerification({
+          email: result.email,
+          initialCooldownSeconds: result.verificationEmailSent ? 60 : 0,
+          initialErrorCode: result.verificationErrorCode,
+          fallbackAccount: result.userAccount
+        });
+        return;
+      }
+
       if (result.success && result.userProfile && result.userAccount) {
         // Successfully registered! Save JWT & directly hand off to active dashboard session
         if (result.token) {
@@ -325,6 +344,49 @@ export default function SelfServiceRegisterView({
       failField(null, err?.message || 'ERR_NETWORK');
     }
   };
+
+  if (pendingVerification) {
+    return (
+      <div
+        className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4"
+        dir="rtl"
+      >
+        <div className="w-full max-w-[440px] rounded-2xl border border-zinc-800/80 bg-zinc-900/90 backdrop-blur-md p-8 shadow-2xl">
+          <OtpVerificationPanel
+            email={pendingVerification.email}
+            lang={lang}
+            initialCooldownSeconds={pendingVerification.initialCooldownSeconds}
+            initialErrorCode={pendingVerification.initialErrorCode}
+            onVerified={({ token, user }) => {
+              if (token) {
+                saveStoredJwtToken(token);
+              }
+              const resolvedPermissions = (Array.isArray(user.permissions)
+                ? user.permissions
+                : (Array.isArray((user as { permissionsList?: string[] }).permissionsList)
+                  ? (user as { permissionsList: string[] }).permissionsList
+                  : [])) as PermissionKey[];
+              const verifiedProfile: UserProfile = {
+                ...user,
+                permissions: resolvedPermissions,
+                ...(token ? { token } : {}),
+                defaultRoute: getRoleDefaultNav(user.role)
+              };
+              onRegisterSuccess(verifiedProfile, {
+                ...pendingVerification.fallbackAccount,
+                id: user.id || pendingVerification.fallbackAccount.id,
+                email: user.email || pendingVerification.email
+              });
+            }}
+            onBack={() => {
+              setPendingVerification(null);
+              onNavigateToLogin();
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div 

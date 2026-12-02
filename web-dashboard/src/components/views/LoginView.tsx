@@ -13,7 +13,7 @@ import {
   Calculator,
   Sparkles
 } from 'lucide-react';
-import { UserAccount, UserProfile, buildUserProfileFromAccount } from '../../types/rbac';
+import { UserAccount, UserProfile, PermissionKey, buildUserProfileFromAccount } from '../../types/rbac';
 import { getStoredUsers, getAllStoredUsersMaster } from '../../services/storageService';
 import { getStoredTenants, createDefaultFeaturesForPreset, isLocalOnlyTenant, syncLocalTenantToServer } from '../../services/tenantService';
 import { getRoleDefaultNav } from '../../auth/login-handler';
@@ -22,6 +22,8 @@ import { getTranslation } from '../../lib/i18n';
 import { toLatinDigits } from '../../lib/formatters';
 import { normalizePracticalPassword, resolveAuthErrorMessage } from '../../lib/authValidation';
 import { toast } from 'sonner';
+import OtpVerificationPanel from '../auth/OtpVerificationPanel';
+import ForgotPasswordDialog from '../auth/ForgotPasswordDialog';
 
 /**
  * For "admin@slug" whose company exists only in this browser, registers that company on the
@@ -82,6 +84,9 @@ export default function LoginView({
   const [resetSecretUsed, setResetSecretUsed] = useState('');
   const [newSelfPassword, setNewSelfPassword] = useState('');
   const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
+  const [verificationCooldownSeconds, setVerificationCooldownSeconds] = useState(60);
+  const [verificationInitialErrorCode, setVerificationInitialErrorCode] = useState<string | undefined>(undefined);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,6 +167,36 @@ export default function LoginView({
         }
       } else {
         const err = await apiRes.json().catch(() => ({}));
+        if ((err?.requiresEmailVerification || err?.errorCode === 'ERR_EMAIL_NOT_VERIFIED') && err?.email) {
+          const targetEmail = toLatinDigits(String(err.email)).trim();
+          let cooldown = 60;
+          let initErrCode: string | undefined;
+          try {
+            const otpRes = await fetch('/api/auth/send-verification-code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: targetEmail })
+            });
+            const otpData = await otpRes.json().catch(() => null);
+            if (!otpRes.ok) {
+              if (typeof otpData?.retryAfterSeconds === 'number' && otpData.retryAfterSeconds > 0) {
+                cooldown = otpData.retryAfterSeconds;
+              } else {
+                cooldown = 0;
+              }
+              initErrCode = otpData?.errorCode;
+            }
+          } catch {
+            cooldown = 0;
+            initErrCode = 'ERR_NETWORK';
+          }
+          setIsLoading(false);
+          setVerificationCooldownSeconds(cooldown);
+          setVerificationInitialErrorCode(initErrCode);
+          setPendingVerificationEmail(targetEmail);
+          setErrorMessage('');
+          return;
+        }
         setIsLoading(false);
         if (err?.requiresPasswordChange || err?.errorCode === 'ERR_PASSWORD_CHANGE_REQUIRED') {
           setResetIdentifier(err?.identifier || cleanUser);
@@ -320,7 +355,36 @@ export default function LoginView({
           )}
 
           {/* Form */}
-          {requiresPasswordChange ? (
+          {pendingVerificationEmail ? (
+            <OtpVerificationPanel
+              email={pendingVerificationEmail}
+              lang={lang}
+              initialCooldownSeconds={verificationCooldownSeconds}
+              initialErrorCode={verificationInitialErrorCode}
+              onVerified={({ token, user }) => {
+                if (token) {
+                  saveStoredJwtToken(token);
+                }
+                const resolvedPermissions = (Array.isArray(user.permissions)
+                  ? user.permissions
+                  : (Array.isArray((user as { permissionsList?: string[] }).permissionsList)
+                    ? (user as { permissionsList: string[] }).permissionsList
+                    : [])) as PermissionKey[];
+                const serverProfile: UserProfile = {
+                  ...user,
+                  permissions: resolvedPermissions,
+                  ...(token ? { token } : {}),
+                  defaultRoute: getRoleDefaultNav(user.role)
+                };
+                onLoginSuccess(serverProfile, user as unknown as UserAccount);
+              }}
+              onBack={() => {
+                setPendingVerificationEmail(null);
+                setVerificationInitialErrorCode(undefined);
+                setErrorMessage('');
+              }}
+            />
+          ) : requiresPasswordChange ? (
             <form onSubmit={handleCompleteSelfPasswordReset} className="space-y-4" style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
                 {getTranslation(lang, 'privacy.mustChangePasswordNotice')}
@@ -607,8 +671,23 @@ export default function LoginView({
         </div>
       </div>
 
+      {/* Forgot / Reset Password OTP Dialog */}
+      {showForgotModal && (
+        <ForgotPasswordDialog
+          isOpen={showForgotModal}
+          lang={lang}
+          initialEmail={username}
+          onClose={() => setShowForgotModal(false)}
+          onResetCompleted={resetEmail => {
+            setUsername(resetEmail);
+            setPassword('');
+            setErrorMessage('');
+          }}
+        />
+      )}
+
       {/* Support / Help Dialog */}
-      {(showSupportModal || showForgotModal) && (
+      {showSupportModal && (
         <div 
           style={{
             position: 'fixed',
@@ -624,7 +703,6 @@ export default function LoginView({
           }}
           onClick={() => {
             setShowSupportModal(false);
-            setShowForgotModal(false);
           }}
         >
           <div 
@@ -644,16 +722,13 @@ export default function LoginView({
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '1rem' }}>
                 <ShieldCheck size={20} color="#a1a1aa" />
                 <span>
-                  {showForgotModal 
-                    ? (isAr ? 'استعادة أو إعادة تعيين كلمة المرور' : 'Password Recovery') 
-                    : (isAr ? 'الدعم الفني ومسؤول النظام' : 'System Administration & Support')}
+                  {isAr ? 'الدعم الفني ومسؤول النظام' : 'System Administration & Support'}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setShowSupportModal(false);
-                  setShowForgotModal(false);
                 }}
                 style={{
                   background: 'none',
@@ -668,13 +743,9 @@ export default function LoginView({
             </div>
 
             <p style={{ color: '#d4d4d8', fontSize: '0.88rem', lineHeight: '1.6', margin: '0 0 1rem 0' }}>
-              {showForgotModal
-                ? (isAr 
-                    ? 'وفق السياسات الأمنية المعتمدة للمنظومة، يتم تعيين كلمات المرور وإعادة ضبطها مركزياً عبر مسؤول النظام أو إدارة تقنية المعلومات.'
-                    : 'Per enterprise security policy, account passwords must be reset centrally by your system administrator.')
-                : (isAr 
-                    ? 'في حال مواجهة أي صعوبة في الوصول أو نسيت بيانات الدخول الخاصة بك، يرجى التواصل مع المسؤول المباشر أو قسم تقنية المعلومات.'
-                    : 'If you have trouble signing in or forgot your credentials, please contact your system administrator.')}
+              {isAr 
+                ? 'في حال مواجهة أي صعوبة في الوصول أو نسيت بيانات الدخول الخاصة بك، يرجى التواصل مع المسؤول المباشر أو قسم تقنية المعلومات.'
+                : 'If you have trouble signing in or forgot your credentials, please contact your system administrator.'}
             </p>
 
             <div style={{ 
@@ -688,15 +759,14 @@ export default function LoginView({
               flexDirection: 'column',
               gap: '6px'
             }}>
-              <div><strong>{isAr ? 'البريد التقني المعتمد:' : 'Support Email:'}</strong> support@zilox-suite.com</div>
-              <div><strong>{isAr ? 'الجهة المسؤولة:' : 'Department:'}</strong> {isAr ? 'إدارة تقنية المعلومات والمستودعات المركزية' : 'IT & Central Warehouses Management'}</div>
+              <div><strong>{isAr ? 'البريد التقني المعتمد:' : 'Support Email:'}</strong> support@bontu.app</div>
+              <div><strong>{isAr ? 'الجهة المسؤولة:' : 'Department:'}</strong> {isAr ? 'إدارة تقنية المعلومات ومنصة Bontu' : 'IT & Bontu Platform Support'}</div>
             </div>
 
             <button
               type="button"
               onClick={() => {
                 setShowSupportModal(false);
-                setShowForgotModal(false);
               }}
               style={{
                 width: '100%',

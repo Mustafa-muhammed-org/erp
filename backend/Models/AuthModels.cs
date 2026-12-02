@@ -37,6 +37,7 @@ public class UserProfileDto
     public string DefaultRoute { get; set; } = "/dashboard";
     public bool CanViewCostPrice { get; set; }
     public string? AvatarUrl { get; set; }
+    public bool EmailConfirmed { get; set; } = true;
     public BusinessPreset BusinessPreset { get; set; } = BusinessPreset.Custom;
     public string BusinessPresetName { get; set; } = string.Empty;
     public CompanyFeatures Features { get; set; } = new();

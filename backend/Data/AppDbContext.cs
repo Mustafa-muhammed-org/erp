@@ -81,6 +81,7 @@ public class AppDbContext : DbContext
     public DbSet<TenantSequence> TenantSequences => Set<TenantSequence>();
     public DbSet<DefectiveItem> DefectiveItems => Set<DefectiveItem>();
     public DbSet<UserRefreshToken> UserRefreshTokens => Set<UserRefreshToken>();
+    public DbSet<OtpVerification> OtpVerifications => Set<OtpVerification>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -808,6 +809,12 @@ public class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(rt => rt.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<OtpVerification>(entity =>
+        {
+            entity.HasIndex(o => new { o.Email, o.Purpose, o.CreatedAtUtc });
+            entity.HasIndex(o => new { o.Email, o.Purpose, o.IsUsed, o.ExpiresAtUtc });
         });
     }
 }

@@ -287,7 +287,17 @@
       "ERR_PASSWORD_TOO_SHORT": "Password must be at least 6 characters long.",
       "ERR_TENANT_SLUG_TAKEN": "This organization slug is already taken by another company.",
       "ERR_TENANT_REGISTER_FAILED": "Could not provision the organization on the server. Please verify details and retry.",
-      "ERR_TENANT_SYNC_FAILED": "Could not sync your company to the server ({reason}); signed in on this device only and changes will not be saved to the server."
+      "ERR_TENANT_SYNC_FAILED": "Could not sync your company to the server ({reason}); signed in on this device only and changes will not be saved to the server.",
+      "ERR_STAFF_EMAIL_INVALID": "Please enter a valid email address.",
+      "ERR_OTP_RATE_LIMITED": "Too many verification code requests. Please wait {seconds} seconds and try again.",
+      "ERR_OTP_INVALID": "The verification code is invalid or maximum attempts have been reached.",
+      "ERR_OTP_EXPIRED": "This verification code has expired (10 minutes). Please request a new code.",
+      "ERR_OTP_ISSUE_FAILED": "Failed to generate verification code on the server. Please try again.",
+      "ERR_EMAIL_NOT_VERIFIED": "Please verify your email address first using the 6-digit verification code.",
+      "ERR_EMAIL_SEND_FAILED": "Could not send email right now. Please try again later.",
+      "ERR_EMAIL_NOT_CONFIGURED": "Email delivery service is not configured on the server.",
+      "ERR_PASSWORD_TOO_WEAK": "Password is too weak: it must be at least {minLength} characters and contain both letters and numbers.",
+      "ERR_AMBIGUOUS_EMAIL_ACCOUNT": "This email is linked to multiple accounts; please contact system support."
     },
     "STAFF": {
       "ERR_STAFF_NAME_REQUIRED": "Please enter the employee's full name.",
