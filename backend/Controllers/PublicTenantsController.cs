@@ -22,17 +22,20 @@ public class PublicTenantsController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly ILogger<PublicTenantsController> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRefreshTokenService? _refreshTokenService;
 
     public PublicTenantsController(
         AppDbContext dbContext,
         IConfiguration configuration,
         ILogger<PublicTenantsController> logger,
-        ITenantSequenceGenerator sequenceGenerator)
+        ITenantSequenceGenerator sequenceGenerator,
+        IRefreshTokenService? refreshTokenService = null)
     {
         _dbContext = dbContext;
         _configuration = configuration;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _refreshTokenService = refreshTokenService;
     }
 
     /// <summary>
@@ -294,6 +297,10 @@ public class PublicTenantsController : ControllerBase
 
             // Generate JWT Token for Immediate Frictionless Login
             var token = GenerateOnboardingToken(user, tenant);
+            if (_refreshTokenService != null)
+            {
+                await _refreshTokenService.IssueRefreshCookieAsync(HttpContext, user.Id, tenant.Id, ct: ct);
+            }
 
             return Created(string.Empty, new
             {

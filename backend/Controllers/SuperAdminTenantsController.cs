@@ -22,6 +22,7 @@ public class SuperAdminTenantsController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IRefreshTokenService? _refreshTokenService;
 
     public SuperAdminTenantsController(
         ITenantFeatureService featureService,
@@ -31,7 +32,8 @@ public class SuperAdminTenantsController : ControllerBase
         ILogger<SuperAdminTenantsController> logger,
         IConfiguration configuration,
         ITenantSequenceGenerator sequenceGenerator,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IRefreshTokenService? refreshTokenService = null)
     {
         _featureService = featureService;
         _featureGateService = featureGateService;
@@ -41,6 +43,7 @@ public class SuperAdminTenantsController : ControllerBase
         _configuration = configuration;
         _sequenceGenerator = sequenceGenerator;
         _realtimePublisher = realtimePublisher;
+        _refreshTokenService = refreshTokenService;
     }
 
     private bool IsCallerPlatformSuperAdmin()
@@ -748,6 +751,11 @@ public class SuperAdminTenantsController : ControllerBase
             await _dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
 
+            if (!tenant.IsActive && _refreshTokenService != null)
+            {
+                await _refreshTokenService.RevokeAllForTenantAsync(tenant.Id, "TENANT_SUSPENDED", ct);
+            }
+
             await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
             if (_realtimePublisher != null && tenant.Id != Guid.Empty)
             {
@@ -849,6 +857,12 @@ public class SuperAdminTenantsController : ControllerBase
         tenant.IsActive = !tenant.IsActive;
         tenant.UpdatedAt = DateTime.UtcNow;
         await _dbContext.SaveChangesAsync(ct);
+
+        if (!tenant.IsActive && _refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForTenantAsync(tenant.Id, "TENANT_SUSPENDED", ct);
+        }
+
         await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
         if (_realtimePublisher != null && tenant.Id != Guid.Empty)
         {
@@ -911,6 +925,11 @@ public class SuperAdminTenantsController : ControllerBase
         });
 
         await _dbContext.SaveChangesAsync(ct);
+
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(owner.Id, "ADMIN_PASSWORD_RESET_ISSUED", ct);
+        }
 
         return Ok(new
         {
@@ -1107,6 +1126,9 @@ public class SuperAdminTenantsController : ControllerBase
             isSupportSession: true,
             supportTokenId: matchedSupportToken?.Id,
             lifetime: TimeSpan.FromMinutes(30));
+
+        // Do not issue or preserve a long-lived refresh cookie during a 30-minute Read-Only support session
+        _refreshTokenService?.ClearRefreshCookie(HttpContext);
 
         return Ok(new
         {

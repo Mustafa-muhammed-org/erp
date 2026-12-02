@@ -20,17 +20,20 @@ public class UsersController : ControllerBase
     private readonly ITenantPlanService _planService;
     private readonly IAuditLogService _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IRefreshTokenService? _refreshTokenService;
 
     public UsersController(
         AppDbContext context,
         ITenantPlanService planService,
         IAuditLogService auditLogService,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IRefreshTokenService? refreshTokenService = null)
     {
         _context = context;
         _planService = planService;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
+        _refreshTokenService = refreshTokenService;
     }
 
     private sealed record WarehouseBranchInfo(Guid Id, Guid? TenantId, string Code, string Name);
@@ -588,6 +591,12 @@ public class UsersController : ControllerBase
             tenantIdOverride: targetUser.TenantId ?? callerTenantId);
 
         await _context.SaveChangesAsync(ct);
+
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "USER_DELETED", ct);
+        }
+
         await transaction.CommitAsync(ct);
 
         return Ok(new { success = true });
@@ -634,6 +643,11 @@ public class UsersController : ControllerBase
             tenantIdOverride: targetUser.TenantId ?? callerTenantId);
 
         await _context.SaveChangesAsync(ct);
+
+        if (!targetUser.IsActive && _refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "USER_DEACTIVATED", ct);
+        }
 
         return Ok(new { success = true, isActive = targetUser.IsActive });
     }

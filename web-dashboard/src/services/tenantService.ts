@@ -508,6 +508,7 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   try {
     const res = await fetch('/api/v1/public/tenants/register', {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         companyName: input.companyName.trim(),
@@ -1466,6 +1467,7 @@ export async function syncLocalTenantToServer(
   try {
     const res = await fetch('/api/v1/public/tenants/register', {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         companyName: tenant.name,

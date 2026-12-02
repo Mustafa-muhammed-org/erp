@@ -35,6 +35,22 @@ window.addEventListener(
   true
 );
 
+// Auto-reload cleanly when a newly deployed build invalidates old lazy-loaded JS chunks
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  try {
+    const lastReloadRaw = sessionStorage.getItem('zilox_preload_reload_at');
+    const lastReloadAt = lastReloadRaw ? Number(lastReloadRaw) : 0;
+    const now = Date.now();
+    if (!Number.isFinite(lastReloadAt) || now - lastReloadAt > 10_000) {
+      sessionStorage.setItem('zilox_preload_reload_at', String(now));
+      window.location.reload();
+    }
+  } catch {
+    window.location.reload();
+  }
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>

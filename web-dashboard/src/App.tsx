@@ -51,7 +51,15 @@ import {
 import { SettingsProvider, useSettings } from './context/settings-context';
 import { getTranslation } from './lib/i18n';
 import { toLatinDigits, formatLatinNumber } from './lib/formatters';
-import { getStoredJwtToken, getTenantAuthHeaders, saveStoredJwtToken } from './lib/api-client';
+import {
+  getStoredJwtToken,
+  getTenantAuthHeaders,
+  isJwtExpiringSoon,
+  isJwtSupportSession,
+  logoutRemoteSession,
+  saveStoredJwtToken,
+  silentRefreshSession,
+} from './lib/api-client';
 import CommandPaletteModal from './components/modals/CommandPaletteModal';
 import MiniSparkline from './components/ui/MiniSparkline';
 import { parseDateSafely } from './utils/dateFormatter';
@@ -428,12 +436,25 @@ function DashboardApp() {
   }, [currentUser]);
 
   useEffect(() => {
-    const onRequireRelogin = () => {
-      handleLogout();
+    const onRequireRelogin = (e: Event) => {
+      const code = (e as CustomEvent<{ errorCode?: string }>)?.detail?.errorCode || 'ERR_UNAUTHORIZED';
+      handleLogout(code);
     };
     window.addEventListener('zilox_require_relogin', onRequireRelogin);
     return () => window.removeEventListener('zilox_require_relogin', onRequireRelogin);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser || currentUser.isSupportSession) return;
+    const timer = window.setInterval(() => {
+      const token = getStoredJwtToken();
+      if (!token || isJwtSupportSession(token)) return;
+      if (isJwtExpiringSoon(token, 20 * 60 * 1000)) {
+        void silentRefreshSession();
+      }
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [currentUser]);
 
   const purgeTenantLocalCaches = () => {
     setProducts([]);
@@ -454,7 +475,8 @@ function DashboardApp() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = (reasonCode?: unknown) => {
+    void logoutRemoteSession();
     resetAllClientTenantState();
     sessionStorage.removeItem('zilox_impersonating_superadmin_token');
     setImpersonatingSuperAdminProfile(null);
@@ -463,6 +485,18 @@ function DashboardApp() {
     purgeTenantLocalCaches();
     setSelectedWarehouseId('ALL');
     navigateToPublic('login');
+
+    const code = typeof reasonCode === 'string' && reasonCode ? reasonCode : '';
+    if (code) {
+      const msg =
+        getTranslation(lang, `errors.ERR.AUTH.${code}`, '') ||
+        getTranslation(lang, `errors.ERR.SECURITY.${code}`, '') ||
+        getTranslation(lang, `errors.ERR.PRIVACY.${code}`, '') ||
+        getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
+      showToast(msg);
+      return;
+    }
+
     showToast(isAr ? 'تم تسجيل الخروج بنجاح' : 'Signed out successfully');
   };
 

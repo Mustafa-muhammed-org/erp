@@ -130,6 +130,7 @@ builder.Services.AddScoped<ITenantSequenceGenerator, TenantSequenceGenerator>();
 builder.Services.AddScoped<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
 builder.Services.AddScoped<ITenantResetService, TenantResetService>();
+builder.Services.AddScoped<IRefreshTokenService, RefreshTokenService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 builder.Services.AddScoped<IDefectiveItemsService, DefectiveItemsService>();
 
@@ -754,6 +755,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("43_loyalty_rewards_catalog_toggle.sql");
                 RunScriptSafe("44_defective_items_quarantine.sql");
                 RunScriptSafe("45_tenant_sequences.sql");
+                RunScriptSafe("46_user_refresh_tokens.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -928,6 +930,37 @@ using (var scope = app.Services.CreateScope())
             catch (Exception ex)
             {
                 logger.LogWarning(ex, "Reset-aware trigger reconciliation warning (non-fatal).");
+            }
+
+            // Always ensure user_refresh_tokens table exists (runs regardless of DB init state)
+            try
+            {
+                ExecRaw(@"
+                    CREATE TABLE IF NOT EXISTS user_refresh_tokens (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        tenant_id UUID NULL REFERENCES tenants(id),
+                        token_hash VARCHAR(128) NOT NULL,
+                        family_id UUID NOT NULL,
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        revoked_at TIMESTAMPTZ NULL,
+                        replaced_by_hash VARCHAR(128) NULL,
+                        revoked_reason VARCHAR(100) NULL
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_user_refresh_tokens_token_hash
+                        ON user_refresh_tokens (token_hash);
+                    CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_tenant_user_active
+                        ON user_refresh_tokens (tenant_id, user_id, expires_at DESC)
+                        WHERE revoked_at IS NULL;
+                    CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_user_active
+                        ON user_refresh_tokens (user_id, expires_at DESC)
+                        WHERE revoked_at IS NULL;
+                ");
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "user_refresh_tokens always-run DDL warning (non-fatal).");
             }
 
             // Always ensure warehouse_shelves table exists (runs regardless of DB init state)

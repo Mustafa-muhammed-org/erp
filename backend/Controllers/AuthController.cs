@@ -18,15 +18,18 @@ public class AuthController : ControllerBase
     private readonly AppDbContext _context;
     private readonly IConfiguration _configuration;
     private readonly IPlanEntitlementResolver? _entitlementResolver;
+    private readonly IRefreshTokenService? _refreshTokenService;
 
     public AuthController(
         AppDbContext context,
         IConfiguration configuration,
-        IPlanEntitlementResolver? entitlementResolver = null)
+        IPlanEntitlementResolver? entitlementResolver = null,
+        IRefreshTokenService? refreshTokenService = null)
     {
         _context = context;
         _configuration = configuration;
         _entitlementResolver = entitlementResolver;
+        _refreshTokenService = refreshTokenService;
     }
     private static readonly List<NavigationPermissionItemDto> FullNavigationSchema = new()
     {
@@ -85,29 +88,32 @@ public class AuthController : ControllerBase
             var dbUser = await query.FirstOrDefaultAsync();
             if (dbUser != null)
             {
-                var role = dbUser.Role;
-                var profile = BuildUserProfile(role);
-                profile.Id = dbUser.Id.ToString();
-                profile.Username = dbUser.Username.Contains('@') ? dbUser.Username : $"{dbUser.Username}@{dbUser.Tenant?.Slug ?? currentTenantSlug ?? ""}";
-                profile.FullName = dbUser.FullName;
-                profile.Email = dbUser.Email ?? $"{dbUser.Username}@zilox.com";
-                profile.Role = dbUser.Role;
-                profile.BranchId = dbUser.BranchId;
-                profile.BranchName = dbUser.BranchId == "ALL" ? "كافة الفروع والمستودعات" : (string.IsNullOrWhiteSpace(dbUser.BranchId) ? null : $"فرع {dbUser.BranchId}");
-                profile.TenantId = dbUser.TenantId?.ToString() ?? currentTenantId ?? string.Empty;
-                profile.TenantSlug = dbUser.Tenant?.Slug ?? currentTenantSlug ?? string.Empty;
-                profile.TenantName = dbUser.Tenant?.Name ?? (profile.TenantSlug == "m" ? "مؤسسة مصطفى للتجارة والحلول البرمجية" : "المنشأة المسجلة");
-                profile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
-                if (dbUser.Tenant != null)
+                if (!dbUser.IsActive)
                 {
-                    var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(dbUser.Tenant);
-                    dbUser.Tenant.PlanType = effectivePlan;
-                    dbUser.Tenant.Plan = PlanEntitlementsRegistry.ToCanonicalTierName(effectivePlan);
-                    profile.BusinessPreset = dbUser.Tenant.BusinessPreset;
-                    profile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(dbUser.Tenant.BusinessPreset);
-                    profile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(dbUser.Tenant.Features, effectivePlan);
-                    profile.Entitlements = (_entitlementResolver ?? new PlanEntitlementResolver(_context)).ResolveForTenant(dbUser.Tenant);
+                    if (_refreshTokenService != null)
+                    {
+                        await _refreshTokenService.RevokeAllForUserAsync(dbUser.Id, "USER_INACTIVE", HttpContext.RequestAborted);
+                        _refreshTokenService.ClearRefreshCookie(HttpContext);
+                    }
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_ACCOUNT_INACTIVE" });
                 }
+
+                if (dbUser.Tenant != null && !dbUser.Tenant.IsActive)
+                {
+                    if (_refreshTokenService != null)
+                    {
+                        await _refreshTokenService.RevokeAllForTenantAsync(dbUser.Tenant.Id, "TENANT_SUSPENDED", HttpContext.RequestAborted);
+                        _refreshTokenService.ClearRefreshCookie(HttpContext);
+                    }
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_TENANT_SUSPENDED" });
+                }
+
+                if (dbUser.Role == UserRole.PlatformSuperAdmin && dbUser.TenantId == null)
+                {
+                    return Ok(BuildPlatformSuperAdminProfile(dbUser));
+                }
+
+                var profile = await BuildLiveDbUserProfileAsync(dbUser, dbUser.Tenant, currentTenantSlug, HttpContext.RequestAborted);
                 return Ok(profile);
             }
         }
@@ -478,7 +484,7 @@ public class AuthController : ControllerBase
                 }
                 platformDbUser.LastLoginAt = DateTime.UtcNow;
                 await _context!.SaveChangesAsync(ct);
-                return Ok(BuildPlatformSuperAdminLoginResponse(platformDbUser));
+                return Ok(await BuildPlatformSuperAdminLoginResponseAsync(platformDbUser, ct));
             }
 
             return Unauthorized(new { success = false, errorCode = "ERR_INVALID_CREDENTIALS" });
@@ -636,7 +642,7 @@ public class AuthController : ControllerBase
 
             dbUser.LastLoginAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(ct);
-            return Ok(BuildPlatformSuperAdminLoginResponse(dbUser));
+            return Ok(await BuildPlatformSuperAdminLoginResponseAsync(dbUser, ct));
         }
 
         if (dbTenant != null)
@@ -686,38 +692,13 @@ public class AuthController : ControllerBase
         dbUser.LastLoginAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
 
-        var dbPermissions = await _context.UserPermissions
-            .Where(up => up.UserId == dbUser.Id)
-            .Select(up => up.PermissionCode)
-            .ToListAsync(ct);
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.IssueRefreshCookieAsync(HttpContext, dbUser.Id, dbUser.TenantId, ct: ct);
+        }
 
         var effectiveTenant = dbTenant ?? dbUser.Tenant;
-        var userProfile = BuildUserProfile(dbUser.Role);
-        userProfile.Id = dbUser.Id.ToString();
-        userProfile.Username = effectiveTenant != null && !dbUser.Username.Contains('@')
-            ? $"{dbUser.Username}@{effectiveTenant.Slug}"
-            : dbUser.Username;
-        userProfile.FullName = dbUser.FullName;
-        userProfile.Email = dbUser.Email ?? $"{dbUser.Username}@{(effectiveTenant?.Slug ?? "zilox")}.zilox.com";
-        userProfile.Role = dbUser.Role;
-        userProfile.BranchId = dbUser.BranchId;
-        userProfile.BranchName = dbUser.BranchId == "ALL" ? "كافة الفروع والمستودعات" : (string.IsNullOrWhiteSpace(dbUser.BranchId) ? null : $"فرع {dbUser.BranchId}");
-        userProfile.TenantId = effectiveTenant?.Id.ToString() ?? dbUser.TenantId?.ToString() ?? string.Empty;
-        userProfile.TenantSlug = effectiveTenant?.Slug ?? string.Empty;
-        userProfile.TenantName = effectiveTenant?.Name ?? string.Empty;
-        userProfile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
-        if (effectiveTenant != null)
-        {
-            var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(effectiveTenant);
-            userProfile.BusinessPreset = effectiveTenant.BusinessPreset;
-            userProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(effectiveTenant.BusinessPreset);
-            userProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(effectiveTenant.Features, effectivePlan);
-        }
-
-        if (dbPermissions != null && dbPermissions.Count > 0)
-        {
-            userProfile.PermissionsList = dbPermissions;
-        }
+        var userProfile = await BuildLiveDbUserProfileAsync(dbUser, effectiveTenant, null, ct);
 
         var token = GenerateJwtToken(userProfile);
         var permittedNav = FullNavigationSchema
@@ -733,9 +714,127 @@ public class AuthController : ControllerBase
         });
     }
 
-    private LoginResponseDto BuildPlatformSuperAdminLoginResponse(User? platformDbUser)
+    [HttpPost("refresh")]
+    [HttpPost("/api/auth/refresh")]
+    [AllowAnonymous]
+    public async Task<ActionResult<LoginResponseDto>> RefreshSession(CancellationToken ct = default)
     {
-        var superAdminProfile = new UserProfileDto
+        if (_refreshTokenService is null)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, errorCode = "ERR_UNKNOWN" });
+        }
+
+        var rotation = await _refreshTokenService.RotateFromCookieAsync(HttpContext, ct);
+        if (!rotation.Success || rotation.User is null)
+        {
+            return StatusCode(rotation.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = rotation.ErrorCode ?? "ERR_UNAUTHORIZED",
+                domain = rotation.Domain ?? "SECURITY"
+            });
+        }
+
+        var dbUser = rotation.User;
+        if (dbUser.Role == UserRole.PlatformSuperAdmin && dbUser.TenantId == null)
+        {
+            var platformProfile = BuildPlatformSuperAdminProfile(dbUser);
+            var platformToken = GenerateJwtToken(platformProfile);
+            return Ok(new LoginResponseDto
+            {
+                Token = platformToken,
+                ExpiresAt = DateTime.UtcNow.AddHours(8),
+                User = platformProfile,
+                PermittedNavigation = new List<NavigationPermissionItemDto>()
+            });
+        }
+
+        var profile = await BuildLiveDbUserProfileAsync(dbUser, dbUser.Tenant, null, ct);
+        var jwt = GenerateJwtToken(profile);
+        var nav = FullNavigationSchema
+            .Where(item => profile.PermissionsList.Contains(item.RequiredPermission))
+            .ToList();
+
+        return Ok(new LoginResponseDto
+        {
+            Token = jwt,
+            ExpiresAt = DateTime.UtcNow.AddHours(8),
+            User = profile,
+            PermittedNavigation = nav
+        });
+    }
+
+    [HttpPost("logout")]
+    [HttpPost("/api/auth/logout")]
+    [AllowAnonymous]
+    public async Task<ActionResult> LogoutSession(CancellationToken ct = default)
+    {
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeCookieTokenAsync(HttpContext, "LOGOUT", ct);
+
+            var rawUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                            ?? User.FindFirst("sub")?.Value;
+            if (Guid.TryParse(rawUserId, out var userId) && userId != Guid.Empty)
+            {
+                await _refreshTokenService.RevokeAllForUserAsync(userId, "LOGOUT", ct);
+            }
+        }
+
+        return Ok(new { success = true });
+    }
+
+    private async Task<UserProfileDto> BuildLiveDbUserProfileAsync(
+        User dbUser,
+        Tenant? effectiveTenant,
+        string? fallbackTenantSlug,
+        CancellationToken ct)
+    {
+        var userProfile = BuildUserProfile(dbUser.Role);
+        userProfile.Id = dbUser.Id.ToString();
+        userProfile.Username = effectiveTenant != null && !dbUser.Username.Contains('@')
+            ? $"{dbUser.Username}@{effectiveTenant.Slug}"
+            : (!string.IsNullOrWhiteSpace(fallbackTenantSlug) && !dbUser.Username.Contains('@')
+                ? $"{dbUser.Username}@{fallbackTenantSlug}"
+                : dbUser.Username);
+        userProfile.FullName = dbUser.FullName;
+        userProfile.Email = dbUser.Email ?? $"{dbUser.Username}@{(effectiveTenant?.Slug ?? fallbackTenantSlug ?? "zilox")}.zilox.com";
+        userProfile.Role = dbUser.Role;
+        userProfile.BranchId = dbUser.BranchId;
+        userProfile.BranchName = dbUser.BranchId == "ALL" ? "كافة الفروع والمستودعات" : (string.IsNullOrWhiteSpace(dbUser.BranchId) ? null : $"فرع {dbUser.BranchId}");
+        userProfile.TenantId = effectiveTenant?.Id.ToString() ?? dbUser.TenantId?.ToString() ?? string.Empty;
+        userProfile.TenantSlug = effectiveTenant?.Slug ?? fallbackTenantSlug ?? string.Empty;
+        userProfile.TenantName = effectiveTenant?.Name ?? string.Empty;
+        userProfile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
+        userProfile.AvatarUrl = dbUser.AvatarUrl;
+
+        if (effectiveTenant != null)
+        {
+            var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(effectiveTenant);
+            effectiveTenant.PlanType = effectivePlan;
+            effectiveTenant.Plan = PlanEntitlementsRegistry.ToCanonicalTierName(effectivePlan);
+            userProfile.BusinessPreset = effectiveTenant.BusinessPreset;
+            userProfile.BusinessPresetName = BusinessPresetFactory.GetPresetArabicName(effectiveTenant.BusinessPreset);
+            userProfile.Features = PlanEntitlementsRegistry.SyncCompanyFeaturesForPlan(effectiveTenant.Features, effectivePlan);
+            userProfile.Entitlements = (_entitlementResolver ?? new PlanEntitlementResolver(_context)).ResolveForTenant(effectiveTenant);
+        }
+
+        var dbPermissions = await _context.UserPermissions
+            .IgnoreQueryFilters()
+            .Where(up => up.UserId == dbUser.Id)
+            .Select(up => up.PermissionCode)
+            .ToListAsync(ct);
+
+        if (dbPermissions != null && dbPermissions.Count > 0)
+        {
+            userProfile.PermissionsList = dbPermissions;
+        }
+
+        return userProfile;
+    }
+
+    private UserProfileDto BuildPlatformSuperAdminProfile(User? platformDbUser) =>
+        new()
         {
             Id = platformDbUser?.Id.ToString() ?? "00000000-0000-0000-0000-000000000001",
             Username = "superadmin",
@@ -755,6 +854,7 @@ public class AuthController : ControllerBase
             DefaultRoute = "/super-admin/tenants",
             CanViewCostPrice = false,
             IsReadOnlyCatalog = true,
+            AvatarUrl = platformDbUser?.AvatarUrl,
             BusinessPreset = BusinessPreset.Custom,
             BusinessPresetName = "لوحة تحكم المنصة",
             Features = new CompanyFeatures
@@ -772,11 +872,20 @@ public class AuthController : ControllerBase
             }
         };
 
+    private async Task<LoginResponseDto> BuildPlatformSuperAdminLoginResponseAsync(User? platformDbUser, CancellationToken ct = default)
+    {
+        var superAdminProfile = BuildPlatformSuperAdminProfile(platformDbUser);
+
+        if (_refreshTokenService != null && platformDbUser != null)
+        {
+            await _refreshTokenService.IssueRefreshCookieAsync(HttpContext, platformDbUser.Id, null, ct: ct);
+        }
+
         var platformToken = GenerateJwtToken(superAdminProfile);
         return new LoginResponseDto
         {
             Token = platformToken,
-            ExpiresAt = DateTime.UtcNow.AddHours(12),
+            ExpiresAt = DateTime.UtcNow.AddHours(8),
             User = superAdminProfile,
             PermittedNavigation = new List<NavigationPermissionItemDto>()
         };
@@ -1475,6 +1584,11 @@ public class AuthController : ControllerBase
 
         await _context.SaveChangesAsync(ct);
 
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "PASSWORD_RESET", ct);
+        }
+
         return await AuthenticateDbUserAsync(targetUser, targetUser.Tenant, cleanNewPassword, ct);
     }
 
@@ -1596,6 +1710,9 @@ public class AuthController : ControllerBase
             isSupportSession: true,
             supportTokenId: matchedSupportToken?.Id,
             lifetime: TimeSpan.FromMinutes(30));
+
+        // Do not issue or keep a long-lived refresh cookie inside a 30-minute Read-Only support session
+        _refreshTokenService?.ClearRefreshCookie(HttpContext);
 
         return Ok(new
         {

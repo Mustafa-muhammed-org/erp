@@ -80,6 +80,7 @@ public class AppDbContext : DbContext
     public DbSet<PlatformBillingPayment> PlatformBillingPayments => Set<PlatformBillingPayment>();
     public DbSet<TenantSequence> TenantSequences => Set<TenantSequence>();
     public DbSet<DefectiveItem> DefectiveItems => Set<DefectiveItem>();
+    public DbSet<UserRefreshToken> UserRefreshTokens => Set<UserRefreshToken>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -795,6 +796,18 @@ public class AppDbContext : DbContext
         {
             entity.HasIndex(ts => new { ts.TenantId, ts.EntityKey }).IsUnique();
             entity.HasIndex(ts => ts.TenantId);
+        });
+
+        modelBuilder.Entity<UserRefreshToken>(entity =>
+        {
+            entity.HasIndex(rt => rt.TokenHash).IsUnique();
+            entity.HasIndex(rt => new { rt.TenantId, rt.UserId, rt.ExpiresAt });
+            entity.HasIndex(rt => new { rt.UserId, rt.ExpiresAt });
+
+            entity.HasOne(rt => rt.User)
+                .WithMany()
+                .HasForeignKey(rt => rt.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

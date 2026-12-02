@@ -24,17 +24,20 @@ public class SuperAdminOperationsController : ControllerBase
     private readonly IFeatureGateService _featureGateService;
     private readonly IConnectionMultiplexer? _redis;
     private readonly ILogger<SuperAdminOperationsController> _logger;
+    private readonly IRefreshTokenService? _refreshTokenService;
 
     public SuperAdminOperationsController(
         AppDbContext dbContext,
         IFeatureGateService featureGateService,
         ILogger<SuperAdminOperationsController> logger,
-        IConnectionMultiplexer? redis = null)
+        IConnectionMultiplexer? redis = null,
+        IRefreshTokenService? refreshTokenService = null)
     {
         _dbContext = dbContext;
         _featureGateService = featureGateService;
         _logger = logger;
         _redis = redis;
+        _refreshTokenService = refreshTokenService;
     }
 
     private bool IsCallerPlatformSuperAdmin()
@@ -150,6 +153,11 @@ public class SuperAdminOperationsController : ControllerBase
 
         await _dbContext.SaveChangesAsync(ct);
 
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(user.Id, "ADMIN_PASSWORD_RESET_ISSUED", ct);
+        }
+
         return Ok(new
         {
             success = true,
@@ -178,6 +186,11 @@ public class SuperAdminOperationsController : ControllerBase
 
         user.IsActive = !user.IsActive;
         await _dbContext.SaveChangesAsync(ct);
+
+        if (!user.IsActive && _refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(user.Id, "USER_SUSPENDED_BY_PLATFORM", ct);
+        }
 
         return Ok(new
         {

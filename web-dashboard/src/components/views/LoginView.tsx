@@ -105,8 +105,9 @@ export default function LoginView({
 
     // 1. Try Backend Authentication API First
     try {
-      const postLogin = () => fetch('/api/v1/auth/login', {
+      const postLogin = () => fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanUser, password: cleanPassword })
       });
@@ -198,6 +199,7 @@ export default function LoginView({
     try {
       const res = await fetch('/api/v1/auth/complete-password-reset', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier: resetIdentifier,

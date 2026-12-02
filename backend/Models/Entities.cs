@@ -3545,3 +3545,43 @@ public class TenantSequence
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+[Table("user_refresh_tokens")]
+public class UserRefreshToken : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("user_id")]
+    public Guid UserId { get; set; }
+    public User? User { get; set; }
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [MaxLength(128)]
+    [Column("token_hash")]
+    public string TokenHash { get; set; } = string.Empty;
+
+    [Column("family_id")]
+    public Guid FamilyId { get; set; }
+
+    [Column("expires_at")]
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("revoked_at")]
+    public DateTimeOffset? RevokedAt { get; set; }
+
+    [MaxLength(128)]
+    [Column("replaced_by_hash")]
+    public string? ReplacedByHash { get; set; }
+
+    [MaxLength(100)]
+    [Column("revoked_reason")]
+    public string? RevokedReason { get; set; }
+}

@@ -89,6 +89,8 @@ export interface UserProfile {
   defaultRoute: string;
   canViewCostPrice: boolean;
   isReadOnlyCatalog: boolean;
+  isSupportSession?: boolean;
+  supportAccessMode?: string;
   avatarUrl?: string;
   avatarId?: string;
   preferredLanguage?: 'ar' | 'en' | 'ku';

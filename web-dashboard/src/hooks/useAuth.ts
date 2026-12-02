@@ -1,7 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import { UserProfile, CompanyFeatures } from '../types/rbac';
 import { getStoredAuthSession, safeSet, KEYS } from '../services/storageService';
-import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
+import {
+  getStoredJwtToken,
+  getTenantAuthHeaders,
+  isJwtExpiringSoon,
+  isJwtSupportSession,
+  silentRefreshSession,
+  triggerSessionExpiredLogout,
+} from '../lib/api-client';
 import { queryClient } from './useUsersQuery';
 
 export interface LiveAuthEntitlements {
@@ -158,7 +165,54 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
     const run = async () => {
       lastAuthMeFetchAt = Date.now();
       try {
-        const res = await fetch('/api/auth/me', { headers: getTenantAuthHeaders() });
+        const storedBefore = getStoredAuthSession();
+        const supportMode = Boolean(storedBefore?.isSupportSession || isJwtSupportSession(token));
+
+        if (!supportMode && isJwtExpiringSoon(token, 15 * 60 * 1000)) {
+          await silentRefreshSession();
+        }
+
+        let res = await fetch('/api/auth/me', {
+          headers: getTenantAuthHeaders(),
+          credentials: 'include',
+        });
+
+        if (res.status === 401) {
+          if (supportMode) {
+            triggerSessionExpiredLogout('ERR_UNAUTHORIZED');
+            return;
+          }
+
+          const refreshed = await silentRefreshSession();
+          if (!refreshed) {
+            triggerSessionExpiredLogout('ERR_UNAUTHORIZED');
+            return;
+          }
+
+          res = await fetch('/api/auth/me', {
+            headers: getTenantAuthHeaders(),
+            credentials: 'include',
+          });
+        }
+
+        if (res.status === 401) {
+          triggerSessionExpiredLogout('ERR_UNAUTHORIZED');
+          return;
+        }
+
+        if (res.status === 403) {
+          const errData = await res.json().catch(() => null);
+          const code = errData?.errorCode;
+          if (
+            code === 'ERR_ACCOUNT_INACTIVE' ||
+            code === 'ERR_TENANT_SUSPENDED' ||
+            code === 'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED'
+          ) {
+            triggerSessionExpiredLogout(code);
+          }
+          return;
+        }
+
         if (!res.ok) return;
         const data = await res.json();
         if (data?.entitlements) {
@@ -168,12 +222,15 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
           );
         }
         const storedProfile = getStoredAuthSession();
-        if (data?.features && storedProfile) {
+        if (storedProfile && (data?.features || data?.entitlements || Array.isArray(data?.permissions) || Array.isArray(data?.permissionsList))) {
+          const livePermissions = Array.isArray(data?.permissions)
+            ? data.permissions
+            : (Array.isArray(data?.permissionsList) ? data.permissionsList : storedProfile.permissions);
           const updatedProfile: UserProfile = {
             ...storedProfile,
-            features: data.features,
-            plan: data.entitlements?.planTier || (storedProfile as any).plan,
-            ...(Array.isArray(data?.permissions) ? { permissions: data.permissions } : {}),
+            ...(data?.features ? { features: data.features } : {}),
+            plan: data?.entitlements?.planTier || (storedProfile as any).plan,
+            ...(livePermissions ? { permissions: livePermissions } : {}),
             ...(data?.role ? { role: data.role } : {}),
           };
           if (hasSessionEntitlementChanges(storedProfile, updatedProfile)) {
