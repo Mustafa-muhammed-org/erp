@@ -6,13 +6,14 @@ import {
   HttpTransportType,
   LogLevel,
 } from '@microsoft/signalr';
-import { getStoredJwtToken } from '../lib/api-client';
+import { getStoredJwtToken, performImmediateLockout } from '../lib/api-client';
 
 export type RealtimeEventType =
   | 'INVENTORY_UPDATED'
   | 'INVOICE_OR_TREASURY_UPDATED'
   | 'LOYALTY_UPDATED'
-  | 'ENTITLEMENTS_UPDATED';
+  | 'ENTITLEMENTS_UPDATED'
+  | 'FORCE_LOGOUT';
 
 export interface ZiloxRealtimeEventPayload {
   eventType: RealtimeEventType | string;
@@ -183,6 +184,11 @@ export const ZiloxRealtimeProvider: React.FC<{ children: React.ReactNode }> = ({
 
       connection.on('ZiloxRealtimeEvent', (payload: ZiloxRealtimeEventPayload) => {
         if (disposed || !payload?.eventType) return;
+        if (payload.eventType === 'FORCE_LOGOUT') {
+          void disposeZiloxRealtimeConnection();
+          performImmediateLockout(payload.entityId || 'ERR_ACCOUNT_DISABLED');
+          return;
+        }
         scheduleCoalescedDispatch(payload);
       });
 

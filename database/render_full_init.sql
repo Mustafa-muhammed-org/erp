@@ -2288,3 +2288,10 @@ CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_tenant_user_active
 CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_user_active
     ON user_refresh_tokens (user_id, expires_at DESC)
     WHERE revoked_at IS NULL;
+
+-- Instant Session Revocation Security Stamps
+ALTER TABLE IF EXISTS users
+    ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
+
+ALTER TABLE IF EXISTS tenants
+    ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');

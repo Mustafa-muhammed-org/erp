@@ -41,6 +41,10 @@ public class UserProfileDto
     public string BusinessPresetName { get; set; } = string.Empty;
     public CompanyFeatures Features { get; set; } = new();
     public AuthEntitlementsDto? Entitlements { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SecurityStamp { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? TenantSecurityStamp { get; set; }
 }
 
 public class NavigationPermissionItemDto

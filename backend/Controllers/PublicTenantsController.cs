@@ -363,6 +363,8 @@ public class PublicTenantsController : ControllerBase
             new(ClaimTypes.Role, "SuperAdmin"),
             new("full_name", user.FullName),
             new("branch_id", user.BranchId),
+            new("security_stamp", user.SecurityStamp),
+            new("tenant_security_stamp", tenant.SecurityStamp),
             new("Permission", Permissions.DashboardView),
             new("Permission", Permissions.InventoryView),
             new("Permission", Permissions.InventoryManage),

@@ -19,17 +19,20 @@ public class AuthController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly IPlanEntitlementResolver? _entitlementResolver;
     private readonly IRefreshTokenService? _refreshTokenService;
+    private readonly ISessionValidationService? _sessionValidationService;
 
     public AuthController(
         AppDbContext context,
         IConfiguration configuration,
         IPlanEntitlementResolver? entitlementResolver = null,
-        IRefreshTokenService? refreshTokenService = null)
+        IRefreshTokenService? refreshTokenService = null,
+        ISessionValidationService? sessionValidationService = null)
     {
         _context = context;
         _configuration = configuration;
         _entitlementResolver = entitlementResolver;
         _refreshTokenService = refreshTokenService;
+        _sessionValidationService = sessionValidationService;
     }
     private static readonly List<NavigationPermissionItemDto> FullNavigationSchema = new()
     {
@@ -772,10 +775,28 @@ public class AuthController : ControllerBase
         if (_refreshTokenService != null)
         {
             await _refreshTokenService.RevokeCookieTokenAsync(HttpContext, "LOGOUT", ct);
+        }
 
-            var rawUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                            ?? User.FindFirst("sub")?.Value;
-            if (Guid.TryParse(rawUserId, out var userId) && userId != Guid.Empty)
+        var rawUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                        ?? User.FindFirst("sub")?.Value;
+        var rawTenantId = User.FindFirst("tenant_id")?.Value
+                          ?? User.FindFirst("TenantId")?.Value;
+        Guid? tenantGuid = Guid.TryParse(rawTenantId, out var parsedTid) && parsedTid != Guid.Empty ? parsedTid : null;
+
+        if (Guid.TryParse(rawUserId, out var userId) && userId != Guid.Empty)
+        {
+            if (_sessionValidationService != null)
+            {
+                var newStamp = await _sessionValidationService.RotateUserStampInTransactionAsync(userId, "LOGOUT", ct);
+                await _sessionValidationService.FinalizeUserInvalidationAsync(
+                    userId,
+                    isActive: true,
+                    newStamp,
+                    tenantGuid,
+                    "ERR_SESSION_REVOKED",
+                    ct);
+            }
+            else if (_refreshTokenService != null)
             {
                 await _refreshTokenService.RevokeAllForUserAsync(userId, "LOGOUT", ct);
             }
@@ -807,9 +828,11 @@ public class AuthController : ControllerBase
         userProfile.TenantName = effectiveTenant?.Name ?? string.Empty;
         userProfile.DefaultWarehouseId = dbUser.DefaultWarehouseId;
         userProfile.AvatarUrl = dbUser.AvatarUrl;
+        userProfile.SecurityStamp = dbUser.SecurityStamp;
 
         if (effectiveTenant != null)
         {
+            userProfile.TenantSecurityStamp = effectiveTenant.SecurityStamp;
             var effectivePlan = PlanEntitlementsRegistry.ResolveEffectivePlan(effectiveTenant);
             effectiveTenant.PlanType = effectivePlan;
             effectiveTenant.Plan = PlanEntitlementsRegistry.ToCanonicalTierName(effectivePlan);
@@ -855,6 +878,7 @@ public class AuthController : ControllerBase
             CanViewCostPrice = false,
             IsReadOnlyCatalog = true,
             AvatarUrl = platformDbUser?.AvatarUrl,
+            SecurityStamp = platformDbUser?.SecurityStamp,
             BusinessPreset = BusinessPreset.Custom,
             BusinessPresetName = "لوحة تحكم المنصة",
             Features = new CompanyFeatures
@@ -1235,7 +1259,9 @@ public class AuthController : ControllerBase
             new("tenant_slug", user.TenantSlug),
             new("tenant_name", user.TenantName),
             new("default_warehouse_id", user.DefaultWarehouseId ?? string.Empty),
-            new("CanViewCostPrice", user.CanViewCostPrice.ToString().ToLower())
+            new("CanViewCostPrice", user.CanViewCostPrice.ToString().ToLower()),
+            new("security_stamp", user.SecurityStamp ?? string.Empty),
+            new("tenant_security_stamp", user.TenantSecurityStamp ?? string.Empty)
         };
 
         if (isSupportSession)
@@ -1570,7 +1596,10 @@ public class AuthController : ControllerBase
         targetUser.PasswordResetTokenHash = null;
         targetUser.PasswordResetExpiresAt = null;
         targetUser.LastLoginAt = nowUtc;
+        var rotatedStamp = Guid.NewGuid().ToString("N");
+        targetUser.SecurityStamp = rotatedStamp;
 
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
         _context.AuditLogs.Add(new AuditLog
         {
             TenantId = targetUser.TenantId,
@@ -1587,6 +1616,19 @@ public class AuthController : ControllerBase
         if (_refreshTokenService != null)
         {
             await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "PASSWORD_RESET", ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (_sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                targetUser.Id,
+                targetUser.IsActive,
+                rotatedStamp,
+                targetUser.TenantId,
+                "ERR_SESSION_REVOKED",
+                ct);
         }
 
         return await AuthenticateDbUserAsync(targetUser, targetUser.Tenant, cleanNewPassword, ct);

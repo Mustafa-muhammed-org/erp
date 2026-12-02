@@ -123,6 +123,15 @@ function isStoredSupportSession(): boolean {
 
 let inFlightRefreshPromise: Promise<boolean> | null = null;
 let lastReloginDispatchAt = 0;
+let fetchInterceptorInstalled = false;
+
+const IMMEDIATE_LOCKOUT_ERROR_CODES = new Set([
+  'ERR_ACCOUNT_DISABLED',
+  'ERR_ACCOUNT_INACTIVE',
+  'ERR_TENANT_SUSPENDED',
+  'ERR_SESSION_REVOKED',
+  'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED',
+]);
 
 export function triggerSessionExpiredLogout(errorCode = 'ERR_UNAUTHORIZED'): void {
   if (typeof window === 'undefined') return;
@@ -130,6 +139,131 @@ export function triggerSessionExpiredLogout(errorCode = 'ERR_UNAUTHORIZED'): voi
   if (now - lastReloginDispatchAt < 1500) return;
   lastReloginDispatchAt = now;
   window.dispatchEvent(new CustomEvent('zilox_require_relogin', { detail: { errorCode } }));
+}
+
+export function performImmediateLockout(errorCode = 'ERR_SESSION_REVOKED'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('logistock_erp_v3_auth_session');
+    localStorage.removeItem('zilox_sys_auth_session');
+    localStorage.removeItem('zilox_auth_session');
+    localStorage.removeItem('zilox_auth_token');
+    localStorage.removeItem('logistock_erp_jwt_token');
+    localStorage.removeItem('token');
+    localStorage.removeItem('zilox_token');
+    localStorage.removeItem('token_expires_at');
+
+    const tenantKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('zilox_tenant_')) {
+        tenantKeys.push(k);
+      }
+    }
+    tenantKeys.forEach((k) => localStorage.removeItem(k));
+    sessionStorage.clear();
+  } catch {
+    // ignore storage access issues
+  }
+  window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
+  triggerSessionExpiredLogout(errorCode);
+}
+
+function shouldSkipAuthInterceptor(url: string): boolean {
+  if (!url.startsWith('/api/') && !url.includes('/api/')) {
+    return true;
+  }
+  const normalized = url.toLowerCase();
+  return (
+    normalized.includes('/api/auth/login') ||
+    normalized.includes('/api/v1/auth/login') ||
+    normalized.includes('/api/auth/refresh') ||
+    normalized.includes('/api/v1/auth/refresh') ||
+    normalized.includes('/api/auth/logout') ||
+    normalized.includes('/api/v1/auth/logout') ||
+    normalized.includes('/api/auth/complete-password-reset') ||
+    normalized.includes('/api/v1/auth/complete-password-reset') ||
+    normalized.includes('/api/public/') ||
+    normalized.includes('/api/v1/public/')
+  );
+}
+
+function getHeaderAuthorization(init?: RequestInit, input?: RequestInfo | URL): string | null {
+  if (init?.headers) {
+    const h = new Headers(init.headers);
+    const val = h.get('Authorization') || h.get('authorization');
+    if (val) return val;
+  }
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    return input.headers.get('Authorization') || input.headers.get('authorization');
+  }
+  return null;
+}
+
+export function installGlobalAuthFetchInterceptor(): void {
+  if (typeof window === 'undefined' || fetchInterceptorInstalled) return;
+  fetchInterceptorInstalled = true;
+
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const response = await nativeFetch(input, init);
+
+    if (response.status !== 401 || shouldSkipAuthInterceptor(url)) {
+      return response;
+    }
+
+    const hadAuthHeader = Boolean(getHeaderAuthorization(init, input) || getStoredJwtToken());
+    if (!hadAuthHeader) {
+      return response;
+    }
+
+    const body = await response.clone().json().catch(() => null);
+    const errorCode = typeof body?.errorCode === 'string' ? body.errorCode : '';
+
+    if (IMMEDIATE_LOCKOUT_ERROR_CODES.has(errorCode)) {
+      performImmediateLockout(errorCode);
+      return response;
+    }
+
+    if (isStoredSupportSession()) {
+      performImmediateLockout(errorCode || 'ERR_UNAUTHORIZED');
+      return response;
+    }
+
+    const refreshed = await silentRefreshSession();
+    if (!refreshed) {
+      performImmediateLockout(errorCode || 'ERR_UNAUTHORIZED');
+      return response;
+    }
+
+    const freshToken = getStoredJwtToken();
+    if (!freshToken) {
+      performImmediateLockout('ERR_UNAUTHORIZED');
+      return response;
+    }
+
+    const canRetryBody =
+      typeof ReadableStream === 'undefined' || !(init?.body instanceof ReadableStream);
+    if (!canRetryBody || (typeof Request !== 'undefined' && input instanceof Request)) {
+      return response;
+    }
+
+    const retryHeaders = new Headers(init?.headers || {});
+    retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+    const retryResponse = await nativeFetch(input, {
+      ...init,
+      headers: retryHeaders,
+      credentials: init?.credentials ?? 'include',
+    });
+
+    if (retryResponse.status === 401) {
+      const retryBody = await retryResponse.clone().json().catch(() => null);
+      performImmediateLockout(retryBody?.errorCode || 'ERR_UNAUTHORIZED');
+    }
+
+    return retryResponse;
+  };
 }
 
 export async function silentRefreshSession(): Promise<boolean> {

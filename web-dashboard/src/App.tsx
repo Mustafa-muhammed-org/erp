@@ -476,7 +476,10 @@ function DashboardApp() {
   };
 
   const handleLogout = (reasonCode?: unknown) => {
-    void logoutRemoteSession();
+    const code = typeof reasonCode === 'string' && reasonCode ? reasonCode : '';
+    if (!code) {
+      void logoutRemoteSession();
+    }
     resetAllClientTenantState();
     sessionStorage.removeItem('zilox_impersonating_superadmin_token');
     setImpersonatingSuperAdminProfile(null);
@@ -486,12 +489,15 @@ function DashboardApp() {
     setSelectedWarehouseId('ALL');
     navigateToPublic('login');
 
-    const code = typeof reasonCode === 'string' && reasonCode ? reasonCode : '';
     if (code) {
       const msg =
+        (code === 'ERR_ACCOUNT_DISABLED' || code === 'ERR_ACCOUNT_INACTIVE' || code === 'ERR_TENANT_SUSPENDED'
+          ? getTranslation(lang, 'auth.errors.accountDisabled', '')
+          : '') ||
         getTranslation(lang, `errors.ERR.AUTH.${code}`, '') ||
         getTranslation(lang, `errors.ERR.SECURITY.${code}`, '') ||
         getTranslation(lang, `errors.ERR.PRIVACY.${code}`, '') ||
+        getTranslation(lang, 'auth.errors.sessionRevoked', '') ||
         getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
       showToast(msg);
       return;

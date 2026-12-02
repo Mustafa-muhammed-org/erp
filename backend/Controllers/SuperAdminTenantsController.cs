@@ -23,6 +23,7 @@ public class SuperAdminTenantsController : ControllerBase
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IRefreshTokenService? _refreshTokenService;
+    private readonly ISessionValidationService? _sessionValidationService;
 
     public SuperAdminTenantsController(
         ITenantFeatureService featureService,
@@ -33,7 +34,8 @@ public class SuperAdminTenantsController : ControllerBase
         IConfiguration configuration,
         ITenantSequenceGenerator sequenceGenerator,
         IRealtimeEventPublisher? realtimePublisher = null,
-        IRefreshTokenService? refreshTokenService = null)
+        IRefreshTokenService? refreshTokenService = null,
+        ISessionValidationService? sessionValidationService = null)
     {
         _featureService = featureService;
         _featureGateService = featureGateService;
@@ -44,6 +46,7 @@ public class SuperAdminTenantsController : ControllerBase
         _sequenceGenerator = sequenceGenerator;
         _realtimePublisher = realtimePublisher;
         _refreshTokenService = refreshTokenService;
+        _sessionValidationService = sessionValidationService;
     }
 
     private bool IsCallerPlatformSuperAdmin()
@@ -748,12 +751,28 @@ public class SuperAdminTenantsController : ControllerBase
             }
 
             PlanEntitlementsRegistry.ApplyPlanToTenant(tenant, plan, cycle, nextExpiry);
+            if (!tenant.IsActive)
+            {
+                tenant.SecurityStamp = Guid.NewGuid().ToString("N");
+            }
+
             await _dbContext.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
 
             if (!tenant.IsActive && _refreshTokenService != null)
             {
                 await _refreshTokenService.RevokeAllForTenantAsync(tenant.Id, "TENANT_SUSPENDED", ct);
+            }
+
+            await transaction.CommitAsync(ct);
+
+            if (!tenant.IsActive && _sessionValidationService != null)
+            {
+                await _sessionValidationService.FinalizeTenantInvalidationAsync(
+                    tenant.Id,
+                    isActive: false,
+                    tenant.SecurityStamp,
+                    "ERR_ACCOUNT_DISABLED",
+                    ct);
             }
 
             await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
@@ -854,13 +873,28 @@ public class SuperAdminTenantsController : ControllerBase
             return NotFound(new { success = false, errorCode = "ERR_TENANT_NOT_FOUND" });
         }
 
+        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
+
         tenant.IsActive = !tenant.IsActive;
+        tenant.SecurityStamp = Guid.NewGuid().ToString("N");
         tenant.UpdatedAt = DateTime.UtcNow;
         await _dbContext.SaveChangesAsync(ct);
 
         if (!tenant.IsActive && _refreshTokenService != null)
         {
             await _refreshTokenService.RevokeAllForTenantAsync(tenant.Id, "TENANT_SUSPENDED", ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (!tenant.IsActive && _sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeTenantInvalidationAsync(
+                tenant.Id,
+                isActive: false,
+                tenant.SecurityStamp,
+                "ERR_ACCOUNT_DISABLED",
+                ct);
         }
 
         await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
@@ -905,9 +939,12 @@ public class SuperAdminTenantsController : ControllerBase
         var resetCode = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
         var expiresAt = DateTime.UtcNow.AddMinutes(15);
 
+        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
+
         owner.PasswordResetTokenHash = PasswordHasher.Hash(resetCode);
         owner.PasswordResetExpiresAt = expiresAt;
         owner.MustChangePassword = true;
+        owner.SecurityStamp = Guid.NewGuid().ToString("N");
 
         var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "PlatformSuperAdmin";
         var adminName = User.Identity?.Name ?? "PlatformSuperAdmin";
@@ -929,6 +966,19 @@ public class SuperAdminTenantsController : ControllerBase
         if (_refreshTokenService != null)
         {
             await _refreshTokenService.RevokeAllForUserAsync(owner.Id, "ADMIN_PASSWORD_RESET_ISSUED", ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (_sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                owner.Id,
+                owner.IsActive,
+                owner.SecurityStamp,
+                owner.TenantId,
+                "ERR_SESSION_REVOKED",
+                ct);
         }
 
         return Ok(new

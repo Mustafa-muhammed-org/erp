@@ -1243,6 +1243,11 @@ public class Tenant
     [Column("strict_privacy_lock")]
     public bool StrictPrivacyLock { get; set; } = true;
 
+    [Required]
+    [MaxLength(64)]
+    [Column("security_stamp")]
+    public string SecurityStamp { get; set; } = Guid.NewGuid().ToString("N");
+
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -1597,6 +1602,11 @@ public class User : ITenantEntity
 
     [Column("password_reset_expires_at")]
     public DateTime? PasswordResetExpiresAt { get; set; }
+
+    [Required]
+    [MaxLength(64)]
+    [Column("security_stamp")]
+    public string SecurityStamp { get; set; } = Guid.NewGuid().ToString("N");
 }
 
 [Table("tenant_support_tokens")]

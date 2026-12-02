@@ -25,19 +25,22 @@ public class SuperAdminOperationsController : ControllerBase
     private readonly IConnectionMultiplexer? _redis;
     private readonly ILogger<SuperAdminOperationsController> _logger;
     private readonly IRefreshTokenService? _refreshTokenService;
+    private readonly ISessionValidationService? _sessionValidationService;
 
     public SuperAdminOperationsController(
         AppDbContext dbContext,
         IFeatureGateService featureGateService,
         ILogger<SuperAdminOperationsController> logger,
         IConnectionMultiplexer? redis = null,
-        IRefreshTokenService? refreshTokenService = null)
+        IRefreshTokenService? refreshTokenService = null,
+        ISessionValidationService? sessionValidationService = null)
     {
         _dbContext = dbContext;
         _featureGateService = featureGateService;
         _logger = logger;
         _redis = redis;
         _refreshTokenService = refreshTokenService;
+        _sessionValidationService = sessionValidationService;
     }
 
     private bool IsCallerPlatformSuperAdmin()
@@ -132,9 +135,13 @@ public class SuperAdminOperationsController : ControllerBase
         var resetCode = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
         var expiresAt = DateTime.UtcNow.AddMinutes(15);
 
+        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
+
         user.PasswordResetTokenHash = PasswordHasher.Hash(resetCode);
         user.PasswordResetExpiresAt = expiresAt;
         user.MustChangePassword = true;
+        var rotatedStamp = Guid.NewGuid().ToString("N");
+        user.SecurityStamp = rotatedStamp;
 
         var adminId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "PlatformSuperAdmin";
         var adminName = User.Identity?.Name ?? "PlatformSuperAdmin";
@@ -156,6 +163,19 @@ public class SuperAdminOperationsController : ControllerBase
         if (_refreshTokenService != null)
         {
             await _refreshTokenService.RevokeAllForUserAsync(user.Id, "ADMIN_PASSWORD_RESET_ISSUED", ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (_sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                user.Id,
+                user.IsActive,
+                rotatedStamp,
+                user.TenantId,
+                "ERR_SESSION_REVOKED",
+                ct);
         }
 
         return Ok(new
@@ -184,12 +204,29 @@ public class SuperAdminOperationsController : ControllerBase
             return BadRequest(new { success = false, errorCode = "ERR_CANNOT_MODIFY_OWNER" });
         }
 
+        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
+
         user.IsActive = !user.IsActive;
+        var rotatedStamp = Guid.NewGuid().ToString("N");
+        user.SecurityStamp = rotatedStamp;
         await _dbContext.SaveChangesAsync(ct);
 
         if (!user.IsActive && _refreshTokenService != null)
         {
             await _refreshTokenService.RevokeAllForUserAsync(user.Id, "USER_SUSPENDED_BY_PLATFORM", ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (!user.IsActive && _sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                user.Id,
+                isActive: false,
+                rotatedStamp,
+                user.TenantId,
+                "ERR_ACCOUNT_DISABLED",
+                ct);
         }
 
         return Ok(new

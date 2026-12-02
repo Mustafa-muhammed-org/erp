@@ -6,6 +6,14 @@ import App from './App.tsx'
 import ErrorBoundary from './components/common/ErrorBoundary'
 import { initializeGlobalNumeralConverter } from './utils/arabicNumeralConverter'
 import { initializeGlobalAutofillSuppressor } from './utils/disableAutofill'
+import { installGlobalAuthFetchInterceptor } from './lib/api-client'
+
+// Install global HTTP 401 instant lockout / single-flight refresh interceptor
+try {
+  installGlobalAuthFetchInterceptor();
+} catch (e) {
+  console.error('Failed to install auth fetch interceptor:', e);
+}
 
 // Initialize application-wide numeral conversion (Arabic/Persian -> Western 0-9)
 try {

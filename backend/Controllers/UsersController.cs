@@ -21,19 +21,22 @@ public class UsersController : ControllerBase
     private readonly IAuditLogService _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IRefreshTokenService? _refreshTokenService;
+    private readonly ISessionValidationService? _sessionValidationService;
 
     public UsersController(
         AppDbContext context,
         ITenantPlanService planService,
         IAuditLogService auditLogService,
         IRealtimeEventPublisher? realtimePublisher = null,
-        IRefreshTokenService? refreshTokenService = null)
+        IRefreshTokenService? refreshTokenService = null,
+        ISessionValidationService? sessionValidationService = null)
     {
         _context = context;
         _planService = planService;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
         _refreshTokenService = refreshTokenService;
+        _sessionValidationService = sessionValidationService;
     }
 
     private sealed record WarehouseBranchInfo(Guid Id, Guid? TenantId, string Code, string Name);
@@ -590,14 +593,27 @@ public class UsersController : ControllerBase
             newValues: new { deleted = true },
             tenantIdOverride: targetUser.TenantId ?? callerTenantId);
 
+        var deletedUserId = targetUser.Id;
+        var deletedTenantId = targetUser.TenantId ?? callerTenantId;
         await _context.SaveChangesAsync(ct);
 
         if (_refreshTokenService != null)
         {
-            await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "USER_DELETED", ct);
+            await _refreshTokenService.RevokeAllForUserAsync(deletedUserId, "USER_DELETED", ct);
         }
 
         await transaction.CommitAsync(ct);
+
+        if (_sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                deletedUserId,
+                isActive: false,
+                Guid.NewGuid().ToString("N"),
+                deletedTenantId,
+                "ERR_ACCOUNT_DISABLED",
+                ct);
+        }
 
         return Ok(new { success = true });
     }
@@ -622,7 +638,12 @@ public class UsersController : ControllerBase
             return BadRequest(new { success = false, errorCode = "ERR_CANNOT_MODIFY_OWNER" });
         }
 
+        await using var transaction = await _context.Database.BeginTransactionAsync(ct);
+
         targetUser.IsActive = !targetUser.IsActive;
+        var rotatedStamp = Guid.NewGuid().ToString("N");
+        targetUser.SecurityStamp = rotatedStamp;
+
         var staffProfile = await _context.StaffUsers.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == targetUser.Id, ct);
         if (staffProfile != null)
         {
@@ -647,6 +668,19 @@ public class UsersController : ControllerBase
         if (!targetUser.IsActive && _refreshTokenService != null)
         {
             await _refreshTokenService.RevokeAllForUserAsync(targetUser.Id, "USER_DEACTIVATED", ct);
+        }
+
+        await transaction.CommitAsync(ct);
+
+        if (!targetUser.IsActive && _sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                targetUser.Id,
+                isActive: false,
+                rotatedStamp,
+                targetUser.TenantId ?? callerTenantId,
+                "ERR_ACCOUNT_DISABLED",
+                ct);
         }
 
         return Ok(new { success = true, isActive = targetUser.IsActive });

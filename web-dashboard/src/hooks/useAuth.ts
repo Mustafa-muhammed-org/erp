@@ -6,8 +6,8 @@ import {
   getTenantAuthHeaders,
   isJwtExpiringSoon,
   isJwtSupportSession,
+  performImmediateLockout,
   silentRefreshSession,
-  triggerSessionExpiredLogout,
 } from '../lib/api-client';
 import { queryClient } from './useUsersQuery';
 
@@ -178,14 +178,20 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
         });
 
         if (res.status === 401) {
-          if (supportMode) {
-            triggerSessionExpiredLogout('ERR_UNAUTHORIZED');
+          const errData = await res.clone().json().catch(() => null);
+          const errCode = typeof errData?.errorCode === 'string' ? errData.errorCode : '';
+          if (
+            supportMode ||
+            errCode === 'ERR_ACCOUNT_DISABLED' ||
+            errCode === 'ERR_SESSION_REVOKED'
+          ) {
+            performImmediateLockout(errCode || 'ERR_UNAUTHORIZED');
             return;
           }
 
           const refreshed = await silentRefreshSession();
           if (!refreshed) {
-            triggerSessionExpiredLogout('ERR_UNAUTHORIZED');
+            performImmediateLockout(errCode || 'ERR_UNAUTHORIZED');
             return;
           }
 
@@ -196,7 +202,8 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
         }
 
         if (res.status === 401) {
-          triggerSessionExpiredLogout('ERR_UNAUTHORIZED');
+          const retryErr = await res.clone().json().catch(() => null);
+          performImmediateLockout(retryErr?.errorCode || 'ERR_UNAUTHORIZED');
           return;
         }
 
@@ -204,11 +211,12 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
           const errData = await res.json().catch(() => null);
           const code = errData?.errorCode;
           if (
+            code === 'ERR_ACCOUNT_DISABLED' ||
             code === 'ERR_ACCOUNT_INACTIVE' ||
             code === 'ERR_TENANT_SUSPENDED' ||
             code === 'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED'
           ) {
-            triggerSessionExpiredLogout(code);
+            performImmediateLockout(code);
           }
           return;
         }

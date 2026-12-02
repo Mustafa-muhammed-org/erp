@@ -270,6 +270,8 @@
       "ERR_AUTH_PASSWORD_REQUIRED": "Please enter your password.",
       "ERR_INVALID_CREDENTIALS": "Invalid username or password.",
       "ERR_ACCOUNT_INACTIVE": "This account has been deactivated by your company administrator.",
+      "ERR_ACCOUNT_DISABLED": "This account or organization has been disabled; your session was terminated immediately.",
+      "ERR_SESSION_REVOKED": "Your current session has been revoked; please sign in again to continue.",
       "ERR_TENANT_SUSPENDED": "This organization subscription has been suspended. Please contact support.",
       "ERR_INVALID_TENANT_CONTEXT": "Invalid or missing tenant context in token — please sign in again.",
       "ERR_CROSS_TENANT_WRITE_BLOCKED": "Cross-tenant write or delete operation was blocked.",

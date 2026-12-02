@@ -102,7 +102,9 @@ if (redisMultiplexer != null && redisMultiplexer.IsConnected)
 }
 
 // Register Business Services
+builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<IZiloxConnectionRegistry, ZiloxConnectionRegistry>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
 builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
@@ -131,6 +133,7 @@ builder.Services.AddScoped<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
 builder.Services.AddScoped<ITenantResetService, TenantResetService>();
 builder.Services.AddScoped<IRefreshTokenService, RefreshTokenService>();
+builder.Services.AddScoped<ISessionValidationService, SessionValidationService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 builder.Services.AddScoped<IDefectiveItemsService, DefectiveItemsService>();
 
@@ -166,6 +169,41 @@ builder.Services.AddAuthentication(options =>
                 context.Token = accessToken;
             }
             return Task.CompletedTask;
+        },
+        OnTokenValidated = async context =>
+        {
+            var validator = context.HttpContext.RequestServices.GetService<ISessionValidationService>();
+            if (validator == null || context.Principal == null)
+            {
+                return;
+            }
+
+            var outcome = await validator.ValidateTokenAsync(
+                context.Principal,
+                context.HttpContext.RequestAborted);
+
+            if (!outcome.IsValid)
+            {
+                var failureCode = outcome.ErrorCode ?? "ERR_SESSION_REVOKED";
+                context.HttpContext.Items["AuthFailureCode"] = failureCode;
+                context.Fail(failureCode);
+            }
+        },
+        OnChallenge = async context =>
+        {
+            var failureCode = context.HttpContext.Items["AuthFailureCode"] as string;
+            if (!string.IsNullOrEmpty(failureCode) && !context.Response.HasStarted)
+            {
+                context.HandleResponse();
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    success = false,
+                    errorCode = failureCode,
+                    domain = "AUTH"
+                });
+            }
         }
     };
 });
@@ -756,6 +794,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("44_defective_items_quarantine.sql");
                 RunScriptSafe("45_tenant_sequences.sql");
                 RunScriptSafe("46_user_refresh_tokens.sql");
+                RunScriptSafe("47_security_stamp_revocation.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
@@ -956,6 +995,10 @@ using (var scope = app.Services.CreateScope())
                     CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_user_active
                         ON user_refresh_tokens (user_id, expires_at DESC)
                         WHERE revoked_at IS NULL;
+                    ALTER TABLE IF EXISTS users
+                        ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
+                    ALTER TABLE IF EXISTS tenants
+                        ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
                 ");
             }
             catch (Exception ex)
