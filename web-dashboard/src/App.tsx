@@ -3125,9 +3125,6 @@ function DashboardApp() {
         isOpen={isQuickExpenseOpen}
         onClose={() => setIsQuickExpenseOpen(false)}
         lang={lang}
-        onExpenseRecorded={() => {
-          showToast(isAr ? 'تم قيد المصروف النثري بنجاح وخصمه من الخزينة' : 'Expense recorded and deducted from cash drawer');
-        }}
       />
     </div>
   );

@@ -449,24 +449,55 @@ public class ExpenseService : IExpenseService
             }
 
             var cashBoxId = request.CashBoxId ?? voucher.CashBoxId;
+            var voucherCurrency = (voucher.Currency ?? "IQD").Trim().ToUpperInvariant();
             CashBox? cashBox = null;
             if (cashBoxId.HasValue && cashBoxId.Value != Guid.Empty)
             {
-                cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.Id == cashBoxId.Value && cb.IsActive);
+                cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {cashBoxId.Value} AND is_active = true FOR UPDATE")
+                    .FirstOrDefaultAsync(cb => !voucher.TenantId.HasValue || cb.TenantId == voucher.TenantId.Value);
             }
             else
             {
-                cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive);
+                var defaultBoxId = await _context.CashBoxes
+                    .Where(cb => cb.IsActive && (!voucher.TenantId.HasValue || cb.TenantId == voucher.TenantId.Value))
+                    .OrderByDescending(cb => cb.Currency.ToUpper() == voucherCurrency)
+                    .ThenByDescending(cb => cb.AccountType == "Cashbox")
+                    .ThenByDescending(cb => cb.IsDefaultPos)
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync();
+
+                if (defaultBoxId.HasValue)
+                {
+                    cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
+                        .FirstOrDefaultAsync();
+                }
             }
 
             if (cashBox == null)
             {
+                await transaction.RollbackAsync();
                 return ApiResponse<ExpenseVoucherDto>.Fail("ERR_EXPENSE_ACCOUNT_NOT_FOUND", "EXPENSES");
+            }
+
+            var boxCurrency = (cashBox.Currency ?? "IQD").Trim().ToUpperInvariant();
+            if (boxCurrency != voucherCurrency)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ExpenseVoucherDto>.Fail("ERR_CURRENCY_MISMATCH", "EXPENSES");
+            }
+
+            if (cashBox.CurrentBalance < voucher.Amount)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ExpenseVoucherDto>.Fail("ERR_INSUFFICIENT_TREASURY_BALANCE", "EXPENSES");
             }
 
             // Deduct funds from CashBox & record TreasuryTransaction ledger entry
             var previousCashBoxBalance = cashBox.CurrentBalance;
-            cashBox.CurrentBalance -= voucher.Amount;
+            cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - voucher.Amount, 4, MidpointRounding.AwayFromZero);
             cashBox.UpdatedAt = DateTime.UtcNow;
 
             voucher.CashBoxId = cashBox.Id;
@@ -496,13 +527,24 @@ public class ExpenseService : IExpenseService
             // Audit Trail
             var auditLog = new AuditLog
             {
+                TenantId = voucher.TenantId ?? cashBox.TenantId,
                 UserId = approvedBy ?? "Manager",
                 Username = approvedBy ?? "Manager",
                 Action = "APPROVE",
                 EntityName = "expense_vouchers",
                 EntityId = voucher.Id.ToString(),
-                OldValues = System.Text.Json.JsonSerializer.Serialize(new { Status = "DRAFT", CashBoxBalance = previousCashBoxBalance }),
-                NewValues = System.Text.Json.JsonSerializer.Serialize(new { Status = "APPROVED", CashBoxBalance = cashBox.CurrentBalance, Deducted = voucher.Amount }),
+                OldValues = System.Text.Json.JsonSerializer.Serialize(new { status = "DRAFT", cashBoxBalance = previousCashBoxBalance }),
+                NewValues = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    status = "APPROVED",
+                    voucherNumber = voucher.VoucherNumber,
+                    cashBoxName = cashBox.Name,
+                    amount = voucher.Amount,
+                    currency = voucherCurrency,
+                    cashBoxBalance = cashBox.CurrentBalance,
+                    beneficiaryName = voucher.BeneficiaryName,
+                    notes = voucher.Notes
+                }),
                 Timestamp = DateTimeOffset.UtcNow
             };
             _context.AuditLogs.Add(auditLog);

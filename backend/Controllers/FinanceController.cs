@@ -1,9 +1,11 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
@@ -20,6 +22,8 @@ public class QuickExpenseRequest
     [Required(ErrorMessage = "تصنيف المصروف مطلوب")]
     public string ExpenseCategoryId { get; set; } = string.Empty;
 
+    public Guid? CashBoxId { get; set; }
+
     public string? ShiftId { get; set; }
 
     public string? Notes { get; set; }
@@ -34,6 +38,9 @@ public class QuickExpenseResponse
     public string Currency { get; set; } = "IQD";
     public string ExpenseCategoryId { get; set; } = string.Empty;
     public string CategoryName { get; set; } = string.Empty;
+    public Guid? CashBoxId { get; set; }
+    public string? CashBoxName { get; set; }
+    public decimal? BalanceAfter { get; set; }
     public string? ShiftId { get; set; }
     public DateTime CreatedAt { get; set; }
 }
@@ -45,26 +52,32 @@ public class FinanceController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILogger<FinanceController> _logger;
+    private readonly IAuditLogService? _auditLogService;
 
-    public FinanceController(AppDbContext context, ILogger<FinanceController> logger)
+    public FinanceController(
+        AppDbContext context,
+        ILogger<FinanceController> logger,
+        IAuditLogService? auditLogService = null)
     {
         _context = context;
         _logger = logger;
+        _auditLogService = auditLogService;
     }
 
     /// <summary>
     /// POST /api/finance/expenses/quick
-    /// Registers an immediate petty/operational cash expense and deducts it from the expected cash drawer.
+    /// Registers an immediate petty/operational cash expense and deducts it atomically from the selected/default treasury box.
     /// </summary>
     [HttpPost("expenses/quick")]
     public async Task<ActionResult<QuickExpenseResponse>> QuickExpense([FromBody] QuickExpenseRequest request)
     {
         if (request.Amount <= 0)
         {
-            return BadRequest(new 
-            { 
-                errorCode = "ERR_INVALID_EXPENSE_AMOUNT", 
-                message = "يجب أن يكون مبلغ المصروف أكبر من الصفر." 
+            return BadRequest(new
+            {
+                success = false,
+                errorCode = "ERR_INVALID_EXPENSE_AMOUNT",
+                message = "يجب أن يكون مبلغ المصروف أكبر من الصفر."
             });
         }
 
@@ -78,47 +91,172 @@ public class FinanceController : ControllerBase
         };
 
         var resolvedCurrency = !string.IsNullOrWhiteSpace(request.CurrencyCode)
-            ? request.CurrencyCode.Trim().ToUpper()
-            : (!string.IsNullOrWhiteSpace(request.Currency) ? request.Currency.Trim().ToUpper() : "IQD");
+            ? request.CurrencyCode.Trim().ToUpperInvariant()
+            : (!string.IsNullOrWhiteSpace(request.Currency) ? request.Currency.Trim().ToUpperInvariant() : "IQD");
 
-        var expense = new CashExpense
-        {
-            Amount = request.Amount,
-            Currency = resolvedCurrency,
-            ExpenseCategoryId = request.ExpenseCategoryId,
-            CategoryName = categoryName,
-            ShiftId = request.ShiftId,
-            Notes = request.Notes,
-            CreatedAt = DateTime.UtcNow
-        };
+        var roundedAmount = Math.Round(request.Amount, 4, MidpointRounding.AwayFromZero);
+        var tenantId = _context.CurrentTenantId;
+        var actorName = User.FindFirst("full_name")?.Value
+            ?? User.FindFirst(ClaimTypes.Name)?.Value
+            ?? User.FindFirst("username")?.Value
+            ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? "System";
 
-        // Deduct from primary CashBox if configured
-        var cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive);
-        if (cashBox != null)
+        await using var tx = await _context.Database.BeginTransactionAsync();
+        try
         {
-            cashBox.CurrentBalance -= request.Amount;
+            CashBox? cashBox = null;
+            if (request.CashBoxId.HasValue && request.CashBoxId.Value != Guid.Empty)
+            {
+                cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {request.CashBoxId.Value} AND is_active = true FOR UPDATE")
+                    .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
+            }
+            else
+            {
+                var defaultBoxId = await _context.CashBoxes
+                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+                    .OrderByDescending(cb => cb.Currency.ToUpper() == resolvedCurrency)
+                    .ThenByDescending(cb => cb.IsDefaultPos)
+                    .ThenByDescending(cb => cb.AccountType == "Cashbox")
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync();
+
+                if (defaultBoxId.HasValue)
+                {
+                    cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
+                        .FirstOrDefaultAsync();
+                }
+            }
+
+            if (cashBox == null)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new
+                {
+                    success = false,
+                    errorCode = "ERR_EXPENSE_ACCOUNT_NOT_FOUND",
+                    message = "لم يتم العثور على قاصة أو صندوق نشط للخصم منه."
+                });
+            }
+
+            var boxCurrency = (cashBox.Currency ?? "IQD").Trim().ToUpperInvariant();
+            if (boxCurrency != resolvedCurrency)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new
+                {
+                    success = false,
+                    errorCode = "ERR_CURRENCY_MISMATCH",
+                    message = $"عملة الصندوق ({cashBox.Name}: {boxCurrency}) لا تطابق عملة المصروف ({resolvedCurrency}). يرجى اختيار صندوق بنفس العملة."
+                });
+            }
+
+            if (cashBox.CurrentBalance < roundedAmount)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new
+                {
+                    success = false,
+                    errorCode = "ERR_INSUFFICIENT_TREASURY_BALANCE",
+                    message = $"رصيد الصندوق «{cashBox.Name}» ({cashBox.CurrentBalance:N0} {boxCurrency}) غير كافٍ لتغطية هذا المصروف."
+                });
+            }
+
+            var previousBalance = cashBox.CurrentBalance;
+            cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             cashBox.UpdatedAt = DateTime.UtcNow;
-            expense.CashBoxId = cashBox.Id;
+
+            var normalizedShiftId = string.IsNullOrWhiteSpace(request.ShiftId) ? null : request.ShiftId.Trim();
+            var refNumber = $"QEXP-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+
+            var expense = new CashExpense
+            {
+                TenantId = cashBox.TenantId ?? tenantId,
+                Amount = roundedAmount,
+                Currency = resolvedCurrency,
+                ExpenseCategoryId = request.ExpenseCategoryId,
+                CategoryName = categoryName,
+                ShiftId = normalizedShiftId,
+                Source = normalizedShiftId != null ? "POS" : "Dashboard",
+                TreasuryAccountId = cashBox.Id,
+                CashBoxId = cashBox.Id,
+                Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
+                CreatedBy = actorName,
+                CreatedAt = DateTime.UtcNow
+            };
+            _context.CashExpenses.Add(expense);
+
+            _context.TreasuryTransactions.Add(new TreasuryTransaction
+            {
+                TenantId = cashBox.TenantId ?? tenantId,
+                CashBoxId = cashBox.Id,
+                TransactionType = "PAYMENT",
+                Amount = roundedAmount,
+                BalanceAfter = cashBox.CurrentBalance,
+                ReferenceNumber = refNumber,
+                PartyName = categoryName,
+                VoucherDate = DateTimeOffset.UtcNow,
+                Notes = string.IsNullOrWhiteSpace(expense.Notes) ? categoryName : $"{categoryName} - {expense.Notes}",
+                CreatedBy = actorName,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+
+            _auditLogService?.QueueLog(
+                action: "QUICK_EXPENSE",
+                entityName: "cash_boxes",
+                entityId: cashBox.Id.ToString(),
+                oldValues: new { cashBoxBalance = previousBalance },
+                newValues: new
+                {
+                    cashBoxName = cashBox.Name,
+                    cashBoxBalance = cashBox.CurrentBalance,
+                    amount = roundedAmount,
+                    currency = resolvedCurrency,
+                    categoryName,
+                    referenceNumber = refNumber,
+                    shiftId = normalizedShiftId,
+                    notes = expense.Notes
+                },
+                tenantIdOverride: cashBox.TenantId ?? tenantId,
+                userIdOverride: actorName,
+                usernameOverride: actorName);
+
+            await _context.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            _logger.LogInformation("Quick expense registered: {Amount} {Currency} ({Category}) from CashBox {CashBoxName} ({CashBoxId}), Shift: {ShiftId}",
+                roundedAmount, resolvedCurrency, categoryName, cashBox.Name, cashBox.Id, normalizedShiftId);
+
+            return Ok(new QuickExpenseResponse
+            {
+                Success = true,
+                Message = $"تم تأكيد وقيد المصروف وخصمه من «{cashBox.Name}» بنجاح.",
+                ExpenseId = expense.Id,
+                Amount = expense.Amount,
+                Currency = expense.Currency,
+                ExpenseCategoryId = expense.ExpenseCategoryId,
+                CategoryName = categoryName,
+                CashBoxId = cashBox.Id,
+                CashBoxName = cashBox.Name,
+                BalanceAfter = cashBox.CurrentBalance,
+                ShiftId = expense.ShiftId,
+                CreatedAt = expense.CreatedAt
+            });
         }
-
-        _context.CashExpenses.Add(expense);
-        await _context.SaveChangesAsync();
-
-        _logger.LogInformation("Quick expense registered: {Amount} {Currency} ({Category}) for Shift: {ShiftId}", 
-            request.Amount, request.Currency, categoryName, request.ShiftId);
-
-        return Ok(new QuickExpenseResponse
+        catch (Exception ex)
         {
-            Success = true,
-            Message = "تم تأكيد وقيد المصروف وخصمه من نقدية الدرج بنجاح.",
-            ExpenseId = expense.Id,
-            Amount = expense.Amount,
-            Currency = expense.Currency,
-            ExpenseCategoryId = expense.ExpenseCategoryId,
-            CategoryName = categoryName,
-            ShiftId = expense.ShiftId,
-            CreatedAt = expense.CreatedAt
-        });
+            await tx.RollbackAsync();
+            _logger.LogError(ex, "Failed to register quick expense");
+            return StatusCode(500, new
+            {
+                success = false,
+                errorCode = "ERR_QUICK_EXPENSE_FAILED",
+                message = "تعذر تسجيل المصروف وخصمه من الخزينة."
+            });
+        }
     }
 
     /// <summary>

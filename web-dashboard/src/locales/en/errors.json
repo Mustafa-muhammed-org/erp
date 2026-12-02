@@ -160,7 +160,16 @@
       "ERR_VOUCHER_ALREADY_VOIDED": "This expense voucher has already been reversed.",
       "ERR_VOUCHER_VOID_FAILED": "Failed to record reversal entry for this voucher.",
       "ERR_REVERSAL_REASON_REQUIRED": "A clear reversal reason is required (minimum 3 characters).",
-      "ERR_FORBIDDEN_ACTION": "Access denied: this action is restricted to Store Owner or Admin."
+      "ERR_FORBIDDEN_ACTION": "Access denied: this action is restricted to Store Owner or Admin.",
+      "ERR_EXPENSE_ACCOUNT_NOT_FOUND": "No active treasury cashbox account was found for deduction.",
+      "ERR_INVALID_EXPENSE_AMOUNT": "Expense amount must be greater than zero.",
+      "ERR_CURRENCY_MISMATCH": "Selected cashbox currency does not match the expense currency.",
+      "ERR_QUICK_EXPENSE_FAILED": "Failed to record quick expense and deduct from treasury.",
+      "ERR_EXPENSE_CATEGORY_INVALID": "Selected expense category is invalid or inactive.",
+      "ERR_VOUCHER_NOT_FOUND": "Expense voucher was not found.",
+      "ERR_VOUCHER_ALREADY_APPROVED": "This expense voucher has already been approved.",
+      "ERR_VOUCHER_CANNOT_BE_APPROVED": "This expense voucher cannot be approved in its current state.",
+      "ERR_EXPENSE_APPROVAL_FAILED": "Failed to approve expense voucher and deduct from treasury."
     },
     "LEDGER": {
       "IMMUTABLE": "Financial ledger entries are strictly immutable and cannot be edited or deleted",
