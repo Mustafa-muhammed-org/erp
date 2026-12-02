@@ -253,11 +253,12 @@ public class InstallmentsController : ControllerBase
     /// </summary>
     [HttpPost("contracts")]
     public async Task<ActionResult<InstallmentContract>> CreateContract(
-        [FromBody] CreateInstallmentContractDto dto)
+        [FromBody] CreateInstallmentContractDto dto,
+        [FromServices] IAuditLogService? auditLogService = null)
     {
         try
         {
-            var handler = new CreateInstallmentContractCommandHandler(_context);
+            var handler = new CreateInstallmentContractCommandHandler(_context, auditLogService);
             var cmd = new CreateInstallmentContractCommand(
                 dto.InvoiceId,
                 dto.InvoiceNumber,
@@ -302,11 +303,12 @@ public class InstallmentsController : ControllerBase
     [HttpPost("pay")]
     public async Task<ActionResult<InstallmentScheduleItem>> PayInstallment(
         [FromBody] PayInstallmentItemDto dto,
-        [FromServices] ILoyaltyService? loyaltyService)
+        [FromServices] ILoyaltyService? loyaltyService,
+        [FromServices] IAuditLogService? auditLogService = null)
     {
         try
         {
-            var handler = new PayInstallmentCommandHandler(_context, loyaltyService);
+            var handler = new PayInstallmentCommandHandler(_context, loyaltyService, auditLogService);
             var cmd = new PayInstallmentCommand(
                 dto.ScheduleItemId,
                 dto.PaidAmount,

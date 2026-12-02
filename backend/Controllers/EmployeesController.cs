@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Domain.Entities;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
@@ -19,10 +20,12 @@ namespace ERP.Warehouse.Api.Controllers;
 public class EmployeesController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly IAuditLogService _auditLogService;
 
-    public EmployeesController(AppDbContext context)
+    public EmployeesController(AppDbContext context, IAuditLogService auditLogService)
     {
         _context = context;
+        _auditLogService = auditLogService;
     }
 
     /// <summary>
@@ -182,6 +185,23 @@ public class EmployeesController : ControllerBase
         };
 
         _context.EmployeeFinancialTransactions.Add(entity);
+        _auditLogService.QueueLog(
+            action: "EMPLOYEE_FINANCIAL_TX",
+            entityName: "employee_financial_transactions",
+            entityId: employeeId.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                employeeName,
+                transactionType = entity.TransactionType,
+                referenceNumber = entity.ReferenceNumber,
+                debit = entity.Debit,
+                credit = entity.Credit,
+                currency = entity.Currency,
+                description = entity.Description
+            },
+            tenantIdOverride: tenantId);
+
         await _context.SaveChangesAsync(ct);
 
         return Ok(entity);

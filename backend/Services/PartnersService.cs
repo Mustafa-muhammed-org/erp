@@ -38,11 +38,13 @@ public class PartnersService : IPartnersService
 {
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IAuditLogService? _auditLogService;
 
-    public PartnersService(AppDbContext context, ITenantProvider tenantProvider)
+    public PartnersService(AppDbContext context, ITenantProvider tenantProvider, IAuditLogService? auditLogService = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
+        _auditLogService = auditLogService;
     }
 
     public async Task<PartnersSummaryResponseDto> GetSummaryAsync(string? period = "month", CancellationToken ct = default, Guid? warehouseId = null)
@@ -213,6 +215,21 @@ public class PartnersService : IPartnersService
         };
 
         _context.Partners.Add(partner);
+        _auditLogService?.QueueLog(
+            action: "PARTNER_CREATE",
+            entityName: "partners",
+            entityId: partner.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                partnerName = partner.Name,
+                phone = partner.Phone,
+                capitalAmount = partner.CapitalAmount,
+                profitSharePercent = partner.ProfitSharePercent,
+                isActive = partner.IsActive,
+                notes = partner.Notes
+            },
+            tenantIdOverride: tenantId);
         await _context.SaveChangesAsync(ct);
 
         var summary = await GetSummaryAsync("month", ct);
@@ -234,6 +251,16 @@ public class PartnersService : IPartnersService
             await EnsureShareAllocationWithinLimitAsync(tenantId, id, request.ProfitSharePercent, ct);
         }
 
+        var oldSnapshot = new
+        {
+            partnerName = partner.Name,
+            phone = partner.Phone,
+            capitalAmount = partner.CapitalAmount,
+            profitSharePercent = partner.ProfitSharePercent,
+            isActive = partner.IsActive,
+            notes = partner.Notes
+        };
+
         partner.Name = request.Name.Trim();
         partner.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
         partner.CapitalAmount = Math.Round(Math.Max(0m, request.CapitalAmount), 4);
@@ -241,6 +268,22 @@ public class PartnersService : IPartnersService
         partner.IsActive = request.IsActive;
         partner.Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
         partner.UpdatedAt = DateTimeOffset.UtcNow;
+
+        _auditLogService?.QueueLog(
+            action: "PARTNER_UPDATE",
+            entityName: "partners",
+            entityId: partner.Id.ToString(),
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                partnerName = partner.Name,
+                phone = partner.Phone,
+                capitalAmount = partner.CapitalAmount,
+                profitSharePercent = partner.ProfitSharePercent,
+                isActive = partner.IsActive,
+                notes = partner.Notes
+            },
+            tenantIdOverride: tenantId);
 
         await _context.SaveChangesAsync(ct);
 
@@ -279,6 +322,7 @@ public class PartnersService : IPartnersService
             var roundedAmount = Math.Round(request.Amount, 4);
             var now = DateTimeOffset.UtcNow;
 
+            var previousCapital = partner.CapitalAmount;
             if (txType == PartnerTransactionTypes.CapitalInjection)
             {
                 partner.CapitalAmount = Math.Round(partner.CapitalAmount + roundedAmount, 4);
@@ -287,6 +331,7 @@ public class PartnersService : IPartnersService
 
             // Update Treasury CashBox if cash moves between register/safe & partner,
             // strictly WITHOUT inserting into ExpenseVouchers or CashExpenses.
+            string? cashBoxName = null;
             if (request.DeductFromTreasury)
             {
                 var mainCashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive, ct);
@@ -301,6 +346,7 @@ public class PartnersService : IPartnersService
                         mainCashBox.CurrentBalance = Math.Round(mainCashBox.CurrentBalance - roundedAmount, 4);
                     }
                     mainCashBox.UpdatedAt = DateTime.UtcNow;
+                    cashBoxName = mainCashBox.Name;
                 }
             }
 
@@ -318,6 +364,24 @@ public class PartnersService : IPartnersService
             };
 
             _context.PartnerTransactions.Add(entry);
+            _auditLogService?.QueueLog(
+                action: "PARTNER_TRANSACTION",
+                entityName: "partners",
+                entityId: partner.Id.ToString(),
+                oldValues: txType == PartnerTransactionTypes.CapitalInjection ? new { capitalAmount = previousCapital } : null,
+                newValues: new
+                {
+                    partnerName = partner.Name,
+                    transactionType = txType,
+                    amount = roundedAmount,
+                    capitalAmount = partner.CapitalAmount,
+                    cashBoxName,
+                    notes = entry.Notes
+                },
+                tenantIdOverride: tenantId,
+                userIdOverride: actorIdentifier,
+                usernameOverride: actorIdentifier);
+
             await _context.SaveChangesAsync(ct);
             await dbTx.CommitAsync(ct);
 

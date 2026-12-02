@@ -15,11 +15,13 @@ public class CustomersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILoyaltyService _loyaltyService;
+    private readonly IAuditLogService _auditLogService;
 
-    public CustomersController(AppDbContext context, ILoyaltyService loyaltyService)
+    public CustomersController(AppDbContext context, ILoyaltyService loyaltyService, IAuditLogService auditLogService)
     {
         _context = context;
         _loyaltyService = loyaltyService;
+        _auditLogService = auditLogService;
     }
 
     [HttpGet]
@@ -339,6 +341,19 @@ public class CustomersController : ControllerBase
                 };
                 _context.Customers.Add(matched);
                 existing.Add(matched);
+                _auditLogService.QueueLog(
+                    action: "CUSTOMER_CREATE",
+                    entityName: "customers",
+                    entityId: matched.Id.ToString(),
+                    oldValues: null,
+                    newValues: new
+                    {
+                        code = matched.Code,
+                        name = matched.Name,
+                        phone = matched.Phone,
+                        creditLimit = matched.CreditLimit
+                    },
+                    tenantIdOverride: _context.CurrentTenantId);
             }
 
             results.Add(new PosCustomerLookupDto

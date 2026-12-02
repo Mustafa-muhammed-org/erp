@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
@@ -16,11 +17,13 @@ public class SuppliersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILogger<SuppliersController> _logger;
+    private readonly IAuditLogService _auditLogService;
 
-    public SuppliersController(AppDbContext context, ILogger<SuppliersController> logger)
+    public SuppliersController(AppDbContext context, ILogger<SuppliersController> logger, IAuditLogService auditLogService)
     {
         _context = context;
         _logger = logger;
+        _auditLogService = auditLogService;
     }
 
     private string CurrentActorName =>
@@ -91,6 +94,21 @@ public class SuppliersController : ControllerBase
         };
 
         _context.Suppliers.Add(supplier);
+        _auditLogService.QueueLog(
+            action: "SUPPLIER_CREATE",
+            entityName: "suppliers",
+            entityId: supplier.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                code = supplier.Code,
+                companyName = supplier.CompanyName,
+                contactPerson = supplier.ContactPerson,
+                phone = supplier.Phone
+            },
+            tenantIdOverride: tenantId,
+            userIdOverride: CurrentActorName,
+            usernameOverride: CurrentActorName);
         await _context.SaveChangesAsync();
 
         return Ok(new

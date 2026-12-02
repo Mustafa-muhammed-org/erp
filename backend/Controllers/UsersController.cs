@@ -18,11 +18,13 @@ public class UsersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ITenantPlanService _planService;
+    private readonly IAuditLogService _auditLogService;
 
-    public UsersController(AppDbContext context, ITenantPlanService planService)
+    public UsersController(AppDbContext context, ITenantPlanService planService, IAuditLogService auditLogService)
     {
         _context = context;
         _planService = planService;
+        _auditLogService = auditLogService;
     }
 
     private sealed record WarehouseBranchInfo(Guid Id, Guid? TenantId, string Code, string Name);
@@ -427,6 +429,22 @@ public class UsersController : ControllerBase
             _context.Users.Add(newUser);
             _context.StaffUsers.Add(staffProfile);
 
+            _auditLogService.QueueLog(
+                action: "CREATE_EMPLOYEE",
+                entityName: "users",
+                entityId: newUser.Id.ToString(),
+                oldValues: null,
+                newValues: new
+                {
+                    fullName = newUser.FullName,
+                    username = newUser.Username,
+                    role = newUser.Role.ToString(),
+                    branchName = resolvedBranchName,
+                    phone = newUser.Phone,
+                    isActive = newUser.IsActive
+                },
+                tenantIdOverride: targetTenant.Id);
+
             await _context.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
 
@@ -532,6 +550,19 @@ public class UsersController : ControllerBase
         }
 
         _context.Users.Remove(targetUser);
+        _auditLogService.QueueLog(
+            action: "DELETE_EMPLOYEE",
+            entityName: "users",
+            entityId: targetUser.Id.ToString(),
+            oldValues: new
+            {
+                fullName = targetUser.FullName,
+                username = targetUser.Username,
+                role = targetUser.Role.ToString()
+            },
+            newValues: new { deleted = true },
+            tenantIdOverride: targetUser.TenantId ?? callerTenantId);
+
         await _context.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
@@ -564,6 +595,19 @@ public class UsersController : ControllerBase
         {
             staffProfile.IsActive = targetUser.IsActive;
         }
+
+        _auditLogService.QueueLog(
+            action: "USER_STATUS_CHANGED",
+            entityName: "users",
+            entityId: targetUser.Id.ToString(),
+            oldValues: new { isActive = !targetUser.IsActive },
+            newValues: new
+            {
+                fullName = targetUser.FullName,
+                username = targetUser.Username,
+                isActive = targetUser.IsActive
+            },
+            tenantIdOverride: targetUser.TenantId ?? callerTenantId);
 
         await _context.SaveChangesAsync(ct);
 
@@ -764,6 +808,19 @@ public class UsersController : ControllerBase
                 CreatedAt = DateTime.UtcNow
             });
         }
+
+        _auditLogService.QueueLog(
+            action: "USER_PERMISSIONS_UPDATED",
+            entityName: "users",
+            entityId: targetUser.Id.ToString(),
+            oldValues: new { permissionsCount = existingUserPerms.Count },
+            newValues: new
+            {
+                fullName = targetUser.FullName,
+                username = targetUser.Username,
+                permissionsCount = sanitizedPermissions.Count
+            },
+            tenantIdOverride: targetUser.TenantId);
 
         await _context.SaveChangesAsync(ct);
 

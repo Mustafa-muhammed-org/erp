@@ -48,15 +48,18 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
     private readonly IConnectionMultiplexer? _redis;
+    private readonly IAuditLogService? _auditLogService;
 
     public LoyaltyRewardsService(
         AppDbContext context,
         ITenantProvider tenantProvider,
-        IConnectionMultiplexer? redis = null)
+        IConnectionMultiplexer? redis = null,
+        IAuditLogService? auditLogService = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _redis = redis;
+        _auditLogService = auditLogService;
     }
 
     public async Task BackfillCustomerLoyaltyIdentifiersAsync(CancellationToken ct = default)
@@ -164,6 +167,19 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
         };
 
         _context.LoyaltyRewards.Add(reward);
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_CREATED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                title = reward.Title,
+                pointsCost = reward.PointsCost,
+                productName = linkedProduct?.Name,
+                isActive = reward.IsActive
+            },
+            tenantIdOverride: tenantId);
         await _context.SaveChangesAsync(ct);
 
         reward.Product = linkedProduct;
@@ -197,6 +213,14 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
                 ?? throw new LoyaltyDomainException("ERR_PRODUCT_NOT_FOUND", 404);
         }
 
+        var oldSnapshot = new
+        {
+            title = reward.Title,
+            pointsCost = reward.PointsCost,
+            isActive = reward.IsActive,
+            displayOrder = reward.DisplayOrder
+        };
+
         reward.Title = request.Title.Trim();
         reward.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
         reward.ImageUrl = string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim();
@@ -205,6 +229,21 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
         reward.IsActive = request.IsActive;
         reward.DisplayOrder = request.DisplayOrder;
         reward.UpdatedAt = DateTimeOffset.UtcNow;
+
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_UPDATED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                title = reward.Title,
+                pointsCost = reward.PointsCost,
+                productName = linkedProduct?.Name,
+                isActive = reward.IsActive,
+                displayOrder = reward.DisplayOrder
+            },
+            tenantIdOverride: tenantId);
 
         await _context.SaveChangesAsync(ct);
 
@@ -223,8 +262,16 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             .FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
             ?? throw new LoyaltyDomainException("ERR_REWARD_NOT_FOUND", 404);
 
+        var prevActive = reward.IsActive;
         reward.IsActive = !reward.IsActive;
         reward.UpdatedAt = DateTimeOffset.UtcNow;
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_TOGGLED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: new { isActive = prevActive },
+            newValues: new { title = reward.Title, isActive = reward.IsActive },
+            tenantIdOverride: reward.TenantId);
         await _context.SaveChangesAsync(ct);
 
         var stockByProduct = reward.ProductId.HasValue
@@ -243,6 +290,13 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
         reward.IsDeleted = true;
         reward.IsActive = false;
         reward.UpdatedAt = DateTimeOffset.UtcNow;
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_DELETED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: new { title = reward.Title, pointsCost = reward.PointsCost, isDeleted = false },
+            newValues: new { title = reward.Title, isDeleted = true },
+            tenantIdOverride: reward.TenantId);
         await _context.SaveChangesAsync(ct);
     }
 
@@ -872,6 +926,24 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
                 voucher.Status = LoyaltyRedemptionStatuses.Claimed;
                 voucher.ClaimedAt = DateTimeOffset.UtcNow;
                 voucher.ClaimedByShiftId = LoyaltyTokenHelper.ResolveShiftGuid(request.ShiftId);
+
+                _auditLogService?.QueueLog(
+                    action: "LOYALTY_VOUCHER_CLAIMED",
+                    entityName: "loyalty_redemption_vouchers",
+                    entityId: voucher.Id.ToString(),
+                    oldValues: new { status = LoyaltyRedemptionStatuses.PendingPickup },
+                    newValues: new
+                    {
+                        voucherCode = voucher.VoucherCode,
+                        rewardTitle = voucher.Reward?.Title,
+                        customerName = voucher.Customer?.Name,
+                        pointsSpent = voucher.PointsSpent,
+                        productName = voucher.Reward?.Product?.Name,
+                        status = voucher.Status
+                    },
+                    tenantIdOverride: voucher.TenantId ?? tenantId,
+                    userIdOverride: string.IsNullOrWhiteSpace(request.ActorName) ? actorName : request.ActorName.Trim(),
+                    usernameOverride: string.IsNullOrWhiteSpace(request.ActorName) ? actorName : request.ActorName.Trim());
 
                 await _context.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);

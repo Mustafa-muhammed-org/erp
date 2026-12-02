@@ -29,18 +29,21 @@ public class SalesReturnService : ISalesReturnService
     private readonly IDatabase? _redisDb;
     private readonly ILogger<SalesReturnService> _logger;
     private readonly ILoyaltyService? _loyaltyService;
+    private readonly IAuditLogService? _auditLogService;
 
     public SalesReturnService(
         AppDbContext context,
         ILogger<SalesReturnService> logger,
         IConnectionMultiplexer? redis = null,
-        ILoyaltyService? loyaltyService = null)
+        ILoyaltyService? loyaltyService = null,
+        IAuditLogService? auditLogService = null)
     {
         _context = context;
         _logger = logger;
         _redis = redis;
         _redisDb = _redis?.GetDatabase();
         _loyaltyService = loyaltyService;
+        _auditLogService = auditLogService;
     }
 
     public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null)
@@ -318,6 +321,30 @@ public class SalesReturnService : ISalesReturnService
                 });
             }
 
+            _auditLogService?.QueueLog(
+                action: "RMA_RETURN_CREATED",
+                entityName: "rma_return_requests",
+                entityId: rmaRecord.Id.ToString(),
+                oldValues: null,
+                newValues: new
+                {
+                    rmaNumber = rmaRecord.RmaNumber,
+                    invoiceNumber = rmaRecord.InvoiceNumber,
+                    productName = rmaRecord.ProductName,
+                    sku = rmaRecord.Sku,
+                    quantity = rmaRecord.ReturnQuantity,
+                    refundAmount = rmaRecord.RefundAmount,
+                    currency = rmaRecord.Currency,
+                    customerName = rmaRecord.CustomerName,
+                    warehouseName = targetWarehouse.Name,
+                    decision = rmaRecord.Decision,
+                    reason = rmaRecord.ReturnReason,
+                    warrantyStatus = rmaRecord.WarrantyStatus
+                },
+                tenantIdOverride: rmaRecord.TenantId ?? _context.CurrentTenantId,
+                userIdOverride: effectiveActor,
+                usernameOverride: effectiveActor);
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
@@ -454,6 +481,7 @@ public class SalesReturnService : ISalesReturnService
             }
 
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : "System";
+            var previousDecision = rmaRecord.Decision;
             rmaRecord.Decision = "APPROVED_RESTOCKED";
             rmaRecord.WarehouseId = targetWarehouse.Id;
 
@@ -467,6 +495,28 @@ public class SalesReturnService : ISalesReturnService
                 reversedPoints = await _loyaltyService.ReversePointsForReturnInTransactionAsync(
                     rmaRecord.Invoice, invoiceItem, rmaRecord, returnedUnitCost, effectiveActor);
             }
+
+            _auditLogService?.QueueLog(
+                action: "RMA_RETURN_APPROVED",
+                entityName: "rma_return_requests",
+                entityId: rmaRecord.Id.ToString(),
+                oldValues: new { decision = previousDecision },
+                newValues: new
+                {
+                    rmaNumber = rmaRecord.RmaNumber,
+                    invoiceNumber = rmaRecord.InvoiceNumber,
+                    productName = rmaRecord.ProductName,
+                    sku = rmaRecord.Sku,
+                    quantity = rmaRecord.ReturnQuantity,
+                    refundAmount = rmaRecord.RefundAmount,
+                    currency = rmaRecord.Currency,
+                    warehouseName = targetWarehouse.Name,
+                    decision = rmaRecord.Decision,
+                    reversedPoints
+                },
+                tenantIdOverride: rmaRecord.TenantId ?? _context.CurrentTenantId,
+                userIdOverride: effectiveActor,
+                usernameOverride: effectiveActor);
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();

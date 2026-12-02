@@ -32,11 +32,13 @@ public class WarehousesController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ITenantPlanService _planService;
+    private readonly IAuditLogService _auditLogService;
 
-    public WarehousesController(AppDbContext context, ITenantPlanService planService)
+    public WarehousesController(AppDbContext context, ITenantPlanService planService, IAuditLogService auditLogService)
     {
         _context = context;
         _planService = planService;
+        _auditLogService = auditLogService;
     }
 
     /// <summary>
@@ -279,6 +281,22 @@ public class WarehousesController : ControllerBase
         input.IsActive = true;
 
         _context.Warehouses.Add(input);
+        _auditLogService.QueueLog(
+            action: "WAREHOUSE_CREATE",
+            entityName: "warehouses",
+            entityId: input.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                code = input.Code,
+                name = input.Name,
+                location = input.Location,
+                storageType = input.StorageType,
+                warehouseType = input.Type,
+                isActive = input.IsActive
+            },
+            tenantIdOverride: tenantGuid);
+
         await _context.SaveChangesAsync();
 
         return CreatedAtAction(nameof(GetWarehouseById), new { id = input.Id.ToString() }, new
@@ -389,6 +407,13 @@ public class WarehousesController : ControllerBase
         // 4. Safe Soft-Delete: deactivate warehouse rather than destroying relational historical data
         warehouse.IsActive = false;
         warehouse.UpdatedAt = DateTime.UtcNow;
+        _auditLogService.QueueLog(
+            action: "WAREHOUSE_DELETE",
+            entityName: "warehouses",
+            entityId: warehouse.Id.ToString(),
+            oldValues: new { code = warehouse.Code, name = warehouse.Name, isActive = true },
+            newValues: new { code = warehouse.Code, name = warehouse.Name, isActive = false },
+            tenantIdOverride: warehouse.TenantId ?? tenantGuid);
         await _context.SaveChangesAsync();
 
         return Ok(new
@@ -466,6 +491,18 @@ public class WarehousesController : ControllerBase
             return Conflict(new { success = false, errorCode = "ERR_WAREHOUSE_CODE_ALREADY_EXISTS" });
         }
 
+        var oldSnapshot = isNew ? null : new
+        {
+            code = warehouse!.Code,
+            name = warehouse.Name,
+            location = warehouse.Location,
+            managerName = warehouse.ManagerName,
+            contactPhone = warehouse.ContactPhone,
+            storageType = warehouse.StorageType,
+            warehouseType = warehouse.Type,
+            totalCapacity = warehouse.TotalCapacity
+        };
+
         warehouse!.Code = targetCode;
         warehouse.Name = request.Name.Trim();
         warehouse.Location = string.IsNullOrWhiteSpace(request.Location) ? null : request.Location.Trim();
@@ -482,6 +519,24 @@ public class WarehousesController : ControllerBase
         }
         warehouse.IsActive = true;
         warehouse.UpdatedAt = DateTime.UtcNow;
+
+        _auditLogService.QueueLog(
+            action: isNew ? "WAREHOUSE_CREATE" : "WAREHOUSE_UPDATE",
+            entityName: "warehouses",
+            entityId: warehouse.Id.ToString(),
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                code = warehouse.Code,
+                name = warehouse.Name,
+                location = warehouse.Location,
+                managerName = warehouse.ManagerName,
+                contactPhone = warehouse.ContactPhone,
+                storageType = warehouse.StorageType,
+                warehouseType = warehouse.Type,
+                totalCapacity = warehouse.TotalCapacity
+            },
+            tenantIdOverride: tenantId.Value);
 
         await _context.SaveChangesAsync();
 

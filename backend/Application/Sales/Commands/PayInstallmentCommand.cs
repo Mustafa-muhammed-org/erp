@@ -23,11 +23,16 @@ public sealed class PayInstallmentCommandHandler
 {
     private readonly AppDbContext _context;
     private readonly ILoyaltyService? _loyaltyService;
+    private readonly IAuditLogService? _auditLogService;
 
-    public PayInstallmentCommandHandler(AppDbContext context, ILoyaltyService? loyaltyService = null)
+    public PayInstallmentCommandHandler(
+        AppDbContext context,
+        ILoyaltyService? loyaltyService = null,
+        IAuditLogService? auditLogService = null)
     {
         _context = context;
         _loyaltyService = loyaltyService;
+        _auditLogService = auditLogService;
     }
 
     public async Task<Result<InstallmentScheduleItem>> Handle(PayInstallmentCommand cmd, CancellationToken ct)
@@ -74,6 +79,7 @@ public sealed class PayInstallmentCommandHandler
                 });
             }
 
+            var previousContractRemaining = item.Contract?.RemainingAmount;
             item.PaidAmount += cmd.PaidAmount;
             item.CashierShiftId = cmd.CashierShiftId;
             item.PaymentMethod = cmd.PaymentMethod;
@@ -184,6 +190,26 @@ public sealed class PayInstallmentCommandHandler
                     }
                 }
             }
+
+            _auditLogService?.QueueLog(
+                action: "INSTALLMENT_PAYMENT",
+                entityName: "installment_contracts",
+                entityId: (item.Contract?.Id ?? item.ContractId).ToString(),
+                oldValues: previousContractRemaining.HasValue ? new { remainingAmount = previousContractRemaining.Value } : null,
+                newValues: new
+                {
+                    contractNumber = item.Contract?.ContractNumber,
+                    invoiceNumber = item.Contract?.InvoiceNumber,
+                    customerName = lockedCustomer?.Name ?? item.Contract?.CustomerName,
+                    installmentNumber = item.InstallmentNumber,
+                    paidAmount = cmd.PaidAmount,
+                    remainingAmount = item.Contract?.RemainingAmount ?? 0m,
+                    paymentMethod = methodNorm,
+                    voucherNumber = item.ReceiptVoucherNumber,
+                    status = item.Contract?.Status.ToString() ?? item.Status.ToString(),
+                    notes = cmd.Notes
+                },
+                tenantIdOverride: item.Contract?.TenantId ?? _context.CurrentTenantId);
 
             await _context.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);

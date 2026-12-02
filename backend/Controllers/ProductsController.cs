@@ -322,6 +322,16 @@ public class ProductsController : ControllerBase
         var oldSellingPrice = product.SellingPrice;
         var oldMinSellingPrice = product.MinSellingPrice;
         var oldCostPrice = product.CostPrice;
+        var oldName = product.Name;
+        var oldSku = product.Sku;
+        var oldBarcode = product.Barcode;
+        var oldUnitOfMeasure = product.UnitOfMeasure;
+        var oldMinStockLevel = product.MinStockLevel;
+        var oldMaxStockLevel = product.MaxStockLevel;
+        var oldMaxDiscount = product.MaxCashierDiscountPercent;
+        var oldRequiresSerial = product.RequiresSerialNumber;
+        var oldWarrantyMonths = product.WarrantyMonths;
+        var oldIsActive = product.IsActive;
 
         product.Name = updatedProduct.Name;
         product.Sku = updatedProduct.Sku;
@@ -351,8 +361,8 @@ public class ProductsController : ControllerBase
                 entityId: product.Id.ToString(),
                 oldValues: new
                 {
-                    product.Sku,
-                    product.Name,
+                    Sku = oldSku,
+                    Name = oldName,
                     CostPrice = oldCostPrice,
                     SellingPrice = oldSellingPrice,
                     MinSellingPrice = oldMinSellingPrice
@@ -364,6 +374,50 @@ public class ProductsController : ControllerBase
                     CostPrice = product.CostPrice,
                     SellingPrice = product.SellingPrice,
                     MinSellingPrice = product.MinSellingPrice
+                },
+                tenantIdOverride: product.TenantId);
+        }
+
+        if (oldName != product.Name ||
+            oldSku != product.Sku ||
+            oldBarcode != product.Barcode ||
+            oldUnitOfMeasure != product.UnitOfMeasure ||
+            oldMinStockLevel != product.MinStockLevel ||
+            oldMaxStockLevel != product.MaxStockLevel ||
+            oldMaxDiscount != product.MaxCashierDiscountPercent ||
+            oldRequiresSerial != product.RequiresSerialNumber ||
+            oldWarrantyMonths != product.WarrantyMonths ||
+            oldIsActive != product.IsActive)
+        {
+            _auditLogService.QueueLog(
+                action: "PRODUCT_UPDATE",
+                entityName: "products",
+                entityId: product.Id.ToString(),
+                oldValues: new
+                {
+                    name = oldName,
+                    sku = oldSku,
+                    barcode = oldBarcode,
+                    unitOfMeasure = oldUnitOfMeasure,
+                    minStockLevel = oldMinStockLevel,
+                    maxStockLevel = oldMaxStockLevel,
+                    maxCashierDiscountPercent = oldMaxDiscount,
+                    requiresSerialNumber = oldRequiresSerial,
+                    warrantyMonths = oldWarrantyMonths,
+                    isActive = oldIsActive
+                },
+                newValues: new
+                {
+                    name = product.Name,
+                    sku = product.Sku,
+                    barcode = product.Barcode,
+                    unitOfMeasure = product.UnitOfMeasure,
+                    minStockLevel = product.MinStockLevel,
+                    maxStockLevel = product.MaxStockLevel,
+                    maxCashierDiscountPercent = product.MaxCashierDiscountPercent,
+                    requiresSerialNumber = product.RequiresSerialNumber,
+                    warrantyMonths = product.WarrantyMonths,
+                    isActive = product.IsActive
                 },
                 tenantIdOverride: product.TenantId);
         }

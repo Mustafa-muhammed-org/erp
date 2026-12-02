@@ -240,12 +240,14 @@ public class DefectiveItemsService : IDefectiveItemsService
                 oldValues: null,
                 newValues: new
                 {
-                    productId = entity.ProductId,
+                    productName = entity.ProductName,
                     sku = entity.Sku,
                     quantity = entity.Quantity,
                     sourceType = entity.SourceType,
-                    warehouseId = entity.WarehouseId,
-                    reason = entity.Reason
+                    warehouseName = warehouse?.Name,
+                    serialNumber = entity.SerialNumber,
+                    reason = entity.Reason,
+                    notes = entity.Notes
                 },
                 tenantIdOverride: tenantId,
                 userIdOverride: actorName,
@@ -430,12 +432,25 @@ public class DefectiveItemsService : IDefectiveItemsService
             }
             entity.UpdatedAt = now;
 
+            if (restockWarehouse == null && entity.WarehouseId.HasValue)
+            {
+                restockWarehouse = await _context.Warehouses.AsNoTracking().FirstOrDefaultAsync(w => w.Id == entity.WarehouseId.Value, ct);
+            }
+
             _auditLogService.QueueLog(
                 action: "DEFECTIVE_ITEM_STATUS_UPDATED",
                 entityName: "defective_items",
                 entityId: entity.Id.ToString(),
                 oldValues: new { status = prevStatus },
-                newValues: new { status = nextStatus, warehouseId = entity.WarehouseId, notes = entity.Notes },
+                newValues: new
+                {
+                    status = nextStatus,
+                    productName = entity.ProductName,
+                    sku = entity.Sku,
+                    quantity = entity.Quantity,
+                    warehouseName = restockWarehouse?.Name,
+                    notes = entity.Notes
+                },
                 tenantIdOverride: tenantId,
                 userIdOverride: actorName,
                 usernameOverride: actorName);
@@ -443,10 +458,6 @@ public class DefectiveItemsService : IDefectiveItemsService
             await _context.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
-            if (restockWarehouse == null && entity.WarehouseId.HasValue)
-            {
-                restockWarehouse = await _context.Warehouses.AsNoTracking().FirstOrDefaultAsync(w => w.Id == entity.WarehouseId.Value, ct);
-            }
             entity.Warehouse = restockWarehouse;
             return ServiceOperationResult<DefectiveItemDto>.Ok(MapToDto(entity));
         }

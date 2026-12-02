@@ -13,13 +13,16 @@ public class CompanySettingsController : ControllerBase
 {
     private readonly ITenantFeatureService _featureService;
     private readonly ILogger<CompanySettingsController> _logger;
+    private readonly IAuditLogService _auditLogService;
 
     public CompanySettingsController(
         ITenantFeatureService featureService,
-        ILogger<CompanySettingsController> logger)
+        ILogger<CompanySettingsController> logger,
+        IAuditLogService auditLogService)
     {
         _featureService = featureService;
         _logger = logger;
+        _auditLogService = auditLogService;
     }
 
     /// <summary>
@@ -84,10 +87,44 @@ public class CompanySettingsController : ControllerBase
 
         if (Guid.TryParse(tenantIdStr, out var tenantId))
         {
+            var previousSettings = await _featureService.GetCompanySettingsAsync(tenantId, ct);
             var updatedFeatures = await _featureService.UpdateFeaturesAsync(tenantId, request, ct);
             var freshSettings = await _featureService.GetCompanySettingsAsync(tenantId, ct);
             if (freshSettings != null)
             {
+                await _auditLogService.LogAndSaveAsync(
+                    action: "COMPANY_SETTINGS_UPDATED",
+                    entityName: "settings",
+                    entityId: freshSettings.TenantSlug ?? tenantId.ToString(),
+                    oldValues: previousSettings != null ? new
+                    {
+                        businessPreset = previousSettings.BusinessPreset,
+                        enableBarcodeScales = previousSettings.Features.EnableBarcodeScales,
+                        enablePOS = previousSettings.Features.EnablePOS,
+                        multiWarehouse = previousSettings.Features.MultiWarehouse,
+                        enableInstallments = previousSettings.Features.EnableInstallments,
+                        enableSerialNumbers = previousSettings.Features.EnableSerialNumbers,
+                        enableVariants = previousSettings.Features.EnableVariants,
+                        enableMultiCurrency = previousSettings.Features.EnableMultiCurrency,
+                        enableCreditLimits = previousSettings.Features.EnableCreditLimits,
+                        enableExpiryDates = previousSettings.Features.EnableExpiryDates
+                    } : null,
+                    newValues: new
+                    {
+                        businessPreset = freshSettings.BusinessPreset,
+                        enableBarcodeScales = freshSettings.Features.EnableBarcodeScales,
+                        enablePOS = freshSettings.Features.EnablePOS,
+                        multiWarehouse = freshSettings.Features.MultiWarehouse,
+                        enableInstallments = freshSettings.Features.EnableInstallments,
+                        enableSerialNumbers = freshSettings.Features.EnableSerialNumbers,
+                        enableVariants = freshSettings.Features.EnableVariants,
+                        enableMultiCurrency = freshSettings.Features.EnableMultiCurrency,
+                        enableCreditLimits = freshSettings.Features.EnableCreditLimits,
+                        enableExpiryDates = freshSettings.Features.EnableExpiryDates
+                    },
+                    tenantIdOverride: tenantId,
+                    ct: ct);
+
                 if (!string.IsNullOrEmpty(tenantSlug))
                 {
                     AuthController.UpdateTenantFeaturesInMemory(tenantSlug, updatedFeatures.BusinessPreset, updatedFeatures.Features);

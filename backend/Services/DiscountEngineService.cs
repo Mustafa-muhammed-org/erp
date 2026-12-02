@@ -1286,6 +1286,26 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             _context.StockMovements.Add(movement);
+            _auditLogService?.QueueLog(
+                action: "DISPATCH_APPROVED",
+                entityName: "warehouse_dispatch_orders",
+                entityId: order.InvoiceNumber,
+                oldValues: new { status = "PENDING" },
+                newValues: new
+                {
+                    invoiceNumber = order.InvoiceNumber,
+                    warehouseName = order.Warehouse.Name,
+                    customerName = order.CustomerName,
+                    movementNumber = movement.MovementNumber,
+                    itemsCount = movement.Items.Count,
+                    fulfilledBy = order.FulfilledBy,
+                    status = order.Status,
+                    notes = order.Notes
+                },
+                tenantIdOverride: order.TenantId ?? _context.CurrentTenantId,
+                userIdOverride: order.FulfilledBy,
+                usernameOverride: order.FulfilledBy);
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 

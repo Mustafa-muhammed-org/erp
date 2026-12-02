@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Erp.Domain.Common;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace Erp.Application.Sales.Commands;
 
@@ -32,10 +33,12 @@ public sealed class CreateInstallmentContractCommandHandler
     : Inventory.Commands.IRequestHandler<CreateInstallmentContractCommand, Result<InstallmentContract>>
 {
     private readonly AppDbContext _context;
+    private readonly IAuditLogService? _auditLogService;
 
-    public CreateInstallmentContractCommandHandler(AppDbContext context)
+    public CreateInstallmentContractCommandHandler(AppDbContext context, IAuditLogService? auditLogService = null)
     {
         _context = context;
+        _auditLogService = auditLogService;
     }
 
     public async Task<Result<InstallmentContract>> Handle(CreateInstallmentContractCommand cmd, CancellationToken ct)
@@ -145,6 +148,26 @@ public sealed class CreateInstallmentContractCommandHandler
                     activeCashBox.UpdatedAt = DateTime.UtcNow;
                 }
             }
+
+            _auditLogService?.QueueLog(
+                action: "INSTALLMENT_CONTRACT_CREATED",
+                entityName: "installment_contracts",
+                entityId: contract.Id.ToString(),
+                oldValues: null,
+                newValues: new
+                {
+                    contractNumber = contract.ContractNumber,
+                    invoiceNumber = contract.InvoiceNumber,
+                    customerName = contract.CustomerName,
+                    guarantorName = contract.GuarantorName,
+                    totalInstallmentPrice = contract.TotalInstallmentPrice,
+                    downPayment = contract.DownPayment,
+                    remainingAmount = contract.RemainingAmount,
+                    installmentCount = contract.InstallmentCount,
+                    monthlyAmount = contract.MonthlyAmount,
+                    notes = contract.Notes
+                },
+                tenantIdOverride: contract.TenantId ?? _context.CurrentTenantId);
 
             await _context.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);

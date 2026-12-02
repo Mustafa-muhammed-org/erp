@@ -164,12 +164,24 @@ public class AuditLogsController : ControllerBase
         {
             var moduleEntities = module.Trim().ToLowerInvariant() switch
             {
-                "sales" => new[] { "sales_invoices", "sales_invoice_items", "sales_quotations", "sales_returns", "pos_shifts" },
+                "sales" => new[]
+                {
+                    "sales_invoices", "sales_invoice_items", "sales_quotations", "sales_returns",
+                    "rma_return_requests", "installment_contracts", "customers", "customer",
+                    "loyalty_settings", "loyalty_rewards", "loyalty_redemption_vouchers",
+                    "loyalty_notifications", "pos_shifts", "cashier_shifts", "price_lists"
+                },
                 "purchases" => new[] { "purchase_bills", "purchase_returns", "suppliers" },
-                "treasury" => new[] { "cash_boxes", "treasury_transactions", "expense_vouchers", "recurring_expenses", "partners" },
-                "inventory" => new[] { "warehouse_stock", "stock_movements", "products", "warehousefloorlayout", "warehousefloorbinallocation", "product_serials", "warehouses", "product_quantity_tiers", "product_bundle_items" },
-                "staff" => new[] { "users", "staff_users", "employees" },
-                "system" => new[] { "tenants", "settings", "audit_logs" },
+                "treasury" => new[] { "cash_boxes", "treasury_transactions", "expense_vouchers", "expense_categories", "recurring_expenses", "partners" },
+                "inventory" => new[]
+                {
+                    "warehouse_stock", "stock_movements", "products", "warehousefloorlayout",
+                    "warehousefloorbinallocation", "product_serials", "warehouses",
+                    "product_quantity_tiers", "product_bundle_items", "defective_items",
+                    "warehouse_dispatch_orders"
+                },
+                "staff" => new[] { "users", "staff_users", "employees", "employee_financial_transactions" },
+                "system" => new[] { "tenants", "settings", "audit_logs", "privacy_settings", "shift_configurations" },
                 _ => Array.Empty<string>()
             };
             if (moduleEntities.Length > 0)
@@ -323,6 +335,69 @@ public class AuditLogsController : ControllerBase
                 .ToDictionaryAsync(v => v.Id, v => v.VoucherNumber, ct)
             : new Dictionary<Guid, string>();
 
+        var defectiveIds = CollectGuids(rawItems, "defective_items");
+        var defectiveMap = defectiveIds.Count > 0
+            ? await _context.DefectiveItems.IgnoreQueryFilters().AsNoTracking()
+                .Where(d => defectiveIds.Contains(d.Id) && (!tenantId.HasValue || d.TenantId == tenantId.Value))
+                .ToDictionaryAsync(d => d.Id, d => string.IsNullOrWhiteSpace(d.Sku) ? d.ProductName : $"{d.Sku} • {d.ProductName}", ct)
+            : new Dictionary<Guid, string>();
+
+        var rmaIds = CollectGuids(rawItems, "rma_return_requests", "sales_returns");
+        var rmaMap = rmaIds.Count > 0
+            ? await _context.RmaReturnRequests.IgnoreQueryFilters().AsNoTracking()
+                .Where(r => rmaIds.Contains(r.Id) && (!tenantId.HasValue || r.TenantId == tenantId.Value))
+                .ToDictionaryAsync(r => r.Id, r => string.IsNullOrWhiteSpace(r.ProductName) ? r.RmaNumber : $"{r.RmaNumber} • {r.ProductName}", ct)
+            : new Dictionary<Guid, string>();
+
+        var customerIds = CollectGuids(rawItems, "customers", "customer");
+        var customerMap = customerIds.Count > 0
+            ? await _context.Customers.IgnoreQueryFilters().AsNoTracking()
+                .Where(c => customerIds.Contains(c.Id) && (!tenantId.HasValue || c.TenantId == tenantId.Value))
+                .ToDictionaryAsync(c => c.Id, c => c.Name, ct)
+            : new Dictionary<Guid, string>();
+
+        var partnerIds = CollectGuids(rawItems, "partners");
+        var partnerMap = partnerIds.Count > 0
+            ? await _context.Partners.IgnoreQueryFilters().AsNoTracking()
+                .Where(p => partnerIds.Contains(p.Id) && (!tenantId.HasValue || p.TenantId == tenantId.Value))
+                .ToDictionaryAsync(p => p.Id, p => p.Name, ct)
+            : new Dictionary<Guid, string>();
+
+        var installmentIds = CollectGuids(rawItems, "installment_contracts");
+        var installmentMap = installmentIds.Count > 0
+            ? await _context.InstallmentContracts.IgnoreQueryFilters().AsNoTracking()
+                .Where(ic => installmentIds.Contains(ic.Id) && (!tenantId.HasValue || ic.TenantId == tenantId.Value))
+                .ToDictionaryAsync(ic => ic.Id, ic => string.IsNullOrWhiteSpace(ic.CustomerName) ? ic.ContractNumber : $"{ic.ContractNumber} • {ic.CustomerName}", ct)
+            : new Dictionary<Guid, string>();
+
+        var serialIds = CollectGuids(rawItems, "product_serials");
+        var serialMap = serialIds.Count > 0
+            ? await _context.ProductSerials.IgnoreQueryFilters().AsNoTracking()
+                .Where(ps => serialIds.Contains(ps.Id) && (!tenantId.HasValue || ps.TenantId == tenantId.Value))
+                .ToDictionaryAsync(ps => ps.Id, ps => ps.SerialNumber, ct)
+            : new Dictionary<Guid, string>();
+
+        var rewardIds = CollectGuids(rawItems, "loyalty_rewards");
+        var rewardMap = rewardIds.Count > 0
+            ? await _context.LoyaltyRewards.IgnoreQueryFilters().AsNoTracking()
+                .Where(lr => rewardIds.Contains(lr.Id) && (!tenantId.HasValue || lr.TenantId == tenantId.Value))
+                .ToDictionaryAsync(lr => lr.Id, lr => lr.Title, ct)
+            : new Dictionary<Guid, string>();
+
+        var rewardVoucherIds = CollectGuids(rawItems, "loyalty_redemption_vouchers");
+        var rewardVoucherMap = rewardVoucherIds.Count > 0
+            ? await _context.LoyaltyRedemptionVouchers.IgnoreQueryFilters().AsNoTracking()
+                .Where(rv => rewardVoucherIds.Contains(rv.Id) && (!tenantId.HasValue || rv.TenantId == tenantId.Value))
+                .ToDictionaryAsync(rv => rv.Id, rv => rv.VoucherCode, ct)
+            : new Dictionary<Guid, string>();
+
+        var targetEmployeeIds = CollectGuids(rawItems, "users", "staff_users", "employees", "employee_financial_transactions");
+        var employeeTargetMap = targetEmployeeIds.Count > 0
+            ? await _context.Users.IgnoreQueryFilters().AsNoTracking()
+                .Where(u => targetEmployeeIds.Contains(u.Id) && (!tenantId.HasValue || u.TenantId == tenantId.Value))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct)
+            : new Dictionary<Guid, string>();
+
         return rawItems.Select(al =>
         {
             var matchedUser = users.FirstOrDefault(u =>
@@ -349,8 +424,15 @@ public class AuditLogsController : ControllerBase
                 else if (saleMap.TryGetValue(entityGuid, out var invNo)) displayCode = invNo;
                 else if (supplierMap.TryGetValue(entityGuid, out var supName)) displayCode = supName;
                 else if (voucherMap.TryGetValue(entityGuid, out var vNo)) displayCode = vNo;
-                else if (matchedUser != null && (string.Equals(al.EntityName, "users", StringComparison.OrdinalIgnoreCase) || string.Equals(al.EntityName, "employees", StringComparison.OrdinalIgnoreCase)))
-                    displayCode = matchedUser.FullName;
+                else if (defectiveMap.TryGetValue(entityGuid, out var defLabel)) displayCode = defLabel;
+                else if (rmaMap.TryGetValue(entityGuid, out var rmaLabel)) displayCode = rmaLabel;
+                else if (customerMap.TryGetValue(entityGuid, out var custName)) displayCode = custName;
+                else if (partnerMap.TryGetValue(entityGuid, out var partnerName)) displayCode = partnerName;
+                else if (installmentMap.TryGetValue(entityGuid, out var instLabel)) displayCode = instLabel;
+                else if (serialMap.TryGetValue(entityGuid, out var serialNo)) displayCode = serialNo;
+                else if (rewardMap.TryGetValue(entityGuid, out var rewardTitle)) displayCode = rewardTitle;
+                else if (rewardVoucherMap.TryGetValue(entityGuid, out var voucherCode)) displayCode = voucherCode;
+                else if (employeeTargetMap.TryGetValue(entityGuid, out var empName)) displayCode = empName;
             }
 
             return new AuditLogItemDto(

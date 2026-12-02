@@ -76,9 +76,25 @@ interface DiffFieldRow {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const MODULE_ENTITY_MAP: Record<Exclude<ModuleFilter, 'ALL'>, string[]> = {
-  sales: ['sales_invoices', 'sales_invoice_items', 'sales_quotations', 'sales_returns', 'pos_shifts'],
+  sales: [
+    'sales_invoices',
+    'sales_invoice_items',
+    'sales_quotations',
+    'sales_returns',
+    'rma_return_requests',
+    'installment_contracts',
+    'customers',
+    'customer',
+    'loyalty_settings',
+    'loyalty_rewards',
+    'loyalty_redemption_vouchers',
+    'loyalty_notifications',
+    'pos_shifts',
+    'cashier_shifts',
+    'price_lists'
+  ],
   purchases: ['purchase_bills', 'purchase_returns', 'suppliers'],
-  treasury: ['cash_boxes', 'treasury_transactions', 'expense_vouchers', 'recurring_expenses', 'partners'],
+  treasury: ['cash_boxes', 'treasury_transactions', 'expense_vouchers', 'expense_categories', 'recurring_expenses', 'partners'],
   inventory: [
     'warehouse_stock',
     'stock_movements',
@@ -88,10 +104,12 @@ const MODULE_ENTITY_MAP: Record<Exclude<ModuleFilter, 'ALL'>, string[]> = {
     'product_serials',
     'warehouses',
     'product_quantity_tiers',
-    'product_bundle_items'
+    'product_bundle_items',
+    'defective_items',
+    'warehouse_dispatch_orders'
   ],
-  staff: ['users', 'staff_users', 'employees'],
-  system: ['tenants', 'settings', 'audit_logs']
+  staff: ['users', 'staff_users', 'employees', 'employee_financial_transactions'],
+  system: ['tenants', 'settings', 'audit_logs', 'privacy_settings', 'shift_configurations']
 };
 
 function safeParseJsonObject(raw?: string | null): Record<string, unknown> | null {
@@ -447,6 +465,9 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
     }
 
     const candidates = [
+      merged.rmaNumber,
+      merged.contractNumber,
+      merged.voucherCode,
       merged.BillNumber,
       merged.billNumber,
       merged.VoucherNumber,
@@ -457,7 +478,15 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
       merged.BatchReference,
       merged.ShiftCode,
       merged.shiftCode,
+      merged.movementNumber,
+      merged.referenceNumber,
+      merged.partnerName,
+      merged.employeeName,
+      merged.fullName,
+      merged.companyName,
       merged.CompanyName,
+      merged.warehouseName,
+      merged.rewardTitle,
       merged.Title,
       merged.title,
       merged.Sku,

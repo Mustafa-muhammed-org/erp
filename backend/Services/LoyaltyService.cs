@@ -57,12 +57,18 @@ public class LoyaltyService : ILoyaltyService
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
     private readonly IWebPushService? _webPushService;
+    private readonly IAuditLogService? _auditLogService;
 
-    public LoyaltyService(AppDbContext context, ITenantProvider tenantProvider, IWebPushService? webPushService = null)
+    public LoyaltyService(
+        AppDbContext context,
+        ITenantProvider tenantProvider,
+        IWebPushService? webPushService = null,
+        IAuditLogService? auditLogService = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _webPushService = webPushService;
+        _auditLogService = auditLogService;
     }
 
     public async Task<LoyaltySettingsDto> GetSettingsAsync(CancellationToken ct = default)
@@ -376,6 +382,7 @@ public class LoyaltyService : ILoyaltyService
         }
 
         var now = DateTime.UtcNow;
+        var previousBalance = customer.LoyaltyPointsBalance;
         customer.LoyaltyPointsBalance = Math.Round(customer.LoyaltyPointsBalance + request.PointsChange, 4);
         customer.UpdatedAt = now;
 
@@ -394,6 +401,22 @@ public class LoyaltyService : ILoyaltyService
         };
 
         _context.LoyaltyTransactions.Add(entry);
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_POINTS_ADJUSTMENT",
+            entityName: "customers",
+            entityId: customer.Id.ToString(),
+            oldValues: new { loyaltyPointsBalance = previousBalance },
+            newValues: new
+            {
+                customerName = customer.Name,
+                loyaltyPointsBalance = customer.LoyaltyPointsBalance,
+                pointsChange = entry.PointsChange,
+                notes = entry.Notes
+            },
+            tenantIdOverride: entry.TenantId,
+            userIdOverride: actorName,
+            usernameOverride: actorName);
+
         await _context.SaveChangesAsync(ct);
 
         return new LoyaltyTransactionDto
@@ -824,7 +847,7 @@ public class LoyaltyService : ILoyaltyService
             UserId = actorName,
             Username = actorName,
             Action = "LOYALTY_PIN_RESET",
-            EntityName = "Customer",
+            EntityName = "customers",
             EntityId = customer.Id.ToString(),
             NewValues = System.Text.Json.JsonSerializer.Serialize(new
             {
@@ -864,14 +887,18 @@ public class LoyaltyService : ILoyaltyService
             ? settings!.PublicSlug!
             : tenant?.Slug ?? "store-loyalty").Trim().ToLowerInvariant();
 
+        string? targetCustomerName = null;
         if (request.CustomerId.HasValue && request.CustomerId.Value != Guid.Empty)
         {
-            var exists = await _context.Customers.AsNoTracking()
-                .AnyAsync(c => c.Id == request.CustomerId.Value && c.IsActive && !c.IsDefaultCashCustomer, ct);
-            if (!exists)
+            var targetCustomer = await _context.Customers.AsNoTracking()
+                .Where(c => c.Id == request.CustomerId.Value && c.IsActive && !c.IsDefaultCashCustomer)
+                .Select(c => new { c.Id, c.Name })
+                .FirstOrDefaultAsync(ct);
+            if (targetCustomer == null)
             {
                 throw new ApplicationException("ERR_CUSTOMER_NOT_FOUND");
             }
+            targetCustomerName = targetCustomer.Name;
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -900,7 +927,7 @@ public class LoyaltyService : ILoyaltyService
             NewValues = System.Text.Json.JsonSerializer.Serialize(new
             {
                 title = note.Title,
-                targetCustomerId = note.CustomerId,
+                customerName = targetCustomerName,
                 publicSlug = effectiveSlug
             }),
             Timestamp = DateTime.UtcNow
