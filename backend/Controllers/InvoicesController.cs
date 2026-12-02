@@ -196,7 +196,9 @@ public class InvoicesController : ControllerBase
         {
             return StatusCode(403, new
             {
-                errorCode = ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
+                errorCode = ex.Message.Contains("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", StringComparison.Ordinal)
+                    ? "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH"
+                    : ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
                     ? "ERR_BRANCH_ACCESS_DENIED"
                     : "ERR_UNAUTHORIZED_TENANT_OP",
                 message = ex.Message
@@ -210,6 +212,8 @@ public class InvoicesController : ControllerBase
                 ? "ERR_BRANCH_INACTIVE"
                 : ex.Message.Contains("ERR_BRANCH_NOT_FOUND")
                 ? "ERR_BRANCH_NOT_FOUND"
+                : ex.Message.Contains("ERR_LINKED_WAREHOUSE_SALES_DISABLED")
+                ? "ERR_LINKED_WAREHOUSE_SALES_DISABLED"
                 : ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
                 ? "ERR_NO_ACTIVE_SHIFT"
                 : ex.Message.Contains("ERR_INSUFFICIENT_LOYALTY_POINTS")
@@ -283,6 +287,20 @@ public class InvoicesController : ControllerBase
                     errorCode = "ERR_INVOICE_NOT_FOUND", 
                     message = $"الفاتورة ({invoiceId}) غير موجودة في سجلات النظام." 
                 });
+            }
+
+            if (invoice.BranchId.HasValue)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
+                if (!branchAccess.Success)
+                {
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
             }
 
             // Fetch already processed returns for this invoice

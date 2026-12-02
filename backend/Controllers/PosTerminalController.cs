@@ -72,6 +72,17 @@ public class PosTerminalController : ControllerBase
     [HttpGet("serials/lookup")]
     public async Task<ActionResult<PosSerialScanResponseDto>> LookupSerialForPos([FromQuery] string code)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var result = await _serialTrackingService.LookupForPosScanAsync(code);
         return Ok(result);
     }
@@ -85,6 +96,17 @@ public class PosTerminalController : ControllerBase
     public async Task<ActionResult<IEnumerable<PosProductDto>>> GetProducts(
         [FromQuery] string? search, [FromQuery] Guid? categoryId)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var products = await _discountEngine.GetPosProductsAsync(search, categoryId);
         return Ok(products);
     }
@@ -201,6 +223,8 @@ public class PosTerminalController : ControllerBase
                 ? "ERR_BRANCH_INACTIVE"
                 : ex.Message.Contains("ERR_BRANCH_NOT_FOUND")
                 ? "ERR_BRANCH_NOT_FOUND"
+                : ex.Message.Contains("ERR_LINKED_WAREHOUSE_SALES_DISABLED")
+                ? "ERR_LINKED_WAREHOUSE_SALES_DISABLED"
                 : ex.Message.Contains("ERR_OUTSIDE_SHIFT_HOURS")
                 ? "ERR_OUTSIDE_SHIFT_HOURS"
                 : ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
@@ -256,7 +280,9 @@ public class PosTerminalController : ControllerBase
         catch (UnauthorizedAccessException ex)
         {
             _logger.LogWarning(ex, "Unauthorized tenant/PIN/branch access during POS invoice creation");
-            var errCode = ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
+            var errCode = ex.Message.Contains("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", StringComparison.Ordinal)
+                ? "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH"
+                : ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
                 ? "ERR_BRANCH_ACCESS_DENIED"
                 : "ERR_UNAUTHORIZED_TENANT_OP";
             return StatusCode(403, new

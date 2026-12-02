@@ -51,6 +51,23 @@ public class DiscountEngineService : IDiscountEngineService
     /// </summary>
     public async Task<IEnumerable<PosProductDto>> GetPosProductsAsync(string? search, Guid? categoryId)
     {
+        HashSet<Guid>? sellableWhIds = null;
+        if (_branchContextService != null)
+        {
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return Array.Empty<PosProductDto>();
+            }
+
+            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(
+                branchAccess.TenantId,
+                branchAccess.EffectiveBranchId.Value);
+            sellableWhIds = scope.AllowLinkedWarehouseSales
+                ? scope.AccessibleWarehouseIds
+                : (scope.InternalWarehouseId.HasValue ? new HashSet<Guid> { scope.InternalWarehouseId.Value } : new HashSet<Guid>());
+        }
+
         var query = _context.Products
             .AsNoTracking()
             .Include(p => p.Category)
@@ -85,10 +102,14 @@ public class DiscountEngineService : IDiscountEngineService
                     ? 0
                     : p.BundleComponents.Min(bc =>
                     {
-                        var compAvail = bc.ComponentProduct?.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
+                        var compStocks = bc.ComponentProduct?.WarehouseStocks
+                            .Where(ws => sellableWhIds == null || sellableWhIds.Contains(ws.WarehouseId));
+                        var compAvail = compStocks?.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
                         return bc.Quantity > 0 ? (int)Math.Floor((decimal)compAvail / bc.Quantity) : 0;
                     }))
-                : p.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity));
+                : p.WarehouseStocks
+                    .Where(ws => sellableWhIds == null || sellableWhIds.Contains(ws.WarehouseId))
+                    .Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity));
 
             return new PosProductDto
             {
@@ -368,6 +389,24 @@ public class DiscountEngineService : IDiscountEngineService
         var fulfillmentWarehouseId = (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty)
             ? request.TargetWarehouseId.Value
             : request.WarehouseId;
+
+        if (_branchContextService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
+        {
+            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(warehouse.TenantId.Value, resolvedBranchId.Value);
+            if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id) ||
+                !scope.AccessibleWarehouseIds.Contains(fulfillmentWarehouseId))
+            {
+                throw new UnauthorizedAccessException("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH");
+            }
+
+            if (!isWarehouseDispatch &&
+                scope.InternalWarehouseId.HasValue &&
+                fulfillmentWarehouseId != scope.InternalWarehouseId.Value &&
+                !scope.AllowLinkedWarehouseSales)
+            {
+                throw new ApplicationException("ERR_LINKED_WAREHOUSE_SALES_DISABLED");
+            }
+        }
 
         ERP.Warehouse.Api.Models.Warehouse fulfillmentWarehouse = warehouse;
         if (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty && request.TargetWarehouseId.Value != warehouse.Id)
@@ -1013,6 +1052,20 @@ public class DiscountEngineService : IDiscountEngineService
                 var rtTenantId = salesInvoice.TenantId ?? sequenceTenantId;
                 var invId = salesInvoice.Id.ToString();
                 await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InventoryUpdated, invId);
+
+                if (rtTenantId != Guid.Empty && !warehouse.IsStoreInternal)
+                {
+                    var linkedBranchIds = await _context.BranchWarehouseLinks
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .Where(l => l.TenantId == rtTenantId && l.WarehouseId == fulfillmentWarehouseId)
+                        .Select(l => l.BranchId)
+                        .ToListAsync();
+                    foreach (var bid in linkedBranchIds.Where(b => b != resolvedBranchId.Value).Distinct())
+                    {
+                        await _realtimePublisher.PublishBranchInventoryUpdatedAsync(rtTenantId, resolvedBranchId.Value, bid, invId);
+                    }
+                }
                 await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invId);
                 if (salesInvoice.CustomerId.HasValue && (salesInvoice.LoyaltyPointsEarned > 0m || salesInvoice.LoyaltyPointsRedeemed > 0m))
                 {
@@ -1205,9 +1258,26 @@ public class DiscountEngineService : IDiscountEngineService
     /// </summary>
     public async Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId)
     {
+        HashSet<Guid>? accessibleWhIds = null;
+        if (_branchContextService != null)
+        {
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: false);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return Array.Empty<WarehouseDispatchOrderDto>();
+            }
+            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId.Value);
+            accessibleWhIds = scope.AccessibleWarehouseIds;
+        }
+
         var query = _context.WarehouseDispatchOrders
             .Include(o => o.Warehouse)
             .Where(o => o.Status == "PENDING");
+
+        if (accessibleWhIds != null)
+        {
+            query = query.Where(o => accessibleWhIds.Contains(o.WarehouseId));
+        }
 
         if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
         {

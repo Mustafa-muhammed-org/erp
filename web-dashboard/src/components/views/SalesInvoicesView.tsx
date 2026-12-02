@@ -23,6 +23,7 @@ import { Button } from '../ui/button';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { localizeWarehouse } from '../../lib/localeHelpers';
 import { getTranslation } from '../../lib/i18n';
 import { apiClient } from '../../lib/api-client';
@@ -67,6 +68,7 @@ export default function SalesInvoicesView({
   const isAr = lang === 'ar';
   const { hasPermission } = usePermissions();
   const { settings, formatMoney } = useSettings();
+  const { activeBranchId } = useBranch();
   const gt = (key: string, fallback?: string) => getTranslation(lang, `ui.invoiceShiftGate.${key}`, fallback);
 
   const handleShareInvoiceWhatsApp = (inv: SalesInvoice, e: React.MouseEvent) => {
@@ -98,6 +100,11 @@ export default function SalesInvoicesView({
 
   const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
   const [showNoShiftModal, setShowNoShiftModal] = useState(false);
+
+  useEffect(() => {
+    setActiveShift(getStoredActiveShift());
+    setReturnModalInvoice(null);
+  }, [activeBranchId]);
 
   const [returnModalInvoice, setReturnModalInvoice] = useState<SalesInvoice | null>(null);
   const [returnableItems, setReturnableItems] = useState<ReturnableInvoiceItem[]>([]);

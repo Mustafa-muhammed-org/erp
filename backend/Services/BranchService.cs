@@ -18,6 +18,12 @@ public sealed record BranchAccessResolution(
     IReadOnlyList<Guid> AllowedBranchIds,
     Dictionary<string, object>? Metadata = null);
 
+public sealed record BranchWarehouseScope(
+    Guid? InternalWarehouseId,
+    bool AllowLinkedWarehouseSales,
+    HashSet<Guid> LinkedWarehouseIds,
+    HashSet<Guid> AccessibleWarehouseIds);
+
 public sealed record BranchDto(
     Guid Id,
     string Code,
@@ -30,9 +36,13 @@ public sealed record BranchDto(
     Guid? DefaultCashBoxId,
     string? DefaultCashBoxName,
     bool IsMainBranch,
+    bool AllowLinkedWarehouseSales,
     bool IsActive,
     DateTime CreatedAtUtc,
-    int AssignedUsersCount);
+    int AssignedUsersCount,
+    Guid? InternalWarehouseId = null,
+    string? InternalWarehouseName = null,
+    IReadOnlyList<Guid>? LinkedWarehouseIds = null);
 
 public sealed record BranchPlanQuotaDto(
     int CurrentCount,
@@ -58,11 +68,15 @@ public sealed record UpsertBranchRequestDto(
     Guid? DefaultWarehouseId = null,
     Guid? DefaultCashBoxId = null,
     bool CreateDefaultWarehouse = false,
-    bool CreateDefaultCashBox = false);
+    bool CreateDefaultCashBox = false,
+    bool AllowLinkedWarehouseSales = false,
+    List<Guid>? LinkedWarehouseIds = null);
 
 public sealed record ToggleBranchStatusRequestDto(bool? IsActive = null);
 
 public sealed record SetBranchUsersRequestDto(List<Guid> UserIds);
+
+public sealed record SetBranchWarehousesRequestDto(List<Guid> WarehouseIds);
 
 public sealed record BranchServiceResult<T>(
     bool Success,
@@ -79,6 +93,12 @@ public interface IBranchContextService
     Task<BranchAccessResolution> ResolveBranchContextAsync(
         Guid? requestedBranchId = null,
         bool requireSingleBranch = false,
+        CancellationToken ct = default,
+        bool allowAllBranchesMode = false);
+
+    Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
+        Guid tenantId,
+        Guid? branchId,
         CancellationToken ct = default);
 }
 
@@ -112,6 +132,11 @@ public interface IBranchService
         Guid branchId,
         List<Guid> userIds,
         CancellationToken ct = default);
+
+    Task<BranchServiceResult<List<Guid>>> SetBranchWarehousesAsync(
+        Guid branchId,
+        List<Guid> warehouseIds,
+        CancellationToken ct = default);
 }
 
 public sealed class BranchContextService : IBranchContextService
@@ -141,7 +166,8 @@ public sealed class BranchContextService : IBranchContextService
     public async Task<BranchAccessResolution> ResolveBranchContextAsync(
         Guid? requestedBranchId = null,
         bool requireSingleBranch = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool allowAllBranchesMode = false)
     {
         var user = _httpContextAccessor.HttpContext?.User;
         if (user?.Identity?.IsAuthenticated != true)
@@ -166,11 +192,6 @@ public sealed class BranchContextService : IBranchContextService
             ? requestedBranchId.Value
             : (Guid.TryParse(headerRaw, out var headerGuid) && headerGuid != Guid.Empty ? headerGuid : (Guid?)null);
 
-        if (requireSingleBranch && explicitlyRequestedAll)
-        {
-            return Deny(StatusCodes.Status400BadRequest, "ERR_BRANCH_REQUIRED", "BRANCH");
-        }
-
         var dbUser = userId != Guid.Empty
             ? await _context.Users
                 .IgnoreQueryFilters()
@@ -186,6 +207,18 @@ public sealed class BranchContextService : IBranchContextService
         var allBranchesAllowed = isSuperAdminRole
             || (dbUser?.AllBranches == true)
             || string.Equals(user.FindFirst("all_branches")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+
+        // Strict RBAC: Non-owners can NEVER request or operate in AllBranches (BranchId == null)
+        if (!allBranchesAllowed && explicitlyRequestedAll)
+        {
+            return Deny(StatusCodes.Status403Forbidden, "ERR_BRANCH_ACCESS_DENIED", "BRANCH");
+        }
+
+        // Even Owners cannot operate in AllBranches mode on transactional endpoints (POS, Shifts, CashBoxes, Vouchers, Purchases)
+        if ((requireSingleBranch || !allowAllBranchesMode) && explicitlyRequestedAll)
+        {
+            return Deny(StatusCodes.Status400BadRequest, "ERR_BRANCH_REQUIRED", "BRANCH");
+        }
 
         var activeTenantBranches = await _context.Branches
             .IgnoreQueryFilters()
@@ -255,25 +288,33 @@ public sealed class BranchContextService : IBranchContextService
                 AllowedBranchIds: new[] { matchedBranch.Id });
         }
 
-        if (requireSingleBranch)
+        // Resolve primary assigned branch when header is omitted
+        Guid? ResolvePrimaryAssignedBranchId()
         {
-            if (assignedBranchIds.Count == 0)
-            {
-                return Deny(StatusCodes.Status403Forbidden, "ERR_BRANCH_ACCESS_DENIED", "BRANCH");
-            }
-
-            // Pick user's single assigned branch or tenant main branch fallback when omitted
-            var chosenId = assignedBranchIds[0];
+            if (assignedBranchIds.Count == 0) return null;
             if (dbUser != null && !string.IsNullOrWhiteSpace(dbUser.BranchId))
             {
                 var legacyMatch = activeTenantBranches.FirstOrDefault(b =>
                     assignedBranchIds.Contains(b.Id) &&
                     (string.Equals(b.Id.ToString(), dbUser.BranchId, StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(b.Code, dbUser.BranchId, StringComparison.OrdinalIgnoreCase)));
-                if (legacyMatch != null)
-                {
-                    chosenId = legacyMatch.Id;
-                }
+                if (legacyMatch != null) return legacyMatch.Id;
+            }
+            return assignedBranchIds[0];
+        }
+
+        // Non-owners ALWAYS resolve to a concrete single branch (never BranchId == null)
+        if (!allBranchesAllowed)
+        {
+            var chosenId = ResolvePrimaryAssignedBranchId();
+            if (!chosenId.HasValue)
+            {
+                return Deny(StatusCodes.Status403Forbidden, "ERR_BRANCH_ACCESS_DENIED", "BRANCH");
+            }
+
+            if (requireSingleBranch && assignedBranchIds.Count > 1 && string.IsNullOrWhiteSpace(headerRaw))
+            {
+                return Deny(StatusCodes.Status400BadRequest, "ERR_BRANCH_REQUIRED", "BRANCH");
             }
 
             return new BranchAccessResolution(
@@ -283,10 +324,31 @@ public sealed class BranchContextService : IBranchContextService
                 Domain: null,
                 TenantId: tenantId,
                 UserId: userId,
-                AllBranchesAllowed: allBranchesAllowed,
+                AllBranchesAllowed: false,
                 IsAllBranchesMode: false,
-                EffectiveBranchId: chosenId,
-                AllowedBranchIds: new[] { chosenId });
+                EffectiveBranchId: chosenId.Value,
+                AllowedBranchIds: new[] { chosenId.Value });
+        }
+
+        if (requireSingleBranch || !allowAllBranchesMode)
+        {
+            if (assignedBranchIds.Count == 1)
+            {
+                var onlyId = assignedBranchIds[0];
+                return new BranchAccessResolution(
+                    Success: true,
+                    HttpStatusCode: StatusCodes.Status200OK,
+                    ErrorCode: null,
+                    Domain: null,
+                    TenantId: tenantId,
+                    UserId: userId,
+                    AllBranchesAllowed: true,
+                    IsAllBranchesMode: false,
+                    EffectiveBranchId: onlyId,
+                    AllowedBranchIds: new[] { onlyId });
+            }
+
+            return Deny(StatusCodes.Status400BadRequest, "ERR_BRANCH_REQUIRED", "BRANCH");
         }
 
         return new BranchAccessResolution(
@@ -296,10 +358,73 @@ public sealed class BranchContextService : IBranchContextService
             Domain: null,
             TenantId: tenantId,
             UserId: userId,
-            AllBranchesAllowed: allBranchesAllowed,
-            IsAllBranchesMode: allBranchesAllowed,
-            EffectiveBranchId: allBranchesAllowed ? null : (assignedBranchIds.Count == 1 ? assignedBranchIds[0] : (Guid?)null),
+            AllBranchesAllowed: true,
+            IsAllBranchesMode: true,
+            EffectiveBranchId: null,
             AllowedBranchIds: assignedBranchIds);
+    }
+
+    public async Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
+        Guid tenantId,
+        Guid? branchId,
+        CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty)
+        {
+            return new BranchWarehouseScope(null, false, new HashSet<Guid>(), new HashSet<Guid>());
+        }
+
+        if (!branchId.HasValue || branchId.Value == Guid.Empty)
+        {
+            var allActiveIds = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == tenantId && w.IsActive)
+                .Select(w => w.Id)
+                .ToListAsync(ct);
+            var set = allActiveIds.ToHashSet();
+            return new BranchWarehouseScope(null, true, new HashSet<Guid>(), set);
+        }
+
+        var bId = branchId.Value;
+        var branchRow = await _context.Branches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.TenantId == tenantId && b.Id == bId)
+            .Select(b => new { b.AllowLinkedWarehouseSales, b.DefaultWarehouseId })
+            .FirstOrDefaultAsync(ct);
+
+        var internalId = await _context.Warehouses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(w => w.TenantId == tenantId && w.IsActive && w.IsStoreInternal && w.OwnerBranchId == bId)
+            .Select(w => (Guid?)w.Id)
+            .FirstOrDefaultAsync(ct);
+
+        var linkedIds = await (
+            from link in _context.BranchWarehouseLinks.IgnoreQueryFilters().AsNoTracking()
+            join w in _context.Warehouses.IgnoreQueryFilters().AsNoTracking() on link.WarehouseId equals w.Id
+            where link.TenantId == tenantId
+                  && link.BranchId == bId
+                  && w.TenantId == tenantId
+                  && w.IsActive
+                  && !w.IsStoreInternal
+            select w.Id)
+            .Distinct()
+            .ToListAsync(ct);
+
+        var linkedSet = linkedIds.ToHashSet();
+        var accessibleSet = new HashSet<Guid>(linkedSet);
+        if (internalId.HasValue)
+        {
+            accessibleSet.Add(internalId.Value);
+        }
+
+        return new BranchWarehouseScope(
+            InternalWarehouseId: internalId,
+            AllowLinkedWarehouseSales: branchRow?.AllowLinkedWarehouseSales ?? false,
+            LinkedWarehouseIds: linkedSet,
+            AccessibleWarehouseIds: accessibleSet);
     }
 
     private static BranchAccessResolution Deny(int statusCode, string errorCode, string domain) =>
@@ -344,7 +469,7 @@ public sealed class BranchService : IBranchService
             return new BranchServiceResult<BranchListResponseDto>(false, StatusCodes.Status403Forbidden, "ERR_INVALID_TENANT_CONTEXT", "AUTH");
         }
 
-        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct);
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct, allowAllBranchesMode: true);
         if (!access.Success)
         {
             return new BranchServiceResult<BranchListResponseDto>(false, access.HttpStatusCode, access.ErrorCode, access.Domain);
@@ -372,11 +497,29 @@ public sealed class BranchService : IBranchService
             .ToListAsync(ct);
 
         var branchIds = rows.Select(b => b.Id).ToList();
-        var warehousesById = await _context.Warehouses
+        var warehouseRows = await _context.Warehouses
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(w => w.TenantId == tenantId.Value)
-            .ToDictionaryAsync(w => w.Id, w => w.Name, ct);
+            .Select(w => new { w.Id, w.Name, w.IsStoreInternal, w.OwnerBranchId, w.IsActive })
+            .ToListAsync(ct);
+        var warehousesById = warehouseRows.ToDictionary(w => w.Id, w => w.Name);
+        var internalByBranchId = warehouseRows
+            .Where(w => w.IsStoreInternal && w.OwnerBranchId.HasValue && w.IsActive)
+            .GroupBy(w => w.OwnerBranchId!.Value)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var linkRows = branchIds.Count > 0
+            ? await _context.BranchWarehouseLinks
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(l => l.TenantId == tenantId.Value && branchIds.Contains(l.BranchId))
+                .Select(l => new { l.BranchId, l.WarehouseId })
+                .ToListAsync(ct)
+            : new();
+        var linksByBranchId = linkRows
+            .GroupBy(x => x.BranchId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<Guid>)g.Select(x => x.WarehouseId).Distinct().ToList());
 
         var cashBoxesById = await _context.CashBoxes
             .IgnoreQueryFilters()
@@ -405,22 +548,30 @@ public sealed class BranchService : IBranchService
             .AsNoTracking()
             .CountAsync(b => b.TenantId == tenantId.Value && b.IsActive, ct);
 
-        var dtos = rows.Select(b => new BranchDto(
-            Id: b.Id,
-            Code: b.Code,
-            Name: b.Name,
-            City: b.City,
-            Address: b.Address,
-            Phone: b.Phone,
-            DefaultWarehouseId: b.DefaultWarehouseId,
-            DefaultWarehouseName: b.DefaultWarehouseId.HasValue && warehousesById.TryGetValue(b.DefaultWarehouseId.Value, out var wn) ? wn : null,
-            DefaultCashBoxId: b.DefaultCashBoxId,
-            DefaultCashBoxName: b.DefaultCashBoxId.HasValue && cashBoxesById.TryGetValue(b.DefaultCashBoxId.Value, out var cn) ? cn : null,
-            IsMainBranch: b.IsMainBranch,
-            IsActive: b.IsActive,
-            CreatedAtUtc: b.CreatedAtUtc,
-            AssignedUsersCount: userCounts.TryGetValue(b.Id, out var c) ? c : 0
-        )).ToList();
+        var dtos = rows.Select(b =>
+        {
+            internalByBranchId.TryGetValue(b.Id, out var internalWh);
+            linksByBranchId.TryGetValue(b.Id, out var linkedIds);
+            return new BranchDto(
+                Id: b.Id,
+                Code: b.Code,
+                Name: b.Name,
+                City: b.City,
+                Address: b.Address,
+                Phone: b.Phone,
+                DefaultWarehouseId: b.DefaultWarehouseId,
+                DefaultWarehouseName: b.DefaultWarehouseId.HasValue && warehousesById.TryGetValue(b.DefaultWarehouseId.Value, out var wn) ? wn : null,
+                DefaultCashBoxId: b.DefaultCashBoxId,
+                DefaultCashBoxName: b.DefaultCashBoxId.HasValue && cashBoxesById.TryGetValue(b.DefaultCashBoxId.Value, out var cn) ? cn : null,
+                IsMainBranch: b.IsMainBranch,
+                AllowLinkedWarehouseSales: b.AllowLinkedWarehouseSales,
+                IsActive: b.IsActive,
+                CreatedAtUtc: b.CreatedAtUtc,
+                AssignedUsersCount: userCounts.TryGetValue(b.Id, out var c) ? c : 0,
+                InternalWarehouseId: internalWh?.Id,
+                InternalWarehouseName: internalWh?.Name,
+                LinkedWarehouseIds: linkedIds ?? Array.Empty<Guid>());
+        }).ToList();
 
         var quotaDto = new BranchPlanQuotaDto(
             CurrentCount: activeCount,
@@ -437,7 +588,7 @@ public sealed class BranchService : IBranchService
 
     public async Task<BranchServiceResult<MyBranchesResponseDto>> GetMyBranchesAsync(CancellationToken ct = default)
     {
-        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct);
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct, allowAllBranchesMode: true);
         if (!access.Success)
         {
             return new BranchServiceResult<MyBranchesResponseDto>(false, access.HttpStatusCode, access.ErrorCode, access.Domain);
@@ -464,7 +615,8 @@ public sealed class BranchService : IBranchService
                 b.IsMainBranch,
                 b.IsActive,
                 b.DefaultWarehouseId,
-                b.DefaultCashBoxId))
+                b.DefaultCashBoxId,
+                b.AllowLinkedWarehouseSales))
             .ToListAsync(ct);
 
         var defaultId = branches.FirstOrDefault(b => b.IsMainBranch)?.Id ?? branches.FirstOrDefault()?.Id;
@@ -592,6 +744,7 @@ public sealed class BranchService : IBranchService
                 DefaultWarehouseId = defaultWarehouseId,
                 DefaultCashBoxId = defaultCashBoxId,
                 IsMainBranch = existingBranchCount == 0,
+                AllowLinkedWarehouseSales = request.AllowLinkedWarehouseSales,
                 IsActive = true,
                 CreatedAtUtc = DateTime.UtcNow,
                 UpdatedAtUtc = DateTime.UtcNow
@@ -600,49 +753,91 @@ public sealed class BranchService : IBranchService
             _context.Branches.Add(branch);
             await _context.SaveChangesAsync(ct);
 
-            if (!defaultWarehouseId.HasValue && request.CreateDefaultWarehouse)
+            // Every Branch owns one dedicated Internal Store Stock warehouse (IsStoreInternal = true, OwnerBranchId = branch.Id)
+            var existingWhCodes = (await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == tenantId.Value)
+                .Select(w => w.Code)
+                .ToListAsync(ct))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var whCode = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Warehouse, ct);
+            if (existingWhCodes.Contains(whCode))
             {
-                var existingWhCodes = (await _context.Warehouses
+                var idx = existingWhCodes.Count + 1;
+                while (existingWhCodes.Contains($"WH-{idx:D2}"))
+                {
+                    idx++;
+                }
+                whCode = $"WH-{idx:D2}";
+            }
+
+            var internalWh = new ERP.Warehouse.Api.Models.Warehouse
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId.Value,
+                BranchId = branch.Id,
+                IsStoreInternal = true,
+                OwnerBranchId = branch.Id,
+                Code = whCode,
+                Type = "STORE",
+                Name = $"مخزون المحل — {cleanName}",
+                Location = branch.Address ?? branch.City ?? cleanName,
+                ContactPhone = branch.Phone,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+            _context.Warehouses.Add(internalWh);
+            // Persist internal store warehouse before cash_boxes or links insert
+            await _context.SaveChangesAsync(ct);
+
+            var internalWarehouseId = internalWh.Id;
+            var internalWarehouseName = internalWh.Name;
+            if (!defaultWarehouseId.HasValue)
+            {
+                branch.DefaultWarehouseId = internalWh.Id;
+                defaultWarehouseId = internalWh.Id;
+                defaultWarehouseName = internalWh.Name;
+            }
+
+            var linkedIdsToCreate = (request.LinkedWarehouseIds ?? new List<Guid>())
+                .Where(id => id != Guid.Empty && id != internalWh.Id)
+                .Distinct()
+                .ToList();
+            if (defaultWarehouseId.HasValue && defaultWarehouseId.Value != internalWh.Id && !linkedIdsToCreate.Contains(defaultWarehouseId.Value))
+            {
+                linkedIdsToCreate.Add(defaultWarehouseId.Value);
+            }
+
+            if (linkedIdsToCreate.Count > 0)
+            {
+                var validLinkedWarehouses = await _context.Warehouses
                     .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .Where(w => w.TenantId == tenantId.Value)
-                    .Select(w => w.Code)
-                    .ToListAsync(ct))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    .Where(w => w.TenantId == tenantId.Value && w.IsActive && !w.IsStoreInternal && linkedIdsToCreate.Contains(w.Id))
+                    .Select(w => w.Id)
+                    .ToListAsync(ct);
 
-                var whCode = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Warehouse, ct);
-                if (existingWhCodes.Contains(whCode))
+                if (validLinkedWarehouses.Count != linkedIdsToCreate.Count)
                 {
-                    var idx = existingWhCodes.Count + 1;
-                    while (existingWhCodes.Contains($"WH-{idx:D2}"))
-                    {
-                        idx++;
-                    }
-                    whCode = $"WH-{idx:D2}";
+                    await tx.RollbackAsync(ct);
+                    return new BranchServiceResult<BranchDto>(false, StatusCodes.Status400BadRequest, "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", "BRANCH");
                 }
 
-                var newWh = new ERP.Warehouse.Api.Models.Warehouse
+                var linkTime = DateTime.UtcNow;
+                foreach (var wid in validLinkedWarehouses)
                 {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId.Value,
-                    BranchId = branch.Id,
-                    Code = whCode,
-                    Type = "STORE",
-                    Name = $"مخزن {cleanName}",
-                    Location = branch.Address ?? branch.City ?? cleanName,
-                    ContactPhone = branch.Phone,
-                    IsActive = true,
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                };
-                _context.Warehouses.Add(newWh);
-                // Persist warehouse before cash_boxes insert: cash_boxes.warehouse_id has a DB FK to warehouses(id)
-                // without an EF navigation property on CashBox.
-                await _context.SaveChangesAsync(ct);
-
-                branch.DefaultWarehouseId = newWh.Id;
-                defaultWarehouseId = newWh.Id;
-                defaultWarehouseName = newWh.Name;
+                    _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId.Value,
+                        BranchId = branch.Id,
+                        WarehouseId = wid,
+                        CreatedAtUtc = linkTime
+                    });
+                }
             }
 
             if (!defaultCashBoxId.HasValue && request.CreateDefaultCashBox)
@@ -717,9 +912,13 @@ public sealed class BranchService : IBranchService
                     defaultCashBoxId,
                     defaultCashBoxName,
                     branch.IsMainBranch,
+                    branch.AllowLinkedWarehouseSales,
                     branch.IsActive,
                     branch.CreatedAtUtc,
-                    0));
+                    0,
+                    internalWarehouseId,
+                    internalWarehouseName,
+                    linkedIdsToCreate));
         }
         catch (Exception ex)
         {
@@ -790,14 +989,50 @@ public sealed class BranchService : IBranchService
         branch.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : DigitNormalizer.ToLatinDigits(request.Phone).Trim();
         branch.DefaultWarehouseId = defaultWarehouseId;
         branch.DefaultCashBoxId = defaultCashBoxId;
+        branch.AllowLinkedWarehouseSales = request.AllowLinkedWarehouseSales;
         branch.UpdatedAtUtc = DateTime.UtcNow;
+
+        if (request.LinkedWarehouseIds != null)
+        {
+            var distinctWhIds = request.LinkedWarehouseIds.Where(id => id != Guid.Empty).Distinct().ToList();
+            if (distinctWhIds.Count > 0)
+            {
+                var validCount = await _context.Warehouses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .CountAsync(w => w.TenantId == tenantId.Value && w.IsActive && !w.IsStoreInternal && distinctWhIds.Contains(w.Id), ct);
+                if (validCount != distinctWhIds.Count)
+                {
+                    return new BranchServiceResult<BranchDto>(false, StatusCodes.Status400BadRequest, "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", "BRANCH");
+                }
+            }
+
+            var existingLinks = await _context.BranchWarehouseLinks
+                .IgnoreQueryFilters()
+                .Where(l => l.TenantId == tenantId.Value && l.BranchId == branch.Id)
+                .ToListAsync(ct);
+            _context.BranchWarehouseLinks.RemoveRange(existingLinks);
+            var nowUtc = DateTime.UtcNow;
+            foreach (var wid in distinctWhIds)
+            {
+                _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId.Value,
+                    BranchId = branch.Id,
+                    WarehouseId = wid,
+                    CreatedAtUtc = nowUtc
+                });
+            }
+        }
 
         _auditLogService?.QueueLog("BRANCH_UPDATED", "branches", branch.Id.ToString(), newValues: new
         {
             branch.Name,
             branch.City,
             branch.DefaultWarehouseId,
-            branch.DefaultCashBoxId
+            branch.DefaultCashBoxId,
+            branch.AllowLinkedWarehouseSales
         });
 
         await _context.SaveChangesAsync(ct);
@@ -808,6 +1043,14 @@ public sealed class BranchService : IBranchService
         var cbName = defaultCashBoxId.HasValue
             ? await _context.CashBoxes.IgnoreQueryFilters().AsNoTracking().Where(c => c.Id == defaultCashBoxId.Value).Select(c => c.Name).FirstOrDefaultAsync(ct)
             : null;
+        var internalInfo = await _context.Warehouses.IgnoreQueryFilters().AsNoTracking()
+            .Where(w => w.TenantId == tenantId.Value && w.IsStoreInternal && w.OwnerBranchId == branch.Id)
+            .Select(w => new { w.Id, w.Name })
+            .FirstOrDefaultAsync(ct);
+        var linkedWarehouseIds = await _context.BranchWarehouseLinks.IgnoreQueryFilters().AsNoTracking()
+            .Where(l => l.TenantId == tenantId.Value && l.BranchId == branch.Id)
+            .Select(l => l.WarehouseId)
+            .ToListAsync(ct);
         var userCount = await _context.UserBranches.IgnoreQueryFilters().CountAsync(ub => ub.TenantId == tenantId.Value && ub.BranchId == branch.Id, ct);
 
         return new BranchServiceResult<BranchDto>(
@@ -825,9 +1068,13 @@ public sealed class BranchService : IBranchService
                 branch.DefaultCashBoxId,
                 cbName,
                 branch.IsMainBranch,
+                branch.AllowLinkedWarehouseSales,
                 branch.IsActive,
                 branch.CreatedAtUtc,
-                userCount));
+                userCount,
+                internalInfo?.Id,
+                internalInfo?.Name,
+                linkedWarehouseIds));
     }
 
     public async Task<BranchServiceResult<BranchDto>> ToggleBranchStatusAsync(
@@ -963,6 +1210,7 @@ public sealed class BranchService : IBranchService
                     branch.DefaultCashBoxId,
                     null,
                     branch.IsMainBranch,
+                    branch.AllowLinkedWarehouseSales,
                     branch.IsActive,
                     branch.CreatedAtUtc,
                     userCount));
@@ -1075,5 +1323,83 @@ public sealed class BranchService : IBranchService
         await tx.CommitAsync(ct);
 
         return new BranchServiceResult<List<Guid>>(true, StatusCodes.Status200OK, Data: validUserIds);
+    }
+
+    public async Task<BranchServiceResult<List<Guid>>> SetBranchWarehousesAsync(
+        Guid branchId,
+        List<Guid> warehouseIds,
+        CancellationToken ct = default)
+    {
+        var tenantId = _tenantProvider.CurrentTenantId;
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return new BranchServiceResult<List<Guid>>(false, StatusCodes.Status403Forbidden, "ERR_INVALID_TENANT_CONTEXT", "AUTH");
+        }
+
+        var branch = await _context.Branches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(b => b.Id == branchId && b.TenantId == tenantId.Value, ct);
+        if (branch == null)
+        {
+            return new BranchServiceResult<List<Guid>>(false, StatusCodes.Status404NotFound, "ERR_BRANCH_NOT_FOUND", "BRANCH");
+        }
+
+        var distinctInput = (warehouseIds ?? new List<Guid>()).Where(id => id != Guid.Empty).Distinct().ToList();
+        if (distinctInput.Count > 0)
+        {
+            var validWarehouses = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == tenantId.Value && w.IsActive && distinctInput.Contains(w.Id))
+                .Select(w => new { w.Id, w.IsStoreInternal })
+                .ToListAsync(ct);
+
+            if (validWarehouses.Count != distinctInput.Count)
+            {
+                return new BranchServiceResult<List<Guid>>(false, StatusCodes.Status404NotFound, "ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
+            }
+
+            if (validWarehouses.Any(w => w.IsStoreInternal))
+            {
+                return new BranchServiceResult<List<Guid>>(false, StatusCodes.Status400BadRequest, "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", "BRANCH");
+            }
+        }
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        var existing = await _context.BranchWarehouseLinks
+            .IgnoreQueryFilters()
+            .Where(l => l.TenantId == tenantId.Value && l.BranchId == branchId)
+            .ToListAsync(ct);
+
+        _context.BranchWarehouseLinks.RemoveRange(existing);
+        var nowUtc = DateTime.UtcNow;
+        foreach (var wid in distinctInput)
+        {
+            _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId.Value,
+                BranchId = branchId,
+                WarehouseId = wid,
+                CreatedAtUtc = nowUtc
+            });
+        }
+
+        _auditLogService?.QueueLog("BRANCH_WAREHOUSES_UPDATED", "branches", branch.Id.ToString(), newValues: new
+        {
+            branch.Code,
+            LinkedWarehouseIds = distinctInput
+        });
+
+        await _context.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InventoryUpdated, branch.Id.ToString(), ct);
+        }
+
+        return new BranchServiceResult<List<Guid>>(true, StatusCodes.Status200OK, Data: distinctInput);
     }
 }

@@ -12,6 +12,9 @@ import {
 import NewReturnModal, { ReturnRequestData } from '../modals/NewReturnModal';
 import AddDefectiveItemModal, { DefectiveItemRecord } from '../modals/AddDefectiveItemModal';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { Product, Warehouse, TransactionDetail } from '../../types/warehouse';
@@ -73,6 +76,7 @@ export default function ReturnsWarrantyView({
 }: ReturnsWarrantyViewProps) {
   const tr = (key: string, fallback?: string) => getTranslation(lang, `ui.rma.${key}`, fallback);
   const { formatMoney, settings } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const [activeTab, setActiveTab] = useState<'returns' | 'defective'>('returns');
   const [returnsList, setReturnsList] = useState<ReturnRequest[]>(() => {
     return getStoredRMA();
@@ -96,72 +100,65 @@ export default function ReturnsWarrantyView({
 
   const actorName = currentUser?.fullName || currentUser?.username || currentUser?.name || 'System';
 
-  const getAuthHeaders = () => {
-    const token = typeof window !== 'undefined'
-      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
-      : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+  const getAuthHeaders = useCallback(() => {
+    const headers = getTenantAuthHeaders();
     if (settings.tenantCountryCode) headers['X-Tenant-Country'] = settings.tenantCountryCode;
     return headers;
-  };
+  }, [settings.tenantCountryCode, activeBranchId]);
 
-  // Sync persisted backend RMAs on mount (gracefully preserves local entries offline)
+  // Sync persisted backend RMAs strictly scoped to active branch (clear on branch switch)
   useEffect(() => {
+    setReturnsList([]);
+    if (isAllBranchesMode || !getStoredJwtToken()) {
+      return;
+    }
+
     let cancelled = false;
     fetch('/api/invoices/returns', { headers: getAuthHeaders() })
       .then(res => (res.ok ? res.json() : null))
-      .then((remoteItems: any[]) => {
-        if (cancelled || !Array.isArray(remoteItems) || remoteItems.length === 0) return;
-        setReturnsList(prev => {
-          const byRma = new Map<string, ReturnRequest>();
-          for (const item of prev) byRma.set(item.rmaNumber, item);
-          for (const r of remoteItems) {
-            const existing = byRma.get(r.rmaNumber);
-            byRma.set(r.rmaNumber, {
-              id: existing?.id || String(r.rmaId),
-              backendRmaId: String(r.rmaId),
-              rmaNumber: r.rmaNumber,
-              originalInvoiceNo: r.invoiceNumber,
-              customerName: r.customerName || existing?.customerName || tr('cashCustomerFallback'),
-              customerPhone: r.customerPhone || existing?.customerPhone || '—',
-              productId: r.productId || existing?.productId,
-              productName: r.productName,
-              sku: r.sku,
-              serialNumber: r.serialNumber || existing?.serialNumber || '',
-              warehouseId: r.warehouseId || existing?.warehouseId,
-              warehouseName: r.warehouseName || existing?.warehouseName,
-              returnReason: r.returnReason || existing?.returnReason || '',
-              warrantyStatus: (r.warrantyStatus as any) || 'VALID_UNDER_WARRANTY',
-              decision: (r.decision as any) || 'PENDING_INSPECTION',
-              isRestocked: Boolean(r.isRestocked || r.decision === 'APPROVED_RESTOCKED'),
-              returnQuantity: Number(r.returnQuantity) || 1,
-              refundAmount: Number(r.refundAmount) || 0,
-              currency: r.currency || 'IQD',
-              date: r.createdAt ? String(r.createdAt).split('T')[0] : (existing?.date || '')
-            });
-          }
-          const merged = Array.from(byRma.values());
-          saveStoredRMA(merged);
-          return merged;
-        });
+      .then((remoteItems: any[] | null) => {
+        if (cancelled || !Array.isArray(remoteItems)) return;
+        const mapped: ReturnRequest[] = remoteItems.map((r: any) => ({
+          id: String(r.rmaId),
+          backendRmaId: String(r.rmaId),
+          rmaNumber: r.rmaNumber,
+          originalInvoiceNo: r.invoiceNumber,
+          customerName: r.customerName || tr('cashCustomerFallback'),
+          customerPhone: r.customerPhone || '—',
+          productId: r.productId,
+          productName: r.productName,
+          sku: r.sku,
+          serialNumber: r.serialNumber || '',
+          warehouseId: r.warehouseId,
+          warehouseName: r.warehouseName,
+          returnReason: r.returnReason || '',
+          warrantyStatus: (r.warrantyStatus as any) || 'VALID_UNDER_WARRANTY',
+          decision: (r.decision as any) || 'PENDING_INSPECTION',
+          isRestocked: Boolean(r.isRestocked || r.decision === 'APPROVED_RESTOCKED'),
+          returnQuantity: Number(r.returnQuantity) || 1,
+          refundAmount: Number(r.refundAmount) || 0,
+          currency: r.currency || 'IQD',
+          date: r.createdAt ? String(r.createdAt).split('T')[0] : ''
+        }));
+        saveStoredRMA(mapped);
+        setReturnsList(mapped);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setReturnsList([]);
+      });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeBranchId, isAllBranchesMode, getAuthHeaders]);
 
   const fetchDefectiveItems = useCallback(async () => {
-    const token = typeof window !== 'undefined'
-      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
-      : null;
-    if (!token) return;
+    setDefectiveItems([]);
+    if (isAllBranchesMode || !getStoredJwtToken()) return;
     setDefectiveLoading(true);
     try {
       const res = await fetch('/api/defective-items', {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: getAuthHeaders()
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
@@ -178,7 +175,7 @@ export default function ReturnsWarrantyView({
     } finally {
       setDefectiveLoading(false);
     }
-  }, [lang]);
+  }, [lang, activeBranchId, isAllBranchesMode, getAuthHeaders]);
 
   useEffect(() => {
     void fetchDefectiveItems();
@@ -189,20 +186,14 @@ export default function ReturnsWarrantyView({
     nextStatus: 'IN_MAINTENANCE' | 'SCRAPPED' | 'REPAIRED_RESTOCKED'
   ) => {
     if (updatingDefectiveId === item.id) return;
-    const token = typeof window !== 'undefined'
-      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
-      : null;
-    if (!token) return;
+    if (!getStoredJwtToken()) return;
 
     const fallbackWhId = warehouses.find((w) => (w as any).isActive !== false && w.status !== 'maintenance')?.id || null;
     setUpdatingDefectiveId(item.id);
     try {
       const res = await fetch(`/api/defective-items/${encodeURIComponent(item.id)}/status`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           status: nextStatus,
           warehouseId: item.warehouseId || fallbackWhId
@@ -425,6 +416,14 @@ export default function ReturnsWarrantyView({
   const totalRefunded = returnsList
     .filter(r => r.decision === 'APPROVED_RESTOCKED')
     .reduce((sum, r) => sum + (Number(r.refundAmount) || 0), 0);
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in">
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in">

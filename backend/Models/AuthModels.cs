@@ -59,7 +59,8 @@ public sealed record UserBranchSummaryDto(
     bool IsMainBranch,
     bool IsActive,
     Guid? DefaultWarehouseId,
-    Guid? DefaultCashBoxId);
+    Guid? DefaultCashBoxId,
+    bool AllowLinkedWarehouseSales = false);
 
 public class NavigationPermissionItemDto
 {

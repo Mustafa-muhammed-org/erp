@@ -28,19 +28,22 @@ public class ExpenseService : IExpenseService
     private readonly IAuditLogService? _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IBranchContextService? _branchContext;
 
     public ExpenseService(
         AppDbContext context,
         ILogger<ExpenseService> logger,
         ITenantSequenceGenerator sequenceGenerator,
         IAuditLogService? auditLogService = null,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
+        _branchContext = branchContext;
     }
 
     public async Task<List<ExpenseCategoryDto>> GetCategoriesAsync()
@@ -197,6 +200,18 @@ public class ExpenseService : IExpenseService
             .AsNoTracking()
             .AsQueryable();
 
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: false);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return new List<ExpenseVoucherDto>();
+            }
+
+            var eff = branchAccess.EffectiveBranchId.Value;
+            query = query.Where(v => v.BranchId == eff || (v.BranchId == null && v.CashBox != null && v.CashBox.BranchId == eff));
+        }
+
         if (fromDate.HasValue)
         {
             var f = fromDate.Value.ToUniversalTime();
@@ -260,6 +275,17 @@ public class ExpenseService : IExpenseService
 
         if (v == null) return null;
 
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(v.BranchId ?? v.CashBox?.BranchId, requireSingleBranch: false, allowAllBranchesMode: false);
+            if (!branchAccess.Success)
+            {
+                return null;
+            }
+        }
+
+        if (v == null) return null;
+
         return new ExpenseVoucherDto(
             v.Id,
             v.VoucherNumber,
@@ -310,12 +336,37 @@ public class ExpenseService : IExpenseService
             return ApiResponse<ExpenseVoucherDto>.Fail("ERR_TENANT_REQUIRED", "EXPENSES");
         }
 
+        Guid? resolvedBranchId = null;
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return ApiResponse<ExpenseVoucherDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED", branchAccess.Domain ?? "BRANCH");
+            }
+            resolvedBranchId = branchAccess.EffectiveBranchId.Value;
+
+            if (request.CashBoxId.HasValue && request.CashBoxId.Value != Guid.Empty)
+            {
+                var boxBranchId = await _context.CashBoxes
+                    .AsNoTracking()
+                    .Where(cb => cb.Id == request.CashBoxId.Value && cb.IsActive)
+                    .Select(cb => cb.BranchId)
+                    .FirstOrDefaultAsync();
+                if (boxBranchId.HasValue && boxBranchId.Value != resolvedBranchId.Value)
+                {
+                    return ApiResponse<ExpenseVoucherDto>.Fail("ERR_BRANCH_ACCESS_DENIED", "BRANCH");
+                }
+            }
+        }
+
         var exchangeRate = request.ExchangeRate > 0 ? request.ExchangeRate : 1.0000m;
         var baseAmount = request.Amount * exchangeRate;
         var voucherNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.PaymentVoucher);
 
         var voucher = new ExpenseVoucher
         {
+            BranchId = resolvedBranchId,
             VoucherNumber = voucherNumber,
             VoucherDate = DateTime.UtcNow,
             ExpenseCategoryId = category?.Id,
@@ -462,17 +513,38 @@ public class ExpenseService : IExpenseService
 
             var cashBoxId = request.CashBoxId ?? voucher.CashBoxId;
             var voucherCurrency = (voucher.Currency ?? "IQD").Trim().ToUpperInvariant();
+            Guid? effectiveBranchId = voucher.BranchId;
+            if (_branchContext != null)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(voucher.BranchId, requireSingleBranch: true);
+                if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ExpenseVoucherDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED", branchAccess.Domain ?? "BRANCH");
+                }
+                effectiveBranchId = branchAccess.EffectiveBranchId.Value;
+                voucher.BranchId ??= effectiveBranchId;
+            }
+
             CashBox? cashBox = null;
             if (cashBoxId.HasValue && cashBoxId.Value != Guid.Empty)
             {
                 cashBox = await _context.CashBoxes
                     .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {cashBoxId.Value} AND is_active = true FOR UPDATE")
                     .FirstOrDefaultAsync(cb => !voucher.TenantId.HasValue || cb.TenantId == voucher.TenantId.Value);
+
+                if (cashBox != null && effectiveBranchId.HasValue && cashBox.BranchId.HasValue && cashBox.BranchId.Value != effectiveBranchId.Value)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ExpenseVoucherDto>.Fail("ERR_BRANCH_ACCESS_DENIED", "BRANCH");
+                }
             }
             else
             {
                 var defaultBoxId = await _context.CashBoxes
-                    .Where(cb => cb.IsActive && (!voucher.TenantId.HasValue || cb.TenantId == voucher.TenantId.Value))
+                    .Where(cb => cb.IsActive &&
+                                 (!voucher.TenantId.HasValue || cb.TenantId == voucher.TenantId.Value) &&
+                                 (!effectiveBranchId.HasValue || cb.BranchId == effectiveBranchId.Value))
                     .OrderByDescending(cb => cb.Currency.ToUpper() == voucherCurrency)
                     .ThenByDescending(cb => cb.AccountType == "Cashbox")
                     .ThenByDescending(cb => cb.IsDefaultPos)
@@ -525,6 +597,7 @@ public class ExpenseService : IExpenseService
             _context.TreasuryTransactions.Add(new TreasuryTransaction
             {
                 TenantId = voucher.TenantId,
+                BranchId = voucher.BranchId ?? cashBox.BranchId,
                 CashBoxId = cashBox.Id,
                 ExpenseVoucherId = voucher.Id,
                 TransactionType = "PAYMENT",
@@ -713,6 +786,7 @@ public class ExpenseService : IExpenseService
                         _context.TreasuryTransactions.Add(new TreasuryTransaction
                         {
                             TenantId = voucher.TenantId,
+                            BranchId = voucher.BranchId ?? cashBox.BranchId,
                             CashBoxId = cashBox.Id,
                             ExpenseVoucherId = voucher.Id,
                             TransactionType = "REFUND",
@@ -811,9 +885,32 @@ public class ExpenseService : IExpenseService
         var start = startDate?.ToUniversalTime() ?? new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         var end = endDate?.ToUniversalTime() ?? DateTime.UtcNow;
 
-        var approvedVouchers = await _context.ExpenseVouchers
+        var vouchersQuery = _context.ExpenseVouchers
             .Include(v => v.ExpenseCategory)
-            .Where(v => v.Status == "APPROVED" && v.VoucherDate >= start && v.VoucherDate <= end)
+            .Include(v => v.CashBox)
+            .Where(v => v.VoucherDate >= start && v.VoucherDate <= end)
+            .AsQueryable();
+
+        var pendingQuery = _context.ExpenseVouchers
+            .Include(v => v.CashBox)
+            .Where(v => v.Status == "DRAFT")
+            .AsQueryable();
+
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: false);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return new ExpensesSummaryDto(0m, 0m, 0, new List<CategoryExpenseSummaryDto>());
+            }
+
+            var eff = branchAccess.EffectiveBranchId.Value;
+            vouchersQuery = vouchersQuery.Where(v => v.BranchId == eff || (v.BranchId == null && v.CashBox != null && v.CashBox.BranchId == eff));
+            pendingQuery = pendingQuery.Where(v => v.BranchId == eff || (v.BranchId == null && v.CashBox != null && v.CashBox.BranchId == eff));
+        }
+
+        var approvedVouchers = await vouchersQuery
+            .Where(v => v.Status == "APPROVED")
             .ToListAsync();
 
         var total = approvedVouchers.Sum(v => v.BaseCurrencyAmount);
@@ -829,8 +926,7 @@ public class ExpenseService : IExpenseService
             .OrderByDescending(x => x.TotalAmount)
             .ToList();
 
-        var pendingCount = await _context.ExpenseVouchers
-            .CountAsync(v => v.Status == "DRAFT");
+        var pendingCount = await pendingQuery.CountAsync();
 
         return new ExpensesSummaryDto(
             TotalOperationalExpenses: total,

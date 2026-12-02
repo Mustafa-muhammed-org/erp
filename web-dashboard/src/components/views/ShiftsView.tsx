@@ -32,6 +32,8 @@ import {
   FileText
 } from 'lucide-react';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { 
   ActiveShift, 
@@ -115,6 +117,7 @@ interface ShiftsViewProps {
 export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const isAr = lang === 'ar';
   const { settings, formatMoney, currencySymbol } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const isIraqTenant = (settings.tenantCountryCode === 'IQ');
   const baseCurrencyCode = settings?.baseCurrency || (isIraqTenant ? 'IQD' : 'USD');
   const isIqd = (baseCurrencyCode === 'IQD');
@@ -274,7 +277,10 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   }), []);
 
   const refreshServerShifts = React.useCallback(async () => {
-    if (!getAuthToken()) return;
+    setActiveShift(null);
+    setPastShifts([]);
+    setBackendBreakdown(null);
+    if (!getAuthToken() || isAllBranchesMode) return;
     setServerError('');
     setIsServerAuthError(false);
     try {
@@ -320,7 +326,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       setIsServerAuthError(isShiftAuthError(err));
       setServerError(resolveShiftErrorMessage(lang, err, 'shifts.errors.loadFailed'));
     }
-  }, [lang, mapServerShiftToRecord]);
+  }, [lang, mapServerShiftToRecord, activeBranchId, isAllBranchesMode]);
 
   useEffect(() => {
     void refreshServerShifts();
@@ -328,7 +334,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
 
   // Fetch authoritative ShiftId-isolated summary & movements from .NET Core Backend
   useEffect(() => {
-    if (!activeShift?.id) {
+    if (!activeShift?.id || isAllBranchesMode) {
       setBackendBreakdown(null);
       return;
     }
@@ -752,6 +758,14 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     setShowZReportModal(true);
     showToast(isAr ? `تم إغلاق الوردية وتوثيق وقت الإغلاق: ${formattedEndTime}` : `Shift closed at: ${formattedEndTime}`);
   };
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in" style={{ paddingBottom: '3rem' }}>
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in" style={{ paddingBottom: '3rem' }}>

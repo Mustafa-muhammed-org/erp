@@ -797,6 +797,31 @@ function DashboardApp() {
   const [transactions, setTransactions] = useState<TransactionDetail[]>(() => getStoredTransactions());
   const [warehouses, setWarehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
 
+  // Synchronously purge branch-scoped caches when active branch changes so Branch A data never flashes in Branch B
+  const prevBranchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevBranchRef.current !== null && prevBranchRef.current !== activeBranchId) {
+      setInvoices([]);
+      setTransactions([]);
+      setWarehouses([]);
+      setDashboardSummary(null);
+      setSelectedWarehouseId('ALL');
+      clearStoredSelectedWarehouseId();
+      setProducts((prev) =>
+        prev.map((p) => ({
+          ...p,
+          currentStock: 0,
+          internalStock: 0,
+          linkedStock: 0,
+          sellableStock: 0,
+          warehouseId: '',
+          warehouseName: '',
+        }))
+      );
+    }
+    prevBranchRef.current = activeBranchId;
+  }, [activeBranchId]);
+
   // Sync Sales Invoices from PostgreSQL backend on login and when opening Invoices view
   useEffect(() => {
     const token = getStoredJwtToken();
@@ -866,7 +891,9 @@ function DashboardApp() {
         });
         setInvoices(mapped);
       })
-      .catch(() => { /* keep existing cached invoices if offline */ });
+      .catch(() => {
+        if (!cancelled) setInvoices([]);
+      });
 
     return () => {
       cancelled = true;
@@ -897,7 +924,11 @@ function DashboardApp() {
 
   // Dynamic Warehouse Filter Options including newly created warehouses
   const warehouseFilterOptions = useMemo(() => [
-    { id: 'ALL', ar: 'جميع المستودعات والفروع', en: 'All Warehouses & Hubs' },
+    {
+      id: 'ALL',
+      ar: getTranslation('ar', 'branches.allAccessibleWarehouses'),
+      en: getTranslation('en', 'branches.allAccessibleWarehouses')
+    },
     ...warehouses.map(w => ({
       id: w.id,
       ar: localizeWarehouse(w.nameAr || w.id, 'ar'),
@@ -930,13 +961,12 @@ function DashboardApp() {
       return false;
     }
 
-    const token = getStoredJwtToken();
     try {
       const res = await fetch('/api/v1/warehouses', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : getTenantAuthHeaders())
+          ...getTenantAuthHeaders(),
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           name: data.nameAr.trim(),
@@ -1130,6 +1160,9 @@ function DashboardApp() {
           unit: String(p.unitOfMeasure || 'قطعة'),
           unitEn: String(p.unitOfMeasure || 'Piece'),
           currentStock: resolvedStock,
+          internalStock: p.internalStock !== undefined ? Number(p.internalStock) : undefined,
+          linkedStock: p.linkedStock !== undefined ? Number(p.linkedStock) : undefined,
+          sellableStock: p.sellableStock !== undefined ? Number(p.sellableStock) : undefined,
           minStockAlert: minLevel,
           warehouseId: String(p.warehouseId || ''),
           warehouseName: String(p.warehouseName || ''),
@@ -1161,7 +1194,7 @@ function DashboardApp() {
 
     syncWarehousesFromServer()
       .then(synced => {
-        if (cancelled || !synced || synced.length === 0) return;
+        if (cancelled || !synced) return;
         setWarehouses(synced);
         setSelectedWarehouseId(prev => {
           if (prev === 'ALL') return prev;
@@ -2209,44 +2242,6 @@ function DashboardApp() {
               }}
             />
 
-            {/* Interactive Warehouse Dropdown */}
-            <div className="dropdown-container">
-              <div
-                className="dropdown-pill"
-                onClick={() => toggleMenu('warehouse')}
-              >
-                <span className="truncate max-w-[160px]">
-                  {selectedWarehouseId === 'ALL'
-                    ? getTranslation(lang, 'ui.header.warehouseAll')
-                    : <span dir="auto">{localizeWarehouse(warehouses.find(w => w.id === selectedWarehouseId)?.nameAr || selectedWarehouseId, lang)}</span>}
-                </span>
-                <ChevronDown size={14} className="chevron-muted shrink-0" />
-              </div>
-
-              {activeMenu === 'warehouse' && (
-                <div className="dropdown-menu-floating glass-panel fade-in">
-                  {warehouseFilterOptions.map((wh) => (
-                    <div
-                      key={wh.id}
-                      className={`dropdown-menu-item ${selectedWarehouseId === wh.id ? 'selected' : ''}`}
-                      onClick={() => {
-                        setSelectedWarehouseId(wh.id);
-                        saveStoredSelectedWarehouseId(wh.id);
-                        closeMenu();
-                        showToast(
-                          `${getTranslation(lang, 'ui.header.filteredBy')}: ${
-                            wh.id === 'ALL' ? getTranslation(lang, 'ui.header.warehouseAll') : wh.ar
-                          }`
-                        );
-                      }}
-                    >
-                      {wh.id === 'ALL' ? getTranslation(lang, 'ui.header.warehouseAll') : <span dir="auto">{wh.ar}</span>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
             {/* Executive Cmd+K Command Bar Trigger */}
             <button
               type="button"
@@ -2503,7 +2498,7 @@ function DashboardApp() {
                 >
                   {warehouseFilterOptions.map((wh) => (
                     <option key={wh.id} value={wh.id}>
-                      {wh.id === 'ALL' ? getTranslation(lang, 'ui.header.warehouseAll') : (isAr ? wh.ar : wh.en)}
+                      {wh.id === 'ALL' ? getTranslation(lang, 'branches.allAccessibleWarehouses') : (isAr ? wh.ar : wh.en)}
                     </option>
                   ))}
                 </select>

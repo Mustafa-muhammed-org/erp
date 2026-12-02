@@ -895,14 +895,24 @@ public class TreasuryController : ControllerBase
             return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
         }
 
-        var branchAccess = await _branchContext.ResolveBranchContextAsync(allBranches ? null : branchId, requireSingleBranch: false);
-        if (!allBranches && !branchAccess.Success)
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(allBranches ? null : branchId, requireSingleBranch: false, allowAllBranchesMode: allBranches);
+        if (!branchAccess.Success)
         {
             return StatusCode(branchAccess.HttpStatusCode, new
             {
                 success = false,
                 errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
                 domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        if (allBranches && !branchAccess.AllBranchesAllowed)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_BRANCH_ACCESS_DENIED",
+                domain = "BRANCH"
             });
         }
 

@@ -255,6 +255,8 @@ public class PublicTenantsController : ControllerBase
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
                 BranchId = mainBranch.Id,
+                IsStoreInternal = true,
+                OwnerBranchId = mainBranch.Id,
                 Code = defaultWarehouseCode,
                 Type = "STORE",
                 Name = "المستودع الرئيسي",

@@ -426,6 +426,18 @@ public class PurchaseBillsController : ControllerBase
             }
             var resolvedBranchId = branchAccess.EffectiveBranchId.Value;
 
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, resolvedBranchId);
+            if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id))
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                    domain = "BRANCH"
+                });
+            }
+
             // Validate & Lock Treasury CashBox BEFORE mutating stock or ledgers when PaidAmount > 0
             CashBox? selectedCashBox = null;
             decimal previousCashBoxBalance = 0.0000m;

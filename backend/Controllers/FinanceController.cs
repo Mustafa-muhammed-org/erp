@@ -333,16 +333,28 @@ public class FinanceController : ControllerBase
     /// Lists active Treasury Safes and Bank Accounts for direct routing on Standard Sales Invoices.
     /// </summary>
     [HttpGet("treasury-accounts")]
-    public async Task<ActionResult<IEnumerable<object>>> GetTreasuryAccounts()
+    public async Task<ActionResult<IEnumerable<object>>> GetTreasuryAccounts([FromQuery] Guid? branchId = null)
     {
-        var tenantId = _context.CurrentTenantId;
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: false);
+        if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var effBranch = branchAccess.EffectiveBranchId.Value;
         var boxes = await _context.CashBoxes
             .AsNoTracking()
-            .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+            .Where(cb => cb.IsActive && cb.TenantId == branchAccess.TenantId && cb.BranchId == effBranch)
             .OrderBy(cb => cb.Code)
             .Select(cb => new
             {
                 cb.Id,
+                cb.BranchId,
                 cb.Code,
                 cb.Name,
                 cb.AccountType,
@@ -360,12 +372,25 @@ public class FinanceController : ControllerBase
     /// </summary>
     [HttpGet("treasury-transactions")]
     [HasPermission(Permissions.Treasury.AccountsView)]
-    public async Task<ActionResult<IEnumerable<object>>> GetTreasuryTransactions()
+    public async Task<ActionResult<IEnumerable<object>>> GetTreasuryTransactions([FromQuery] Guid? branchId = null)
     {
-        var tenantId = _context.CurrentTenantId;
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: false);
+        if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var effBranch = branchAccess.EffectiveBranchId.Value;
         var txs = await _context.TreasuryTransactions
             .AsNoTracking()
-            .Where(tt => !tenantId.HasValue || tt.TenantId == tenantId.Value)
+            .Where(tt => tt.TenantId == branchAccess.TenantId &&
+                         (tt.BranchId == effBranch ||
+                          (tt.BranchId == null && tt.CashBox != null && tt.CashBox.BranchId == effBranch)))
             .Include(tt => tt.CashBox)
             .Include(tt => tt.Supplier)
             .OrderByDescending(tt => tt.CreatedAt)
@@ -373,6 +398,7 @@ public class FinanceController : ControllerBase
             .Select(tt => new
             {
                 tt.Id,
+                tt.BranchId,
                 tt.CashBoxId,
                 CashBoxName = tt.CashBox != null ? tt.CashBox.Name : string.Empty,
                 CashBoxCode = tt.CashBox != null ? tt.CashBox.Code : string.Empty,
@@ -405,19 +431,40 @@ public class FinanceController : ControllerBase
     /// </summary>
     [HttpGet("kpis")]
     [HasPermission(Permissions.Reports.FinancialReports)]
-    public async Task<ActionResult<ApiResponse<object>>> GetFinancialKpis([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
+    public async Task<ActionResult<ApiResponse<object>>> GetFinancialKpis(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] Guid? branchId = null)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, ApiResponse<object>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+        }
+
         var start = fromDate?.ToUniversalTime() ?? new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         var end = toDate?.ToUniversalTime() ?? DateTime.UtcNow;
 
         // 1. Sales Revenue
-        var invoices = await _context.SalesInvoices
+        var invQuery = _context.SalesInvoices
             .Include(i => i.Items)
                 .ThenInclude(it => it.Product)
                 .ThenInclude(p => p!.BundleComponents)
                 .ThenInclude(bc => bc.ComponentProduct)
-            .Where(i => i.CreatedAt >= start && i.CreatedAt <= end && i.PaymentStatus == "PAID")
-            .ToListAsync();
+            .Where(i => i.CreatedAt >= start && i.CreatedAt <= end && i.PaymentStatus == "PAID");
+
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var eff = branchAccess.EffectiveBranchId.Value;
+            invQuery = invQuery.Where(i => i.BranchId == eff);
+        }
+        else if (!branchAccess.AllBranchesAllowed)
+        {
+            var allowed = branchAccess.AllowedBranchIds;
+            invQuery = invQuery.Where(i => i.BranchId.HasValue && allowed.Contains(i.BranchId.Value));
+        }
+
+        var invoices = await invQuery.ToListAsync();
 
         var totalRevenue = invoices.Sum(i => i.TotalAmount);
         
@@ -444,13 +491,42 @@ public class FinanceController : ControllerBase
         var grossProfit = totalRevenue - totalCogs;
 
         // 4. Operational Expenses (Vouchers Approved + Quick Cash Expenses)
-        var approvedVouchersAmount = await _context.ExpenseVouchers
-            .Where(ev => ev.Status == "APPROVED" && ev.VoucherDate >= start && ev.VoucherDate <= end)
-            .SumAsync(ev => ev.BaseCurrencyAmount);
+        var vouchersQuery = _context.ExpenseVouchers
+            .Where(ev => ev.Status == "APPROVED" && ev.VoucherDate >= start && ev.VoucherDate <= end);
+        var quickQuery = _context.CashExpenses
+            .Where(ce => ce.CreatedAt >= start && ce.CreatedAt <= end);
+        var boxQuery = _context.CashBoxes
+            .Where(cb => cb.IsActive);
 
-        var quickExpensesAmount = await _context.CashExpenses
-            .Where(ce => ce.CreatedAt >= start && ce.CreatedAt <= end)
-            .SumAsync(ce => ce.Amount);
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var eff = branchAccess.EffectiveBranchId.Value;
+            var branchBoxIds = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.BranchId == eff)
+                .Select(cb => cb.Id)
+                .ToListAsync();
+
+            vouchersQuery = vouchersQuery.Where(ev => ev.BranchId == eff || (ev.BranchId == null && ev.CashBoxId.HasValue && branchBoxIds.Contains(ev.CashBoxId.Value)));
+            quickQuery = quickQuery.Where(ce => ce.CashBoxId.HasValue && branchBoxIds.Contains(ce.CashBoxId.Value));
+            boxQuery = boxQuery.Where(cb => cb.BranchId == eff);
+        }
+        else if (!branchAccess.AllBranchesAllowed)
+        {
+            var allowed = branchAccess.AllowedBranchIds;
+            var allowedBoxIds = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.BranchId.HasValue && allowed.Contains(cb.BranchId.Value))
+                .Select(cb => cb.Id)
+                .ToListAsync();
+
+            vouchersQuery = vouchersQuery.Where(ev => (ev.BranchId.HasValue && allowed.Contains(ev.BranchId.Value)) || (ev.BranchId == null && ev.CashBoxId.HasValue && allowedBoxIds.Contains(ev.CashBoxId.Value)));
+            quickQuery = quickQuery.Where(ce => ce.CashBoxId.HasValue && allowedBoxIds.Contains(ce.CashBoxId.Value));
+            boxQuery = boxQuery.Where(cb => cb.BranchId.HasValue && allowed.Contains(cb.BranchId.Value));
+        }
+
+        var approvedVouchersAmount = await vouchersQuery.SumAsync(ev => ev.BaseCurrencyAmount);
+        var quickExpensesAmount = await quickQuery.SumAsync(ce => ce.Amount);
 
         var totalOperationalExpenses = approvedVouchersAmount + quickExpensesAmount;
 
@@ -459,9 +535,7 @@ public class FinanceController : ControllerBase
         var profitMargin = totalRevenue > 0 ? Math.Round((netProfit / totalRevenue) * 100.0m, 2) : 0.0m;
 
         // 6. Treasury Safes & Bank Balances
-        var totalTreasuryLiquidity = await _context.CashBoxes
-            .Where(cb => cb.IsActive)
-            .SumAsync(cb => cb.CurrentBalance);
+        var totalTreasuryLiquidity = await boxQuery.SumAsync(cb => cb.CurrentBalance);
 
         var kpiResult = new
         {

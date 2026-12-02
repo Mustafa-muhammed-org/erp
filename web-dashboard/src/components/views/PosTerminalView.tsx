@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { useSettings, ScaleSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { toLatinDigits, formatLatinNumber, formatLatinDateTime } from '../../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { fetchCurrentShiftStatus, formatShiftClockTime12h } from '../../services/shiftService';
@@ -244,34 +245,63 @@ export default function PosTerminalView({
   const [isScaleModalOpen, setIsScaleModalOpen] = useState<boolean>(false);
   const [scaleTargetProduct, setScaleTargetProduct] = useState<Product | null>(null);
 
-  // Available warehouses & Active selling warehouse binding (Strict Active Filtering)
+  // Available warehouses & Active selling warehouse binding (Strict Active + Branch Linking Filtering)
   const availableWarehouses = useMemo(() => {
-    const raw = propWarehouses && propWarehouses.length > 0 ? propWarehouses : getStoredWarehouses();
-    return raw.filter(w => (w as any).isActive !== false && w.status !== 'maintenance');
-  }, [propWarehouses]);
+    const hasJwt = Boolean(getStoredJwtToken());
+    const raw = propWarehouses && propWarehouses.length > 0
+      ? propWarehouses
+      : (hasJwt ? [] : getStoredWarehouses());
+    return raw.filter((w) => {
+      if ((w as any).isActive === false || w.status === 'maintenance') return false;
+      if (activeBranch?.allowLinkedWarehouseSales) return true;
+      return w.isStoreInternal !== false || w.id === activeBranch?.defaultWarehouseId;
+    });
+  }, [propWarehouses, activeBranch?.allowLinkedWarehouseSales, activeBranch?.defaultWarehouseId]);
+
+  const preferredInternalWarehouseId = useMemo(() => {
+    const internal =
+      availableWarehouses.find((w) => w.isStoreInternal) ||
+      availableWarehouses.find((w) => w.id === activeBranch?.defaultWarehouseId) ||
+      availableWarehouses[0];
+    return internal?.id || '';
+  }, [availableWarehouses, activeBranch?.defaultWarehouseId]);
 
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(() => {
     const stored = getStoredSelectedWarehouseId();
-    const initialCandidate = stored || currentUser?.branchId;
+    const initialCandidate = stored && stored !== 'ALL' ? stored : preferredInternalWarehouseId || currentUser?.branchId;
+    if (availableWarehouses.length === 0) return '';
     const { activeWarehouseId } = validateAndResolveActiveWarehouse(availableWarehouses, initialCandidate);
     return activeWarehouseId;
   });
 
-  // Frontend Fallback Guard: When loading or available warehouses change, verify stored ID is still active
+  // Frontend Fallback Guard: Prefer internal store warehouse and ensure selected warehouse belongs to active branch
   useEffect(() => {
-    if (availableWarehouses.length === 0) return;
-    const resolution = validateAndResolveActiveWarehouse(availableWarehouses, selectedWarehouseId);
-    if (resolution.wasInvalidFallback || resolution.activeWarehouseId !== selectedWarehouseId) {
-      setSelectedWarehouseId(resolution.activeWarehouseId);
-      saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-      setPaymentToast(
-        isAr
-          ? `تنبيه رقابي: المستودع السابق لم يعد نشطاً. تم التحويل تلقائياً إلى "${resolution.activeWarehouse.nameAr}".`
-          : `Guard Notice: Previous warehouse is disabled/missing. Switched to "${resolution.activeWarehouse.nameEn || resolution.activeWarehouse.nameAr}".`
-      );
-      setTimeout(() => setPaymentToast(''), 4500);
+    if (availableWarehouses.length === 0) {
+      if (selectedWarehouseId) setSelectedWarehouseId('');
+      return;
     }
-  }, [availableWarehouses, selectedWarehouseId, isAr]);
+    const stillValid = availableWarehouses.some((w) => w.id === selectedWarehouseId);
+    if (!stillValid) {
+      const targetId = preferredInternalWarehouseId || availableWarehouses[0].id;
+      setSelectedWarehouseId(targetId);
+      saveStoredSelectedWarehouseId(targetId);
+    }
+  }, [availableWarehouses, selectedWarehouseId, preferredInternalWarehouseId]);
+
+  // Synchronous branch reset on switch so stale Branch A cart/shift/errors never appear in Branch B
+  const prevPosBranchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevPosBranchRef.current !== null && prevPosBranchRef.current !== activeBranchId) {
+      setCart([]);
+      setSearchQuery('');
+      setStockError(null);
+      setActiveShift(null);
+      const nextWh = preferredInternalWarehouseId || '';
+      setSelectedWarehouseId(nextWh);
+      if (nextWh) saveStoredSelectedWarehouseId(nextWh);
+    }
+    prevPosBranchRef.current = activeBranchId;
+  }, [activeBranchId, preferredInternalWarehouseId]);
 
   const selectedWarehouse = useMemo(() => {
     const resolution = validateAndResolveActiveWarehouse(availableWarehouses, selectedWarehouseId);
@@ -370,7 +400,10 @@ export default function PosTerminalView({
 
   useEffect(() => {
     const token = getStoredJwtToken();
-    if (!token) return;
+    if (!token || isAllBranchesMode) {
+      if (isAllBranchesMode) setActiveShift(null);
+      return;
+    }
 
     let cancelled = false;
     const syncServerShiftStatus = async () => {
@@ -419,7 +452,7 @@ export default function PosTerminalView({
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, []);
+  }, [activeBranchId, isAllBranchesMode]);
 
   const handleOpenShift = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1736,6 +1769,14 @@ export default function PosTerminalView({
     }
   };
 
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in">
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
+
   return (
     <div className="view-content-wrapper fade-in" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
       {paymentToast && (
@@ -1831,14 +1872,15 @@ export default function PosTerminalView({
                   outline: 'none'
                 }}
               >
-                <option value="ALL">{isAr ? 'جميع المستودعات والفروع (الكل)' : 'All Warehouses & Hubs'}</option>
                 {availableWarehouses.map(w => (
-                  <option key={w.id} value={w.id}>{w.nameAr} ({w.code})</option>
+                  <option key={w.id} value={w.id}>
+                    {w.isStoreInternal ? getTranslation(lang, 'branches.internalStoreTag') : w.nameAr} ({w.code})
+                  </option>
                 ))}
               </select>
             ) : (
               <span style={{ color: 'var(--primary)', fontWeight: 800 }}>
-                {selectedWarehouseId === 'ALL' ? (isAr ? 'جميع المستودعات والفروع' : 'All Warehouses') : `${selectedWarehouse?.nameAr || 'المستودع الرئيسي'} (${selectedWarehouse?.code || 'WH-01'})`}
+                {selectedWarehouse ? `${selectedWarehouse.isStoreInternal ? getTranslation(lang, 'branches.internalStoreTag') : selectedWarehouse.nameAr} (${selectedWarehouse.code})` : '—'}
               </span>
             )}
           </div>
@@ -2317,12 +2359,14 @@ export default function PosTerminalView({
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
-                  {(selectedWarehouseId !== 'ALL' || selectedCategory !== 'ALL' || searchQuery) && (
+                  {(selectedCategory !== 'ALL' || searchQuery || (preferredInternalWarehouseId && selectedWarehouseId !== preferredInternalWarehouseId)) && (
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedWarehouseId('ALL');
-                        saveStoredSelectedWarehouseId('ALL');
+                        if (preferredInternalWarehouseId) {
+                          setSelectedWarehouseId(preferredInternalWarehouseId);
+                          saveStoredSelectedWarehouseId(preferredInternalWarehouseId);
+                        }
                         setSelectedCategory('ALL');
                         setSearchQuery('');
                       }}
@@ -2342,7 +2386,7 @@ export default function PosTerminalView({
                       }}
                     >
                       <RotateCcw size={14} />
-                      <span>{isAr ? 'عرض كافة الأصناف من جميع المستودعات' : 'Show All Items from All Warehouses'}</span>
+                      <span>{getTranslation(lang, 'branches.resetPosFilters')}</span>
                     </button>
                   )}
                 </div>

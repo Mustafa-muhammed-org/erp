@@ -22,6 +22,9 @@ export interface Product {
   unit: string;
   unitEn?: string;
   currentStock: number;
+  internalStock?: number;
+  linkedStock?: number;
+  sellableStock?: number;
   minStockAlert: number;
   warehouseId: string;
   warehouseName: string;
@@ -51,6 +54,12 @@ export interface Warehouse {
   nameAr: string;
   nameEn: string;
   type?: 'STORE' | 'WAREHOUSE'; // STORE for direct POS sale, WAREHOUSE for dispatch order
+  branchId?: string | null;
+  branchName?: string;
+  isStoreInternal?: boolean;
+  ownerBranchId?: string | null;
+  ownerBranchName?: string;
+  linkedBranchIds?: string[];
   country?: string;
   countryCode?: string;
   state?: string;

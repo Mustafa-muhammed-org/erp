@@ -28,6 +28,15 @@ public class Warehouse : ITenantEntity
     public Guid? BranchId { get; set; }
     public Branch? Branch { get; set; }
 
+    [Column("is_store_internal")]
+    public bool IsStoreInternal { get; set; } = false;
+
+    [Column("owner_branch_id")]
+    public Guid? OwnerBranchId { get; set; }
+    public Branch? OwnerBranch { get; set; }
+
+    public ICollection<BranchWarehouseLink> BranchLinks { get; set; } = new List<BranchWarehouseLink>();
+
     [Required]
     [MaxLength(50)]
     [Column("code")]
@@ -1285,6 +1294,15 @@ public class CashBox : ITenantEntity
     public Guid? BranchId { get; set; }
     public Branch? Branch { get; set; }
 
+    [Column("is_store_internal")]
+    public bool IsStoreInternal { get; set; } = false;
+
+    [Column("owner_branch_id")]
+    public Guid? OwnerBranchId { get; set; }
+    public Branch? OwnerBranch { get; set; }
+
+    public ICollection<BranchWarehouseLink> BranchLinks { get; set; } = new List<BranchWarehouseLink>();
+
     [Required]
     [MaxLength(50)]
     [Column("code")]
@@ -2013,6 +2031,9 @@ public class ExpenseVoucher : ITenantEntity
 
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
 
     [Required]
     [MaxLength(50)]
@@ -3710,6 +3731,9 @@ public class Branch : ITenantEntity
     [Column("is_main_branch")]
     public bool IsMainBranch { get; set; } = false;
 
+    [Column("allow_linked_warehouse_sales")]
+    public bool AllowLinkedWarehouseSales { get; set; } = false;
+
     [Column("is_active")]
     public bool IsActive { get; set; } = true;
 
@@ -3720,6 +3744,29 @@ public class Branch : ITenantEntity
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public ICollection<UserBranch> UserAssignments { get; set; } = new List<UserBranch>();
+    public ICollection<BranchWarehouseLink> WarehouseLinks { get; set; } = new List<BranchWarehouseLink>();
+}
+
+[Table("branch_warehouse_links")]
+public class BranchWarehouseLink : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid BranchId { get; set; }
+    public Branch? Branch { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 [Table("user_branches")]

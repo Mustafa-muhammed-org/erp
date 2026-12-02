@@ -890,7 +890,8 @@ public class AuthController : ControllerBase
                     b.IsMainBranch,
                     b.IsActive,
                     b.DefaultWarehouseId,
-                    b.DefaultCashBoxId))
+                    b.DefaultCashBoxId,
+                    b.AllowLinkedWarehouseSales))
                 .ToListAsync(ct);
 
             List<UserBranchSummaryDto> accessibleBranches;

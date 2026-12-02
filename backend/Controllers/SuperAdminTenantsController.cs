@@ -395,11 +395,32 @@ public class SuperAdminTenantsController : ControllerBase
             await _dbContext.Tenants.AddAsync(tenant, ct);
             await _dbContext.SaveChangesAsync(ct);
 
+            var defaultBranchCode = await _sequenceGenerator.NextCodeAsync(tenant.Id, SequenceEntityType.Branch, ct);
+            var mainBranch = new Branch
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenant.Id,
+                Code = defaultBranchCode,
+                Name = "الفرع الرئيسي",
+                City = string.Equals(tenant.CountryCode, "IQ", StringComparison.OrdinalIgnoreCase) ? "بغداد" : null,
+                Address = "الفرع الرئيسي",
+                Phone = explicitPhone ?? "+964 770 000 0000",
+                IsMainBranch = true,
+                IsActive = true,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            };
+            await _dbContext.Branches.AddAsync(mainBranch, ct);
+            await _dbContext.SaveChangesAsync(ct);
+
             var defaultWarehouseCode = await _sequenceGenerator.NextCodeAsync(tenant.Id, SequenceEntityType.Warehouse, ct);
             var warehouse = new ERP.Warehouse.Api.Models.Warehouse
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
+                BranchId = mainBranch.Id,
+                IsStoreInternal = true,
+                OwnerBranchId = mainBranch.Id,
                 Code = defaultWarehouseCode,
                 Type = "STORE",
                 Name = "المستودع الرئيسي",
@@ -417,16 +438,21 @@ public class SuperAdminTenantsController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
+                BranchId = mainBranch.Id,
                 Code = "CB-01",
                 Name = "الصندوق الرئيسي",
                 WarehouseId = warehouse.Id,
                 Currency = tenant.Currency,
                 CurrentBalance = 0m,
+                IsDefaultPos = true,
                 IsActive = true,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
             await _dbContext.CashBoxes.AddAsync(cashBox, ct);
+
+            mainBranch.DefaultWarehouseId = warehouse.Id;
+            mainBranch.DefaultCashBoxId = cashBox.Id;
 
             var owner = new User
             {
@@ -438,13 +464,22 @@ public class SuperAdminTenantsController : ControllerBase
                 Email = explicitEmail ?? $"{cleanUsername.Replace(" ", "_")}@{cleanSlug}.zilox.com",
                 Phone = explicitPhone,
                 Role = UserRole.SuperAdmin,
-                BranchId = "WH-01",
-                DefaultWarehouseId = "WH-01",
+                BranchId = mainBranch.Id.ToString(),
+                DefaultWarehouseId = warehouse.Code,
+                AllBranches = true,
                 IsActive = true,
                 CreatedAt = DateTime.UtcNow,
                 Notes = "Tenant Owner created by SuperAdmin"
             };
             await _dbContext.Users.AddAsync(owner, ct);
+            await _dbContext.UserBranches.AddAsync(new UserBranch
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenant.Id,
+                UserId = owner.Id,
+                BranchId = mainBranch.Id,
+                CreatedAtUtc = DateTime.UtcNow
+            }, ct);
 
             await _dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);

@@ -14,6 +14,10 @@ export interface BranchRecord {
   defaultCashBoxId?: string | null;
   defaultCashBoxName?: string | null;
   isMainBranch: boolean;
+  allowLinkedWarehouseSales?: boolean;
+  internalWarehouseId?: string | null;
+  internalWarehouseName?: string | null;
+  linkedWarehouseIds?: string[];
   isActive: boolean;
   createdAtUtc: string;
   assignedUsersCount: number;
@@ -47,6 +51,8 @@ export interface UpsertBranchPayload {
   defaultCashBoxId?: string | null;
   createDefaultWarehouse?: boolean;
   createDefaultCashBox?: boolean;
+  allowLinkedWarehouseSales?: boolean;
+  linkedWarehouseIds?: string[];
 }
 
 export interface StockTransferItemDto {
@@ -290,4 +296,118 @@ export async function cancelStockTransfer(
     body: JSON.stringify({ reason: reason || null }),
   });
   return parseApiEnvelope<StockTransferDto>(res);
+}
+
+export async function setBranchWarehouses(
+  branchId: string,
+  warehouseIds: string[]
+): Promise<string[]> {
+  const res = await fetch(`/api/branches/${branchId}/warehouses`, {
+    method: 'PUT',
+    headers: getTenantAuthHeaders(),
+    body: JSON.stringify({ warehouseIds }),
+  });
+  const updated = await parseApiEnvelope<string[]>(res);
+  window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
+  return updated;
+}
+
+export interface CreateRealWarehousePayload {
+  name: string;
+  code?: string | null;
+  location?: string | null;
+  managerName?: string | null;
+  contactPhone?: string | null;
+  storageType?: string | null;
+  type?: 'WAREHOUSE' | 'STORE';
+  totalCapacity?: number | null;
+  branchId?: string | null;
+  linkedBranchIds?: string[];
+}
+
+export interface RealWarehouseRecord {
+  id: string;
+  branchId?: string | null;
+  branchName?: string;
+  isStoreInternal?: boolean;
+  ownerBranchId?: string | null;
+  ownerBranchName?: string;
+  linkedBranchIds?: string[];
+  type?: string;
+  code: string;
+  name: string;
+  location?: string | null;
+  manager?: string | null;
+  phone?: string | null;
+  storageType?: string;
+  totalCapacity?: number;
+  occupied?: number;
+  itemsCount?: number;
+  isActive?: boolean;
+}
+
+export async function fetchManagedWarehouses(allBranches = false): Promise<RealWarehouseRecord[]> {
+  const res = await fetch(`/api/v1/warehouses?allBranches=${allBranches ? 'true' : 'false'}`, {
+    method: 'GET',
+    headers: getTenantAuthHeaders(),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new BranchApiError(
+      body?.errorCode || `HTTP_${res.status}`,
+      body?.domain || 'INVENTORY',
+      res.status,
+      body?.metadata
+    );
+  }
+  const data = await res.json().catch(() => []);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function createRealWarehouse(
+  payload: CreateRealWarehousePayload
+): Promise<RealWarehouseRecord> {
+  const res = await fetch('/api/v1/warehouses', {
+    method: 'POST',
+    headers: getTenantAuthHeaders(),
+    body: JSON.stringify({
+      ...payload,
+      type: payload.type || 'WAREHOUSE',
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new BranchApiError(
+      body?.errorCode || `HTTP_${res.status}`,
+      body?.domain || 'INVENTORY',
+      res.status,
+      body?.metadata || body?.details
+    );
+  }
+  const created = (await res.json()) as RealWarehouseRecord;
+  window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
+  return created;
+}
+
+export async function setWarehouseBranches(
+  warehouseId: string,
+  branchIds: string[]
+): Promise<{ success: boolean; warehouseId: string; linkedBranchIds: string[] }> {
+  const res = await fetch(`/api/v1/warehouses/${warehouseId}/branches`, {
+    method: 'PUT',
+    headers: getTenantAuthHeaders(),
+    body: JSON.stringify({ branchIds }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new BranchApiError(
+      body?.errorCode || `HTTP_${res.status}`,
+      body?.domain || 'BRANCH',
+      res.status,
+      body?.metadata
+    );
+  }
+  const updated = await res.json();
+  window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
+  return updated;
 }

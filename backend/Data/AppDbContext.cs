@@ -84,6 +84,7 @@ public class AppDbContext : DbContext
     public DbSet<OtpVerification> OtpVerifications => Set<OtpVerification>();
     public DbSet<Branch> Branches => Set<Branch>();
     public DbSet<UserBranch> UserBranches => Set<UserBranch>();
+    public DbSet<BranchWarehouseLink> BranchWarehouseLinks => Set<BranchWarehouseLink>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
 
@@ -825,6 +826,36 @@ public class AppDbContext : DbContext
         {
             entity.HasIndex(b => new { b.TenantId, b.Code }).IsUnique();
             entity.HasIndex(b => new { b.TenantId, b.IsActive });
+        });
+
+        modelBuilder.Entity<Models.Warehouse>(entity =>
+        {
+            entity.HasOne(w => w.Branch)
+                .WithMany()
+                .HasForeignKey(w => w.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(w => w.OwnerBranch)
+                .WithMany()
+                .HasForeignKey(w => w.OwnerBranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<BranchWarehouseLink>(entity =>
+        {
+            entity.HasIndex(l => new { l.BranchId, l.WarehouseId }).IsUnique();
+            entity.HasIndex(l => new { l.TenantId, l.BranchId });
+            entity.HasIndex(l => new { l.TenantId, l.WarehouseId });
+
+            entity.HasOne(l => l.Branch)
+                .WithMany(b => b.WarehouseLinks)
+                .HasForeignKey(l => l.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(l => l.Warehouse)
+                .WithMany(w => w.BranchLinks)
+                .HasForeignKey(l => l.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<UserBranch>(entity =>

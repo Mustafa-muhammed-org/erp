@@ -17,11 +17,16 @@ public class PurchaseReturnService : IPurchaseReturnService
 {
     private readonly AppDbContext _context;
     private readonly ILogger<PurchaseReturnService> _logger;
+    private readonly IBranchContextService? _branchContext;
 
-    public PurchaseReturnService(AppDbContext context, ILogger<PurchaseReturnService> logger)
+    public PurchaseReturnService(
+        AppDbContext context,
+        ILogger<PurchaseReturnService> logger,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
+        _branchContext = branchContext;
     }
 
     public async Task<List<PurchaseReturnDto>> GetReturnsAsync(Guid? supplierId, string? status, DateTime? fromDate, DateTime? toDate)
@@ -29,10 +34,26 @@ public class PurchaseReturnService : IPurchaseReturnService
         var query = _context.PurchaseReturns
             .Include(r => r.Supplier)
             .Include(r => r.Warehouse)
+            .Include(r => r.OriginalBill)
             .Include(r => r.CashBox)
             .Include(r => r.Items)
             .AsNoTracking()
             .AsQueryable();
+
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: false);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return new List<PurchaseReturnDto>();
+            }
+            var eff = branchAccess.EffectiveBranchId.Value;
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, eff);
+            var accessibleWhIds = scope.AccessibleWarehouseIds;
+            query = query.Where(r =>
+                (r.OriginalBill != null && r.OriginalBill.BranchId == eff) ||
+                accessibleWhIds.Contains(r.WarehouseId));
+        }
 
         if (supplierId.HasValue)
         {
@@ -131,6 +152,20 @@ public class PurchaseReturnService : IPurchaseReturnService
         if (bill == null)
         {
             return ApiResponse<PurchaseReturnDto>.Fail("ERR_PURCHASE_BILL_NOT_FOUND", "PURCHASES");
+        }
+
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(bill.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH");
+            }
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId.Value);
+            if (!scope.AccessibleWarehouseIds.Contains(request.WarehouseId))
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", "BRANCH");
+            }
         }
 
         var warehouse = await _context.Warehouses

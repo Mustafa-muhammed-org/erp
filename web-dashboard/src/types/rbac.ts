@@ -70,6 +70,7 @@ export interface BranchSummaryOption {
   code: string;
   name: string;
   isMainBranch: boolean;
+  allowLinkedWarehouseSales?: boolean;
   defaultWarehouseId?: string | null;
   defaultCashBoxId?: string | null;
 }

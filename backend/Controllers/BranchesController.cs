@@ -88,6 +88,17 @@ public sealed class BranchesController : ControllerBase
         return ToActionResult(result);
     }
 
+    [HttpPut("{id:guid}/warehouses")]
+    [HasPermission(Permissions.System.SettingsManage)]
+    public async Task<IActionResult> SetBranchWarehouses(
+        Guid id,
+        [FromBody] SetBranchWarehousesRequestDto request,
+        CancellationToken ct = default)
+    {
+        var result = await _branchService.SetBranchWarehousesAsync(id, request?.WarehouseIds ?? new List<Guid>(), ct);
+        return ToActionResult(result);
+    }
+
     private IActionResult ToActionResult<T>(BranchServiceResult<T> result)
     {
         if (result.Success)

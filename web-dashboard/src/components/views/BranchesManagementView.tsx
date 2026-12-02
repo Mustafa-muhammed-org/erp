@@ -30,10 +30,12 @@ import {
   BranchPlanQuota,
   BranchRecord,
   createBranch,
+  createRealWarehouse,
   fetchAllBranches,
   fetchBranchUserIds,
   formatBranchErrorMessage,
   setBranchUserIds,
+  setWarehouseBranches,
   toggleBranchStatus,
   updateBranch,
 } from '../../services/branchService';
@@ -44,6 +46,12 @@ interface SimpleWarehouseOption {
   code: string;
   name: string;
   branchId?: string | null;
+  isStoreInternal?: boolean;
+  ownerBranchId?: string | null;
+  ownerBranchName?: string | null;
+  linkedBranchIds?: string[];
+  location?: string | null;
+  isActive?: boolean;
 }
 
 interface SimpleCashBoxOption {
@@ -96,8 +104,21 @@ export default function BranchesManagementView({
   const [defaultCashBoxId, setDefaultCashBoxId] = useState<string>('');
   const [createDefaultWarehouse, setCreateDefaultWarehouse] = useState<boolean>(true);
   const [createDefaultCashBox, setCreateDefaultCashBox] = useState<boolean>(true);
+  const [allowLinkedWarehouseSales, setAllowLinkedWarehouseSales] = useState<boolean>(false);
+  const [linkedWarehouseIds, setLinkedWarehouseIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  // Real Warehouses & Multi-Branch Linking State
+  const [whLinksDraft, setWhLinksDraft] = useState<Record<string, string[]>>({});
+  const [savingWhLinksId, setSavingWhLinksId] = useState<string | null>(null);
+  const [isRealWhModalOpen, setIsRealWhModalOpen] = useState<boolean>(false);
+  const [realWhName, setRealWhName] = useState<string>('');
+  const [realWhCode, setRealWhCode] = useState<string>('');
+  const [realWhLocation, setRealWhLocation] = useState<string>('');
+  const [realWhLinkedBranchIds, setRealWhLinkedBranchIds] = useState<string[]>([]);
+  const [realWhError, setRealWhError] = useState<string | null>(null);
+  const [isSavingRealWh, setIsSavingRealWh] = useState<boolean>(false);
 
   // Staff Assignment Modal State
   const [assigningBranch, setAssigningBranch] = useState<BranchRecord | null>(null);
@@ -124,16 +145,26 @@ export default function BranchesManagementView({
       if (whRes && whRes.ok) {
         const whData = await whRes.json().catch(() => []);
         if (Array.isArray(whData)) {
-          setWarehouses(
-            whData
-              .filter((w: any) => w?.id && w.id !== 'WH-01')
-              .map((w: any) => ({
-                id: String(w.id),
-                code: String(w.code || ''),
-                name: String(w.name || w.nameAr || w.code || ''),
-                branchId: w.branchId ? String(w.branchId) : null,
-              }))
-          );
+          const mappedWarehouses: SimpleWarehouseOption[] = whData
+            .filter((w: any) => w?.id && w.id !== 'WH-01')
+            .map((w: any) => ({
+              id: String(w.id),
+              code: String(w.code || ''),
+              name: String(w.name || w.nameAr || w.code || ''),
+              branchId: w.branchId ? String(w.branchId) : null,
+              isStoreInternal: Boolean(w.isStoreInternal),
+              ownerBranchId: w.ownerBranchId ? String(w.ownerBranchId) : null,
+              ownerBranchName: w.ownerBranchName ? String(w.ownerBranchName) : null,
+              linkedBranchIds: Array.isArray(w.linkedBranchIds) ? w.linkedBranchIds.map(String) : [],
+              location: w.location ? String(w.location) : null,
+              isActive: w.isActive !== false,
+            }));
+          setWarehouses(mappedWarehouses);
+          const draftMap: Record<string, string[]> = {};
+          mappedWarehouses.forEach((w) => {
+            draftMap[w.id] = w.linkedBranchIds || [];
+          });
+          setWhLinksDraft(draftMap);
         }
       }
 
@@ -202,6 +233,8 @@ export default function BranchesManagementView({
     setDefaultCashBoxId('');
     setCreateDefaultWarehouse(true);
     setCreateDefaultCashBox(true);
+    setAllowLinkedWarehouseSales(false);
+    setLinkedWarehouseIds([]);
     setFormError(null);
     setIsFormOpen(true);
   };
@@ -216,6 +249,8 @@ export default function BranchesManagementView({
     setDefaultCashBoxId(branch.defaultCashBoxId || '');
     setCreateDefaultWarehouse(false);
     setCreateDefaultCashBox(false);
+    setAllowLinkedWarehouseSales(Boolean(branch.allowLinkedWarehouseSales));
+    setLinkedWarehouseIds(Array.isArray(branch.linkedWarehouseIds) ? branch.linkedWarehouseIds : []);
     setFormError(null);
     setIsFormOpen(true);
   };
@@ -240,6 +275,8 @@ export default function BranchesManagementView({
         defaultCashBoxId: defaultCashBoxId || null,
         createDefaultWarehouse: !editingBranch && !defaultWarehouseId && createDefaultWarehouse,
         createDefaultCashBox: !editingBranch && !defaultCashBoxId && createDefaultCashBox,
+        allowLinkedWarehouseSales,
+        linkedWarehouseIds,
       };
 
       if (editingBranch) {
@@ -325,6 +362,68 @@ export default function BranchesManagementView({
     }
   };
 
+  const handleToggleRealWhBranchDraft = (warehouseId: string, branchId: string) => {
+    setWhLinksDraft((prev) => {
+      const current = prev[warehouseId] || [];
+      const next = current.includes(branchId)
+        ? current.filter((id) => id !== branchId)
+        : [...current, branchId];
+      return { ...prev, [warehouseId]: next };
+    });
+  };
+
+  const handleSaveRealWhLinks = async (warehouseId: string) => {
+    setSavingWhLinksId(warehouseId);
+    try {
+      const selected = whLinksDraft[warehouseId] || [];
+      await setWarehouseBranches(warehouseId, selected);
+      toast.success(getTranslation(lang, 'branches.warehouseLinksSavedToast'));
+      await loadData();
+      onBranchSaved?.();
+    } catch (err) {
+      toast.error(formatBranchErrorMessage(err, lang));
+    } finally {
+      setSavingWhLinksId(null);
+    }
+  };
+
+  const openCreateRealWhModal = () => {
+    setRealWhName('');
+    setRealWhCode('');
+    setRealWhLocation('');
+    setRealWhLinkedBranchIds([]);
+    setRealWhError(null);
+    setIsRealWhModalOpen(true);
+  };
+
+  const handleCreateRealWhSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRealWhError(null);
+    if (!realWhName.trim()) {
+      setRealWhError(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_WAREHOUSE_NAME_REQUIRED'));
+      return;
+    }
+    setIsSavingRealWh(true);
+    try {
+      await createRealWarehouse({
+        name: realWhName.trim(),
+        code: realWhCode.trim() || null,
+        location: realWhLocation.trim() || null,
+        type: 'WAREHOUSE',
+        linkedBranchIds: realWhLinkedBranchIds,
+      });
+      toast.success(getTranslation(lang, 'branches.realWarehouseCreatedToast'));
+      setIsRealWhModalOpen(false);
+      await loadData();
+      onBranchSaved?.();
+    } catch (err) {
+      setRealWhError(formatBranchErrorMessage(err, lang));
+    } finally {
+      setIsSavingRealWh(false);
+    }
+  };
+
+  const realWarehouses = warehouses.filter((w) => !w.isStoreInternal && w.isActive !== false);
   const isLimitReached = Boolean(quota && !quota.canCreateMore);
   const canEditBranches =
     !currentUser ||
@@ -505,10 +604,18 @@ export default function BranchesManagementView({
                   <div className="p-2 rounded-lg bg-muted/40 border border-border/50">
                     <div className="text-[10px] text-muted-foreground flex items-center gap-1">
                       <WarehouseIcon size={11} />
-                      <span>{getTranslation(lang, 'branches.defaultWarehouseLabel')}</span>
+                      <span>{getTranslation(lang, 'branches.internalStoreLabel')}</span>
                     </div>
                     <div className="font-semibold text-foreground truncate mt-0.5" dir="auto">
-                      {branch.defaultWarehouseName || getTranslation(lang, 'branches.notLinked')}
+                      {branch.internalWarehouseName || branch.defaultWarehouseName || getTranslation(lang, 'branches.notLinked')}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1">
+                      <span>{getTranslation(lang, 'branches.linkedCountLabel')}: {formatLatinNumber(branch.linkedWarehouseIds?.length || 0)}</span>
+                      {branch.allowLinkedWarehouseSales && (
+                        <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">
+                          {getTranslation(lang, 'branches.posLinkedSalesOnBadge')}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -581,6 +688,125 @@ export default function BranchesManagementView({
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Standalone Real Warehouses & Multi-Branch Linking */}
+      {!isLoading && (
+        <div className="bg-card border border-border rounded-xl p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <WarehouseIcon size={18} />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-foreground m-0">
+                  {getTranslation(lang, 'branches.realWarehousesSectionTitle')}
+                </h4>
+                <p className="text-xs text-muted-foreground mt-0.5 m-0">
+                  {getTranslation(lang, 'branches.realWarehousesSectionSubtitle')}
+                </p>
+              </div>
+            </div>
+
+            {canEditBranches && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={openCreateRealWhModal}
+                className="h-9 px-3.5 text-xs font-bold gap-1.5"
+              >
+                <Plus size={14} />
+                <span>{getTranslation(lang, 'branches.addRealWarehouseBtn')}</span>
+              </Button>
+            )}
+          </div>
+
+          {realWarehouses.length === 0 ? (
+            <div className="p-6 rounded-xl bg-muted/30 border border-dashed border-border text-center text-xs text-muted-foreground">
+              {getTranslation(lang, 'branches.noRealWarehousesHint')}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {realWarehouses.map((wh) => {
+                const draftBranchIds = whLinksDraft[wh.id] || [];
+                const origIds = wh.linkedBranchIds || [];
+                const isDirty =
+                  draftBranchIds.length !== origIds.length ||
+                  draftBranchIds.some((id) => !origIds.includes(id));
+
+                return (
+                  <div key={wh.id} className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono text-[11px] font-bold" dir="ltr">
+                          {wh.code}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-foreground truncate" dir="auto">{wh.name}</div>
+                          {wh.location && (
+                            <div className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5">
+                              <MapPin size={10} />
+                              <span>{wh.location}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-700 dark:text-slate-300 text-[10px] font-bold shrink-0">
+                        {getTranslation(lang, 'branches.realWarehouseBadge')}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-border/60">
+                      <div className="text-[11px] font-bold text-muted-foreground">
+                        {getTranslation(lang, 'branches.linkedBranchesCheckLabel')}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {branches.filter((b) => b.isActive).map((b) => {
+                          const checked = draftBranchIds.includes(b.id);
+                          return (
+                            <label
+                              key={b.id}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-primary/10 border-primary/40 text-primary'
+                                  : 'bg-background border-border text-foreground hover:bg-muted/40'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={!canEditBranches}
+                                onChange={() => handleToggleRealWhBranchDraft(wh.id, b.id)}
+                                className="rounded border-border"
+                              />
+                              <span dir="ltr" className="font-mono text-[10px] opacity-80">{b.code}</span>
+                              <span>{b.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {canEditBranches && (
+                      <div className="flex justify-end pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!isDirty || savingWhLinksId === wh.id}
+                          onClick={() => void handleSaveRealWhLinks(wh.id)}
+                          className="h-8 px-3 text-xs font-bold gap-1.5"
+                        >
+                          {savingWhLinksId === wh.id && <Loader2 size={12} className="animate-spin" />}
+                          <span>{getTranslation(lang, 'branches.saveLinksBtn')}</span>
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -685,6 +911,54 @@ export default function BranchesManagementView({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="space-y-2.5 p-3 rounded-lg bg-muted/30 border border-border/60 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={allowLinkedWarehouseSales}
+                    onChange={(e) => setAllowLinkedWarehouseSales(e.target.checked)}
+                    className="rounded border-border"
+                  />
+                  <span>{getTranslation(lang, 'branches.allowLinkedSalesLabel')}</span>
+                </label>
+
+                {realWarehouses.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-border/50">
+                    <div className="font-semibold text-muted-foreground">
+                      {getTranslation(lang, 'branches.linkedWarehousesLabel')}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {realWarehouses.map((rw) => {
+                        const checked = linkedWarehouseIds.includes(rw.id);
+                        return (
+                          <label
+                            key={rw.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer ${
+                              checked
+                                ? 'bg-primary/10 border-primary/40 text-primary font-bold'
+                                : 'bg-background border-border text-foreground'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setLinkedWarehouseIds((prev) =>
+                                  prev.includes(rw.id) ? prev.filter((id) => id !== rw.id) : [...prev, rw.id]
+                                )
+                              }
+                              className="rounded border-border"
+                            />
+                            <span dir="ltr" className="font-mono text-[10px]">{rw.code}</span>
+                            <span>{rw.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {!editingBranch && (
@@ -824,6 +1098,110 @@ export default function BranchesManagementView({
                 </Button>
               </div>
             </div>
+          </div>
+        </ModalBackdropPortal>
+      )}
+
+      {/* Create Standalone Real Warehouse Modal */}
+      {isRealWhModalOpen && (
+        <ModalBackdropPortal>
+          <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <WarehouseIcon size={18} className="text-sky-600 dark:text-sky-400" />
+                <h4 className="text-sm font-bold text-foreground m-0">
+                  {getTranslation(lang, 'branches.addRealWarehouseModalTitle')}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRealWhModalOpen(false)}
+                className="p-1 rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateRealWhSubmit} className="p-5 space-y-4">
+              {realWhError && (
+                <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-xs font-semibold flex items-center gap-2">
+                  <ShieldAlert size={15} className="shrink-0" />
+                  <span>{realWhError}</span>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">{getTranslation(lang, 'branches.realWarehouseNameLabel')}</Label>
+                <Input
+                  value={realWhName}
+                  onChange={(e) => setRealWhName(e.target.value)}
+                  placeholder={getTranslation(lang, 'branches.realWarehouseNamePlaceholder')}
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">{getTranslation(lang, 'branches.realWarehouseCodeLabel')}</Label>
+                  <Input
+                    value={realWhCode}
+                    onChange={(e) => setRealWhCode(e.target.value)}
+                    dir="ltr"
+                    placeholder="WH-MAIN-01"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">{getTranslation(lang, 'branches.cityLabel')}</Label>
+                  <Input
+                    value={realWhLocation}
+                    onChange={(e) => setRealWhLocation(e.target.value)}
+                    placeholder={getTranslation(lang, 'branches.cityPlaceholder')}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">{getTranslation(lang, 'branches.linkedBranchesCheckLabel')}</Label>
+                <div className="flex flex-wrap gap-2 p-2.5 rounded-lg border border-border bg-muted/20">
+                  {branches.filter((b) => b.isActive).map((b) => {
+                    const checked = realWhLinkedBranchIds.includes(b.id);
+                    return (
+                      <label
+                        key={b.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${
+                          checked
+                            ? 'bg-primary/10 border-primary/40 text-primary'
+                            : 'bg-background border-border text-foreground'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setRealWhLinkedBranchIds((prev) =>
+                              prev.includes(b.id) ? prev.filter((id) => id !== b.id) : [...prev, b.id]
+                            )
+                          }
+                          className="rounded border-border"
+                        />
+                        <span dir="ltr" className="font-mono text-[10px]">{b.code}</span>
+                        <span>{b.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+                <Button type="button" variant="outline" onClick={() => setIsRealWhModalOpen(false)}>
+                  {getTranslation(lang, 'branches.cancelBtn')}
+                </Button>
+                <Button type="submit" disabled={isSavingRealWh} className="gap-1.5">
+                  {isSavingRealWh && <Loader2 size={14} className="animate-spin" />}
+                  <span>{getTranslation(lang, 'branches.createBtn')}</span>
+                </Button>
+              </div>
+            </form>
           </div>
         </ModalBackdropPortal>
       )}

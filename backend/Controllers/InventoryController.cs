@@ -49,18 +49,21 @@ public class InventoryController : ControllerBase
     private readonly ITenantFeatureService _tenantFeatureService;
     private readonly IAuditLogService _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InventoryController(
         AppDbContext context,
         IServiceProvider serviceProvider,
         ITenantFeatureService tenantFeatureService,
-        IAuditLogService auditLogService)
+        IAuditLogService auditLogService,
+        IBranchContextService branchContext)
     {
         _context = context;
         _redis = serviceProvider.GetService<IConnectionMultiplexer>();
         _tenantFeatureService = tenantFeatureService;
         _auditLogService = auditLogService;
+        _branchContext = branchContext;
         _sequenceGenerator = serviceProvider.GetRequiredService<ITenantSequenceGenerator>();
         _realtimePublisher = serviceProvider.GetService<IRealtimeEventPublisher>();
     }
@@ -109,6 +112,28 @@ public class InventoryController : ControllerBase
                 success = false,
                 errorCode = "ERR_BUNDLE_NO_PHYSICAL_STOCK",
                 message = "لا يمكن إجراء تسوية مخزنية مباشرة لحزمة منتجات مركبة؛ يتم احتساب رصيدها تلقائياً من مكوناتها."
+            });
+        }
+
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+        if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var branchScope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId.Value);
+        if (!branchScope.AccessibleWarehouseIds.Contains(request.WarehouseId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                domain = "BRANCH"
             });
         }
 
@@ -206,6 +231,7 @@ public class InventoryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantGuid,
+                BranchId = branchAccess.EffectiveBranchId.Value,
                 MovementNumber = $"ADJ-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString()[..6].ToUpper()}",
                 MovementType = normalizedType == "SURPLUS" ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT",
                 FromWarehouseId = normalizedType != "SURPLUS" ? request.WarehouseId : null,
@@ -305,10 +331,24 @@ public class InventoryController : ControllerBase
         [FromQuery] Guid? warehouseId,
         [FromQuery] int limit = 50)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var query = _context.InventoryTransactions
             .Include(t => t.Product)
             .Include(t => t.Warehouse)
-            .Where(t => t.TransactionType == "STOCK_ADJUSTMENT")
+            .Where(t => t.TransactionType == "STOCK_ADJUSTMENT" && accessibleWhIds.Contains(t.WarehouseId))
             .AsQueryable();
 
         if (productId.HasValue)
@@ -318,6 +358,15 @@ public class InventoryController : ControllerBase
 
         if (warehouseId.HasValue)
         {
+            if (!accessibleWhIds.Contains(warehouseId.Value))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                    domain = "BRANCH"
+                });
+            }
             query = query.Where(t => t.WarehouseId == warehouseId.Value);
         }
 
@@ -355,6 +404,20 @@ public class InventoryController : ControllerBase
         [FromQuery] Guid? warehouseId,
         [FromQuery] int limit = 100)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var cappedLimit = Math.Clamp(limit, 1, 500);
 
         var query = _context.StockMovements
@@ -363,8 +426,26 @@ public class InventoryController : ControllerBase
             .AsNoTracking()
             .AsQueryable();
 
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var effBranch = branchAccess.EffectiveBranchId.Value;
+            query = query.Where(m =>
+                m.BranchId == effBranch ||
+                (m.FromWarehouseId.HasValue && accessibleWhIds.Contains(m.FromWarehouseId.Value)) ||
+                (m.ToWarehouseId.HasValue && accessibleWhIds.Contains(m.ToWarehouseId.Value)));
+        }
+
         if (warehouseId.HasValue)
         {
+            if (!accessibleWhIds.Contains(warehouseId.Value))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                    domain = "BRANCH"
+                });
+            }
             query = query.Where(m => m.FromWarehouseId == warehouseId.Value || m.ToWarehouseId == warehouseId.Value);
         }
 
@@ -461,16 +542,41 @@ public class InventoryController : ControllerBase
     [HasPermission(Permissions.Inventory.ItemsView)]
     public async Task<ActionResult> GetWeeklyMovementsSummary([FromQuery] int tzOffsetMinutes = 180)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var offset = TimeSpan.FromMinutes(Math.Clamp(tzOffsetMinutes, -720, 840));
         var localToday = DateTime.UtcNow.Add(offset).Date;
         var localWindowStart = localToday.AddDays(-6);
         var utcWindowStart = localWindowStart.Subtract(offset);
         var utcWindowEnd = localToday.AddDays(1).Subtract(offset);
 
-        var movements = await _context.StockMovements
+        var movQuery = _context.StockMovements
             .Include(m => m.Items)
             .AsNoTracking()
-            .Where(m => m.MovementDate >= utcWindowStart && m.MovementDate < utcWindowEnd)
+            .Where(m => m.MovementDate >= utcWindowStart && m.MovementDate < utcWindowEnd);
+
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var effBranch = branchAccess.EffectiveBranchId.Value;
+            movQuery = movQuery.Where(m =>
+                m.BranchId == effBranch ||
+                (m.FromWarehouseId.HasValue && accessibleWhIds.Contains(m.FromWarehouseId.Value)) ||
+                (m.ToWarehouseId.HasValue && accessibleWhIds.Contains(m.ToWarehouseId.Value)));
+        }
+
+        var movements = await movQuery
             .OrderByDescending(m => m.MovementDate)
             .ToListAsync();
 
@@ -525,10 +631,32 @@ public class InventoryController : ControllerBase
             return BadRequest(new { errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
         }
 
-        var tenantId = _context.CurrentTenantId;
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        if (!scope.AccessibleWarehouseIds.Contains(warehouseId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                domain = "BRANCH"
+            });
+        }
+
+        var tenantId = branchAccess.TenantId;
         var rows = await _context.WarehouseStocks
             .AsNoTracking()
-            .Where(ws => ws.WarehouseId == warehouseId && (!tenantId.HasValue || ws.TenantId == tenantId.Value))
+            .Where(ws => ws.WarehouseId == warehouseId && ws.TenantId == tenantId)
             .Select(ws => new
             {
                 productId = ws.ProductId,

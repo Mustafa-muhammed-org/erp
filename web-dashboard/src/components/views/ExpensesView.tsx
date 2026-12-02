@@ -19,6 +19,8 @@ import {
   BellRing
 } from 'lucide-react';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDate, formatLatinNumber } from '../../lib/formatters';
 import { apiClient } from '../../lib/api-client';
@@ -97,6 +99,7 @@ function normalizeVoucherDto(raw: any): ExpenseVoucher {
 export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: ExpensesViewProps) {
   const isAr = lang === 'ar';
   const { formatMoney, financialSettings } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
 
   const [activeTab, setActiveTab] = useState<'VOUCHERS' | 'RECURRING'>(initialTab);
 
@@ -122,8 +125,13 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
   };
 
   useEffect(() => {
+    setVouchers([]);
+    setTreasuryAccounts([]);
+    if (isAllBranchesMode) return;
+
+    let cancelled = false;
     const syncVouchers = () => {
-      setVouchers(getStoredExpenseVouchers().map(normalizeVoucherDto));
+      if (!cancelled) setVouchers(getStoredExpenseVouchers().map(normalizeVoucherDto));
     };
     loadDueRecurring();
     loadTreasuryAccounts();
@@ -133,13 +141,14 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
       window.addEventListener('erp_treasury_updated', loadTreasuryAccounts);
     }
     return () => {
+      cancelled = true;
       if (typeof window !== 'undefined') {
         window.removeEventListener('erp_expenses_updated', syncVouchers);
         window.removeEventListener('erp_recurring_expenses_updated', loadDueRecurring);
         window.removeEventListener('erp_treasury_updated', loadTreasuryAccounts);
       }
     };
-  }, []);
+  }, [activeBranchId, isAllBranchesMode]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Draft' | 'Approved' | 'Rejected' | 'Voided'>('ALL');
@@ -176,22 +185,28 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
   const [vNotes, setVNotes] = useState('');
   const [vDate, setVDate] = useState(() => new Date().toISOString().split('T')[0]);
 
-  // Fetch real data from API with fallback
+  // Fetch real data from API cleanly scoped by active branch
   useEffect(() => {
+    if (isAllBranchesMode) {
+      setVouchers([]);
+      return;
+    }
+    let cancelled = false;
+    setVouchers([]);
     const fetchData = async () => {
       try {
         const catRes = await apiClient.get('/api/expenses/categories');
-        if (catRes && catRes.success && Array.isArray(catRes.data)) {
+        if (!cancelled && catRes && catRes.success && Array.isArray(catRes.data)) {
           setCategories(catRes.data);
           saveStoredExpenseCategories(catRes.data);
         }
       } catch {
-        // use local storage fallback
+        // categories failed
       }
 
       try {
         const vouchRes = await apiClient.get('/api/expenses/vouchers');
-        if (vouchRes && vouchRes.success && Array.isArray(vouchRes.data)) {
+        if (!cancelled && vouchRes && vouchRes.success && Array.isArray(vouchRes.data)) {
           const normalized = vouchRes.data.map(normalizeVoucherDto);
           setVouchers(normalized);
           saveStoredExpenseVouchers(normalized);
@@ -200,8 +215,11 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
         console.error('[ExpensesView] Failed to load vouchers:', err);
       }
     };
-    fetchData();
-  }, []);
+    void fetchData();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBranchId, isAllBranchesMode]);
 
   // Set default account and category when modal opens
   useEffect(() => {
@@ -383,6 +401,14 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
       setIsVoiding(false);
     }
   };
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in" dir={isAr ? 'rtl' : 'ltr'}>
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in" dir={isAr ? 'rtl' : 'ltr'}>

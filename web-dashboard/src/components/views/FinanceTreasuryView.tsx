@@ -37,6 +37,7 @@ import {
 import { AddFinancialAccountModal } from '../treasury/AddFinancialAccountModal';
 import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDate, formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
@@ -51,7 +52,7 @@ interface FinanceTreasuryViewProps {
 export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: FinanceTreasuryViewProps) {
   const isAr = lang === 'ar';
   const { financialSettings, settings, formatMoney } = useSettings();
-  const { activeBranchId } = useBranch();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const isIqdBase = financialSettings.baseCurrency.code === 'IQD' || settings?.baseCurrency === 'IQD';
 
   const [accounts, setAccounts] = useState<TreasuryAccountRecord[]>([]);
@@ -104,13 +105,18 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   };
 
   const loadTreasuryData = useCallback(async () => {
+    setAccounts([]);
+    setVouchers([]);
+    if (isAllBranchesMode) {
+      return;
+    }
     const [accList, voucherRes] = await Promise.all([
       fetchTreasuryAccountsList(true),
       fetchTreasuryVouchers({ page: 1, pageSize: 100 })
     ]);
     setAccounts(accList);
     setVouchers(voucherRes.items);
-  }, [activeBranchId]);
+  }, [activeBranchId, isAllBranchesMode]);
 
   useEffect(() => {
     loadTreasuryData();
@@ -395,6 +401,14 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
   const selectedVoucherAccount = activeAccounts.find(a => a.id === voucherAccountId) || null;
   const selectedTransferSource = activeAccounts.find(a => a.id === transferFromId) || null;
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in">
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in">

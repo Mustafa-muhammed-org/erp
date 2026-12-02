@@ -46,7 +46,7 @@ public class DashboardController : ControllerBase
     {
         try
         {
-            var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, ct);
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, ct, allowAllBranchesMode: true);
             if (!branchAccess.Success)
             {
                 return StatusCode(branchAccess.HttpStatusCode, ApiResponse<DashboardSummaryDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
@@ -160,28 +160,15 @@ public class DashboardController : ControllerBase
                 {
                     if (branchAccess.EffectiveBranchId.HasValue)
                     {
-                        var filterBranchId = branchAccess.EffectiveBranchId.Value;
-                        var branchDefaultWh = await _context.Branches
-                            .AsNoTracking()
-                            .Where(b => b.Id == filterBranchId)
-                            .Select(b => b.DefaultWarehouseId)
-                            .FirstOrDefaultAsync(ct);
-                        var whIds = await _context.Warehouses
-                            .AsNoTracking()
-                            .Where(w => w.IsActive && (w.BranchId == filterBranchId || (branchDefaultWh.HasValue && w.Id == branchDefaultWh.Value)))
-                            .Select(w => w.Id)
-                            .ToListAsync(ct);
-                        branchWarehouseIds = whIds.ToHashSet();
+                        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+                            branchAccess.TenantId,
+                            branchAccess.EffectiveBranchId.Value,
+                            ct);
+                        branchWarehouseIds = scope.AccessibleWarehouseIds;
                     }
                     else if (!branchAccess.AllBranchesAllowed)
                     {
-                        var allowedIds = branchAccess.AllowedBranchIds;
-                        var whIds = await _context.Warehouses
-                            .AsNoTracking()
-                            .Where(w => w.IsActive && w.BranchId.HasValue && allowedIds.Contains(w.BranchId.Value))
-                            .Select(w => w.Id)
-                            .ToListAsync(ct);
-                        branchWarehouseIds = whIds.ToHashSet();
+                        branchWarehouseIds = new HashSet<Guid>();
                     }
                 }
 

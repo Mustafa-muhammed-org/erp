@@ -20,6 +20,7 @@ public class ProductsController : ControllerBase
     private readonly IProductImportService _productImportService;
     private readonly IAuditLogService _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public ProductsController(
@@ -28,6 +29,7 @@ public class ProductsController : ControllerBase
         IProductImportService productImportService,
         IAuditLogService auditLogService,
         ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -35,6 +37,7 @@ public class ProductsController : ControllerBase
         _productImportService = productImportService;
         _auditLogService = auditLogService;
         _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -49,8 +52,23 @@ public class ProductsController : ControllerBase
         [FromQuery] string? search, 
         [FromQuery] Guid? categoryId,
         [FromQuery] bool includeCost = false,
-        [FromQuery] bool includeBundles = true)
+        [FromQuery] bool includeBundles = true,
+        [FromQuery] Guid? branchId = null)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var query = _context.Products
             .AsNoTracking()
             .Include(p => p.Category)
@@ -81,15 +99,31 @@ public class ProductsController : ControllerBase
 
         var results = products.Select(p =>
         {
+            var scopedStocks = p.WarehouseStocks
+                .Where(ws => accessibleWhIds.Contains(ws.WarehouseId))
+                .ToList();
+
+            var internalQty = scope.InternalWarehouseId.HasValue
+                ? scopedStocks.Where(ws => ws.WarehouseId == scope.InternalWarehouseId.Value).Sum(ws => ws.Quantity)
+                : 0;
+            var linkedQty = scopedStocks
+                .Where(ws => scope.LinkedWarehouseIds.Contains(ws.WarehouseId))
+                .Sum(ws => ws.Quantity);
+
             var effectiveTotalQty = p.IsBundle
                 ? (p.BundleComponents.Count == 0
                     ? 0
                     : p.BundleComponents.Min(bc =>
                     {
-                        var compAvail = bc.ComponentProduct?.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
+                        var compAvail = bc.ComponentProduct?.WarehouseStocks
+                            .Where(ws => accessibleWhIds.Contains(ws.WarehouseId))
+                            .Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
                         return bc.Quantity > 0 ? (int)Math.Floor((decimal)compAvail / bc.Quantity) : 0;
                     }))
-                : p.WarehouseStocks.Sum(ws => ws.Quantity);
+                : scopedStocks.Sum(ws => ws.Quantity);
+
+            var primaryWhId = scope.InternalWarehouseId
+                ?? scopedStocks.OrderByDescending(ws => ws.Quantity).Select(ws => (Guid?)ws.WarehouseId).FirstOrDefault();
 
             var effectiveCost = p.IsBundle && p.BundleComponents.Count > 0
                 ? p.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
@@ -111,6 +145,12 @@ public class ProductsController : ControllerBase
                 p.MaxCashierDiscountPercent,
                 TotalQuantity = Math.Max(0, effectiveTotalQty),
                 TotalStock = Math.Max(0, effectiveTotalQty),
+                InternalStock = Math.Max(0, internalQty),
+                LinkedStock = Math.Max(0, linkedQty),
+                SellableStock = Math.Max(0, p.IsBundle
+                    ? effectiveTotalQty
+                    : (branchAccess.IsAllBranchesMode || scope.AllowLinkedWarehouseSales ? effectiveTotalQty : internalQty)),
+                WarehouseId = primaryWhId,
                 p.IsActive,
                 p.IsBundle,
                 p.RequiresSerialNumber,
@@ -249,12 +289,35 @@ public class ProductsController : ControllerBase
         if (!product.IsBundle)
         {
             var openingQty = initialStock ?? dto.InitialStock ?? 0;
-            var targetWarehouseId = warehouseId
-                ?? dto.WarehouseId
-                ?? (await _context.Warehouses.Where(w => w.IsActive).Select(w => w.Id).FirstOrDefaultAsync());
-
-            if (openingQty > 0 && targetWarehouseId != Guid.Empty)
+            if (openingQty > 0)
             {
+                var openBranchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+                if (!openBranchAccess.Success || !openBranchAccess.EffectiveBranchId.HasValue)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(openBranchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = openBranchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                        domain = openBranchAccess.Domain ?? "BRANCH"
+                    });
+                }
+
+                var openScope = await _branchContext.ResolveAccessibleWarehousesAsync(effectiveTenantId.Value, openBranchAccess.EffectiveBranchId.Value);
+                var requestedWhId = warehouseId ?? dto.WarehouseId;
+                var targetWarehouseId = requestedWhId ?? openScope.InternalWarehouseId ?? openScope.AccessibleWarehouseIds.FirstOrDefault();
+
+                if (targetWarehouseId == Guid.Empty || !openScope.AccessibleWarehouseIds.Contains(targetWarehouseId))
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                        domain = "BRANCH"
+                    });
+                }
+
                 _context.WarehouseStocks.Add(new WarehouseStock
                 {
                     TenantId = product.TenantId,
@@ -270,6 +333,7 @@ public class ProductsController : ControllerBase
                 {
                     Id = Guid.NewGuid(),
                     TenantId = product.TenantId,
+                    BranchId = openBranchAccess.EffectiveBranchId.Value,
                     MovementNumber = $"MOV-OPEN-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
                     MovementType = "Inbound",
                     FromWarehouseId = null,

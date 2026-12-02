@@ -25,6 +25,8 @@ import PurchaseOcrReviewWorkspace from '../purchases/PurchaseOcrReviewWorkspace'
 import PrintBarcodeLabelsModal from '../modals/PrintBarcodeLabelsModal';
 import { getStoredPurchaseOrders, saveStoredPurchaseOrders } from '../../services/storageService';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getTranslation } from '../../lib/i18n';
 
@@ -51,6 +53,7 @@ export default function IncomingPurchasesView({
 }: IncomingPurchasesViewProps) {
   const isAr = lang === 'ar';
   const { tenantCountryCode, settings, currencySymbol, formatMoney } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const isIraqTenant = (tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ');
   const isIqd = (settings?.baseCurrency === 'IQD');
   const effectiveSymbol = currencySymbol || (isIqd ? (isAr ? 'د.ع' : 'IQD') : '$');
@@ -97,6 +100,14 @@ export default function IncomingPurchasesView({
   const [isCancelling, setIsCancelling] = useState(false);
 
   const loadBills = useCallback(async () => {
+    setInvoices([]);
+    setSelectedInvoice(null);
+    setCancelTarget(null);
+    if (isAllBranchesMode) {
+      setIsLoadingBills(false);
+      setLoadError(null);
+      return;
+    }
     setIsLoadingBills(true);
     setLoadError(null);
     try {
@@ -107,7 +118,7 @@ export default function IncomingPurchasesView({
     } finally {
       setIsLoadingBills(false);
     }
-  }, [lang]);
+  }, [lang, activeBranchId, isAllBranchesMode]);
 
   useEffect(() => {
     loadBills();
@@ -226,6 +237,14 @@ export default function IncomingPurchasesView({
         }}
         onCancel={closeOcrReview}
       />
+    );
+  }
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="w-full px-6 py-4" dir={isAr ? 'rtl' : 'ltr'}>
+        <BranchRequiredNotice lang={lang} />
+      </div>
     );
   }
 

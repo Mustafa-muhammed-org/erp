@@ -38,11 +38,49 @@ export function getActiveTenantSlug(): string {
   return 'default';
 }
 
+const BRANCH_SCOPED_STORAGE_KEYS = new Set<string>([
+  'products',
+  'invoices',
+  'purchase_invoices',
+  'transactions',
+  'warehouses',
+  'selected_warehouse',
+  'active_shift',
+  'shifts_history',
+  'pos_last_terminal',
+  'treasury_accounts',
+  'treasury_vouchers',
+  'rma_list',
+  'po_list',
+  'dispatch_orders',
+  'stock_adjustments',
+  'expense_vouchers',
+  'purchase_returns',
+]);
+
+function getActiveBranchScopeToken(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = localStorage.getItem('zilox_active_branch_id');
+      if (raw && raw.trim()) {
+        return raw.trim().toLowerCase();
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 'default';
+}
+
 export function getScopedKey(baseName: string, explicitTenantSlug?: string): string {
   if (baseName === 'lang' || baseName === 'auth_session' || baseName === 'users') {
     return `logistock_erp_v3_${baseName}`;
   }
   const slug = (explicitTenantSlug || getActiveTenantSlug() || 'default').toLowerCase().trim();
+  if (BRANCH_SCOPED_STORAGE_KEYS.has(baseName)) {
+    const branchScope = getActiveBranchScopeToken();
+    return `zilox_tenant_${slug}_br_${branchScope}_${baseName}`;
+  }
   return `zilox_tenant_${slug}_${baseName}`;
 }
 

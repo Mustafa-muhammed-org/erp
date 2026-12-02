@@ -127,6 +127,9 @@ public class PartnersService : IPartnersService
                 .Where(cb => cb.BranchId == branchId.Value)
                 .Select(cb => cb.Id)
                 .ToListAsync(ct);
+            vouchersQuery = vouchersQuery.Where(ev =>
+                ev.BranchId == branchId.Value ||
+                (ev.BranchId == null && ev.CashBoxId.HasValue && branchBoxIds.Contains(ev.CashBoxId.Value)));
             quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CashBoxId.HasValue && branchBoxIds.Contains(ce.CashBoxId.Value));
         }
         else if (allowedBranchIds != null)
@@ -136,6 +139,9 @@ public class PartnersService : IPartnersService
                 .Where(cb => cb.BranchId.HasValue && allowedBranchIds.Contains(cb.BranchId.Value))
                 .Select(cb => cb.Id)
                 .ToListAsync(ct);
+            vouchersQuery = vouchersQuery.Where(ev =>
+                (ev.BranchId.HasValue && allowedBranchIds.Contains(ev.BranchId.Value)) ||
+                (ev.BranchId == null && ev.CashBoxId.HasValue && allowedBoxIds.Contains(ev.CashBoxId.Value)));
             quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CashBoxId.HasValue && allowedBoxIds.Contains(ce.CashBoxId.Value));
         }
 

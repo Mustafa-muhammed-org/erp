@@ -247,7 +247,11 @@ export async function syncWarehousesFromServer(): Promise<Warehouse[] | null> {
   if (!res.ok) return null;
 
   const rows = await res.json().catch(() => null);
-  if (!Array.isArray(rows) || rows.length === 0) return null;
+  if (!Array.isArray(rows)) return null;
+  if (rows.length === 0) {
+    saveStoredWarehouses([]);
+    return [];
+  }
 
   const localExisting = getStoredWarehouses();
   const mapped: Warehouse[] = rows.map((w: any) => {
@@ -264,6 +268,12 @@ export async function syncWarehousesFromServer(): Promise<Warehouse[] | null> {
       code,
       nameAr,
       nameEn,
+      branchId: w.branchId ? String(w.branchId) : (localMatch?.branchId ?? null),
+      branchName: w.branchName ? String(w.branchName) : (localMatch?.branchName ?? ''),
+      isStoreInternal: w.isStoreInternal !== undefined ? Boolean(w.isStoreInternal) : localMatch?.isStoreInternal,
+      ownerBranchId: w.ownerBranchId ? String(w.ownerBranchId) : (localMatch?.ownerBranchId ?? null),
+      ownerBranchName: w.ownerBranchName ? String(w.ownerBranchName) : (localMatch?.ownerBranchName ?? ''),
+      linkedBranchIds: Array.isArray(w.linkedBranchIds) ? w.linkedBranchIds.map(String) : (localMatch?.linkedBranchIds ?? []),
       type: (w.type as Warehouse['type']) || localMatch?.type || 'WAREHOUSE',
       country: localMatch?.country || 'العراق',
       countryCode: String(w.countryCode || localMatch?.countryCode || 'IQ'),

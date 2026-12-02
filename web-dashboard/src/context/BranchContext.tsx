@@ -11,6 +11,7 @@ import { fetchMyBranches } from '../services/branchService';
 interface BranchContextValue {
   branches: BranchSummaryOption[];
   activeBranchId: string; // concrete branch UUID or 'ALL'
+  branchRevision: number;
   activeBranch: BranchSummaryOption | null;
   allBranchesAllowed: boolean;
   isAllBranchesMode: boolean;
@@ -26,6 +27,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [branches, setBranches] = useState<BranchSummaryOption[]>([]);
   const [allBranchesAllowed, setAllBranchesAllowed] = useState<boolean>(false);
   const [activeBranchId, setActiveBranchState] = useState<string>(() => getActiveBranchId() || '');
+  const [branchRevision, setBranchRevision] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
@@ -85,6 +87,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const detailId = (e as CustomEvent<{ branchId?: string | null }>)?.detail?.branchId;
       if (detailId !== undefined) {
         setActiveBranchState(detailId || '');
+        setBranchRevision((r) => r + 1);
       }
     };
 
@@ -127,6 +130,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     () => ({
       branches,
       activeBranchId,
+      branchRevision,
       activeBranch,
       allBranchesAllowed,
       isAllBranchesMode,
@@ -138,6 +142,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       branches,
       activeBranchId,
+      branchRevision,
       activeBranch,
       allBranchesAllowed,
       isAllBranchesMode,
