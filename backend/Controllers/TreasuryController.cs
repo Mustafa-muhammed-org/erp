@@ -1177,9 +1177,10 @@ public class TreasuryController : ControllerBase
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            if (_realtimePublisher != null)
+            var updAccountTenantId = targetTenantId ?? callerTenantId;
+            if (_realtimePublisher != null && updAccountTenantId.HasValue && updAccountTenantId.Value != Guid.Empty)
             {
-                await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, cashBox.Id.ToString());
+                await _realtimePublisher.PublishTenantEventAsync(updAccountTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, cashBox.Id.ToString());
             }
 
             return Ok(new

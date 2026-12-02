@@ -450,9 +450,10 @@ public class ProductsController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
-        if (_realtimePublisher != null)
+        var updTenantId = product.TenantId ?? _context.CurrentTenantId;
+        if (_realtimePublisher != null && updTenantId.HasValue && updTenantId.Value != Guid.Empty)
         {
-            await _realtimePublisher.PublishTenantEventAsync(product.TenantId, RealtimeEventTypes.InventoryUpdated, product.Id.ToString());
+            await _realtimePublisher.PublishTenantEventAsync(updTenantId.Value, RealtimeEventTypes.InventoryUpdated, product.Id.ToString());
         }
         return Ok(product);
     }
@@ -510,9 +511,10 @@ public class ProductsController : ControllerBase
 
         _context.Products.Remove(product);
         await _context.SaveChangesAsync();
-        if (_realtimePublisher != null)
+        var delTenantId = product.TenantId ?? _context.CurrentTenantId;
+        if (_realtimePublisher != null && delTenantId.HasValue && delTenantId.Value != Guid.Empty)
         {
-            await _realtimePublisher.PublishTenantEventAsync(product.TenantId, RealtimeEventTypes.InventoryUpdated, id.ToString());
+            await _realtimePublisher.PublishTenantEventAsync(delTenantId.Value, RealtimeEventTypes.InventoryUpdated, id.ToString());
         }
         return Ok(new { success = true, message = "تم حذف الصنف بنجاح" });
     }
