@@ -98,6 +98,7 @@ public class UsersController : ControllerBase
     /// Retrieves all user accounts scoped strictly to the JWT tenant claim.
     /// </summary>
     [HttpGet]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult<List<UserAccountDto>>> GetUsers(CancellationToken ct)
     {
         var callerTenantId = ResolveTokenTenantId();

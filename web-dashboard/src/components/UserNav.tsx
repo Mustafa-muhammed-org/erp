@@ -8,8 +8,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Building2, ChevronDown, LogOut, Settings, Users, Sparkles } from "lucide-react";
+import { Building2, ChevronDown, LogOut, Settings, Users, Sparkles, UserCog } from "lucide-react";
 import { UserProfile } from "@/types/rbac";
+import { checkUserHasPermission, resolveUserPermissions } from "@/config/navigationSchema";
 import { resolveUserAvatar } from "@/services/avatarService";
 import { ProfileAvatarPicker } from "./settings/ProfileAvatarPicker";
 import { RoleBadge } from "./ui/RoleBadge";
@@ -172,30 +173,56 @@ export function UserNav({ user, isAr = true, onNavigate, onLogout }: UserNavProp
 
           {/* Navigation items */}
           <div className="p-1.5 flex flex-col gap-0.5">
-            {/* Custom Avatar Picker */}
-            <DropdownMenuItem 
-              onClick={() => setIsAvatarPickerOpen(true)}
-              className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
-            >
-              <span>{isAr ? 'تخصيص الأفاتار والصورة الشخصية' : 'Customize Avatar & Memoji'}</span>
-              <Sparkles className="w-4 h-4 text-primary" size={15} />
-            </DropdownMenuItem>
+            {(() => {
+              const isSuperUser = user?.role === 'SuperAdmin' || user?.role === 'PlatformSuperAdmin';
+              const userPerms = resolveUserPermissions(user);
+              const canManageUsers = isSuperUser || checkUserHasPermission(userPerms, 'system.users.manage');
+              const canManageSystemSettings = isSuperUser || checkUserHasPermission(userPerms, 'system.settings.manage');
 
-            <DropdownMenuItem 
-              onClick={() => handleNav('Users & Staff', '/users')}
-              className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
-            >
-              <span>{isAr ? 'إدارة الموظفين والصلاحيات' : 'Staff & Roles'}</span>
-              <Users className="w-4 h-4 text-muted-foreground" size={15} />
-            </DropdownMenuItem>
+              return (
+                <>
+                  {/* Custom Avatar Picker (Personal — all roles) */}
+                  <DropdownMenuItem
+                    onClick={() => setIsAvatarPickerOpen(true)}
+                    className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
+                  >
+                    <span>{isAr ? 'تخصيص الأفاتار والصورة الشخصية' : 'Customize Avatar & Profile Picture'}</span>
+                    <Sparkles className="w-4 h-4 text-primary" size={15} />
+                  </DropdownMenuItem>
 
-            <DropdownMenuItem 
-              onClick={() => handleNav('Settings', '/settings')}
-              className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
-            >
-              <span>{isAr ? 'إعدادات المنظومة والمظهر' : 'System & Appearance'}</span>
-              <Settings className="w-4 h-4 text-muted-foreground" size={15} />
-            </DropdownMenuItem>
+                  {/* Personal Account Settings (All roles including Cashiers) */}
+                  <DropdownMenuItem
+                    onClick={() => handleNav('My Settings', '/my-settings')}
+                    className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
+                  >
+                    <span>{isAr ? 'إعدادات حسابي' : 'My Account Settings'}</span>
+                    <UserCog className="w-4 h-4 text-muted-foreground" size={15} />
+                  </DropdownMenuItem>
+
+                  {/* Staff & Roles (Hidden unless UsersManage) */}
+                  {canManageUsers && (
+                    <DropdownMenuItem
+                      onClick={() => handleNav('Users & Staff', '/users')}
+                      className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
+                    >
+                      <span>{isAr ? 'إدارة الموظفين والصلاحيات' : 'Staff & Roles'}</span>
+                      <Users className="w-4 h-4 text-muted-foreground" size={15} />
+                    </DropdownMenuItem>
+                  )}
+
+                  {/* Company System Settings (Hidden unless SettingsManage) */}
+                  {canManageSystemSettings && (
+                    <DropdownMenuItem
+                      onClick={() => handleNav('Settings', '/settings')}
+                      className="flex items-center justify-between p-2.5 rounded-xl cursor-pointer hover:bg-muted focus:bg-muted text-xs font-medium text-foreground transition-colors"
+                    >
+                      <span>{isAr ? 'إعدادات المنظومة' : 'System Settings'}</span>
+                      <Settings className="w-4 h-4 text-muted-foreground" size={15} />
+                    </DropdownMenuItem>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           <DropdownMenuSeparator className="my-0 bg-border" />

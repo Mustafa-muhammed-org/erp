@@ -389,45 +389,21 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => { active = false; };
   }, []);
 
-  // Server Background Sync
-  const syncWithServer = async (updated: UserSettings, lang: string) => {
+  // Device / Personal Preferences Confirmation
+  const syncWithServer = async (_updated: UserSettings, lang: string) => {
     setIsSaving(true);
     try {
-      const payload = {
-        locale: lang,
-        theme: updated.theme,
-        defaultWarehouseId: updated.defaultWarehouseId,
-        enableSoundAlerts: updated.enableSoundAlerts,
-        baseCurrency: updated.baseCurrency,
-        exchangeRateUsdToIqd: updated.exchangeRateUsdToIqd || 1520,
-        costValuationMethod: updated.costValuationMethod,
-        barcodeFormat: updated.barcodeFormat,
-        lowStockThreshold: updated.lowStockThreshold
-      };
-
-      // Real network call to API
-      try {
-        await fetch('/api/v1/users/me/preferences', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-      } catch (e) {
-        // Mock fallback for client environment
-        console.info('[ZiloX Engine] Background API sync dispatched:', payload);
-      }
-
-      // Smooth state transition indicator
-      await new Promise(res => setTimeout(res, 200));
+      // Browser/device preferences are already persisted in localStorage & cookies.
+      await new Promise(res => setTimeout(res, 150));
       setLastSyncedAt(new Date());
 
       toast.success(
         lang === 'ar' ? 'تم حفظ التغييرات' : 'Changes saved',
         { duration: 1500 }
       );
-    } catch (err) {
+    } catch {
       toast.error(
-        lang === 'ar' ? 'فشل مزامنة الإعدادات مع السيرفر' : 'Failed to sync settings with server'
+        lang === 'ar' ? 'فشل حفظ الإعدادات' : 'Failed to save settings'
       );
     } finally {
       setIsSaving(false);
@@ -452,15 +428,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       applyDomUpdates(newEffectiveLang, effectiveTheme);
 
       setSettings(prev => ({ ...prev, language: newEffectiveLang }));
-
-      // Personal user profile sync only (Zero mutation of company/tenant settings)
-      try {
-        fetch('/api/v1/users/me/preferences', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ locale: newEffectiveLang }),
-        }).catch(() => {});
-      } catch {}
 
       if (!options?.silent) {
         toast.success(

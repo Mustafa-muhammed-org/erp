@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -77,6 +79,7 @@ public class CompanySettingsController : ControllerBase
     /// Updates tenant settings and feature flags (such as enableBarcodeScales).
     /// Saves to PostgreSQL and immediately invalidates/refreshes Redis cache (tenant:{tenantId}:features).
     /// </summary>
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpPut]
     public async Task<ActionResult<ApiResponse<CompanySettingsResponseDto>>> UpdateSettings([FromBody] UpdateFeaturesRequestDto request, CancellationToken ct)
     {

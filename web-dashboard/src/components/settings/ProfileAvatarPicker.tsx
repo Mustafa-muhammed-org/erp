@@ -10,6 +10,8 @@ import { UserProfile } from '../../types/rbac';
 import { CURATED_MEMOJIS, getRoleDefaultAvatar, resolveUserAvatar, CuratedMemoji } from '../../services/avatarService';
 import { queryClient } from '../../hooks/useUsersQuery';
 import { safeSet, KEYS, updateUserAccount, getStoredUsers } from '../../services/storageService';
+import { getTenantAuthHeaders } from '../../lib/api-client';
+import { resolveAuthErrorMessage } from '../../lib/authValidation';
 
 export interface ProfileAvatarPickerProps {
   isOpen: boolean;
@@ -56,10 +58,28 @@ export const ProfileAvatarPicker: React.FC<ProfileAvatarPickerProps> = ({
   const handleSaveAvatar = async () => {
     setIsSaving(true);
     try {
-      // 1. Update session in storage
+      const headers = {
+        ...getTenantAuthHeaders(),
+        'Content-Type': 'application/json',
+      };
+
+      const res = await fetch('/api/auth/me', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ avatarUrl: selectedUrl })
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const uiLang: 'ar' | 'en' = document.documentElement.lang === 'en' ? 'en' : 'ar';
+        showToast(resolveAuthErrorMessage(data, uiLang));
+        return;
+      }
+
+      const nextAvatarUrl = data?.user?.avatarUrl || selectedUrl;
       const updatedUser: UserProfile = {
         ...currentUser,
-        avatarUrl: selectedUrl
+        avatarUrl: nextAvatarUrl
       };
       safeSet(KEYS.AUTH_SESSION, updatedUser);
 
@@ -69,36 +89,32 @@ export const ProfileAvatarPicker: React.FC<ProfileAvatarPickerProps> = ({
       if (existing) {
         updateUserAccount({
           ...existing,
-          avatarUrl: selectedUrl
+          avatarUrl: nextAvatarUrl
         });
       }
 
-      // 2. Call backend API
-      const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
-      try {
-        await fetch(`/api/v1/users/${currentUser.id}/avatar`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({ avatarUrl: selectedUrl })
-        });
-      } catch {
-        // Fallback gracefully
-      }
+      window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
+      window.dispatchEvent(new CustomEvent('zilox_query_invalidate', { detail: { queryKey: ['currentUser'] } }));
 
-      // 3. Invalidate caches for instant reactive update
+      // Invalidate caches for instant reactive update
       await queryClient.invalidateQueries({ queryKey: ['currentUser'] });
       await queryClient.invalidateQueries({ queryKey: ['users'] });
 
-      showToast('تم تحديث الأفاتار الشخصي وتطبيقه فوراً');
+      showToast(
+        document.documentElement.lang === 'en'
+          ? 'Profile avatar updated and applied'
+          : 'تم تحديث الأفاتار الشخصي وتطبيقه فوراً'
+      );
       if (onAvatarSaved) {
-        onAvatarSaved(selectedUrl);
+        onAvatarSaved(nextAvatarUrl);
       }
       onClose();
     } catch {
-      showToast('حدث خطأ أثناء حفظ الأفاتار');
+      showToast(
+        document.documentElement.lang === 'en'
+          ? 'Failed to save avatar'
+          : 'حدث خطأ أثناء حفظ الأفاتار'
+      );
     } finally {
       setIsSaving(false);
     }

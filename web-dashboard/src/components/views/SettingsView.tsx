@@ -91,6 +91,9 @@ import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { toast } from 'sonner';
 import TenantPrivacyCard from './TenantPrivacyCard';
 import BranchesManagementView from './BranchesManagementView';
+import PersonalAccountSettingsPanel from '../settings/PersonalAccountSettingsPanel';
+import { UserProfile } from '../../types/rbac';
+import { checkUserHasPermission, resolveUserPermissions } from '../../config/navigationSchema';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -258,12 +261,26 @@ type TabId = 'company_identity' | 'branches' | 'financial_currency' | 'pos_hardw
 interface SettingsViewProps {
   lang?: 'en' | 'ar';
   warehouses?: WarehouseType[];
+  currentUser?: UserProfile | null;
+  mode?: 'personal' | 'system';
 }
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function SettingsView({ warehouses: propWarehouses }: SettingsViewProps) {
+export default function SettingsView({
+  lang: propLang,
+  warehouses: propWarehouses,
+  currentUser: propCurrentUser,
+  mode = 'system',
+}: SettingsViewProps) {
   const { settings, effectiveLanguage, isAr, updateSetting, isSaving } = useSettings();
+  const effectiveUser = propCurrentUser ?? getStoredAuthSession();
+  const isSuperUser =
+    effectiveUser?.role === 'SuperAdmin' || effectiveUser?.role === 'PlatformSuperAdmin';
+  const canManageSystemSettings =
+    isSuperUser ||
+    checkUserHasPermission(resolveUserPermissions(effectiveUser), 'system.settings.manage');
+  const isPersonalMode = mode === 'personal' || !canManageSystemSettings;
 
   const warehouses =
     propWarehouses && propWarehouses.length > 0 ? propWarehouses : getStoredWarehouses();
@@ -317,7 +334,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     openUpgradeModal,
   } = useTenantPlan();
   const [togglingModuleKey, setTogglingModuleKey] = useState<string | null>(null);
-  const settingsLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
+  const settingsLang: 'ar' | 'en' = propLang || (isAr ? 'ar' : 'en');
   const proPillLabel = getTranslation(settingsLang, 'plans.tiers.Business.shortName');
   const enterprisePillLabel = getTranslation(settingsLang, 'plans.tiers.Enterprise.shortName');
   const activePlanLabel =
@@ -329,8 +346,9 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   // Barcode scales are enabled/available across all subscription plans and presets
   const isScaleAllowedBySuperAdmin = true;
 
-  // Auto-heal / ensure barcode scales are unlocked in active session
+  // Auto-heal / ensure barcode scales are unlocked in active session (System Admins only)
   React.useEffect(() => {
+    if (!canManageSystemSettings || isPersonalMode) return;
     try {
       const currentSession = getStoredAuthSession();
       if (currentSession) {
@@ -397,6 +415,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
+    if (!canManageSystemSettings || isPersonalMode) return;
     if (!canAccess('SelfServiceBackup')) return;
     const token = getAuthToken();
     if (!token) return;
@@ -417,6 +436,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   }, [canAccess]);
 
   React.useEffect(() => {
+    if (!canManageSystemSettings || isPersonalMode) return;
     const token = typeof window !== 'undefined'
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
@@ -1274,6 +1294,16 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   ];
 
   // ── Render ─────────────────────────────────────────────────────────────────
+
+  if (isPersonalMode && effectiveUser) {
+    return (
+      <PersonalAccountSettingsPanel
+        user={effectiveUser}
+        lang={settingsLang}
+        unauthorizedSystemNotice={mode === 'system' && !canManageSystemSettings}
+      />
+    );
+  }
 
   return (
     <div className="max-w-5xl mx-auto w-full pb-24">

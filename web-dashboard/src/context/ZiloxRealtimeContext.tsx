@@ -51,6 +51,14 @@ let singletonConnection: HubConnection | null = null;
 let singletonToken: string | null = null;
 
 /**
+ * Returns the active SignalR connection ID (if connected) so self-service
+ * security changes can invalidate other tabs/devices while keeping this tab alive.
+ */
+export function getZiloxRealtimeConnectionId(): string | null {
+  return singletonConnection?.connectionId ?? null;
+}
+
+/**
  * Stops and disposes the active SignalR hub connection.
  * Called on logout, session expiry, and account/tenant switch.
  */

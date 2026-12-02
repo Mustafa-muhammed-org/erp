@@ -37,6 +37,7 @@ public class LoyaltyController : ControllerBase
         return Ok(settings);
     }
 
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpPut("settings")]
     public async Task<ActionResult<LoyaltySettingsDto>> UpdateSettings(
         [FromBody] UpdateLoyaltySettingsRequestDto request,

@@ -33,7 +33,8 @@ public interface ISessionValidationService
         string newStamp,
         Guid? tenantId,
         string failureCode,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? excludeConnectionId = null);
 
     Task FinalizeTenantInvalidationAsync(
         Guid tenantId,
@@ -176,7 +177,8 @@ public sealed class SessionValidationService : ISessionValidationService
         string newStamp,
         Guid? tenantId,
         string failureCode,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? excludeConnectionId = null)
     {
         if (userId == Guid.Empty) return;
 
@@ -186,14 +188,29 @@ public sealed class SessionValidationService : ISessionValidationService
         try
         {
             var payload = new RealtimeEventPayload("FORCE_LOGOUT", failureCode, DateTimeOffset.UtcNow);
-            await _ziloxHub.Clients
-                .Group(ZiloXHub.UserGroup(userId))
-                .SendAsync(ZiloXHub.ClientEventMethod, payload, ct);
+            if (!string.IsNullOrWhiteSpace(excludeConnectionId))
+            {
+                await _ziloxHub.Clients
+                    .GroupExcept(ZiloXHub.UserGroup(userId), new[] { excludeConnectionId.Trim() })
+                    .SendAsync(ZiloXHub.ClientEventMethod, payload, ct);
+            }
+            else
+            {
+                await _ziloxHub.Clients
+                    .Group(ZiloXHub.UserGroup(userId))
+                    .SendAsync(ZiloXHub.ClientEventMethod, payload, ct);
+            }
 
             await Task.Delay(120, ct);
 
             foreach (var conn in _connectionRegistry.GetUserConnections(userId))
             {
+                if (!string.IsNullOrWhiteSpace(excludeConnectionId) &&
+                    string.Equals(conn.ConnectionId, excludeConnectionId.Trim(), StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 try
                 {
                     conn.Abort();

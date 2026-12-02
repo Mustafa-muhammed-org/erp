@@ -106,10 +106,12 @@ import SelfServiceRegisterView from './components/views/SelfServiceRegisterView'
 import UsersStaffView from './components/views/UsersStaffView';
 import { UserRole, UserProfile, UserAccount, SYSTEM_ROLES_CONFIG, buildUserProfileFromAccount } from './types/rbac';
 import {
+  checkUserHasPermission,
   getPermittedNavigation,
   isRouteAllowed,
   resolveNavIdFromPath,
-  resolvePathFromNavId
+  resolvePathFromNavId,
+  resolveUserPermissions
 } from './config/navigationSchema';
 import InvoiceDetailsModal from './components/modals/InvoiceDetailsModal';
 import CreateInvoiceModal from './components/modals/CreateInvoiceModal';
@@ -234,7 +236,8 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
   'Branches Management': { ar: 'إدارة الفروع', en: 'Branches Management' },
   'Users & Staff': { ar: 'المستخدمون والصلاحيات', en: 'Users & Permissions' },
   'Audit Log': { ar: 'سجل التدقيق والرقابة', en: 'Audit Log' },
-  'Settings': { ar: 'الإعدادات العامة', en: 'General Settings' },
+  'Settings': { ar: 'إعدادات المنظومة', en: 'System Settings' },
+  'My Settings': { ar: 'إعدادات حسابي', en: 'My Account Settings' },
   'Delivery & Logistics': { ar: 'الشحن والتوصيل', en: 'Delivery & Logistics' },
   'Inbound (Goods In)': { ar: 'الوارد ومذكرات الاستلام', en: 'Inbound Shipments' },
   'Outbound (Goods Out)': { ar: 'المنصرف وأذونات الصرف', en: 'Outbound Dispatch' },
@@ -387,6 +390,7 @@ function DashboardApp() {
       });
     };
     window.addEventListener('storage', syncSession);
+    window.addEventListener('zilox_auth_changed', syncSession);
     window.addEventListener('zilox_query_invalidate', syncSession);
     window.addEventListener('zilox_features_updated', syncSession);
     const syncProducts = () => {
@@ -395,6 +399,7 @@ function DashboardApp() {
     window.addEventListener('zilox_products_updated', syncProducts);
     return () => {
       window.removeEventListener('storage', syncSession);
+      window.removeEventListener('zilox_auth_changed', syncSession);
       window.removeEventListener('zilox_query_invalidate', syncSession);
       window.removeEventListener('zilox_features_updated', syncSession);
       window.removeEventListener('zilox_products_updated', syncProducts);
@@ -402,11 +407,22 @@ function DashboardApp() {
   }, []);
 
   // Guard role routes: Prevent Cashier / Storekeeper from ever getting stuck on /dashboard
+  // and redirect unauthorized direct visits to Company Settings into Personal Settings with notice.
   useEffect(() => {
     if (currentUser) {
       const safeLanding = getRoleDefaultNav(currentUser.role);
       if (safeLanding !== 'Dashboard' && activeNav === 'Dashboard') {
         setActiveNav(safeLanding);
+      }
+
+      const isSuperUser = currentUser.role === 'SuperAdmin' || currentUser.role === 'PlatformSuperAdmin';
+      const canManageSystemSettings =
+        isSuperUser || checkUserHasPermission(resolveUserPermissions(currentUser), 'system.settings.manage');
+
+      if (!canManageSystemSettings && activeNav === 'Settings') {
+        setActiveNav('My Settings');
+        showToast(getTranslation(lang, 'mySettings.unauthorizedSystemRedirect'));
+        return;
       }
 
       // Feature Flags Route Guard: Auto redirect if current screen's module is not entitled on lower tiers
@@ -3129,9 +3145,14 @@ function DashboardApp() {
           <AuditLogView lang={lang} />
         )}
 
-        {/* View 14: Settings */}
+        {/* View 14: System Settings (Admin/Owner Only) */}
         {activeNav === 'Settings' && (
-          <SettingsView lang={lang} warehouses={warehouses} />
+          <SettingsView lang={lang} warehouses={warehouses} currentUser={currentUser} mode="system" />
+        )}
+
+        {/* View 15: Personal Account Settings (All Authenticated Users including Cashiers) */}
+        {activeNav === 'My Settings' && (
+          <SettingsView lang={lang} warehouses={warehouses} currentUser={currentUser} mode="personal" />
         )}
       </>
     )}

@@ -374,6 +374,8 @@ const ROUTE_PATH_ALIASES: Record<string, string> = {
   '/admin/audit-logs': 'Audit Log',
   '/settings': 'Settings',
   '/admin/settings': 'Settings',
+  '/my-settings': 'My Settings',
+  '/account/settings': 'My Settings',
 };
 
 export function resolveNavIdFromPath(pathname: string): string | null {
@@ -395,6 +397,9 @@ export function resolvePathFromNavId(navId: string): string {
   for (const group of NAVIGATION_GROUPS) {
     const matchedItem = group.items.find(it => it.id === navId);
     if (matchedItem) return matchedItem.path;
+  }
+  if (navId === 'My Settings') {
+    return '/my-settings';
   }
   if (navId === 'Invoices & Billing' || navId === 'Create Invoice' || navId === 'Sales Invoices') {
     return '/invoices';
@@ -507,6 +512,10 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
   }
 
   if (user.role === 'SuperAdmin') return true;
+
+  if (routeId === 'My Settings' || routeId === '/my-settings' || routeId === '/account/settings') {
+    return true;
+  }
 
   const userPerms = resolveUserPermissions(user);
 

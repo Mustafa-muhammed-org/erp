@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
@@ -168,6 +169,261 @@ public class AuthController : ControllerBase
         }
 
         return Unauthorized(new { message = "غير مصرح - لم يتم العثور على جلسة مستخدم صالحة للمنشأة الحالية" });
+    }
+
+    [Authorize]
+    [HttpPut("me")]
+    [HttpPut("/api/auth/me")]
+    [HttpPatch("me")]
+    [HttpPatch("/api/auth/me")]
+    public async Task<ActionResult> UpdateCurrentUserProfile(
+        [FromBody] UpdateCurrentUserProfileRequestDto? request,
+        CancellationToken ct = default)
+    {
+        if (request == null)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD", domain = "AUTH" });
+        }
+
+        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? User.FindFirst("sub")?.Value;
+        var currentTenantId = User.FindFirst("tenant_id")?.Value
+            ?? User.FindFirst("TenantId")?.Value;
+
+        if (!Guid.TryParse(currentUserId, out var userGuid) || userGuid == Guid.Empty)
+        {
+            return Unauthorized(new { success = false, errorCode = "ERR_UNAUTHORIZED", domain = "AUTH" });
+        }
+
+        var query = _context.Users
+            .IgnoreQueryFilters()
+            .Include(u => u.Tenant)
+            .Where(u => u.Id == userGuid);
+
+        if (Guid.TryParse(currentTenantId, out var tenantGuid) && tenantGuid != Guid.Empty)
+        {
+            query = query.Where(u => u.TenantId == tenantGuid);
+        }
+
+        var dbUser = await query.FirstOrDefaultAsync(ct);
+        if (dbUser == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND", domain = "AUTH" });
+        }
+
+        if (!dbUser.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_ACCOUNT_DISABLED", domain = "AUTH" });
+        }
+
+        if (dbUser.Tenant != null && !dbUser.Tenant.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_TENANT_SUSPENDED", domain = "AUTH" });
+        }
+
+        if (request.FullName != null)
+        {
+            var trimmedName = request.FullName.Trim();
+            if (string.IsNullOrWhiteSpace(trimmedName))
+            {
+                return BadRequest(new { success = false, errorCode = "ERR_FULLNAME_REQUIRED", domain = "AUTH" });
+            }
+
+            if (trimmedName.Length > 150)
+            {
+                return BadRequest(new { success = false, errorCode = "ERR_INVALID_FULLNAME", domain = "AUTH" });
+            }
+
+            dbUser.FullName = trimmedName;
+
+            if (dbUser.TenantId.HasValue)
+            {
+                var staffRecord = await _context.StaffUsers
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(s => s.TenantId == dbUser.TenantId.Value && s.Id == dbUser.Id, ct);
+                if (staffRecord != null)
+                {
+                    staffRecord.FullName = trimmedName;
+                }
+            }
+        }
+
+        if (request.AvatarUrl != null)
+        {
+            var cleanAvatar = request.AvatarUrl.Trim();
+            if (cleanAvatar.Length > 1000)
+            {
+                return BadRequest(new { success = false, errorCode = "ERR_INVALID_AVATAR_URL", domain = "AUTH" });
+            }
+
+            dbUser.AvatarUrl = string.IsNullOrEmpty(cleanAvatar) ? null : cleanAvatar;
+        }
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            TenantId = dbUser.TenantId,
+            UserId = dbUser.Id.ToString(),
+            Username = dbUser.Username,
+            Action = "USER_SELF_PROFILE_UPDATED",
+            EntityName = "users",
+            EntityId = dbUser.Id.ToString(),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+
+        var updatedProfile = dbUser.Role == UserRole.PlatformSuperAdmin && dbUser.TenantId == null
+            ? BuildPlatformSuperAdminProfile(dbUser)
+            : await BuildLiveDbUserProfileAsync(dbUser, dbUser.Tenant, null, ct);
+
+        return Ok(new
+        {
+            success = true,
+            domain = "AUTH",
+            user = updatedProfile
+        });
+    }
+
+    [Authorize]
+    [HttpPost("change-password")]
+    [HttpPost("/api/auth/change-password")]
+    public async Task<ActionResult> ChangeCurrentUserPassword(
+        [FromBody] ChangeOwnPasswordRequestDto? request,
+        CancellationToken ct = default)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.CurrentPassword))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_CURRENT_PASSWORD_REQUIRED", domain = "AUTH" });
+        }
+
+        var (isPwValid, pwErr, minLen) = AccountValidationHelper.ValidatePassword(
+            request.NewPassword,
+            AccountValidationHelper.DefaultMinPasswordLength);
+        if (!isPwValid)
+        {
+            return BadRequest(new
+            {
+                success = false,
+                errorCode = pwErr ?? "ERR_PASSWORD_TOO_SHORT",
+                domain = "AUTH",
+                details = new { minLength = minLen }
+            });
+        }
+
+        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? User.FindFirst("sub")?.Value;
+        var currentTenantId = User.FindFirst("tenant_id")?.Value
+            ?? User.FindFirst("TenantId")?.Value;
+
+        if (!Guid.TryParse(currentUserId, out var userGuid) || userGuid == Guid.Empty)
+        {
+            return Unauthorized(new { success = false, errorCode = "ERR_UNAUTHORIZED", domain = "AUTH" });
+        }
+
+        var query = _context.Users
+            .IgnoreQueryFilters()
+            .Include(u => u.Tenant)
+            .Where(u => u.Id == userGuid);
+
+        if (Guid.TryParse(currentTenantId, out var tenantGuid) && tenantGuid != Guid.Empty)
+        {
+            query = query.Where(u => u.TenantId == tenantGuid);
+        }
+
+        var dbUser = await query.FirstOrDefaultAsync(ct);
+        if (dbUser == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_USER_NOT_FOUND", domain = "AUTH" });
+        }
+
+        if (!dbUser.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_ACCOUNT_DISABLED", domain = "AUTH" });
+        }
+
+        if (dbUser.Tenant != null && !dbUser.Tenant.IsActive)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_TENANT_SUSPENDED", domain = "AUTH" });
+        }
+
+        var normalizedCurrent = AccountValidationHelper.NormalizePassword(request.CurrentPassword);
+        var currentPasswordMatches = PasswordHasher.Verify(request.CurrentPassword, dbUser.PasswordHash)
+            || (!string.IsNullOrEmpty(normalizedCurrent) && PasswordHasher.Verify(normalizedCurrent, dbUser.PasswordHash));
+
+        if (!currentPasswordMatches)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_INVALID_CURRENT_PASSWORD", domain = "AUTH" });
+        }
+
+        var cleanNewPassword = AccountValidationHelper.NormalizePassword(request.NewPassword);
+        if (PasswordHasher.Verify(cleanNewPassword, dbUser.PasswordHash))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_PASSWORD_SAME_AS_CURRENT", domain = "AUTH" });
+        }
+
+        var rotatedStamp = Guid.NewGuid().ToString("N");
+        var excludeConnectionId = Request.Headers["X-SignalR-Connection-Id"].FirstOrDefault();
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        dbUser.PasswordHash = PasswordHasher.Hash(cleanNewPassword);
+        dbUser.MustChangePassword = false;
+        dbUser.PasswordResetTokenHash = null;
+        dbUser.PasswordResetExpiresAt = null;
+        dbUser.SecurityStamp = rotatedStamp;
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            TenantId = dbUser.TenantId,
+            UserId = dbUser.Id.ToString(),
+            Username = dbUser.Username,
+            Action = "USER_SELF_PASSWORD_CHANGED",
+            EntityName = "users",
+            EntityId = dbUser.Id.ToString(),
+            Timestamp = DateTimeOffset.UtcNow
+        });
+
+        await _context.SaveChangesAsync(ct);
+
+        if (_refreshTokenService != null)
+        {
+            await _refreshTokenService.RevokeAllForUserAsync(dbUser.Id, "SELF_PASSWORD_CHANGED", ct);
+            await _refreshTokenService.IssueRefreshCookieAsync(HttpContext, dbUser.Id, dbUser.TenantId, ct: ct);
+        }
+
+        await tx.CommitAsync(ct);
+
+        if (_sessionValidationService != null)
+        {
+            await _sessionValidationService.FinalizeUserInvalidationAsync(
+                dbUser.Id,
+                dbUser.IsActive,
+                rotatedStamp,
+                dbUser.TenantId,
+                "ERR_SESSION_REVOKED",
+                ct,
+                excludeConnectionId: excludeConnectionId);
+        }
+
+        var updatedProfile = dbUser.Role == UserRole.PlatformSuperAdmin && dbUser.TenantId == null
+            ? BuildPlatformSuperAdminProfile(dbUser)
+            : await BuildLiveDbUserProfileAsync(dbUser, dbUser.Tenant, null, ct);
+
+        var freshToken = GenerateJwtToken(updatedProfile);
+        var permittedNav = dbUser.Role == UserRole.PlatformSuperAdmin && dbUser.TenantId == null
+            ? new List<NavigationPermissionItemDto>()
+            : FullNavigationSchema
+                .Where(item => updatedProfile.PermissionsList.Contains(item.RequiredPermission))
+                .ToList();
+
+        return Ok(new
+        {
+            success = true,
+            domain = "AUTH",
+            token = freshToken,
+            expiresAt = DateTime.UtcNow.AddHours(8),
+            user = updatedProfile,
+            permittedNavigation = permittedNav
+        });
     }
 
     [HttpGet("me/navigation-permissions")]
@@ -1031,6 +1287,7 @@ public class AuthController : ControllerBase
         return false;
     }
 
+    [HasPermission(ERP.Warehouse.Api.Domain.Constants.Permissions.System.UsersManage)]
     [HttpGet("users")]
     public ActionResult<IEnumerable<UserAccountDto>> GetAllUsers()
     {
@@ -1056,6 +1313,7 @@ public class AuthController : ControllerBase
         return Ok(users);
     }
 
+    [HasPermission(ERP.Warehouse.Api.Domain.Constants.Permissions.System.UsersManage)]
     [HttpPost("users")]
     public ActionResult<UserAccountDto> CreateUserAccount([FromBody] CreateUserAccountRequestDto dto)
     {
@@ -1121,6 +1379,7 @@ public class AuthController : ControllerBase
         });
     }
 
+    [HasPermission(ERP.Warehouse.Api.Domain.Constants.Permissions.System.UsersManage)]
     [HttpPut("users/{id}/toggle-status")]
     public ActionResult ToggleUserStatus(string id)
     {
@@ -1136,6 +1395,7 @@ public class AuthController : ControllerBase
         return Ok(new { message = user.IsActive ? "تم تفعيل الحساب بنجاح" : "تم تعطيل الحساب بنجاح", isActive = user.IsActive });
     }
 
+    [HasPermission(ERP.Warehouse.Api.Domain.Constants.Permissions.System.UsersManage)]
     [HttpPut("users/{id}/reset-password")]
     public ActionResult ResetUserPassword(string id, [FromBody] ResetPasswordRequestDto dto)
     {
@@ -2197,5 +2457,15 @@ public sealed record SupportSessionRequestDto(string? SupportCode);
 public sealed record CompletePasswordResetRequestDto(
     string Identifier,
     string ResetCodeOrCurrentPassword,
+    string NewPassword
+);
+
+public sealed record UpdateCurrentUserProfileRequestDto(
+    string? FullName,
+    string? AvatarUrl = null
+);
+
+public sealed record ChangeOwnPasswordRequestDto(
+    string CurrentPassword,
     string NewPassword
 );
