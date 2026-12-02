@@ -15,13 +15,28 @@ export interface LiveAuthEntitlements {
 }
 
 let cachedAuthEntitlements: LiveAuthEntitlements | null = null;
+let inFlightAuthMePromise: Promise<void> | null = null;
+let lastAuthMeFetchAt = 0;
+
+function hasSessionEntitlementChanges(prev: UserProfile, next: UserProfile): boolean {
+  return (
+    JSON.stringify(prev.features ?? null) !== JSON.stringify(next.features ?? null) ||
+    (prev as any).plan !== (next as any).plan ||
+    JSON.stringify(prev.permissions ?? null) !== JSON.stringify(next.permissions ?? null) ||
+    prev.role !== next.role
+  );
+}
 
 export function useAuth() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => getStoredAuthSession());
 
   const refreshUser = useCallback(() => {
-    const session = getStoredAuthSession();
-    setCurrentUser(session);
+    const next = getStoredAuthSession();
+    setCurrentUser((prev) => {
+      if (!prev && !next) return prev;
+      if (prev && next && JSON.stringify(prev) === JSON.stringify(next)) return prev;
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -90,7 +105,11 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
   useEffect(() => {
     const handleUpdate = () => {
       const fresh = getStoredAuthSession();
-      setSession(fresh);
+      setSession((prev) => {
+        if (!prev && !fresh) return prev;
+        if (prev && fresh && JSON.stringify(prev) === JSON.stringify(fresh)) return prev;
+        return fresh;
+      });
       refreshUser();
     };
 
@@ -106,53 +125,90 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
 
   useEffect(() => {
     if (currentUser) {
-      setSession(currentUser);
+      setSession((prev) => {
+        if (prev && JSON.stringify(prev) === JSON.stringify(currentUser)) return prev;
+        return currentUser;
+      });
     }
   }, [currentUser]);
 
   const activeProfile = session || currentUser || userOverride || getStoredAuthSession();
   const [liveEntitlements, setLiveEntitlements] = useState<LiveAuthEntitlements | null>(() => cachedAuthEntitlements);
 
-  const fetchLiveAuthMe = useCallback(async () => {
+  const fetchLiveAuthMe = useCallback(async (force = false) => {
+    const isForced = force === true;
     const token = getStoredJwtToken();
     if (!token) return;
-    try {
-      const res = await fetch('/api/auth/me', { headers: getTenantAuthHeaders() });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.entitlements) {
-        cachedAuthEntitlements = data.entitlements;
-        setLiveEntitlements(data.entitlements);
+
+    const now = Date.now();
+    if (!isForced && inFlightAuthMePromise) {
+      await inFlightAuthMePromise;
+      if (cachedAuthEntitlements) {
+        setLiveEntitlements((prev) =>
+          prev && JSON.stringify(prev) === JSON.stringify(cachedAuthEntitlements) ? prev : cachedAuthEntitlements
+        );
       }
-      if (data?.features && activeProfile) {
-        const updatedProfile: UserProfile = {
-          ...activeProfile,
-          features: data.features,
-          plan: data.entitlements?.planTier || (activeProfile as any).plan,
-          ...(Array.isArray(data?.permissions) ? { permissions: data.permissions } : {}),
-          ...(data?.role ? { role: data.role } : {}),
-        };
-        safeSet(KEYS.AUTH_SESSION, updatedProfile);
-        setSession(updatedProfile);
-        window.dispatchEvent(new CustomEvent('zilox_query_invalidate', { detail: { queryKey: ['currentUser', 'auth'] } }));
-      }
-    } catch (err) {
-      console.warn('[Auth] Failed refreshing live entitlements:', err);
+      return;
     }
-  }, [activeProfile]);
+
+    if (!isForced && now - lastAuthMeFetchAt < 2000 && cachedAuthEntitlements) {
+      return;
+    }
+
+    const run = async () => {
+      lastAuthMeFetchAt = Date.now();
+      try {
+        const res = await fetch('/api/auth/me', { headers: getTenantAuthHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.entitlements) {
+          cachedAuthEntitlements = data.entitlements;
+          setLiveEntitlements((prev) =>
+            prev && JSON.stringify(prev) === JSON.stringify(data.entitlements) ? prev : data.entitlements
+          );
+        }
+        const storedProfile = getStoredAuthSession();
+        if (data?.features && storedProfile) {
+          const updatedProfile: UserProfile = {
+            ...storedProfile,
+            features: data.features,
+            plan: data.entitlements?.planTier || (storedProfile as any).plan,
+            ...(Array.isArray(data?.permissions) ? { permissions: data.permissions } : {}),
+            ...(data?.role ? { role: data.role } : {}),
+          };
+          if (hasSessionEntitlementChanges(storedProfile, updatedProfile)) {
+            safeSet(KEYS.AUTH_SESSION, updatedProfile);
+            setSession(updatedProfile);
+            window.dispatchEvent(new CustomEvent('zilox_query_invalidate', { detail: { queryKey: ['currentUser', 'auth'] } }));
+          }
+        }
+      } catch (err) {
+        console.warn('[Auth] Failed refreshing live entitlements:', err);
+      } finally {
+        inFlightAuthMePromise = null;
+      }
+    };
+
+    const p = run();
+    inFlightAuthMePromise = p;
+    await p;
+  }, []);
 
   useEffect(() => {
-    fetchLiveAuthMe();
-    const onFocusOrSync = () => {
-      fetchLiveAuthMe();
+    void fetchLiveAuthMe(false);
+    const onFocusSync = () => {
+      void fetchLiveAuthMe(false);
     };
-    window.addEventListener('focus', onFocusOrSync);
-    window.addEventListener('zilox_subscription_updated', onFocusOrSync);
-    window.addEventListener('zilox_features_updated', onFocusOrSync);
+    const onForcedSync = () => {
+      void fetchLiveAuthMe(true);
+    };
+    window.addEventListener('focus', onFocusSync);
+    window.addEventListener('zilox_subscription_updated', onForcedSync);
+    window.addEventListener('zilox_features_updated', onForcedSync);
     return () => {
-      window.removeEventListener('focus', onFocusOrSync);
-      window.removeEventListener('zilox_subscription_updated', onFocusOrSync);
-      window.removeEventListener('zilox_features_updated', onFocusOrSync);
+      window.removeEventListener('focus', onFocusSync);
+      window.removeEventListener('zilox_subscription_updated', onForcedSync);
+      window.removeEventListener('zilox_features_updated', onForcedSync);
     };
   }, [fetchLiveAuthMe]);
 

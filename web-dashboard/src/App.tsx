@@ -358,7 +358,11 @@ function DashboardApp() {
   useEffect(() => {
     const syncSession = () => {
       const fresh = getStoredAuthSession();
-      setCurrentUser(fresh);
+      setCurrentUser((prev) => {
+        if (!prev && !fresh) return prev;
+        if (prev && fresh && JSON.stringify(prev) === JSON.stringify(fresh)) return prev;
+        return fresh;
+      });
     };
     window.addEventListener('storage', syncSession);
     window.addEventListener('zilox_query_invalidate', syncSession);
