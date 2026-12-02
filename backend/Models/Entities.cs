@@ -1294,15 +1294,6 @@ public class CashBox : ITenantEntity
     public Guid? BranchId { get; set; }
     public Branch? Branch { get; set; }
 
-    [Column("is_store_internal")]
-    public bool IsStoreInternal { get; set; } = false;
-
-    [Column("owner_branch_id")]
-    public Guid? OwnerBranchId { get; set; }
-    public Branch? OwnerBranch { get; set; }
-
-    public ICollection<BranchWarehouseLink> BranchLinks { get; set; } = new List<BranchWarehouseLink>();
-
     [Required]
     [MaxLength(50)]
     [Column("code")]

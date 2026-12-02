@@ -159,6 +159,9 @@ export function formatBranchErrorMessage(err: unknown, lang: 'ar' | 'en'): strin
     `errors.ERR.BRANCH.${code}`,
     `errors.ERR.SUBSCRIPTION.${code}`,
     `errors.ERR.INVENTORY.${code}`,
+    `errors.ERR.AUTH.${code}`,
+    `errors.ERR.SECURITY.${code}`,
+    `errors.ERR.COMMON.${code}`,
     `errors.${code}`,
     'errors.ERR.COMMON.ERR_UNKNOWN',
   ];
