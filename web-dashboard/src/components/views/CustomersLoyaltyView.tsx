@@ -153,7 +153,7 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       };
       setLoyaltySettings(updated);
       saveStoredLoyaltySettings(updated);
-      await updateSetting('loyaltySettings', updated);
+      await updateSetting('loyaltySettings', updated, { silent: true });
       toast.success(getTranslation(lang, 'loyalty.toggle.toggleSaved'));
     } catch {
       toast.error(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));

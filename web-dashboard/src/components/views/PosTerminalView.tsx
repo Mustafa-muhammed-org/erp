@@ -766,7 +766,7 @@ export default function PosTerminalView({
             : ('FreezeUntilPaid' as const)
         };
         saveStoredLoyaltySettings(synced);
-        void updateSetting('loyaltySettings', synced);
+        void updateSetting('loyaltySettings', synced, { silent: true });
       })
       .catch(() => { /* ignore transient sync error */ });
     return () => { active = false; };

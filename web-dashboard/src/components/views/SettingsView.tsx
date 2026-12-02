@@ -452,8 +452,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             isTaxEnabled: Boolean(remote.isTaxEnabled),
             taxRate: Number(remote.taxRate ?? 0)
           }));
-          updateSetting('isTaxEnabled', Boolean(remote.isTaxEnabled));
-          updateSetting('taxRate', Number(remote.taxRate ?? 0));
+          updateSetting('isTaxEnabled', Boolean(remote.isTaxEnabled), { silent: true });
+          updateSetting('taxRate', Number(remote.taxRate ?? 0), { silent: true });
         }
       })
       .catch(() => {});
@@ -494,7 +494,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       };
       setLoyaltyForm(updated);
       saveStoredLoyaltySettings(updated);
-      await updateSetting('loyaltySettings', updated);
+      await updateSetting('loyaltySettings', updated, { silent: true });
       toast.success(getTranslation(uiLang, 'loyalty.toggle.toggleSaved'));
     } catch {
       toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));
@@ -554,7 +554,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       }
 
       saveStoredLoyaltySettings(savedSettings);
-      await updateSetting('loyaltySettings', savedSettings);
+      await updateSetting('loyaltySettings', savedSettings, { silent: true });
       toast.success(getTranslation(uiLang, 'ui.loyalty.saveSuccessToast'));
     } catch {
       toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));

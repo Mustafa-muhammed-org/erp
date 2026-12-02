@@ -392,7 +392,7 @@ function DashboardApp() {
         }
 
         if (!canAccess('MultiCurrency') && settings.multiCurrencyEnabled) {
-          updateSetting('multiCurrencyEnabled', false);
+          updateSetting('multiCurrencyEnabled', false, { silent: true });
         }
       }
     }

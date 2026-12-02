@@ -141,7 +141,7 @@ export interface SettingsContextType {
   exchangeRate: number;
   formatMoney: (amountUsd: number, compact?: boolean) => string;
   convertFromUsd: (amountUsd: number) => number;
-  updateSetting: <K extends keyof UserSettings>(key: K, value: UserSettings[K]) => Promise<void>;
+  updateSetting: <K extends keyof UserSettings>(key: K, value: UserSettings[K], options?: { silent?: boolean }) => Promise<void>;
   updateSettings: (partial: Partial<UserSettings>) => Promise<void>;
   isSaving: boolean;
   lastSyncedAt: Date | null;
@@ -435,7 +435,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   // Main atomic update function
-  const updateSetting = useCallback(async <K extends keyof UserSettings>(key: K, value: UserSettings[K]) => {
+  const updateSetting = useCallback(async <K extends keyof UserSettings>(
+    key: K,
+    value: UserSettings[K],
+    options?: { silent?: boolean }
+  ) => {
     // 1. Language Isolation Branch: Scoped exclusively to the current user / browser session
     if (key === 'language') {
       const newEffectiveLang: 'ar' | 'en' = (value === 'auto'
@@ -458,19 +462,22 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }).catch(() => {});
       } catch {}
 
-      toast.success(
-        newEffectiveLang === 'ar' ? 'تم تحديث لغة العرض بنجاح' : 'Display language updated successfully',
-        { duration: 1500 }
-      );
+      if (!options?.silent) {
+        toast.success(
+          newEffectiveLang === 'ar' ? 'تم تحديث لغة العرض بنجاح' : 'Display language updated successfully',
+          { duration: 1500 }
+        );
+      }
       return;
     }
 
-    const updated: UserSettings = {
-      ...settings,
-      [key]: value
-    };
-
-    setSettings(updated);
+    let nextSnapshot: UserSettings | null = null;
+    setSettings(prev => {
+      const updated: UserSettings = { ...prev, [key]: value };
+      nextSnapshot = updated;
+      return updated;
+    });
+    const updated: UserSettings = nextSnapshot ?? { ...settings, [key]: value };
 
     // Compute new effective values
     let newEffectiveLang: string = effectiveLanguage;
@@ -493,8 +500,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       console.error('LocalStorage write error:', e);
     }
 
-    // 2. Background Server-Side Database Sync (Layer 2)
-    await syncWithServer(updated, newEffectiveLang);
+    // 2. Background Server-Side Database Sync (Layer 2) — skipped for silent server hydration
+    if (!options?.silent) {
+      await syncWithServer(updated, newEffectiveLang);
+    }
   }, [settings, effectiveLanguage, effectiveTheme, applyDomUpdates]);
 
   const updateSettings = useCallback(async (partial: Partial<UserSettings>) => {
