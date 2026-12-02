@@ -63,13 +63,14 @@ public sealed class LoyaltyPublicHub : Hub
             .Where(c =>
                 c.IsActive &&
                 !c.IsDefaultCashCustomer &&
+                c.TenantId.HasValue &&
                 ((c.LoyaltyCardToken != null && c.LoyaltyCardToken == extracted) ||
                  (c.LoyaltyMemberCode != null && c.LoyaltyMemberCode.ToUpper() == upper)))
             .Join(
                 _context.Tenants.AsNoTracking().Where(t => t.IsActive),
-                c => c.TenantId,
+                c => c.TenantId!.Value,
                 t => t.Id,
-                (c, t) => new { c.Id, c.TenantId })
+                (c, t) => new { CustomerId = c.Id, TenantId = t.Id })
             .FirstOrDefaultAsync();
 
         if (match == null || match.TenantId == Guid.Empty)
@@ -78,7 +79,7 @@ public sealed class LoyaltyPublicHub : Hub
         }
 
         await Groups.AddToGroupAsync(Context.ConnectionId, StoreGroup(match.TenantId));
-        await Groups.AddToGroupAsync(Context.ConnectionId, CustomerGroup(match.TenantId, match.Id));
+        await Groups.AddToGroupAsync(Context.ConnectionId, CustomerGroup(match.TenantId, match.CustomerId));
         return true;
     }
 
