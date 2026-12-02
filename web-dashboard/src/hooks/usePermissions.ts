@@ -84,6 +84,36 @@ export function usePermissions(userOverride?: UserProfile | null) {
     );
   }, [isSuperAdmin, hasPermission, userRole]);
 
+  const canViewPrices = useMemo(() => {
+    if (isSuperAdmin) return true;
+    if (
+      hasPermission('inventory.prices.view') ||
+      hasPermission('inventory.view_prices') ||
+      canViewCostPrice
+    ) {
+      return true;
+    }
+    if (userRole === 'Storekeeper') {
+      return false;
+    }
+    return userRole === 'Cashier' || userRole === 'BranchManager' || userRole === 'Accountant';
+  }, [isSuperAdmin, hasPermission, canViewCostPrice, userRole]);
+
+  const canViewValuation = useMemo(() => {
+    if (isSuperAdmin) return true;
+    if (
+      hasPermission('inventory.valuation.view') ||
+      hasPermission('inventory.view_valuation') ||
+      canViewCostPrice
+    ) {
+      return true;
+    }
+    if (userRole === 'Storekeeper' || userRole === 'Cashier') {
+      return false;
+    }
+    return userRole === 'BranchManager' || userRole === 'Accountant';
+  }, [isSuperAdmin, hasPermission, canViewCostPrice, userRole]);
+
   return {
     hasPermission,
     hasAnyPermission,
@@ -91,6 +121,8 @@ export function usePermissions(userOverride?: UserProfile | null) {
     can: hasPermission,
     isSuperAdmin,
     canViewCostPrice,
+    canViewPrices,
+    canViewValuation,
     role: userRole,
     permissions: activeSession?.permissions || [],
     currentUser: activeSession
@@ -180,6 +212,24 @@ function checkAliases(target: string, perms: Set<string>): boolean {
         perms.has('inventory.cost_price.view') ||
         perms.has('inventory.cost.view') ||
         perms.has('permissions.inventory.costprice.view')
+      );
+
+    case 'inventory.prices.view':
+    case 'inventory.view_prices':
+      return (
+        perms.has('inventory.prices.view') ||
+        perms.has('inventory.view_prices') ||
+        perms.has('permissions.inventory.prices.view') ||
+        perms.has('inventory.cost_price.view')
+      );
+
+    case 'inventory.valuation.view':
+    case 'inventory.view_valuation':
+      return (
+        perms.has('inventory.valuation.view') ||
+        perms.has('inventory.view_valuation') ||
+        perms.has('permissions.inventory.valuation.view') ||
+        perms.has('inventory.cost_price.view')
       );
 
     case 'inventory.stock.adjust':

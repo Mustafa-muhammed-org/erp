@@ -1169,6 +1169,20 @@ public class AuthController : ControllerBase
 
             userProfile.AllBranches = allBranchesFlag;
             userProfile.AssignedBranchIds = accessibleBranches.Select(b => b.Id).ToList();
+            userProfile.AssignedWarehouseIds = allBranchesFlag
+                ? new List<Guid>()
+                : await _context.UserWarehouses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Join(
+                        _context.Warehouses.IgnoreQueryFilters().AsNoTracking().Where(w => w.TenantId == effectiveTenant.Id && w.IsActive),
+                        uw => uw.WarehouseId,
+                        w => w.Id,
+                        (uw, w) => new { uw.TenantId, uw.UserId, uw.WarehouseId })
+                    .Where(x => x.TenantId == effectiveTenant.Id && x.UserId == dbUser.Id)
+                    .Select(x => x.WarehouseId)
+                    .Distinct()
+                    .ToListAsync(ct);
             userProfile.Branches = accessibleBranches;
             userProfile.ActiveBranchId = accessibleBranches.FirstOrDefault(b =>
                     !string.IsNullOrWhiteSpace(dbUser.BranchId) &&

@@ -44,6 +44,7 @@ public class SuppliersController : ControllerBase
         ?? "System";
 
     [HttpGet]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<ActionResult<IEnumerable<object>>> GetSuppliers([FromQuery] string? search = null)
     {
         var tenantId = _context.CurrentTenantId;

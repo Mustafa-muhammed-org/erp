@@ -59,7 +59,14 @@ export default function InventoryView({
 }: InventoryViewProps) {
   const isAr = lang === 'ar';
   const { formatMoney, currencySymbol } = useSettings();
-  const { hasPermission } = usePermissions();
+  const {
+    hasPermission,
+    canViewPrices,
+    canViewValuation,
+    isSuperAdmin,
+    role,
+    currentUser
+  } = usePermissions();
 
   const handleDeleteProduct = async (product: Product) => {
     if (!hasPermission('inventory.items.delete')) {
@@ -96,10 +103,18 @@ export default function InventoryView({
 
   // 1. Critical Financial Security: Hide Cost & Margin by default; permanently locked if not permitted
   const effectiveCanViewCostPrice = canViewCostPrice && hasPermission('inventory.cost_price.view');
+  const effectiveCanViewPrices = canViewPrices;
+  const effectiveCanViewValuation = canViewValuation;
   const [showCostMargin, setShowCostMargin] = useState<boolean>(false);
   const effectiveShowCostMargin = effectiveCanViewCostPrice ? showCostMargin : false;
   const canAdjustStock = !isReadOnly && hasPermission('inventory.stock.adjust');
   const canManageCategories = !isReadOnly && hasPermission('inventory.categories.manage');
+  const canExportCatalog =
+    !isReadOnly &&
+    role !== 'Storekeeper' &&
+    (isSuperAdmin || hasPermission('reports.inventory.view') || hasPermission('system.settings.manage'));
+  const showAllWarehousesPill =
+    warehouses.length > 1 && !(role === 'Storekeeper' && !currentUser?.allBranches);
 
 
   // 2. Search & Category Filter
@@ -134,18 +149,24 @@ export default function InventoryView({
   const [copiedCode, setCopiedCode] = useState<string>('');
 
   // Active warehouse object for isolation banner and specs
+  const effectiveSelectedWarehouseId = useMemo(() => {
+    if (selectedWarehouseId && selectedWarehouseId !== 'ALL') return selectedWarehouseId;
+    if (!showAllWarehousesPill && warehouses.length > 0) return warehouses[0].id;
+    return 'ALL';
+  }, [selectedWarehouseId, showAllWarehousesPill, warehouses]);
+
   const activeWh = useMemo(() => {
-    if (!selectedWarehouseId || selectedWarehouseId === 'ALL') return null;
-    return warehouses.find(w => w.id === selectedWarehouseId) || null;
-  }, [warehouses, selectedWarehouseId]);
+    if (!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') return null;
+    return warehouses.find(w => w.id === effectiveSelectedWarehouseId) || null;
+  }, [warehouses, effectiveSelectedWarehouseId]);
 
   // Products strictly isolated to physical items (exclude virtual Bundles so users never adjust physical shelf stock for a bundle)
   const physicalProducts = useMemo(() => products.filter(p => !p.isBundle), [products]);
 
   const baseProducts = useMemo(() => {
-    if (!selectedWarehouseId || selectedWarehouseId === 'ALL') return physicalProducts;
-    return physicalProducts.filter(p => p.warehouseId === selectedWarehouseId);
-  }, [physicalProducts, selectedWarehouseId]);
+    if (!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') return physicalProducts;
+    return physicalProducts.filter(p => p.warehouseId === effectiveSelectedWarehouseId);
+  }, [physicalProducts, effectiveSelectedWarehouseId]);
 
   const categories = useMemo(() => {
     const rawCats = Array.from(new Set(baseProducts.map(p => p.category)));
@@ -214,22 +235,23 @@ export default function InventoryView({
 
   // Sorted list
   const sorted = useMemo(() => {
+    const activeSortKey = !effectiveCanViewPrices && sortKey === 'price' ? 'name' : sortKey;
     return [...filtered].sort((a, b) => {
       let result = 0;
-      if (sortKey === 'name') {
+      if (activeSortKey === 'name') {
         const nameA = a.nameAr;
         const nameB = b.nameAr;
         result = nameA.localeCompare(nameB, 'ar');
-      } else if (sortKey === 'stock') {
+      } else if (activeSortKey === 'stock') {
         result = a.currentStock - b.currentStock;
-      } else if (sortKey === 'price') {
+      } else if (activeSortKey === 'price') {
         result = a.sellingPrice - b.sellingPrice;
-      } else if (sortKey === 'category') {
+      } else if (activeSortKey === 'category') {
         result = a.category.localeCompare(b.category);
       }
       return sortDirection === 'asc' ? result : -result;
     });
-  }, [filtered, sortKey, sortDirection, isAr]);
+  }, [filtered, sortKey, sortDirection, effectiveCanViewPrices]);
 
   // Paginated list
   const totalPages = Math.ceil(sorted.length / pageSize) || 1;
@@ -266,6 +288,7 @@ export default function InventoryView({
 
   // Export to Excel / CSV
   const handleExportExcel = () => {
+    if (!canExportCatalog) return;
     const targetProducts = selectedIds.length > 0 
       ? products.filter(p => selectedIds.includes(p.id)) 
       : sorted;
@@ -489,7 +512,7 @@ export default function InventoryView({
               <button 
                 type="button" 
                 className="btn-add-primary" 
-                onClick={() => onOpenAddModal(selectedWarehouseId !== 'ALL' ? selectedWarehouseId : undefined)}
+                onClick={() => onOpenAddModal(effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : undefined)}
                 title={activeWh ? (isAr ? `إضافة بضاعة مباشرة إلى ${activeWh.nameAr}` : `Add item directly to ${activeWh.nameAr}`) : undefined}
               >
                 <Plus size={15} />
@@ -511,10 +534,12 @@ export default function InventoryView({
             <Printer size={15} />
             <span>{isAr ? 'طباعة التقرير' : 'Export PDF'}</span>
           </button>
-          <button type="button" className="btn-secondary-flat" onClick={handleExportExcel} title={isAr ? 'تصدير كامل بيانات الأصناف لملف إكسل' : 'Export catalog to Excel'}>
-            <Download size={15} />
-            <span>{isAr ? 'تصدير إكسل' : 'Export Excel'}</span>
-          </button>
+          {canExportCatalog && (
+            <button type="button" className="btn-secondary-flat" onClick={handleExportExcel} title={isAr ? 'تصدير كامل بيانات الأصناف لملف إكسل' : 'Export catalog to Excel'}>
+              <Download size={15} />
+              <span>{isAr ? 'تصدير إكسل' : 'Export Excel'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -550,13 +575,13 @@ export default function InventoryView({
           <span className="wh-isolation-title">
             {isAr ? 'عزل المخزون حسب المستودع:' : 'Filter by Warehouse:'}
           </span>
-          {activeWh && selectedWarehouseId !== 'ALL' && (
+          {activeWh && effectiveSelectedWarehouseId !== 'ALL' && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
               <span className="wh-isolation-active-badge">
                 <CheckCircle2 size={12} />
                 <span dir="auto">{isAr ? `مستودع نشط: [${activeWh.nameAr}]` : `Active: [${activeWh.nameAr}]`}</span>
               </span>
-              {onEditWarehouse && (
+              {onEditWarehouse && hasPermission('inventory.warehouses.manage') && (
                 <button
                   type="button"
                   onClick={() => onEditWarehouse(activeWh.id)}
@@ -586,19 +611,21 @@ export default function InventoryView({
 
         {/* Warehouse Quick Pills Switcher */}
         <div className="wh-pills-container">
-          {/* ALL Warehouses Pill */}
-          <button
-            type="button"
-            className={`wh-pill-btn ${(!selectedWarehouseId || selectedWarehouseId === 'ALL') ? 'active' : ''}`}
-            onClick={() => onSelectWarehouse && onSelectWarehouse('ALL')}
-          >
-            <span>{isAr ? 'كافة المستودعات' : 'All Warehouses'}</span>
-            <span className="wh-pill-badge">{products.length}</span>
-          </button>
+          {/* ALL Warehouses Pill (Hidden for single-warehouse or warehouse-isolated Storekeepers) */}
+          {showAllWarehousesPill && (
+            <button
+              type="button"
+              className={`wh-pill-btn ${(!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') ? 'active' : ''}`}
+              onClick={() => onSelectWarehouse && onSelectWarehouse('ALL')}
+            >
+              <span>{isAr ? 'كافة المستودعات' : 'All Warehouses'}</span>
+              <span className="wh-pill-badge">{products.length}</span>
+            </button>
+          )}
 
           {/* Each individual warehouse */}
           {warehouses.map(w => {
-            const isSelected = selectedWarehouseId === w.id;
+            const isSelected = effectiveSelectedWarehouseId === w.id;
             const hubCount = products.filter(p => p.warehouseId === w.id).length;
 
             return (
@@ -634,22 +661,24 @@ export default function InventoryView({
           </div>
         </div>
 
-        <div className="inv-kpi-card">
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label">{isAr ? 'إجمالي تقييم المخزون' : 'Inventory Valuation'}</span>
-            <div className="inv-kpi-val-row">
-              <span className="inv-kpi-val text-emerald">
-                <bdi dir="ltr">{formatMoney(totalValuation, true)}</bdi>
+        {effectiveCanViewValuation && (
+          <div className="inv-kpi-card">
+            <div className="inv-kpi-data">
+              <span className="inv-kpi-label">{isAr ? 'إجمالي تقييم المخزون' : 'Inventory Valuation'}</span>
+              <div className="inv-kpi-val-row">
+                <span className="inv-kpi-val text-emerald">
+                  <bdi dir="ltr">{formatMoney(totalValuation, true)}</bdi>
+                </span>
+              </div>
+              <span className="inv-kpi-sub">
+                {effectiveShowCostMargin ? (isAr ? 'تقييم بسعر التكلفة' : 'At Cost Price') : (isAr ? 'مُقدّر بسعر البيع المعتمد' : 'At Retail Value')}
               </span>
             </div>
-            <span className="inv-kpi-sub">
-              {effectiveShowCostMargin ? (isAr ? 'تقييم بسعر التكلفة' : 'At Cost Price') : (isAr ? 'مُقدّر بسعر البيع المعتمد' : 'At Retail Value')}
-            </span>
+            <div className="inv-kpi-icon-box emerald">
+              <DollarSign size={22} />
+            </div>
           </div>
-          <div className="inv-kpi-icon-box emerald">
-            <DollarSign size={22} />
-          </div>
-        </div>
+        )}
 
         <div 
           className={`inv-kpi-card clickable ${statusFilter === 'LOW' ? 'active-filter-low' : ''}`} 
@@ -913,22 +942,26 @@ export default function InventoryView({
               <BarcodeIcon size={14} />
               <span>{isAr ? 'طباعة باركودات دفعة واحدة' : 'Batch Print Labels'}</span>
             </button>
-            <button 
-              type="button" 
-              className="btn-bulk-action"
-              onClick={handleExportExcel}
-            >
-              <Download size={14} />
-              <span>{isAr ? 'تصدير المحدد' : 'Export Selected'}</span>
-            </button>
-            <button 
-              type="button" 
-              className="btn-bulk-action"
-              onClick={() => setIsBulkCatModalOpen(true)}
-            >
-              <Tag size={14} />
-              <span>{isAr ? 'تغيير التصنيف للمحدد' : 'Bulk Category Change'}</span>
-            </button>
+            {canExportCatalog && (
+              <button
+                type="button"
+                className="btn-bulk-action"
+                onClick={handleExportExcel}
+              >
+                <Download size={14} />
+                <span>{isAr ? 'تصدير المحدد' : 'Export Selected'}</span>
+              </button>
+            )}
+            {canManageCategories && (
+              <button
+                type="button"
+                className="btn-bulk-action"
+                onClick={() => setIsBulkCatModalOpen(true)}
+              >
+                <Tag size={14} />
+                <span>{isAr ? 'تغيير التصنيف للمحدد' : 'Bulk Category Change'}</span>
+              </button>
+            )}
             <button 
               type="button" 
               className="btn-bulk-action"
@@ -984,7 +1017,8 @@ export default function InventoryView({
                   <th className="th-location">
                     <span>{isAr ? 'المستودع وتوزيع الأرفف' : 'Warehouse & Multi-Hub Shelf'}</span>
                   </th>
-                  {/* Financial Security Column with Eye Toggle */}
+                  {/* Financial Security Column with Eye Toggle (Hidden when lacking PricesView permission) */}
+                  {effectiveCanViewPrices && (
                   <th className="th-price">
                     <div className="th-price-header-flex">
                       <span className="th-sortable" onClick={() => handleSort('price')}>
@@ -1021,6 +1055,7 @@ export default function InventoryView({
                       )}
                     </div>
                   </th>
+                  )}
                   <th className="th-stock th-sortable" onClick={() => handleSort('stock')}>
                     <span className="th-sort-flex">
                       <span>{isAr ? 'الرصيد والحالة' : 'Stock & Status'}</span>
@@ -1041,7 +1076,7 @@ export default function InventoryView({
               <tbody>
                 {paginated.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="empty-table-cell">
+                    <td colSpan={effectiveCanViewPrices ? 7 : 6} className="empty-table-cell">
                       <Package size={36} className="text-muted" />
                       <h4>{isAr ? 'لا توجد أصناف تطابق معايير البحث الحالية' : 'No products match current search criteria'}</h4>
                       <p>{isAr ? 'جرّب تعديل كلمات البحث أو اختيار تصنيف آخر' : 'Try adjusting your search terms or clearing the filter'}</p>
@@ -1155,6 +1190,7 @@ export default function InventoryView({
                           </td>
 
                           {/* Pricing & Margin: Confidential Protection */}
+                          {effectiveCanViewPrices && (
                           <td className="td-price">
                             <div className="inv-price-stack">
                               <div className="inv-sell-row">
@@ -1179,6 +1215,7 @@ export default function InventoryView({
                               )}
                             </div>
                           </td>
+                          )}
 
                           {/* In Stock & Status Badge */}
                           <td className="td-stock">
@@ -1292,7 +1329,7 @@ export default function InventoryView({
                         {/* Multi-Warehouse Breakdown Drawer Row */}
                         {isBreakdownOpen && (
                           <tr className="wh-breakdown-drawer-row fade-in">
-                            <td colSpan={7} style={{ padding: '0' }}>
+                            <td colSpan={effectiveCanViewPrices ? 7 : 6} style={{ padding: '0' }}>
                               <div className="wh-breakdown-content">
                                 {breakdown.map((b, idx) => (
                                   <div key={idx} className="wh-breakdown-box">
@@ -1465,16 +1502,18 @@ export default function InventoryView({
 
                   {/* Card Specs: Clean Distinct Rows with Minimalist Icons */}
                   <div className="inv-card-specs-list">
-                    {/* Selling Price Row */}
-                    <div className="inv-card-spec-row">
-                      <div className="spec-row-label">
-                        <Tag size={13} className="spec-row-icon" />
-                        <span>{isAr ? 'سعر البيع' : 'Selling Price'}</span>
+                    {/* Selling Price Row (Hidden when lacking PricesView permission) */}
+                    {effectiveCanViewPrices && (
+                      <div className="inv-card-spec-row">
+                        <div className="spec-row-label">
+                          <Tag size={13} className="spec-row-icon" />
+                          <span>{isAr ? 'سعر البيع' : 'Selling Price'}</span>
+                        </div>
+                        <div className="spec-row-value price-highlight">
+                          <bdi dir="ltr">{formatMoney(price)}</bdi>
+                        </div>
                       </div>
-                      <div className="spec-row-value price-highlight">
-                        <bdi dir="ltr">{formatMoney(price)}</bdi>
-                      </div>
-                    </div>
+                    )}
 
                     {/* Physical Stock Quantity Row */}
                     <div className="inv-card-spec-row">
@@ -1589,7 +1628,7 @@ export default function InventoryView({
       />
 
       {/* Bulk Category Change Modal */}
-      {isBulkCatModalOpen && (
+      {canManageCategories && isBulkCatModalOpen && (
         <ModalBackdropPortal onClose={() => setIsBulkCatModalOpen(false)} dir={isAr ? 'rtl' : 'ltr'}>
           <div className="modal-content glass-panel" style={{ maxWidth: '480px' }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">

@@ -15,6 +15,8 @@ export type PermissionKey =
   | 'dashboard.view'
   | 'inventory.view'
   | 'inventory.manage'
+  | 'inventory.prices.view'
+  | 'inventory.valuation.view'
   | 'inventory.cost_price.view'
   | 'inventory.stock.adjust'
   | 'inventory.categories.manage'
@@ -102,6 +104,7 @@ export interface UserProfile {
   allBranches?: boolean;
   activeBranchId?: string | null;
   assignedBranchIds?: string[];
+  assignedWarehouseIds?: string[];
   branches?: BranchSummaryOption[];
   permissions: PermissionKey[];
   permissionsList?: string[];
@@ -134,7 +137,8 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'shifts.manage',
       'invoices.manage',
       'customers.manage',
-      'inventory.view'
+      'inventory.view',
+      'inventory.prices.view'
     ]
   },
 
@@ -156,11 +160,9 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.manage',
       'transfers.manage',
       'inventory.stock.adjust',
-      'inventory.categories.manage',
       'stock_counts.manage',
       'logistics.dispatch',
-      'serials.manage',
-      'purchases.returns'
+      'serials.manage'
     ]
   },
 

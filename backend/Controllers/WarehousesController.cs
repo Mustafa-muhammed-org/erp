@@ -110,16 +110,24 @@ public class WarehousesController : ControllerBase
             .AsNoTracking()
             .Where(w => w.TenantId == resolvedTenantId && w.IsActive);
 
-        if (!allBranches)
+        var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(resolvedTenantId);
+        if (explicitRestriction != null)
+        {
+            query = query.Where(w => explicitRestriction.Contains(w.Id));
+        }
+        else if (!allBranches)
         {
             if (branchAccess.EffectiveBranchId.HasValue)
             {
+                var isStorekeeper = User.IsInRole(nameof(UserRole.Storekeeper));
+                var includeUnlinked = includeRealWarehouses || !isStorekeeper;
                 var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
                     resolvedTenantId,
-                    branchAccess.EffectiveBranchId.Value);
-                var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(resolvedTenantId);
+                    branchAccess.EffectiveBranchId.Value,
+                    applyUserWarehouseRestriction: true,
+                    includeUnlinkedRealWarehouses: includeUnlinked);
                 var accessibleIds = scope.AccessibleWarehouseIds;
-                if (includeRealWarehouses && explicitRestriction == null)
+                if (includeRealWarehouses)
                 {
                     query = query.Where(w =>
                         accessibleIds.Contains(w.Id) ||

@@ -33,7 +33,7 @@ export default function ProductDetailsModal({
   const isAr = lang === 'ar';
   const uiLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
   const { formatMoney } = useSettings();
-  const { hasPermission } = usePermissions();
+  const { hasPermission, canViewPrices } = usePermissions();
   const [copied, setCopied] = useState(false);
   const [adjustAmount, setAdjustAmount] = useState<number>(1);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -109,7 +109,7 @@ export default function ProductDetailsModal({
         <div class="barcode-number">${product.barcode}</div>
         <div class="footer-price">
           <span class="wh-tag">${product.warehouseName.slice(0, 18)}</span>
-          <span class="price-val">${formatMoney(Number(product.sellingPrice))}</span>
+          ${canViewPrices ? `<span class="price-val">${formatMoney(Number(product.sellingPrice))}</span>` : ''}
         </div>
       </div>
     `;
@@ -332,9 +332,11 @@ export default function ProductDetailsModal({
               <div className="barcode-code-digits">
                 {product.barcode}
               </div>
-              <div className="barcode-price-tag">
-                {formatMoney(Number(product.sellingPrice))}
-              </div>
+              {canViewPrices && (
+                <div className="barcode-price-tag">
+                  {formatMoney(Number(product.sellingPrice))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -355,7 +357,8 @@ export default function ProductDetailsModal({
               </div>
             </div>
 
-            {/* Financials Tile */}
+            {/* Financials Tile (Hidden when user lacks PricesView, e.g. Storekeeper) */}
+            {canViewPrices && (
             <div className="pdm-stat-card">
               <div className="stat-card-label">
                 <DollarSign size={15} className="text-emerald" />
@@ -384,6 +387,7 @@ export default function ProductDetailsModal({
                 )}
               </div>
             </div>
+            )}
 
             {/* Stock Quantities Breakdown */}
             <div className="pdm-stat-card">

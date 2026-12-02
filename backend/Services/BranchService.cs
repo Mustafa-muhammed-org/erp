@@ -107,6 +107,13 @@ public interface IBranchContextService
         bool applyUserWarehouseRestriction,
         CancellationToken ct = default);
 
+    Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
+        Guid tenantId,
+        Guid? branchId,
+        bool applyUserWarehouseRestriction,
+        bool includeUnlinkedRealWarehouses,
+        CancellationToken ct = default);
+
     Task<IReadOnlySet<Guid>?> GetExplicitUserWarehouseRestrictionAsync(
         Guid tenantId,
         CancellationToken ct = default);
@@ -478,10 +485,18 @@ public sealed class BranchContextService : IBranchContextService
         CancellationToken ct = default)
         => ResolveAccessibleWarehousesAsync(tenantId, branchId, applyUserWarehouseRestriction: true, ct);
 
+    public Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
+        Guid tenantId,
+        Guid? branchId,
+        bool applyUserWarehouseRestriction,
+        CancellationToken ct = default)
+        => ResolveAccessibleWarehousesAsync(tenantId, branchId, applyUserWarehouseRestriction, includeUnlinkedRealWarehouses: true, ct);
+
     public async Task<BranchWarehouseScope> ResolveAccessibleWarehousesAsync(
         Guid tenantId,
         Guid? branchId,
         bool applyUserWarehouseRestriction,
+        bool includeUnlinkedRealWarehouses,
         CancellationToken ct = default)
     {
         if (tenantId == Guid.Empty)
@@ -546,7 +561,7 @@ public sealed class BranchContextService : IBranchContextService
             accessibleSet.Add(internalId.Value);
         }
 
-        if (explicitRestriction == null)
+        if (explicitRestriction == null && includeUnlinkedRealWarehouses)
         {
             var allActiveRealIds = await _context.Warehouses
                 .IgnoreQueryFilters()

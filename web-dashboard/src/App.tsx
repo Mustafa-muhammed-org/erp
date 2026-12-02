@@ -425,6 +425,11 @@ function DashboardApp() {
         return;
       }
 
+      if (activeNav !== 'My Settings' && !isRouteAllowed(currentUser, activeNav)) {
+        setActiveNav(safeLanding);
+        return;
+      }
+
       // Feature Flags Route Guard: Auto redirect if current screen's module is not entitled on lower tiers
       if (tenantPlan !== 'Enterprise' && currentUser.role !== 'PlatformSuperAdmin') {
         if ((activeNav === 'Cloud POS' || activeNav === 'Shifts & Cash Drawer') && currentUser.features?.enablePOS === false) {
@@ -916,16 +921,25 @@ function DashboardApp() {
     };
   }, [currentUser, activeNav, lang, financeVersion, activeBranchId]);
 
-  // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated
+  const isWarehouseScopedUser = Boolean(
+    currentUser && currentUser.role === 'Storekeeper' && !currentUser.allBranches
+  );
+  const canSelectAllWarehouses = warehouses.length > 1 && !isWarehouseScopedUser;
+
+  // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated,
+  // or if a single-warehouse/isolated user currently points at 'ALL'.
   useEffect(() => {
     if (selectedWarehouseId !== 'ALL') {
       const isStillActive = warehouses.some(w => w.id === selectedWarehouseId && (w as any).isActive !== false && w.status !== 'maintenance');
       if (!isStillActive) {
         clearStoredSelectedWarehouseId();
-        setSelectedWarehouseId('ALL');
+        const fallbackId = !canSelectAllWarehouses && warehouses.length > 0 ? warehouses[0].id : 'ALL';
+        setSelectedWarehouseId(fallbackId);
       }
+    } else if (!canSelectAllWarehouses && warehouses.length > 0) {
+      setSelectedWarehouseId(warehouses[0].id);
     }
-  }, [warehouses, selectedWarehouseId]);
+  }, [warehouses, selectedWarehouseId, canSelectAllWarehouses]);
 
   const [editingWarehouseId, setEditingWarehouseId] = useState<string | null>(null);
   const editingWarehouse = useMemo(() => warehouses.find(w => w.id === editingWarehouseId) || null, [warehouses, editingWarehouseId]);
@@ -939,18 +953,24 @@ function DashboardApp() {
   };
 
   // Dynamic Warehouse Filter Options including newly created warehouses
-  const warehouseFilterOptions = useMemo(() => [
-    {
-      id: 'ALL',
-      ar: getTranslation('ar', 'branches.allAccessibleWarehouses'),
-      en: getTranslation('en', 'branches.allAccessibleWarehouses')
-    },
-    ...warehouses.map(w => ({
+  const warehouseFilterOptions = useMemo(() => {
+    const items = warehouses.map(w => ({
       id: w.id,
       ar: localizeWarehouse(w.nameAr || w.id, 'ar'),
       en: localizeWarehouse(w.nameEn || w.nameAr || w.id, 'en')
-    }))
-  ], [warehouses]);
+    }));
+    if (!canSelectAllWarehouses) {
+      return items;
+    }
+    return [
+      {
+        id: 'ALL',
+        ar: getTranslation('ar', 'branches.allAccessibleWarehouses'),
+        en: getTranslation('en', 'branches.allAccessibleWarehouses')
+      },
+      ...items
+    ];
+  }, [warehouses, canSelectAllWarehouses]);
 
   // Warehouse CRUD Handlers
   const handleCreateWarehouse = async (data: {
@@ -1223,11 +1243,22 @@ function DashboardApp() {
       syncWarehousesFromServer()
         .then(synced => {
           if (cancelled || !synced) return;
-          setWarehouses(synced);
+          const explicitIds = Array.isArray(currentUser.assignedWarehouseIds)
+            ? currentUser.assignedWarehouseIds.filter(Boolean).map(id => String(id).toLowerCase())
+            : [];
+          const scopedList = (!currentUser.allBranches && explicitIds.length > 0)
+            ? synced.filter(w => explicitIds.includes(w.id.toLowerCase()))
+            : synced;
+          setWarehouses(scopedList);
+          const forceSingleSelection =
+            scopedList.length <= 1 || (currentUser.role === 'Storekeeper' && !currentUser.allBranches);
           setSelectedWarehouseId(prev => {
-            if (prev === 'ALL') return prev;
-            const match = synced.find(w => w.id === prev || w.code.toLowerCase() === prev.toLowerCase());
-            return match ? match.id : 'ALL';
+            if (prev === 'ALL') {
+              return forceSingleSelection && scopedList.length > 0 ? scopedList[0].id : prev;
+            }
+            const match = scopedList.find(w => w.id === prev || w.code.toLowerCase() === prev.toLowerCase());
+            if (match) return match.id;
+            return forceSingleSelection && scopedList.length > 0 ? scopedList[0].id : 'ALL';
           });
         })
         .catch(err => {

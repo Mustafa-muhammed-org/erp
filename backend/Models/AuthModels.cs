@@ -41,6 +41,7 @@ public class UserProfileDto
     public bool AllBranches { get; set; } = false;
     public Guid? ActiveBranchId { get; set; }
     public List<Guid> AssignedBranchIds { get; set; } = new();
+    public List<Guid> AssignedWarehouseIds { get; set; } = new();
     public List<UserBranchSummaryDto> Branches { get; set; } = new();
     public BusinessPreset BusinessPreset { get; set; } = BusinessPreset.Custom;
     public string BusinessPresetName { get; set; } = string.Empty;

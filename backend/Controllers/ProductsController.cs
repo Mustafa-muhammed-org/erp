@@ -69,13 +69,54 @@ public class ProductsController : ControllerBase
                perms.Contains("all");
     }
 
-    internal static object ToRedactedProductDto(Product p, bool canViewCost)
+    internal static bool HasPriceViewPermission(ClaimsPrincipal? user)
+    {
+        if (user == null) return false;
+
+        var role = user.FindFirst(ClaimTypes.Role)?.Value ?? user.FindFirst("role")?.Value;
+        if (string.Equals(role, nameof(UserRole.SuperAdmin), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(role, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var perms = user.FindAll("permissions")
+            .Select(c => c.Value)
+            .Concat(user.FindAll("permission").Select(c => c.Value))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (perms.Contains(Permissions.Inventory.PricesView) ||
+            perms.Contains("Permissions.Inventory.Prices.View") ||
+            perms.Contains("inventory.view_prices") ||
+            perms.Contains(Permissions.Inventory.CostPriceView) ||
+            perms.Contains("Permissions.Inventory.CostPrice.View") ||
+            perms.Contains("*") ||
+            perms.Contains("all"))
+        {
+            return true;
+        }
+
+        // Storekeepers without explicit price view permission must never receive pricing fields
+        if (string.Equals(role, nameof(UserRole.Storekeeper), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Backward compatibility for existing Cashier / BranchManager / Accountant tokens created before inventory.prices.view existed
+        return string.Equals(role, nameof(UserRole.Cashier), StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(role, nameof(UserRole.BranchManager), StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(role, nameof(UserRole.Accountant), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static object ToRedactedProductDto(Product p, bool canViewCost, bool canViewPrices = true)
     {
         decimal? costPrice = canViewCost ? p.CostPrice : null;
         decimal? profitMargin = canViewCost && p.CostPrice > 0m
             ? Math.Round(((p.SellingPrice - p.CostPrice) / p.CostPrice) * 100m, 1, MidpointRounding.AwayFromZero)
             : null;
         decimal? minProfitMargin = canViewCost ? p.MinProfitMargin : null;
+        decimal? sellingPrice = canViewPrices ? p.SellingPrice : null;
+        decimal? minSellingPrice = canViewPrices ? p.MinSellingPrice : null;
 
         return new
         {
@@ -88,9 +129,9 @@ public class ProductsController : ControllerBase
             CostPrice = costPrice,
             ProfitMargin = profitMargin,
             MinProfitMargin = minProfitMargin,
-            RetailPrice = p.SellingPrice,
-            p.SellingPrice,
-            p.MinSellingPrice,
+            RetailPrice = sellingPrice,
+            SellingPrice = sellingPrice,
+            MinSellingPrice = minSellingPrice,
             p.UnitOfMeasure,
             p.MinStockLevel,
             p.MaxStockLevel,
@@ -123,7 +164,12 @@ public class ProductsController : ControllerBase
             });
         }
 
-        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
         var accessibleWhIds = scope.AccessibleWarehouseIds;
 
         var query = _context.Products
@@ -153,6 +199,7 @@ public class ProductsController : ControllerBase
         }
 
         var canViewCost = HasCostPricePermission(User);
+        var canViewPrices = HasPriceViewPermission(User);
         var exposeCost = includeCost && canViewCost;
         var products = await query.ToListAsync();
 
@@ -193,6 +240,7 @@ public class ProductsController : ControllerBase
                 ? Math.Round(((p.SellingPrice - effectiveCost) / effectiveCost) * 100m, 1, MidpointRounding.AwayFromZero)
                 : null;
             decimal? maskedMinProfitMargin = exposeCost ? p.MinProfitMargin : null;
+            decimal? maskedSellingPrice = canViewPrices ? p.SellingPrice : null;
 
             return new
             {
@@ -201,12 +249,12 @@ public class ProductsController : ControllerBase
                 p.Barcode,
                 p.Name,
                 CategoryName = p.Category != null ? p.Category.Name : (p.IsBundle ? "حزم المنتجات" : "عام"),
-                // Strict Cost Masking: Only return cost price & profit margin if JWT authorizes CostPriceView
+                // Strict Cost & Price Masking: CostPriceView for cost/margin; PricesView for selling price
                 CostPrice = maskedCost,
                 ProfitMargin = maskedMargin,
                 MinProfitMargin = maskedMinProfitMargin,
-                RetailPrice = p.SellingPrice,
-                p.SellingPrice,
+                RetailPrice = maskedSellingPrice,
+                SellingPrice = maskedSellingPrice,
                 UnitOfMeasure = p.IsBundle ? "حزمة" : p.UnitOfMeasure,
                 p.MinStockLevel,
                 p.MaxCashierDiscountPercent,
@@ -223,17 +271,19 @@ public class ProductsController : ControllerBase
                 p.RequiresSerialNumber,
                 p.RequiresSerialTracking,
                 p.WarrantyMonths,
-                QuantityTiers = p.QuantityTiers
-                    .OrderBy(t => t.MinQty)
-                    .Select(t => new
-                    {
-                        t.Id,
-                        t.ProductId,
-                        t.MinQty,
-                        t.MaxQty,
-                        t.UnitPrice,
-                        t.UpdatedAt
-                    }).ToList()
+                QuantityTiers = canViewPrices
+                    ? p.QuantityTiers
+                        .OrderBy(t => t.MinQty)
+                        .Select(t => new
+                        {
+                            t.Id,
+                            t.ProductId,
+                            t.MinQty,
+                            t.MaxQty,
+                            t.UnitPrice,
+                            t.UpdatedAt
+                        }).ToList()
+                    : new()
             };
         }).ToList();
 
@@ -245,7 +295,7 @@ public class ProductsController : ControllerBase
     {
         var product = await _inventoryService.GetProductByBarcodeAsync(barcode);
         if (product == null) return NotFound(new { errorCode = "ERR_PRODUCT_NOT_FOUND" });
-        return Ok(ToRedactedProductDto(product, HasCostPricePermission(User)));
+        return Ok(ToRedactedProductDto(product, HasCostPricePermission(User), HasPriceViewPermission(User)));
     }
 
     public sealed class CreateProductRequestDto
@@ -676,7 +726,8 @@ public class ProductsController : ControllerBase
     {
         var alerts = await _inventoryService.GetLowStockAlertsAsync();
         var canViewCost = HasCostPricePermission(User);
-        return Ok(alerts.Select(p => ToRedactedProductDto(p, canViewCost)).ToList());
+        var canViewPrices = HasPriceViewPermission(User);
+        return Ok(alerts.Select(p => ToRedactedProductDto(p, canViewCost, canViewPrices)).ToList());
     }
 }
 

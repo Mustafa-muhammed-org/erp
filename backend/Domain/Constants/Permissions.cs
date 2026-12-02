@@ -69,6 +69,10 @@ public static class Permissions
         public const string ItemsDelete = "inventory.items.delete";
         public const string CostPriceView = "inventory.cost_price.view";
         public const string ViewCost = CostPriceView;
+        public const string PricesView = "inventory.prices.view";
+        public const string ViewPrices = PricesView;
+        public const string ValuationView = "inventory.valuation.view";
+        public const string ViewValuation = ValuationView;
         public const string TransfersManage = "inventory.transfers.manage";
         public const string StockAdjust = "inventory.stock.adjust";
         public const string CategoriesManage = "inventory.categories.manage";
@@ -182,6 +186,8 @@ public static class Permissions
             Inventory.ItemsCreate,
             Inventory.ItemsEdit,
             Inventory.ItemsDelete,
+            Inventory.PricesView,
+            Inventory.ValuationView,
             Inventory.CostPriceView,
             Inventory.TransfersManage,
             Inventory.StockAdjust,
@@ -236,7 +242,8 @@ public static class Permissions
         Sales.InvoicesView,
         Sales.InvoicesCreate,
         Sales.CustomersManage,
-        Inventory.ItemsView
+        Inventory.ItemsView,
+        Inventory.PricesView
     };
 
     public static IReadOnlyList<string> GetStorekeeperDefaults() => new List<string>
@@ -246,14 +253,10 @@ public static class Permissions
         Inventory.ItemsEdit,
         Inventory.TransfersManage,
         Inventory.StockAdjust,
-        Inventory.CategoriesManage,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
         Inventory.SerialsView,
-        Inventory.SerialsManage,
-        Purchases.OrdersManage,
-        Purchases.ReturnsView,
-        Purchases.ReturnsCreate
+        Inventory.SerialsManage
     };
 
     public static IReadOnlyList<string> GetAccountantDefaults() => new List<string>
@@ -270,6 +273,8 @@ public static class Permissions
         Purchases.ReturnsView,
         Purchases.ReturnsApprove,
         Inventory.ItemsView,
+        Inventory.PricesView,
+        Inventory.ValuationView,
         Inventory.CostPriceView,
         Inventory.SerialsView,
         Treasury.AccountsView,
@@ -319,6 +324,8 @@ public static class Permissions
         Inventory.ItemsView,
         Inventory.ItemsCreate,
         Inventory.ItemsEdit,
+        Inventory.PricesView,
+        Inventory.ValuationView,
         Inventory.CostPriceView,
         Inventory.TransfersManage,
         Inventory.StockAdjust,

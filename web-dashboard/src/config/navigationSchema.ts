@@ -454,6 +454,12 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
     case 'inventory.view':
     case 'inventory.items.view':
       return set.has('inventory.items.view') || set.has('inventory.view');
+    case 'inventory.prices.view':
+    case 'inventory.view_prices':
+      return set.has('inventory.prices.view') || set.has('inventory.view_prices') || set.has('inventory.cost_price.view');
+    case 'inventory.valuation.view':
+    case 'inventory.view_valuation':
+      return set.has('inventory.valuation.view') || set.has('inventory.view_valuation') || set.has('inventory.cost_price.view');
     case 'serials.manage':
     case 'inventory.serials.view':
     case 'inventory.serials.manage':

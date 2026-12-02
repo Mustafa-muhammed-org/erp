@@ -45,6 +45,8 @@ export type StandardPermissionCode =
   | 'inventory.items.create'
   | 'inventory.items.edit'
   | 'inventory.items.delete'
+  | 'inventory.prices.view'
+  | 'inventory.valuation.view'
   | 'inventory.cost_price.view'
   | 'inventory.transfers.manage'
   | 'inventory.stock.adjust'
@@ -119,7 +121,8 @@ export const CASHIER_DEFAULT_PERMISSIONS: string[] = [
   'sales.invoices.view',
   'sales.invoices.create',
   'sales.customers.manage',
-  'inventory.items.view'
+  'inventory.items.view',
+  'inventory.prices.view'
 ];
 
 export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
@@ -128,14 +131,10 @@ export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.items.edit',
   'inventory.transfers.manage',
   'inventory.stock.adjust',
-  'inventory.categories.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
   'inventory.serials.view',
-  'inventory.serials.manage',
-  'purchases.orders.manage',
-  'purchases.returns.view',
-  'purchases.returns.create'
+  'inventory.serials.manage'
 ];
 
 export const ACCOUNTANT_DEFAULT_PERMISSIONS: string[] = [
@@ -151,6 +150,8 @@ export const ACCOUNTANT_DEFAULT_PERMISSIONS: string[] = [
   'purchases.returns.view',
   'purchases.returns.approve',
   'inventory.items.view',
+  'inventory.prices.view',
+  'inventory.valuation.view',
   'inventory.cost_price.view',
   'inventory.serials.view',
   'treasury.accounts.view',
@@ -199,6 +200,8 @@ export const BRANCH_MANAGER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.items.view',
   'inventory.items.create',
   'inventory.items.edit',
+  'inventory.prices.view',
+  'inventory.valuation.view',
   'inventory.cost_price.view',
   'inventory.transfers.manage',
   'inventory.stock.adjust',
@@ -260,6 +263,8 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'inventory.items.create',
   'inventory.items.edit',
   'inventory.items.delete',
+  'inventory.prices.view',
+  'inventory.valuation.view',
   'inventory.cost_price.view',
   'inventory.transfers.manage',
   'inventory.stock.adjust',
@@ -605,6 +610,22 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Delete Products',
         descriptionAr: 'حذف أو أرشفة الأصناف نهائياً من دليل المنتجات',
         descriptionEn: 'Permanently remove or archive items from product database'
+      },
+      {
+        code: 'inventory.prices.view',
+        group: 'inventory',
+        nameAr: 'الاطلاع على أسعار البيع المعتمدة',
+        nameEn: 'View Selling Prices',
+        descriptionAr: 'إظهار عمود أسعار البيع في دليل الأصناف وبطاقة الصنف',
+        descriptionEn: 'View selling prices in product catalog and item details'
+      },
+      {
+        code: 'inventory.valuation.view',
+        group: 'inventory',
+        nameAr: 'الاطلاع على تقييم المخزون المالي',
+        nameEn: 'View Inventory Valuation',
+        descriptionAr: 'عرض بطاقات إجمالي التقييم المالي للمخزون',
+        descriptionEn: 'View financial valuation KPIs for inventory'
       },
       {
         code: 'inventory.cost_price.view',

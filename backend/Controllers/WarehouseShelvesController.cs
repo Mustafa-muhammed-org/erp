@@ -243,6 +243,7 @@ public class WarehouseShelvesController : ControllerBase
             .Where(ws => ws.WarehouseId == warehouse.Id && (!effectiveTenantId.HasValue || ws.TenantId == effectiveTenantId.Value))
             .ToListAsync();
 
+        var canViewPrices = ProductsController.HasPriceViewPermission(User);
         var result = shelves.Select(shelf =>
         {
             var matchedStocks = stocks.Where(ws => StockMatchesShelf(ws, shelf)).ToList();
@@ -256,7 +257,7 @@ public class WarehouseShelvesController : ControllerBase
                     name = ws.Product!.Name,
                     barcode = ws.Product!.Barcode ?? string.Empty,
                     quantity = ws.Quantity,
-                    sellingPrice = ws.Product!.SellingPrice,
+                    sellingPrice = canViewPrices ? ws.Product!.SellingPrice : (decimal?)null,
                     shelfId = shelf.Id
                 })
                 .OrderBy(i => i.name)
