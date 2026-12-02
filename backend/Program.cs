@@ -883,6 +883,38 @@ using (var scope = app.Services.CreateScope())
                 logger.LogWarning(ex, "Tenant subscription columns always-run DDL warning (non-fatal).");
             }
 
+            // Ensure ledger/stock_movements immutability trigger functions allow SuperAdmin transactional resets
+            try
+            {
+                ExecRaw(@"
+                    CREATE OR REPLACE FUNCTION prevent_audit_tampering()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        IF TG_OP = 'DELETE' AND current_setting('erp.internal_system_reset', true) = 'active' THEN
+                            RETURN OLD;
+                        END IF;
+                        RAISE EXCEPTION 'ERR.DATABASE.SECURITY.IMMUTABLE_AUDIT_LOG_MODIFICATION_PROHIBITED';
+                    END;
+                    $$ LANGUAGE plpgsql;
+
+                    CREATE OR REPLACE FUNCTION fn_prevent_ledger_modification()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        IF TG_OP = 'DELETE' AND current_setting('erp.internal_system_reset', true) = 'active' THEN
+                            RETURN OLD;
+                        END IF;
+                        RAISE EXCEPTION 'ERR_LEDGER_IMMUTABLE'
+                            USING ERRCODE = 'P0001',
+                                  DETAIL = 'ERR_LEDGER_IMMUTABLE';
+                    END;
+                    $$ LANGUAGE plpgsql;
+                ");
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Reset-aware trigger reconciliation warning (non-fatal).");
+            }
+
             // Always ensure warehouse_shelves table exists (runs regardless of DB init state)
             try
             {

@@ -973,7 +973,11 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
 
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
-        setResetErrorMsg(resolveResetErrorMessage(json?.errorCode));
+        const baseMsg = resolveResetErrorMessage(json?.errorCode);
+        const step = json?.metadata?.step ? String(json.metadata.step) : '';
+        const sqlState = json?.metadata?.sqlState ? String(json.metadata.sqlState) : '';
+        const diag = step ? ` (${step}${sqlState ? `: ${sqlState}` : ''})` : '';
+        setResetErrorMsg(`${baseMsg}${diag}`);
         return;
       }
 
