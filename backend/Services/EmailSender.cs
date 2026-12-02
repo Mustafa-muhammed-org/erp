@@ -1,5 +1,9 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Mail;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 using ERP.Warehouse.Api.Models;
 
 namespace ERP.Warehouse.Api.Services;
@@ -12,6 +16,9 @@ public sealed class EmailSettings
     public string SenderName { get; set; } = "Bontu";
     public string SenderEmail { get; set; } = string.Empty;
     public string AppPassword { get; set; } = string.Empty;
+    public string BrevoApiKey { get; set; } = string.Empty;
+    public string ResendApiKey { get; set; } = string.Empty;
+    public string ResendFromEmail { get; set; } = string.Empty;
 }
 
 public sealed record EmailDispatchResult(
@@ -38,18 +45,24 @@ public interface IEmailSender
 
 public sealed class SmtpEmailSender : IEmailSender
 {
+    private static readonly TimeSpan TcpConnectTimeout = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(12);
+
     private readonly IConfiguration _configuration;
     private readonly IHostEnvironment _environment;
     private readonly ILogger<SmtpEmailSender> _logger;
+    private readonly IHttpClientFactory? _httpClientFactory;
 
     public SmtpEmailSender(
         IConfiguration configuration,
         IHostEnvironment environment,
-        ILogger<SmtpEmailSender> logger)
+        ILogger<SmtpEmailSender> logger,
+        IHttpClientFactory? httpClientFactory = null)
     {
         _configuration = configuration;
         _environment = environment;
         _logger = logger;
+        _httpClientFactory = httpClientFactory;
     }
 
     public Task<EmailDispatchResult> SendOtpEmailAsync(
@@ -84,12 +97,24 @@ public sealed class SmtpEmailSender : IEmailSender
 
         var settings = ResolveEmailSettings();
 
+        // 1. HTTPS Email APIs (Port 443 — works on Render Free Tier where outbound SMTP ports 25/465/587 are blocked)
+        if (!string.IsNullOrWhiteSpace(settings.BrevoApiKey) && !string.IsNullOrWhiteSpace(settings.SenderEmail))
+        {
+            return await SendViaBrevoApiAsync(settings, toEmail, subject, htmlBody, ct);
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.ResendApiKey))
+        {
+            return await SendViaResendApiAsync(settings, toEmail, subject, htmlBody, ct);
+        }
+
+        // 2. Fallback check for missing SMTP credentials
         if (string.IsNullOrWhiteSpace(settings.SenderEmail) || string.IsNullOrWhiteSpace(settings.AppPassword))
         {
             if (_environment.IsDevelopment())
             {
                 _logger.LogInformation(
-                    "SMTP credentials missing in Development; using console fallback for {Recipient}. {Notice}",
+                    "Email credentials missing in Development; using console fallback for {Recipient}. {Notice}",
                     toEmail,
                     devConsoleNotice ?? subject);
                 Console.WriteLine($"[Bontu Email Fallback - Development] To: {toEmail} | Subject: {subject} | {devConsoleNotice ?? "(body omitted)"}");
@@ -97,20 +122,54 @@ public sealed class SmtpEmailSender : IEmailSender
             }
 
             _logger.LogError(
-                "SMTP delivery blocked for {Recipient}: EmailSettings:SenderEmail or EmailSettings:AppPassword is not configured.",
+                "Email delivery blocked for {Recipient}: configure BREVO_API_KEY/RESEND_API_KEY or EMAIL_SENDER_EMAIL + EMAIL_APP_PASSWORD.",
                 toEmail);
             return new EmailDispatchResult(false, "ERR_EMAIL_NOT_CONFIGURED");
         }
 
+        // 3. Fast TCP reachability probe (SmtpClient.Timeout is ignored by async SendMailAsync)
+        try
+        {
+            using var tcpProbe = new TcpClient();
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TcpConnectTimeout);
+            await tcpProbe.ConnectAsync(settings.SmtpHost, settings.SmtpPort, probeCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError(
+                "SMTP TCP connect to {Host}:{Port} timed out after {Seconds}s for {Recipient}. Render Free Tier blocks outbound SMTP ports (25/465/587); configure BREVO_API_KEY or RESEND_API_KEY for HTTPS port 443 delivery.",
+                settings.SmtpHost,
+                settings.SmtpPort,
+                TcpConnectTimeout.TotalSeconds,
+                toEmail);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "SMTP TCP connect to {Host}:{Port} failed for {Recipient}",
+                settings.SmtpHost,
+                settings.SmtpPort,
+                toEmail);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
+        }
+
+        // 4. Send via SMTP STARTTLS with bounded timeout
         try
         {
             using var message = new MailMessage
             {
-                From = new MailAddress(settings.SenderEmail, settings.SenderName, System.Text.Encoding.UTF8),
+                From = new MailAddress(settings.SenderEmail, settings.SenderName, Encoding.UTF8),
                 Subject = subject,
-                SubjectEncoding = System.Text.Encoding.UTF8,
+                SubjectEncoding = Encoding.UTF8,
                 Body = htmlBody,
-                BodyEncoding = System.Text.Encoding.UTF8,
+                BodyEncoding = Encoding.UTF8,
                 IsBodyHtml = true
             };
             message.To.Add(new MailAddress(toEmail));
@@ -121,12 +180,20 @@ public sealed class SmtpEmailSender : IEmailSender
                 DeliveryMethod = SmtpDeliveryMethod.Network,
                 UseDefaultCredentials = false,
                 Credentials = new NetworkCredential(settings.SenderEmail, settings.AppPassword),
-                Timeout = 15_000
+                Timeout = (int)OperationTimeout.TotalMilliseconds
             };
 
-            await client.SendMailAsync(message, ct);
+            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sendCts.CancelAfter(OperationTimeout);
+            await client.SendMailAsync(message, sendCts.Token);
+
             _logger.LogInformation("SMTP email sent successfully to {Recipient}", toEmail);
             return new EmailDispatchResult(true);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError("SMTP SendMailAsync timed out after {Seconds}s for {Recipient}", OperationTimeout.TotalSeconds, toEmail);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
         }
         catch (OperationCanceledException)
         {
@@ -135,6 +202,107 @@ public sealed class SmtpEmailSender : IEmailSender
         catch (Exception ex)
         {
             _logger.LogError(ex, "SMTP email delivery failed for {Recipient} via {Host}:{Port}", toEmail, settings.SmtpHost, settings.SmtpPort);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
+        }
+    }
+
+    private async Task<EmailDispatchResult> SendViaBrevoApiAsync(
+        EmailSettings settings,
+        string toEmail,
+        string subject,
+        string htmlBody,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var client = _httpClientFactory?.CreateClient() ?? new HttpClient();
+            client.Timeout = OperationTimeout;
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email");
+            request.Headers.Add("api-key", settings.BrevoApiKey);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            var payload = new
+            {
+                sender = new { name = settings.SenderName, email = settings.SenderEmail },
+                to = new[] { new { email = toEmail } },
+                subject,
+                htmlContent = htmlBody
+            };
+            request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+            using var response = await client.SendAsync(request, ct);
+            if (response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation("Brevo API email sent successfully to {Recipient}", toEmail);
+                return new EmailDispatchResult(true);
+            }
+
+            var errBody = await response.Content.ReadAsStringAsync(ct);
+            _logger.LogError("Brevo API email failed for {Recipient} with status {Status}: {Body}", toEmail, (int)response.StatusCode, errBody);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Brevo API email delivery failed for {Recipient}", toEmail);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
+        }
+    }
+
+    private async Task<EmailDispatchResult> SendViaResendApiAsync(
+        EmailSettings settings,
+        string toEmail,
+        string subject,
+        string htmlBody,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var client = _httpClientFactory?.CreateClient() ?? new HttpClient();
+            client.Timeout = OperationTimeout;
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.resend.com/emails");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ResendApiKey);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            var fromEmail = !string.IsNullOrWhiteSpace(settings.ResendFromEmail)
+                ? settings.ResendFromEmail
+                : (!string.IsNullOrWhiteSpace(settings.SenderEmail) &&
+                   !settings.SenderEmail.EndsWith("@gmail.com", StringComparison.OrdinalIgnoreCase)
+                    ? settings.SenderEmail
+                    : "onboarding@resend.dev");
+
+            var payload = new
+            {
+                from = $"{settings.SenderName} <{fromEmail}>",
+                to = new[] { toEmail },
+                subject,
+                html = htmlBody
+            };
+            request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+            using var response = await client.SendAsync(request, ct);
+            if (response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation("Resend API email sent successfully to {Recipient}", toEmail);
+                return new EmailDispatchResult(true);
+            }
+
+            var errBody = await response.Content.ReadAsStringAsync(ct);
+            _logger.LogError("Resend API email failed for {Recipient} with status {Status}: {Body}", toEmail, (int)response.StatusCode, errBody);
+            return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Resend API email delivery failed for {Recipient}", toEmail);
             return new EmailDispatchResult(false, "ERR_EMAIL_SEND_FAILED");
         }
     }
@@ -170,6 +338,20 @@ public sealed class SmtpEmailSender : IEmailSender
             Environment.GetEnvironmentVariable("EMAIL_APP_PASSWORD"),
             Environment.GetEnvironmentVariable("SMTP_APP_PASSWORD")) ?? string.Empty;
 
+        var brevoApiKey = FirstNonEmpty(
+            section["BrevoApiKey"],
+            Environment.GetEnvironmentVariable("BREVO_API_KEY"),
+            Environment.GetEnvironmentVariable("EMAIL_BREVO_API_KEY")) ?? string.Empty;
+
+        var resendApiKey = FirstNonEmpty(
+            section["ResendApiKey"],
+            Environment.GetEnvironmentVariable("RESEND_API_KEY"),
+            Environment.GetEnvironmentVariable("EMAIL_RESEND_API_KEY")) ?? string.Empty;
+
+        var resendFromEmail = FirstNonEmpty(
+            section["ResendFromEmail"],
+            Environment.GetEnvironmentVariable("RESEND_FROM_EMAIL")) ?? string.Empty;
+
         return new EmailSettings
         {
             SmtpHost = host.Trim(),
@@ -177,7 +359,10 @@ public sealed class SmtpEmailSender : IEmailSender
             EnableSsl = enableSsl,
             SenderName = senderName.Trim(),
             SenderEmail = senderEmail.Trim(),
-            AppPassword = appPassword.Trim()
+            AppPassword = appPassword.Trim(),
+            BrevoApiKey = brevoApiKey.Trim(),
+            ResendApiKey = resendApiKey.Trim(),
+            ResendFromEmail = resendFromEmail.Trim()
         };
     }
 
