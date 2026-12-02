@@ -330,6 +330,7 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
 
         bool isLoyaltyEnabled = settings?.IsLoyaltyEnabled ?? true;
+        bool isRewardsCatalogEnabled = isLoyaltyEnabled && (settings?.IsRewardsCatalogEnabled ?? true);
 
         var transactions = await _context.LoyaltyTransactions
             .IgnoreQueryFilters()
@@ -369,13 +370,15 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             })
             .ToListAsync(ct);
 
-        var rewards = await _context.LoyaltyRewards
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(r => r.TenantId == tenantId && r.IsActive && !r.IsDeleted)
-            .OrderBy(r => r.DisplayOrder)
-            .ThenBy(r => r.PointsCost)
-            .ToListAsync(ct);
+        var rewards = isRewardsCatalogEnabled
+            ? await _context.LoyaltyRewards
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.TenantId == tenantId && r.IsActive && !r.IsDeleted)
+                .OrderBy(r => r.DisplayOrder)
+                .ThenBy(r => r.PointsCost)
+                .ToListAsync(ct)
+            : new List<LoyaltyReward>();
 
         var productIds = rewards
             .Where(r => r.ProductId.HasValue)
@@ -443,6 +446,7 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             LoyaltyCardToken = resolvedToken,
             LoyaltyPointsBalance = customer.LoyaltyPointsBalance,
             IsLoyaltyEnabled = isLoyaltyEnabled,
+            IsRewardsCatalogEnabled = isRewardsCatalogEnabled,
             RecentTransactions = transactions,
             ActiveVouchers = activeVouchers,
             Rewards = publicRewards,
@@ -474,7 +478,11 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
 
             if (settings != null && !settings.IsLoyaltyEnabled)
             {
-                throw new LoyaltyDomainException("ERR_LOYALTY_DISABLED", 400);
+                throw new LoyaltyDomainException("ERR_LOYALTY_SYSTEM_DISABLED", 403);
+            }
+            if (settings != null && !settings.IsRewardsCatalogEnabled)
+            {
+                throw new LoyaltyDomainException("ERR_REWARDS_CATALOG_DISABLED", 403);
             }
 
             var reward = await _context.LoyaltyRewards
@@ -737,6 +745,18 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
 
         var tenantId = _tenantProvider.CurrentTenantId
             ?? throw new LoyaltyDomainException("ERR_TENANT_CONTEXT_REQUIRED", 400);
+
+        var settings = await _context.LoyaltySettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        if (settings != null && !settings.IsLoyaltyEnabled)
+        {
+            throw new LoyaltyDomainException("ERR_LOYALTY_SYSTEM_DISABLED", 403);
+        }
+        if (settings != null && !settings.IsRewardsCatalogEnabled)
+        {
+            throw new LoyaltyDomainException("ERR_REWARDS_CATALOG_DISABLED", 403);
+        }
 
         if (string.IsNullOrWhiteSpace(code))
         {

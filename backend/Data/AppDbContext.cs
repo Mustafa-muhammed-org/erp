@@ -78,6 +78,7 @@ public class AppDbContext : DbContext
     public DbSet<CashierShift> CashierShifts => Set<CashierShift>();
     public DbSet<PlatformPlanConfig> PlatformPlanConfigs => Set<PlatformPlanConfig>();
     public DbSet<PlatformBillingPayment> PlatformBillingPayments => Set<PlatformBillingPayment>();
+    public DbSet<DefectiveItem> DefectiveItems => Set<DefectiveItem>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)

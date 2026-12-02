@@ -187,6 +187,8 @@ public class PosTerminalController : ControllerBase
                 ? "ERR_INSUFFICIENT_LOYALTY_POINTS"
                 : ex.Message.Contains("ERR_BELOW_MIN_REDEEM_POINTS")
                 ? "ERR_BELOW_MIN_REDEEM_POINTS"
+                : ex.Message.Contains("ERR_LOYALTY_SYSTEM_DISABLED")
+                ? "ERR_LOYALTY_SYSTEM_DISABLED"
                 : ex.Message.Contains("ERR_LOYALTY_DISABLED")
                 ? "ERR_LOYALTY_DISABLED"
                 : ex.Message.Contains("ERR_LOYALTY_WALKIN_NOT_ALLOWED")

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -54,6 +55,24 @@ public class LoyaltyController : ControllerBase
         {
             _logger.LogError(ex, "Failed to update loyalty settings");
             return StatusCode(500, new { errorCode = "ERR_LOYALTY_SETTINGS_UPDATE_FAILED" });
+        }
+    }
+
+    [HasPermission(Permissions.System.SettingsManage)]
+    [HttpPut("settings/toggle")]
+    public async Task<ActionResult<ApiResponse<LoyaltySettingsDto>>> ToggleSettings(
+        [FromBody] ToggleLoyaltySettingsRequestDto request,
+        CancellationToken ct)
+    {
+        try
+        {
+            var updated = await _loyaltyService.ToggleSettingsAsync(request, CurrentActorName, ct);
+            return Ok(ApiResponse<LoyaltySettingsDto>.Ok(updated));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to toggle loyalty settings");
+            return StatusCode(500, ApiResponse<LoyaltySettingsDto>.Fail("ERR_LOYALTY_SETTINGS_UPDATE_FAILED", "LOYALTY"));
         }
     }
 
@@ -139,6 +158,10 @@ public class LoyaltyController : ControllerBase
         }
         catch (ApplicationException ex)
         {
+            if (ex.Message.Contains("ERR_LOYALTY_SYSTEM_DISABLED"))
+            {
+                return StatusCode(403, new { errorCode = "ERR_LOYALTY_SYSTEM_DISABLED" });
+            }
             var code = ex.Message.Contains("ERR_CUSTOMER_NOT_FOUND")
                 ? "ERR_CUSTOMER_NOT_FOUND"
                 : "ERR_INVALID_NOTIFICATION_PAYLOAD";
@@ -174,6 +197,10 @@ public class LoyaltyController : ControllerBase
         }
         catch (ApplicationException ex)
         {
+            if (ex.Message.Contains("ERR_LOYALTY_SYSTEM_DISABLED"))
+            {
+                return StatusCode(403, ApiResponse<SendLoyaltyCampaignResultDto>.Fail("ERR_LOYALTY_SYSTEM_DISABLED", "LOYALTY"));
+            }
             var code = ex.Message.Contains("ERR_NO_RECIPIENTS_SELECTED")
                 ? "ERR_NO_RECIPIENTS_SELECTED"
                 : "ERR_INVALID_NOTIFICATION_PAYLOAD";

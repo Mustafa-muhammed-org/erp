@@ -297,7 +297,7 @@ export default function EditProductModal({
       warehouseName: localizedWhName,
       warehouseNameEn: localizedWhNameEn,
       requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : product.requiresSerialNumber,
-      warrantyMonths: isSerialModuleEnabled ? Math.max(0, Number(warrantyMonths) || 0) : product.warrantyMonths,
+      warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
       quantityTiers: updatedTiers.map(nt => ({
         id: nt.id,
         productId: nt.productId,
@@ -841,13 +841,13 @@ export default function EditProductModal({
                   )}
                 </div>
 
-                {/* Conditional Serial & Warranty Fields (Shown ONLY when EnableSerialTrackingModule is active) */}
-                {isSerialModuleEnabled && (
-                  <div
-                    className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
-                    style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 35%, transparent)' }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
+                {/* Warranty & Optional Serial Fields */}
+                <div
+                  className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
+                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 35%, transparent)' }}
+                >
+                  {isSerialModuleEnabled && (
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-border/60">
                       <div>
                         <span className="text-xs font-semibold text-foreground block">
                           {t('serialTracking.requiresSerialTracking')}
@@ -869,43 +869,43 @@ export default function EditProductModal({
                         className="h-4 w-4 accent-primary cursor-pointer"
                       />
                     </div>
+                  )}
 
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div className="flex-1 min-w-[120px] space-y-1">
-                        <label className="text-xs font-semibold text-foreground block">
-                          {t('serialTracking.warrantyMonthsLabel')}
-                        </label>
-                        <Input
-                          type="number"
-                          min="0"
-                          max="120"
-                          value={warrantyMonths}
-                          onChange={(e) => setWarrantyMonths(Math.max(0, Number(e.target.value) || 0))}
-                          dir="ltr"
-                          className="font-mono font-semibold text-xs h-8 bg-background border-border tabular-nums"
-                        />
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {[0, 6, 12, 24].map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setWarrantyMonths(m)}
-                            className={`px-2 py-1 rounded text-[11px] font-mono font-semibold border cursor-pointer transition-colors ${
-                              warrantyMonths === m
-                                ? 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-background text-muted-foreground border-border hover:bg-muted'
-                            }`}
-                          >
-                            {m === 0
-                              ? t('serialTracking.noWarranty')
-                              : `${m} ${t('serialTracking.monthUnit')}`}
-                          </button>
-                        ))}
-                      </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[120px] space-y-1">
+                      <label className="text-xs font-semibold text-foreground block">
+                        {t('serialTracking.warrantyMonthsLabel')}
+                      </label>
+                      <Input
+                        type="number"
+                        min="0"
+                        max="120"
+                        value={warrantyMonths}
+                        onChange={(e) => setWarrantyMonths(Math.max(0, Number(e.target.value) || 0))}
+                        dir="ltr"
+                        className="font-mono font-semibold text-xs h-8 bg-background border-border tabular-nums"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[0, 6, 12, 24].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setWarrantyMonths(m)}
+                          className={`px-2 py-1 rounded text-[11px] font-mono font-semibold border cursor-pointer transition-colors ${
+                            warrantyMonths === m
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          {m === 0
+                            ? t('serialTracking.noWarranty')
+                            : `${m} ${t('serialTracking.monthUnit')}`}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                )}
+                </div>
               </div>
             )}
 

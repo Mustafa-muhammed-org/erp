@@ -1101,6 +1101,12 @@ export default function InventoryView({
                                     {copiedCode === p.barcode ? <Check size={11} color="#10b981" /> : <Copy size={11} />}
                                   </button>
                                 </div>
+                                {Number(p.warrantyMonths) > 0 && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[10px] font-semibold tabular-nums">
+                                    <Shield size={10} />
+                                    <span>{getTranslation(lang, 'serialTracking.warrantyBadge').replace('{months}', String(p.warrantyMonths))}</span>
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1428,6 +1434,12 @@ export default function InventoryView({
                         >
                           <Copy size={11} />
                         </button>
+                        {Number(p.warrantyMonths) > 0 && (
+                          <span className="inline-flex items-center gap-1 ms-1.5 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[10px] font-semibold tabular-nums">
+                            <Shield size={10} />
+                            <span>{getTranslation(lang, 'serialTracking.warrantyBadge').replace('{months}', String(p.warrantyMonths))}</span>
+                          </span>
+                        )}
                       </div>
                     </div>
 

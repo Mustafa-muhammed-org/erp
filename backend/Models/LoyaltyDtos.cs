@@ -3,6 +3,7 @@ namespace ERP.Warehouse.Api.Models;
 public class LoyaltySettingsDto
 {
     public bool IsLoyaltyEnabled { get; set; } = true;
+    public bool IsRewardsCatalogEnabled { get; set; } = true;
     public decimal ProfitUnitAmount { get; set; } = 1000.0000m;
     public decimal PointsEarnedPerUnit { get; set; } = 10.0000m;
     public decimal PointsRedemptionUnit { get; set; } = 100.0000m;
@@ -21,6 +22,7 @@ public class LoyaltySettingsDto
 public class UpdateLoyaltySettingsRequestDto
 {
     public bool IsLoyaltyEnabled { get; set; } = true;
+    public bool? IsRewardsCatalogEnabled { get; set; }
     public decimal ProfitUnitAmount { get; set; }
     public decimal PointsEarnedPerUnit { get; set; }
     public decimal PointsRedemptionUnit { get; set; }
@@ -150,6 +152,7 @@ public class PublicLoyaltyCardDto
     public decimal LoyaltyPointsBalance { get; set; }
     public decimal PendingLoyaltyPointsBalance { get; set; }
     public bool IsLoyaltyEnabled { get; set; }
+    public bool IsRewardsCatalogEnabled { get; set; } = true;
     public List<PublicLoyaltyTransactionDto> RecentTransactions { get; set; } = new();
     public List<PublicLoyaltyVoucherDto> ActiveVouchers { get; set; } = new();
     public List<PublicLoyaltyRewardItemDto> Rewards { get; set; } = new();
@@ -198,6 +201,20 @@ public class ClaimPosVoucherRequestDto
     public string? ActorName { get; set; }
 }
 
+public record ToggleLoyaltySettingsRequestDto(
+    bool? IsEnabled,
+    bool? IsRewardsCatalogEnabled
+);
+
+public class PublicLoyaltyConfigDto
+{
+    public bool IsEnabled { get; set; }
+    public bool IsRewardsCatalogEnabled { get; set; } = true;
+    public string StoreName { get; set; } = string.Empty;
+    public string? StoreLogoUrl { get; set; }
+    public string BrandColorHex { get; set; } = "#2563EB";
+}
+
 public class PublicLoyaltyPortalDto
 {
     public string PublicSlug { get; set; } = string.Empty;
@@ -206,6 +223,7 @@ public class PublicLoyaltyPortalDto
     public string? LogoUrl { get; set; }
     public string BrandColorHex { get; set; } = "#2563EB";
     public bool IsEnabled { get; set; }
+    public bool IsRewardsCatalogEnabled { get; set; } = true;
     public int WelcomeBonusPoints { get; set; }
     public decimal MinRedeemablePoints { get; set; }
     public decimal PointsRedemptionUnit { get; set; }

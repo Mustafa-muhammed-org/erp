@@ -2709,6 +2709,7 @@ function DashboardApp() {
         {activeNav === 'Returns & Warranty' && (
           <ReturnsWarrantyView
             lang={lang}
+            products={products}
             warehouses={warehouses}
             setProducts={setProducts}
             setTransactions={setTransactions}

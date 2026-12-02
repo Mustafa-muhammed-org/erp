@@ -259,7 +259,7 @@ export default function AddProductModal({
           minStockLevel: Number(minStockAlert) || 5,
           unit: unit || 'Piece',
           requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
-          warrantyMonths: isSerialModuleEnabled ? Math.max(0, Number(warrantyMonths) || 0) : 0,
+          warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
           initialStock: Number(currentStock) || 0,
           warehouseId: validWarehouseId,
           shelfLocation: shelf.trim() || 'A-01-01',
@@ -301,7 +301,7 @@ export default function AddProductModal({
       status: Number(currentStock) > Number(minStockAlert) ? 'available' : Number(currentStock) > 0 ? 'low' : 'out_of_stock',
       shelf: shelf.trim() || 'A-01-01',
       requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
-      warrantyMonths: isSerialModuleEnabled && requiresSerialNumber ? Math.max(0, Number(warrantyMonths) || 0) : (isSerialModuleEnabled ? Math.max(0, Number(warrantyMonths) || 0) : 0),
+      warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
       updatedAt: new Date().toISOString().slice(0, 10),
       quantityTiers: parsedTiers.map((t, idx) => ({
         id: `TIER-${Date.now()}-${idx}`,
@@ -845,10 +845,10 @@ export default function AddProductModal({
                   </div>
                 </div>
 
-                {/* Conditional Serial & Warranty Fields (Shown ONLY when EnableSerialTrackingModule is active) */}
-                {isSerialModuleEnabled && (
-                  <div className="rounded-xl border border-border bg-muted/30 p-3.5 mt-3 space-y-3">
-                    <div className="flex items-center justify-between gap-3">
+                {/* Warranty & Optional Serial Fields */}
+                <div className="rounded-xl border border-border bg-muted/30 p-3.5 mt-3 space-y-3">
+                  {isSerialModuleEnabled && (
+                    <div className="flex items-center justify-between gap-3 pb-2 border-b border-border/60">
                       <div>
                         <span className="block text-xs font-bold text-foreground">
                           {getTranslation(localeKey, 'serialTracking.requiresSerialTracking')}
@@ -870,40 +870,40 @@ export default function AddProductModal({
                         className="h-4 w-4 accent-primary cursor-pointer"
                       />
                     </div>
+                  )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                      <div className="goods-input-group">
-                        <label>{getTranslation(localeKey, 'serialTracking.warrantyMonthsLabel')}</label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="120"
-                          value={warrantyMonths}
-                          onChange={(e) => setWarrantyMonths(Math.max(0, Number(e.target.value) || 0))}
-                          className="goods-text-input font-mono font-bold"
-                        />
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap pb-1">
-                        {[0, 6, 12, 24].map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setWarrantyMonths(m)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer transition-colors ${
-                              warrantyMonths === m
-                                ? 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-card text-muted-foreground border-border hover:bg-muted'
-                            }`}
-                          >
-                            {m === 0
-                              ? getTranslation(localeKey, 'serialTracking.noWarranty')
-                              : `${m} ${getTranslation(localeKey, 'serialTracking.monthUnit')}`}
-                          </button>
-                        ))}
-                      </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div className="goods-input-group">
+                      <label>{getTranslation(localeKey, 'serialTracking.warrantyMonthsLabel')}</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="120"
+                        value={warrantyMonths}
+                        onChange={(e) => setWarrantyMonths(Math.max(0, Number(e.target.value) || 0))}
+                        className="goods-text-input font-mono font-bold"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap pb-1">
+                      {[0, 6, 12, 24].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setWarrantyMonths(m)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer transition-colors ${
+                            warrantyMonths === m
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-card text-muted-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          {m === 0
+                            ? getTranslation(localeKey, 'serialTracking.noWarranty')
+                            : `${m} ${getTranslation(localeKey, 'serialTracking.monthUnit')}`}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                )}
+                </div>
 
                 {/* Collapsible Quantity Pricing Tiers */}
                 <div className="rounded-xl border border-border bg-muted/25 overflow-hidden">

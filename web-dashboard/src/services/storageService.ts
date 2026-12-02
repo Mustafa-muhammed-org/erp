@@ -2824,6 +2824,7 @@ export function resolveOrCreateLocalCustomer(input: CustomerResolutionInput): Cu
 
 export interface LoyaltySettingsConfig {
   isLoyaltyEnabled: boolean;
+  isRewardsCatalogEnabled?: boolean;
   profitUnitAmount: number;
   pointsEarnedPerUnit: number;
   pointsRedemptionUnit: number;

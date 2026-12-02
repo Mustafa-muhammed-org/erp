@@ -2711,6 +2711,9 @@ public class LoyaltySettings : ITenantEntity
     [Column("is_loyalty_enabled")]
     public bool IsLoyaltyEnabled { get; set; } = true;
 
+    [Column("is_rewards_catalog_enabled")]
+    public bool IsRewardsCatalogEnabled { get; set; } = true;
+
     [Column("profit_unit_amount", TypeName = "numeric(18, 4)")]
     public decimal ProfitUnitAmount { get; set; } = 1000.0000m;
 
@@ -3423,4 +3426,87 @@ public class LoyaltyNotification : ITenantEntity
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public static class DefectiveItemSourceTypes
+{
+    public const string ReturnWarranty = "RETURN_WARRANTY";
+    public const string WarehouseDamage = "WAREHOUSE_DAMAGE";
+    public const string DirectEntry = "DIRECT_ENTRY";
+}
+
+public static class DefectiveItemStatuses
+{
+    public const string Defective = "DEFECTIVE";
+    public const string InMaintenance = "IN_MAINTENANCE";
+    public const string Scrapped = "SCRAPPED";
+    public const string RepairedRestocked = "REPAIRED_RESTOCKED";
+}
+
+[Table("defective_items")]
+public class DefectiveItem : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid? WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("rma_return_id")]
+    public Guid? RmaReturnId { get; set; }
+    public RmaReturnRequest? RmaReturn { get; set; }
+
+    [Required]
+    [MaxLength(100)]
+    [Column("sku")]
+    public string Sku { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(200)]
+    [Column("product_name")]
+    public string ProductName { get; set; } = string.Empty;
+
+    [MaxLength(120)]
+    [Column("serial_number")]
+    public string? SerialNumber { get; set; }
+
+    [Required]
+    [MaxLength(32)]
+    [Column("source_type")]
+    public string SourceType { get; set; } = DefectiveItemSourceTypes.DirectEntry;
+
+    [Column("quantity")]
+    public int Quantity { get; set; } = 1;
+
+    [Required]
+    [Column("reason")]
+    public string Reason { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(32)]
+    [Column("status")]
+    public string Status { get; set; } = DefectiveItemStatuses.Defective;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("created_by")]
+    public string CreatedBy { get; set; } = "System";
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

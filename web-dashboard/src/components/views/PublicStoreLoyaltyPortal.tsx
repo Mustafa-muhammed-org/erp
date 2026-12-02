@@ -44,6 +44,7 @@ interface PublicLoyaltyPortalInfo {
   logoUrl?: string | null;
   brandColorHex: string;
   isEnabled: boolean;
+  isRewardsCatalogEnabled?: boolean;
   welcomeBonusPoints: number;
   minRedeemablePoints: number;
   pointsRedemptionUnit: number;
@@ -676,6 +677,7 @@ function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: strin
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {portal.isEnabled && (
             <button
               type="button"
               onClick={() => {
@@ -695,6 +697,7 @@ function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: strin
                 </span>
               )}
             </button>
+            )}
             <button
               type="button"
               onClick={() => setLocale(isAr ? 'en' : 'ar')}
@@ -727,7 +730,7 @@ function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: strin
 
       <main className="max-w-md mx-auto px-4 pt-4 space-y-4">
         {/* 1-Tap Add to Home Screen Banner */}
-        {!isStandalone && (
+        {portal.isEnabled && !isStandalone && (
           <div
             className="rounded-2xl border p-3.5 bg-card shadow-sm space-y-2.5"
             style={{ borderColor: `${brandColor}40` }}
@@ -850,10 +853,24 @@ function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: strin
         )}
 
         {!portal.isEnabled ? (
-          <div className="rounded-2xl border border-border bg-card p-6 text-center space-y-2">
-            <Store className="w-9 h-9 text-muted-foreground mx-auto" />
-            <p className="text-sm font-bold">{wlTr('programPausedTitle')}</p>
-            <p className="text-xs text-muted-foreground">{wlTr('programPausedDesc')}</p>
+          <div className="rounded-2xl border border-border bg-card p-7 text-center space-y-3 shadow-sm">
+            <img
+              src={iconSrc}
+              alt={portal.storeName}
+              className="w-16 h-16 rounded-2xl object-cover border border-border mx-auto shadow-xs"
+            />
+            <div
+              className="w-10 h-10 rounded-full mx-auto flex items-center justify-center text-white"
+              style={{ backgroundColor: brandColor }}
+            >
+              <Store className="w-5 h-5" />
+            </div>
+            <h2 className="text-base font-bold text-foreground m-0">
+              {dwTr('programPausedTitle')}
+            </h2>
+            <p className="text-xs text-muted-foreground leading-relaxed m-0">
+              {dwTr('programPausedDesc').replace('{storeName}', portal.storeName)}
+            </p>
           </div>
         ) : !card ? (
           /* Two-Step Secure Phone + 4-Digit PIN Login / Registration */
@@ -1093,7 +1110,7 @@ function extractPushKeys(sub: PushSubscription): { p256dh?: string; auth?: strin
             )}
 
             {/* Rewards Catalog */}
-            {(availableRewards.length > 0 || upcomingRewards.length > 0) && (
+            {portal.isRewardsCatalogEnabled !== false && card.isRewardsCatalogEnabled !== false && (availableRewards.length > 0 || upcomingRewards.length > 0) && (
               <section className="rounded-2xl border border-border bg-card p-4 space-y-3">
                 <h3 className="text-xs font-bold text-foreground flex items-center gap-1.5 m-0">
                   <Gift className="w-4 h-4" style={{ color: brandColor }} />

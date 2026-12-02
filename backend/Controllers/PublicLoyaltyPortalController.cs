@@ -82,6 +82,27 @@ public class PublicLoyaltyPortalController : ControllerBase
         return new ResolvedStoreLoyalty(tenant, settings, effectiveSlug, appName, brandHex, logoUrl);
     }
 
+    [HttpGet("{slug}/config")]
+    public async Task<ActionResult<ApiResponse<PublicLoyaltyConfigDto>>> GetConfig(
+        [FromRoute] string slug,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveStoreBySlugAsync(slug, ct);
+        if (resolved == null)
+        {
+            return NotFound(ApiResponse<PublicLoyaltyConfigDto>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+
+        return Ok(ApiResponse<PublicLoyaltyConfigDto>.Ok(new PublicLoyaltyConfigDto
+        {
+            IsEnabled = resolved.Settings.IsLoyaltyEnabled,
+            IsRewardsCatalogEnabled = resolved.Settings.IsLoyaltyEnabled && resolved.Settings.IsRewardsCatalogEnabled,
+            StoreName = resolved.Tenant.Name,
+            StoreLogoUrl = resolved.LogoUrl,
+            BrandColorHex = resolved.BrandColorHex
+        }));
+    }
+
     [HttpGet("{slug}/portal")]
     public async Task<ActionResult<ApiResponse<PublicLoyaltyPortalDto>>> GetPortal(
         [FromRoute] string slug,
@@ -93,24 +114,27 @@ public class PublicLoyaltyPortalController : ControllerBase
             return NotFound(ApiResponse<PublicLoyaltyPortalDto>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
         }
 
-        var rewards = await _context.LoyaltyRewards
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(r => r.TenantId == resolved.Tenant.Id && r.IsActive)
-            .OrderBy(r => r.DisplayOrder)
-            .ThenBy(r => r.PointsCost)
-            .Select(r => new PublicLoyaltyRewardItemDto
-            {
-                Id = r.Id,
-                Title = r.Title,
-                Description = r.Description,
-                ImageUrl = r.ImageUrl,
-                PointsCost = r.PointsCost,
-                InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
-                    .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == resolved.Tenant.Id && ws.ProductId == r.ProductId.Value)
-                    .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
-            })
-            .ToListAsync(ct);
+        var isRewardsCatalogEnabled = resolved.Settings.IsLoyaltyEnabled && resolved.Settings.IsRewardsCatalogEnabled;
+        var rewards = isRewardsCatalogEnabled
+            ? await _context.LoyaltyRewards
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.TenantId == resolved.Tenant.Id && r.IsActive)
+                .OrderBy(r => r.DisplayOrder)
+                .ThenBy(r => r.PointsCost)
+                .Select(r => new PublicLoyaltyRewardItemDto
+                {
+                    Id = r.Id,
+                    Title = r.Title,
+                    Description = r.Description,
+                    ImageUrl = r.ImageUrl,
+                    PointsCost = r.PointsCost,
+                    InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
+                        .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == resolved.Tenant.Id && ws.ProductId == r.ProductId.Value)
+                        .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
+                })
+                .ToListAsync(ct)
+            : new List<PublicLoyaltyRewardItemDto>();
 
         return Ok(ApiResponse<PublicLoyaltyPortalDto>.Ok(new PublicLoyaltyPortalDto
         {
@@ -120,6 +144,7 @@ public class PublicLoyaltyPortalController : ControllerBase
             LogoUrl = resolved.LogoUrl,
             BrandColorHex = resolved.BrandColorHex,
             IsEnabled = resolved.Settings.IsLoyaltyEnabled,
+            IsRewardsCatalogEnabled = isRewardsCatalogEnabled,
             WelcomeBonusPoints = resolved.Settings.WelcomeBonusPoints,
             MinRedeemablePoints = resolved.Settings.MinRedeemablePoints,
             PointsRedemptionUnit = resolved.Settings.PointsRedemptionUnit,
@@ -228,6 +253,10 @@ public class PublicLoyaltyPortalController : ControllerBase
         if (resolved == null)
         {
             return NotFound(ApiResponse<object>.Fail("ERR_LOYALTY_PORTAL_NOT_FOUND", "LOYALTY"));
+        }
+        if (!resolved.Settings.IsLoyaltyEnabled)
+        {
+            return StatusCode(403, ApiResponse<object>.Fail("ERR_LOYALTY_SYSTEM_DISABLED", "LOYALTY"));
         }
         if (string.IsNullOrWhiteSpace(request.Endpoint) ||
             !request.Endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
@@ -400,7 +429,7 @@ public class PublicLoyaltyPortalController : ControllerBase
         }
         if (!resolved.Settings.IsLoyaltyEnabled)
         {
-            return BadRequest(ApiResponse<CheckPhoneResponseDto>.Fail("ERR_LOYALTY_DISABLED", "LOYALTY"));
+            return StatusCode(403, ApiResponse<CheckPhoneResponseDto>.Fail("ERR_LOYALTY_SYSTEM_DISABLED", "LOYALTY"));
         }
 
         var normalizedPhone = NormalizeIraqPhone(request.Phone);
@@ -442,7 +471,7 @@ public class PublicLoyaltyPortalController : ControllerBase
         }
         if (!resolved.Settings.IsLoyaltyEnabled)
         {
-            return BadRequest(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_DISABLED", "LOYALTY"));
+            return StatusCode(403, ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_SYSTEM_DISABLED", "LOYALTY"));
         }
 
         var normalizedPhone = NormalizeIraqPhone(request.Phone);
@@ -595,7 +624,7 @@ public class PublicLoyaltyPortalController : ControllerBase
         }
         if (!resolved.Settings.IsLoyaltyEnabled)
         {
-            return BadRequest(ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_DISABLED", "LOYALTY"));
+            return StatusCode(403, ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_SYSTEM_DISABLED", "LOYALTY"));
         }
 
         var normalizedPhone = NormalizeIraqPhone(request.Phone);
@@ -724,24 +753,27 @@ public class PublicLoyaltyPortalController : ControllerBase
             })
             .ToListAsync(ct);
 
-        var rewards = await _context.LoyaltyRewards
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(r => r.TenantId == tenantId && r.IsActive)
-            .OrderBy(r => r.DisplayOrder)
-            .ThenBy(r => r.PointsCost)
-            .Select(r => new PublicLoyaltyRewardItemDto
-            {
-                Id = r.Id,
-                Title = r.Title,
-                Description = r.Description,
-                ImageUrl = r.ImageUrl,
-                PointsCost = r.PointsCost,
-                InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
-                    .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == tenantId && ws.ProductId == r.ProductId.Value)
-                    .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
-            })
-            .ToListAsync(ct);
+        var isRewardsCatalogEnabled = resolved.Settings.IsLoyaltyEnabled && resolved.Settings.IsRewardsCatalogEnabled;
+        var rewards = isRewardsCatalogEnabled
+            ? await _context.LoyaltyRewards
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.TenantId == tenantId && r.IsActive)
+                .OrderBy(r => r.DisplayOrder)
+                .ThenBy(r => r.PointsCost)
+                .Select(r => new PublicLoyaltyRewardItemDto
+                {
+                    Id = r.Id,
+                    Title = r.Title,
+                    Description = r.Description,
+                    ImageUrl = r.ImageUrl,
+                    PointsCost = r.PointsCost,
+                    InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
+                        .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == tenantId && ws.ProductId == r.ProductId.Value)
+                        .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
+                })
+                .ToListAsync(ct)
+            : new List<PublicLoyaltyRewardItemDto>();
 
         var currencyEquivalent = resolved.Settings.PointsRedemptionUnit > 0m
             ? Math.Round((customer.LoyaltyPointsBalance / resolved.Settings.PointsRedemptionUnit) * resolved.Settings.CurrencyValuePerUnit, 4)
@@ -769,6 +801,7 @@ public class PublicLoyaltyPortalController : ControllerBase
                 LoyaltyPointsBalance = customer.LoyaltyPointsBalance,
                 PendingLoyaltyPointsBalance = customer.PendingLoyaltyPointsBalance,
                 IsLoyaltyEnabled = resolved.Settings.IsLoyaltyEnabled,
+                IsRewardsCatalogEnabled = isRewardsCatalogEnabled,
                 RecentTransactions = recentTxs,
                 ActiveVouchers = activeVouchers,
                 Rewards = rewards
@@ -822,24 +855,27 @@ public class PublicLoyaltyPortalController : ControllerBase
             })
             .ToListAsync(ct);
 
-        var rewards = await _context.LoyaltyRewards
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(r => r.TenantId == tenantId && r.IsActive)
-            .OrderBy(r => r.DisplayOrder)
-            .ThenBy(r => r.PointsCost)
-            .Select(r => new PublicLoyaltyRewardItemDto
-            {
-                Id = r.Id,
-                Title = r.Title,
-                Description = r.Description,
-                ImageUrl = r.ImageUrl,
-                PointsCost = r.PointsCost,
-                InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
-                    .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == tenantId && ws.ProductId == r.ProductId.Value)
-                    .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
-            })
-            .ToListAsync(ct);
+        var isRewardsCatalogEnabled = resolved.Settings.IsLoyaltyEnabled && resolved.Settings.IsRewardsCatalogEnabled;
+        var rewards = isRewardsCatalogEnabled
+            ? await _context.LoyaltyRewards
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.TenantId == tenantId && r.IsActive)
+                .OrderBy(r => r.DisplayOrder)
+                .ThenBy(r => r.PointsCost)
+                .Select(r => new PublicLoyaltyRewardItemDto
+                {
+                    Id = r.Id,
+                    Title = r.Title,
+                    Description = r.Description,
+                    ImageUrl = r.ImageUrl,
+                    PointsCost = r.PointsCost,
+                    InStock = r.ProductId == null || _context.WarehouseStocks.IgnoreQueryFilters()
+                        .Where(ws => ws.Warehouse != null && ws.Warehouse.TenantId == tenantId && ws.ProductId == r.ProductId.Value)
+                        .Sum(ws => ws.Quantity - ws.ReservedQuantity) > 0
+                })
+                .ToListAsync(ct)
+            : new List<PublicLoyaltyRewardItemDto>();
 
         var currencyEquivalent = resolved.Settings.PointsRedemptionUnit > 0m
             ? Math.Round((customer.LoyaltyPointsBalance / resolved.Settings.PointsRedemptionUnit) * resolved.Settings.CurrencyValuePerUnit, 4)
@@ -867,6 +903,7 @@ public class PublicLoyaltyPortalController : ControllerBase
                 LoyaltyPointsBalance = customer.LoyaltyPointsBalance,
                 PendingLoyaltyPointsBalance = customer.PendingLoyaltyPointsBalance,
                 IsLoyaltyEnabled = resolved.Settings.IsLoyaltyEnabled,
+                IsRewardsCatalogEnabled = isRewardsCatalogEnabled,
                 RecentTransactions = recentTxs,
                 ActiveVouchers = activeVouchers,
                 Rewards = rewards

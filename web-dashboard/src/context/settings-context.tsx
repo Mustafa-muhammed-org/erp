@@ -6,7 +6,7 @@ import { PaymentMethodDef, isPaymentMethodAllowedForCountry, getAllowedPaymentMe
 import { getTranslation, setLocaleCookie } from '../lib/i18n';
 import { toLatinDigits } from '../lib/formatters';
 import { initializeGlobalNumeralConverter } from '../utils/arabicNumeralConverter';
-import { getStoredLang, saveStoredLang } from '../services/storageService';
+import { getStoredLang, saveStoredLang, saveStoredLoyaltySettings } from '../services/storageService';
 import { 
   CurrencyConfig, 
   CompanyFinancialSettings, 
@@ -61,6 +61,7 @@ export interface ScaleSettings {
 
 export interface LoyaltySettings {
   isLoyaltyEnabled: boolean;
+  isRewardsCatalogEnabled?: boolean;
   profitUnitAmount: number;
   pointsEarnedPerUnit: number;
   pointsRedemptionUnit: number;
@@ -193,6 +194,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   openCashDrawerOnCashSale: true,
   loyaltySettings: {
     isLoyaltyEnabled: true,
+    isRewardsCatalogEnabled: true,
     profitUnitAmount: 1000,
     pointsEarnedPerUnit: 10,
     pointsRedemptionUnit: 100,
@@ -346,6 +348,46 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     applyDomUpdates(effectiveLanguage, effectiveTheme);
   }, [effectiveLanguage, effectiveTheme, applyDomUpdates]);
+
+  // Sync live loyalty settings from server when authenticated
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const token = localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token');
+    if (!token) return;
+    let active = true;
+    fetch('/api/loyalty/settings', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((remote) => {
+        if (!active || !remote || typeof remote.profitUnitAmount !== 'number') return;
+        const syncedLoyalty: LoyaltySettings = {
+          isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+          isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+          profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+          pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+          pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+          currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+          minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+          publicSlug: remote.publicSlug ?? undefined,
+          appDisplayName: remote.appDisplayName ?? undefined,
+          logoUrl: remote.logoUrl ?? undefined,
+          brandColorHex: remote.brandColorHex || '#2563EB',
+          welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+          requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+          installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+            ? remote.installmentPointsPolicy
+            : 'FreezeUntilPaid'
+        };
+        saveStoredLoyaltySettings(syncedLoyalty);
+        setSettings((prev) => ({
+          ...prev,
+          loyaltySettings: syncedLoyalty
+        }));
+      })
+      .catch(() => { /* ignore background sync failure on anonymous routes */ });
+    return () => { active = false; };
+  }, []);
 
   // Server Background Sync
   const syncWithServer = async (updated: UserSettings, lang: string) => {

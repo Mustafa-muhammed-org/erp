@@ -472,6 +472,7 @@ export default function PublicLoyaltyCardPage({
             )}
 
             {/* 4A. What You Can Buy Now: Available With Your Points */}
+            {card.isRewardsCatalogEnabled !== false && (
             <section className="space-y-2.5">
               <h2 className="m-0 text-sm font-bold text-foreground flex items-center gap-2">
                 <Sparkles size={16} className="text-emerald-500" />
@@ -535,9 +536,10 @@ export default function PublicLoyaltyCardPage({
                 </div>
               )}
             </section>
+            )}
 
             {/* 4B. Almost Within Reach */}
-            {upcomingRewards.length > 0 && (
+            {card.isRewardsCatalogEnabled !== false && upcomingRewards.length > 0 && (
               <section className="space-y-2.5">
                 <h2 className="m-0 text-sm font-bold text-foreground flex items-center gap-2">
                   <Award size={16} className="text-amber-500" />

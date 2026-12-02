@@ -3,6 +3,7 @@ import {
   getStoredCustomers,
   saveStoredCustomers,
   getStoredLoyaltySettings,
+  saveStoredLoyaltySettings,
   getStoredLoyaltyTransactions,
   calculateLoyaltyCurrencyEquivalent,
   adjustCustomerLoyaltyPointsLocally,
@@ -25,6 +26,8 @@ import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
+import { Switch } from '../ui/switch';
+import { toast } from 'sonner';
 import {
   Users,
   Award,
@@ -71,8 +74,9 @@ interface CustomersLoyaltyViewProps {
 
 export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps) {
   const isAr = lang === 'ar';
-  const { formatMoney, settings } = useSettings();
+  const { formatMoney, settings, updateSetting } = useSettings();
   const lTr = (key: string, fallback?: string) => getTranslation(lang, `ui.loyalty.${key}`, fallback);
+  const [isTogglingLoyalty, setIsTogglingLoyalty] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'directory' | 'history' | 'rewards'>('directory');
   const [customers, setCustomers] = useState<CustomerRecord[]>(() => getStoredCustomers());
@@ -116,6 +120,47 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
   useEffect(() => {
     setLoyaltySettings(settings.loyaltySettings || getStoredLoyaltySettings());
   }, [settings.loyaltySettings]);
+
+  const handleToggleLoyaltySwitch = async (patch: { isEnabled?: boolean; isRewardsCatalogEnabled?: boolean }) => {
+    if (isTogglingLoyalty) return;
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+      : null;
+    if (!token) return;
+    setIsTogglingLoyalty(true);
+    try {
+      const res = await fetch('/api/loyalty/settings/toggle', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(patch)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
+        toast.error(getTranslation(lang, `errors.ERR.LOYALTY.${code}`, getTranslation(lang, `errors.${code}`, code)));
+        return;
+      }
+      const remote = json?.data ?? json;
+      const updated: LoyaltySettingsConfig = {
+        ...loyaltySettings,
+        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : (patch.isEnabled ?? loyaltySettings.isLoyaltyEnabled),
+        isRewardsCatalogEnabled: remote?.isRewardsCatalogEnabled !== undefined
+          ? Boolean(remote.isRewardsCatalogEnabled)
+          : (patch.isRewardsCatalogEnabled ?? loyaltySettings.isRewardsCatalogEnabled ?? true),
+      };
+      setLoyaltySettings(updated);
+      saveStoredLoyaltySettings(updated);
+      await updateSetting('loyaltySettings', updated);
+      toast.success(getTranslation(lang, 'loyalty.toggle.toggleSaved'));
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsTogglingLoyalty(false);
+    }
+  };
 
   // Sync live backend customers & immutable loyalty ledger when online
   useEffect(() => {
@@ -576,6 +621,7 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
           <button
             type="button"
             className="btn-clean-secondary"
+            disabled={!loyaltySettings.isLoyaltyEnabled}
             onClick={() => setIsNotifyModalOpen(true)}
           >
             <Bell size={15} />
@@ -590,6 +636,70 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
             <span>{isAr ? 'إضافة عميل جديد' : 'New Customer'}</span>
           </button>
         </div>
+      </div>
+
+      {/* Master Loyalty & Rewards Status Card */}
+      <div className="mb-4 rounded-2xl border border-border bg-card p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+              <Award size={18} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-foreground m-0">
+                  {getTranslation(lang, 'loyalty.toggle.headerTitle')}
+                </h3>
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                    loyaltySettings.isLoyaltyEnabled
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                      : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                  }`}
+                >
+                  {loyaltySettings.isLoyaltyEnabled
+                    ? getTranslation(lang, 'loyalty.toggle.statusEnabled')
+                    : getTranslation(lang, 'loyalty.toggle.statusPaused')}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground m-0 mt-0.5">
+                {getTranslation(lang, 'loyalty.toggle.masterDesc')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                {getTranslation(lang, 'loyalty.toggle.masterLabel')}
+              </span>
+              <Switch
+                checked={loyaltySettings.isLoyaltyEnabled}
+                disabled={isTogglingLoyalty}
+                onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isEnabled: checked })}
+                aria-label={getTranslation(lang, 'loyalty.toggle.masterLabel')}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                {getTranslation(lang, 'loyalty.toggle.catalogLabel')}
+              </span>
+              <Switch
+                checked={loyaltySettings.isRewardsCatalogEnabled !== false}
+                disabled={isTogglingLoyalty || !loyaltySettings.isLoyaltyEnabled}
+                onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isRewardsCatalogEnabled: checked })}
+                aria-label={getTranslation(lang, 'loyalty.toggle.catalogLabel')}
+              />
+            </div>
+          </div>
+        </div>
+
+        {!loyaltySettings.isLoyaltyEnabled && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
+            <AlertCircle size={15} className="shrink-0" />
+            <span>{getTranslation(lang, 'loyalty.toggle.pausedBanner')}</span>
+          </div>
+        )}
       </div>
 
       {/* 4 KPI Cards */}

@@ -84,6 +84,7 @@ import {
   getMaxAllowedCartQuantity,
   getStoredCustomers,
   getStoredLoyaltySettings,
+  saveStoredLoyaltySettings,
   calculateLoyaltyCurrencyEquivalent,
   calculateProfitBasedEarnedPoints,
   resolveProductUnitCost,
@@ -208,7 +209,7 @@ export default function PosTerminalView({
   onInvoiceUpdated
 }: PosTerminalViewProps) {
   const isAr = lang === 'ar';
-  const { tenantCountryCode, isMethodAllowed, formatMoney, currencySymbol, exchangeRate, settings, t } = useSettings();
+  const { tenantCountryCode, isMethodAllowed, formatMoney, currencySymbol, exchangeRate, settings, updateSetting, t } = useSettings();
   const { hasPermission } = usePermissions(currentUser ?? undefined);
   const canOverridePriceFloor = hasPermission('pos.price.override');
   const isIraqTenant = tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ';
@@ -734,6 +735,48 @@ export default function PosTerminalView({
   };
 
   const loyaltySettings = useMemo(() => settings.loyaltySettings || getStoredLoyaltySettings(), [settings.loyaltySettings]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const token = localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token');
+    if (!token) return;
+    let active = true;
+    fetch('/api/loyalty/settings', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((remote) => {
+        if (!active || !remote || typeof remote.profitUnitAmount !== 'number') return;
+        const synced = {
+          isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+          isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+          profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+          pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+          pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+          currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+          minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+          publicSlug: remote.publicSlug ?? undefined,
+          appDisplayName: remote.appDisplayName ?? undefined,
+          logoUrl: remote.logoUrl ?? undefined,
+          brandColorHex: remote.brandColorHex || '#2563EB',
+          welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+          requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+          installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+            ? (remote.installmentPointsPolicy as 'NoPoints' | 'Immediate')
+            : ('FreezeUntilPaid' as const)
+        };
+        saveStoredLoyaltySettings(synced);
+        void updateSetting('loyaltySettings', synced);
+      })
+      .catch(() => { /* ignore transient sync error */ });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!loyaltySettings.isLoyaltyEnabled && redeemPoints !== 0) {
+      setRedeemPoints(0);
+    }
+  }, [loyaltySettings.isLoyaltyEnabled, redeemPoints]);
   const selectedCustomerObj = useMemo(() => {
     if (!selectedCustomerId) return null;
     return customersList.find(c => c && c.id === selectedCustomerId) || null;
@@ -1325,7 +1368,7 @@ export default function PosTerminalView({
             cashierId: activeShift.terminalId,
             cashierName: effectiveCashierName,
             paymentMethod: method,
-            redeemPoints,
+            redeemPoints: loyaltySettings.isLoyaltyEnabled ? redeemPoints : 0,
             applyPointsPolicy,
             customerLoyaltyPin: customerLoyaltyPin || undefined,
             items: resolvedCartItems.map(it => {
@@ -1418,7 +1461,7 @@ export default function PosTerminalView({
         totalDiscount,
         taxAmount: tax,
         grandTotal: grandTotal + loyaltyDiscountAmount,
-        redeemPoints
+        redeemPoints: loyaltySettings.isLoyaltyEnabled ? redeemPoints : 0
       });
 
       if (setProducts) {
@@ -1649,7 +1692,7 @@ export default function PosTerminalView({
         const msg = getTranslation(lang, 'ui.loyalty.insufficientPointsError');
         setStockError(msg);
         showPaymentToast(msg, 4000);
-      } else if (err.message?.includes('ERR_LOYALTY_DISABLED')) {
+      } else if (err.message?.includes('ERR_LOYALTY_SYSTEM_DISABLED') || err.message?.includes('ERR_LOYALTY_DISABLED')) {
         const msg = getTranslation(lang, 'ui.loyalty.loyaltyDisabledError');
         setStockError(msg);
         showPaymentToast(msg, 4000);
@@ -2478,7 +2521,7 @@ export default function PosTerminalView({
               formatMoney={formatMoney}
               compact
             />
-            {!isWalkInCustomer && pendingCustomerVouchers.length > 0 && (
+            {loyaltySettings.isLoyaltyEnabled && !isWalkInCustomer && pendingCustomerVouchers.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -2506,7 +2549,7 @@ export default function PosTerminalView({
                 </span>
               </button>
             )}
-            {!isWalkInCustomer && selectedCustomerObj?.loyaltyCardToken && (
+            {loyaltySettings.isLoyaltyEnabled && !isWalkInCustomer && selectedCustomerObj?.loyaltyCardToken && (
               <button
                 type="button"
                 onClick={() => setDigitalCardCustomer(selectedCustomerObj)}
@@ -3106,7 +3149,7 @@ export default function PosTerminalView({
                   )}
 
                   {/* Per-invoice Installment Loyalty Points Policy */}
-                  {!editingInvoice && selectedCustomerId && !isWalkInCustomer && (
+                  {loyaltySettings.isLoyaltyEnabled && !editingInvoice && selectedCustomerId && !isWalkInCustomer && (
                     <div className="mb-2.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-muted/40 border border-border">
                       <span className="text-[11px] font-semibold text-muted-foreground">
                         {getTranslation(lang, 'posDrafts.installmentPointsPolicyLabel')}

@@ -294,6 +294,30 @@ public class SalesReturnService : ISalesReturnService
                     : $"{matchedSoldSerial.Notes} | RMA {rmaRecord.RmaNumber} ({normalizedDecision})";
             }
 
+            if (normalizedDecision == "SENT_TO_MAINTENANCE")
+            {
+                var nowOffset = DateTimeOffset.UtcNow;
+                _context.DefectiveItems.Add(new DefectiveItem
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = rmaRecord.TenantId ?? _context.CurrentTenantId,
+                    ProductId = rmaRecord.ProductId,
+                    WarehouseId = targetWarehouse.Id,
+                    RmaReturnId = rmaRecord.Id,
+                    Sku = rmaRecord.Sku,
+                    ProductName = rmaRecord.ProductName,
+                    SerialNumber = string.IsNullOrWhiteSpace(rmaRecord.SerialNumber) ? null : rmaRecord.SerialNumber,
+                    SourceType = DefectiveItemSourceTypes.ReturnWarranty,
+                    Quantity = rmaRecord.ReturnQuantity,
+                    Reason = string.IsNullOrWhiteSpace(rmaRecord.ReturnReason) ? rmaRecord.RmaNumber : rmaRecord.ReturnReason,
+                    Status = DefectiveItemStatuses.Defective,
+                    Notes = $"RMA {rmaRecord.RmaNumber} ({rmaRecord.InvoiceNumber})",
+                    CreatedBy = effectiveActor,
+                    CreatedAt = nowOffset,
+                    UpdatedAt = nowOffset
+                });
+            }
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 

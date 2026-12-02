@@ -114,6 +114,7 @@ builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddScoped<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
+builder.Services.AddScoped<IDefectiveItemsService, DefectiveItemsService>();
 
 // JWT Authentication Configuration
 var signingKey = JwtKeyHelper.CreateSymmetricKey(builder.Configuration);
@@ -701,6 +702,8 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("40_installment_loyalty_and_returns.sql");
                 RunScriptSafe("41_tenant_scoped_customers_code.sql");
                 RunScriptSafe("42_tenant_tax_settings.sql");
+                RunScriptSafe("43_loyalty_rewards_catalog_toggle.sql");
+                RunScriptSafe("44_defective_items_quarantine.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

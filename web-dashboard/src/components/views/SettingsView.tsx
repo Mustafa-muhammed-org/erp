@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import LoyaltyWhiteLabelBrandingPanel from '../LoyaltyWhiteLabelBrandingPanel';
+import { Switch } from '../ui/switch';
 import {
   Settings,
   Percent,
@@ -414,6 +415,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
         if (remote && typeof remote.profitUnitAmount === 'number') {
           const synced: LoyaltySettings = {
             isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+            isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
             profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
             pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
             pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
@@ -457,6 +459,50 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       .catch(() => {});
   }, []);
 
+  const [isTogglingLoyalty, setIsTogglingLoyalty] = useState(false);
+
+  const handleToggleLoyaltySwitch = async (patch: { isEnabled?: boolean; isRewardsCatalogEnabled?: boolean }) => {
+    if (isTogglingLoyalty) return;
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+      : null;
+    if (!token) return;
+    setIsTogglingLoyalty(true);
+    const uiLang = effectiveLanguage === 'en' ? 'en' : 'ar';
+    try {
+      const res = await fetch('/api/loyalty/settings/toggle', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(patch)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
+        toast.error(getTranslation(uiLang, `errors.ERR.LOYALTY.${code}`, getTranslation(uiLang, `errors.${code}`, code)));
+        return;
+      }
+      const remote = json?.data ?? json;
+      const updated: LoyaltySettings = {
+        ...loyaltyForm,
+        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : (patch.isEnabled ?? loyaltyForm.isLoyaltyEnabled),
+        isRewardsCatalogEnabled: remote?.isRewardsCatalogEnabled !== undefined
+          ? Boolean(remote.isRewardsCatalogEnabled)
+          : (patch.isRewardsCatalogEnabled ?? loyaltyForm.isRewardsCatalogEnabled ?? true),
+      };
+      setLoyaltyForm(updated);
+      saveStoredLoyaltySettings(updated);
+      await updateSetting('loyaltySettings', updated);
+      toast.success(getTranslation(uiLang, 'loyalty.toggle.toggleSaved'));
+    } catch {
+      toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsTogglingLoyalty(false);
+    }
+  };
+
   const handleSaveLoyaltySettings = async () => {
     if (
       loyaltyForm.profitUnitAmount <= 0 ||
@@ -495,6 +541,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
         if (json && typeof json.profitUnitAmount === 'number') {
           savedSettings = {
             ...loyaltyForm,
+            isLoyaltyEnabled: json.isLoyaltyEnabled !== undefined ? Boolean(json.isLoyaltyEnabled) : loyaltyForm.isLoyaltyEnabled,
+            isRewardsCatalogEnabled: json.isRewardsCatalogEnabled !== undefined ? Boolean(json.isRewardsCatalogEnabled) : (loyaltyForm.isRewardsCatalogEnabled ?? true),
             publicSlug: json.publicSlug ?? loyaltyForm.publicSlug,
             appDisplayName: json.appDisplayName ?? loyaltyForm.appDisplayName,
             logoUrl: json.logoUrl ?? loyaltyForm.logoUrl,
@@ -2048,6 +2096,74 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
 
         return (
           <div className="space-y-5">
+            {/* Master Loyalty & Rewards Status Card */}
+            <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-bold text-foreground m-0">
+                        {getTranslation(uiLang, 'loyalty.toggle.headerTitle')}
+                      </h3>
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                          loyaltyForm.isLoyaltyEnabled
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                            : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                        }`}
+                      >
+                        {loyaltyForm.isLoyaltyEnabled
+                          ? getTranslation(uiLang, 'loyalty.toggle.statusEnabled')
+                          : getTranslation(uiLang, 'loyalty.toggle.statusPaused')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground m-0 mt-0.5">
+                      {getTranslation(uiLang, 'loyalty.toggle.masterDesc')}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    {getTranslation(uiLang, 'loyalty.toggle.masterLabel')}
+                  </span>
+                  <Switch
+                    checked={loyaltyForm.isLoyaltyEnabled}
+                    disabled={isTogglingLoyalty}
+                    onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isEnabled: checked })}
+                    aria-label={getTranslation(uiLang, 'loyalty.toggle.masterLabel')}
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-border/70 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-foreground m-0">
+                    {getTranslation(uiLang, 'loyalty.toggle.catalogLabel')}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground m-0 mt-0.5">
+                    {getTranslation(uiLang, 'loyalty.toggle.catalogDesc')}
+                  </p>
+                </div>
+                <Switch
+                  checked={loyaltyForm.isRewardsCatalogEnabled !== false}
+                  disabled={isTogglingLoyalty || !loyaltyForm.isLoyaltyEnabled}
+                  onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isRewardsCatalogEnabled: checked })}
+                  aria-label={getTranslation(uiLang, 'loyalty.toggle.catalogLabel')}
+                />
+              </div>
+
+              {!loyaltyForm.isLoyaltyEnabled && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{getTranslation(uiLang, 'loyalty.toggle.pausedBanner')}</span>
+                </div>
+              )}
+            </div>
+
+            <div className={!loyaltyForm.isLoyaltyEnabled ? 'opacity-60 pointer-events-none select-none transition-opacity' : 'transition-opacity'}>
             <SectionCard
               icon={<Award className="w-4 h-4" />}
               title={lTr('sectionTitle')}
@@ -2055,14 +2171,6 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               <p className="text-xs text-muted-foreground leading-relaxed m-0">
                 {lTr('sectionSubtitle')}
               </p>
-
-              <SwitchRow
-                title={lTr('enabledLabel')}
-                description={lTr('enabledDesc')}
-                checked={loyaltyForm.isLoyaltyEnabled}
-                onToggle={() => setLoyaltyForm(prev => ({ ...prev, isLoyaltyEnabled: !prev.isLoyaltyEnabled }))}
-                isAr={isAr}
-              />
 
               <SwitchRow
                 title={lTr('requirePinOnPosLabel')}
@@ -2196,6 +2304,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                 </button>
               </div>
             </SectionCard>
+            </div>
           </div>
         );
       })()}

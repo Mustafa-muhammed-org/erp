@@ -16,6 +16,7 @@ public interface ILoyaltyService
 {
     Task<LoyaltySettingsDto> GetSettingsAsync(CancellationToken ct = default);
     Task<LoyaltySettingsDto> UpdateSettingsAsync(UpdateLoyaltySettingsRequestDto request, string actorName, CancellationToken ct = default);
+    Task<LoyaltySettingsDto> ToggleSettingsAsync(ToggleLoyaltySettingsRequestDto request, string actorName, CancellationToken ct = default);
     Task<CustomerLoyaltySummaryDto?> GetCustomerLoyaltySummaryAsync(Guid customerId, CancellationToken ct = default);
     Task<List<LoyaltyTransactionDto>> GetTransactionsAsync(Guid? customerId = null, int limit = 100, CancellationToken ct = default);
     Task<LoyaltyTransactionDto> AdjustPointsManuallyAsync(LoyaltyManualAdjustmentDto request, string actorName, CancellationToken ct = default);
@@ -120,6 +121,8 @@ public class LoyaltyService : ILoyaltyService
             .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
 
         var now = DateTime.UtcNow;
+        var prevIsEnabled = existing?.IsLoyaltyEnabled ?? true;
+        var prevCatalogEnabled = existing?.IsRewardsCatalogEnabled ?? true;
         if (existing == null)
         {
             existing = new LoyaltySettings
@@ -127,6 +130,7 @@ public class LoyaltyService : ILoyaltyService
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
                 IsLoyaltyEnabled = request.IsLoyaltyEnabled,
+                IsRewardsCatalogEnabled = request.IsRewardsCatalogEnabled ?? true,
                 ProfitUnitAmount = request.ProfitUnitAmount,
                 PointsEarnedPerUnit = request.PointsEarnedPerUnit,
                 PointsRedemptionUnit = request.PointsRedemptionUnit,
@@ -148,6 +152,10 @@ public class LoyaltyService : ILoyaltyService
         else
         {
             existing.IsLoyaltyEnabled = request.IsLoyaltyEnabled;
+            if (request.IsRewardsCatalogEnabled.HasValue)
+            {
+                existing.IsRewardsCatalogEnabled = request.IsRewardsCatalogEnabled.Value;
+            }
             existing.ProfitUnitAmount = request.ProfitUnitAmount;
             existing.PointsEarnedPerUnit = request.PointsEarnedPerUnit;
             existing.PointsRedemptionUnit = request.PointsRedemptionUnit;
@@ -170,18 +178,25 @@ public class LoyaltyService : ILoyaltyService
             existing.UpdatedAt = now;
         }
 
+        var toggleChanged = prevIsEnabled != existing.IsLoyaltyEnabled || prevCatalogEnabled != existing.IsRewardsCatalogEnabled;
         _context.AuditLogs.Add(new AuditLog
         {
             Id = Guid.NewGuid(),
             TenantId = tenantId,
             UserId = actorName,
             Username = actorName,
-            Action = "LOYALTY_SETTINGS_UPDATE",
+            Action = toggleChanged ? "LOYALTY_SETTINGS_TOGGLED" : "LOYALTY_SETTINGS_UPDATE",
             EntityName = "loyalty_settings",
             EntityId = existing.PublicSlug ?? existing.Id.ToString(),
+            OldValues = toggleChanged ? System.Text.Json.JsonSerializer.Serialize(new
+            {
+                isEnabled = prevIsEnabled,
+                isRewardsCatalogEnabled = prevCatalogEnabled
+            }) : null,
             NewValues = System.Text.Json.JsonSerializer.Serialize(new
             {
                 isLoyaltyEnabled = existing.IsLoyaltyEnabled,
+                isRewardsCatalogEnabled = existing.IsRewardsCatalogEnabled,
                 profitUnitAmount = existing.ProfitUnitAmount,
                 pointsEarnedPerUnit = existing.PointsEarnedPerUnit,
                 publicSlug = existing.PublicSlug,
@@ -192,6 +207,90 @@ public class LoyaltyService : ILoyaltyService
 
         await _context.SaveChangesAsync(ct);
         return MapSettingsToDto(existing);
+    }
+
+    public async Task<LoyaltySettingsDto> ToggleSettingsAsync(
+        ToggleLoyaltySettingsRequestDto request,
+        string actorName,
+        CancellationToken ct = default)
+    {
+        var tenantId = _tenantProvider.CurrentTenantId;
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var existing = await _context.LoyaltySettings
+                .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+
+            var now = DateTime.UtcNow;
+            var prevIsEnabled = existing?.IsLoyaltyEnabled ?? true;
+            var prevCatalogEnabled = existing?.IsRewardsCatalogEnabled ?? true;
+
+            if (existing == null)
+            {
+                var tenant = tenantId.HasValue
+                    ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
+                    : null;
+
+                existing = new LoyaltySettings
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId,
+                    IsLoyaltyEnabled = request.IsEnabled ?? true,
+                    IsRewardsCatalogEnabled = request.IsRewardsCatalogEnabled ?? true,
+                    PublicSlug = BuildSlugCandidate(tenant?.Slug, tenant?.Name) ?? "store-loyalty",
+                    AppDisplayName = NormalizeAppDisplayName(null, tenant?.Name ?? "Store"),
+                    LogoUrl = tenant?.LogoUrl,
+                    UpdatedBy = actorName,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                _context.LoyaltySettings.Add(existing);
+            }
+            else
+            {
+                if (request.IsEnabled.HasValue)
+                {
+                    existing.IsLoyaltyEnabled = request.IsEnabled.Value;
+                }
+                if (request.IsRewardsCatalogEnabled.HasValue)
+                {
+                    existing.IsRewardsCatalogEnabled = request.IsRewardsCatalogEnabled.Value;
+                }
+                existing.UpdatedBy = actorName;
+                existing.UpdatedAt = now;
+            }
+
+            _context.AuditLogs.Add(new AuditLog
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                UserId = actorName,
+                Username = actorName,
+                Action = "LOYALTY_SETTINGS_TOGGLED",
+                EntityName = "loyalty_settings",
+                EntityId = existing.PublicSlug ?? existing.Id.ToString(),
+                OldValues = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    isEnabled = prevIsEnabled,
+                    isRewardsCatalogEnabled = prevCatalogEnabled
+                }),
+                NewValues = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    isEnabled = existing.IsLoyaltyEnabled,
+                    isRewardsCatalogEnabled = existing.IsRewardsCatalogEnabled
+                }),
+                Timestamp = now
+            });
+
+            await _context.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return MapSettingsToDto(existing);
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            throw;
+        }
     }
 
     public async Task<CustomerLoyaltySummaryDto?> GetCustomerLoyaltySummaryAsync(Guid customerId, CancellationToken ct = default)
@@ -336,7 +435,7 @@ public class LoyaltyService : ILoyaltyService
         {
             if (!settings.IsLoyaltyEnabled)
             {
-                throw new ApplicationException("ERR_LOYALTY_DISABLED");
+                throw new ApplicationException("ERR_LOYALTY_SYSTEM_DISABLED");
             }
             if (isWalkIn)
             {
@@ -598,6 +697,7 @@ public class LoyaltyService : ILoyaltyService
     private static LoyaltySettingsDto MapSettingsToDto(LoyaltySettings entity) => new()
     {
         IsLoyaltyEnabled = entity.IsLoyaltyEnabled,
+        IsRewardsCatalogEnabled = entity.IsRewardsCatalogEnabled,
         ProfitUnitAmount = entity.ProfitUnitAmount,
         PointsEarnedPerUnit = entity.PointsEarnedPerUnit,
         PointsRedemptionUnit = entity.PointsRedemptionUnit,
@@ -650,8 +750,6 @@ public class LoyaltyService : ILoyaltyService
 
         // Send in-app + Web Push notification to the customer
         var tenantId = customer.TenantId ?? _tenantProvider.CurrentTenantId;
-        var settings = await _context.LoyaltySettings.AsNoTracking()
-            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
         var tenant = tenantId.HasValue
             ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
             : null;
@@ -752,6 +850,10 @@ public class LoyaltyService : ILoyaltyService
         var tenantId = _tenantProvider.CurrentTenantId;
         var settings = await _context.LoyaltySettings.AsNoTracking()
             .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        if (settings != null && !settings.IsLoyaltyEnabled)
+        {
+            throw new ApplicationException("ERR_LOYALTY_SYSTEM_DISABLED");
+        }
         var tenant = tenantId.HasValue
             ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
             : null;
@@ -916,6 +1018,12 @@ public class LoyaltyService : ILoyaltyService
         }
 
         var tenantId = _tenantProvider.CurrentTenantId;
+        var settings = await _context.LoyaltySettings.AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        if (settings != null && !settings.IsLoyaltyEnabled)
+        {
+            throw new ApplicationException("ERR_LOYALTY_SYSTEM_DISABLED");
+        }
         var isExplicit = string.Equals(request.SelectionMode, "ExplicitSelection", StringComparison.OrdinalIgnoreCase);
 
         if (isExplicit && request.CustomerIds != null && request.CustomerIds.Count > 0)
@@ -953,8 +1061,6 @@ public class LoyaltyService : ILoyaltyService
             throw new ApplicationException("ERR_NO_RECIPIENTS_SELECTED");
         }
 
-        var settings = await _context.LoyaltySettings.AsNoTracking()
-            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
         var tenant = tenantId.HasValue
             ? await _context.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId.Value, ct)
             : null;
