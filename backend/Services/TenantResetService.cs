@@ -758,13 +758,14 @@ public sealed class TenantResetService : ITenantResetService
         {
             await transaction.RollbackAsync(ct);
 
-            var pgEx = ex as PostgresException ?? ex.InnerException as PostgresException;
+            var pgEx = FindPostgresException(ex);
             _logger.LogError(
                 ex,
-                "Selective tenant reset failed for tenant {TenantId} at step {Step} (SqlState={SqlState}, Constraint={Constraint})",
+                "Selective tenant reset failed for tenant {TenantId} at step {Step} (SqlState={SqlState}, Table={Table}, Constraint={Constraint})",
                 tenantId,
                 step,
                 pgEx?.SqlState ?? "N/A",
+                pgEx?.TableName ?? "N/A",
                 pgEx?.ConstraintName ?? "N/A");
 
             var metadata = new Dictionary<string, object>
@@ -772,9 +773,17 @@ public sealed class TenantResetService : ITenantResetService
                 ["step"] = step,
                 ["sqlState"] = pgEx?.SqlState ?? ex.GetType().Name
             };
+            if (!string.IsNullOrWhiteSpace(pgEx?.TableName))
+            {
+                metadata["table"] = pgEx.TableName;
+            }
             if (!string.IsNullOrWhiteSpace(pgEx?.ConstraintName))
             {
                 metadata["constraint"] = pgEx.ConstraintName;
+            }
+            if (!string.IsNullOrWhiteSpace(pgEx?.MessageText))
+            {
+                metadata["detail"] = pgEx.MessageText;
             }
 
             return ApiResponse<SelectiveTenantResetSummaryDto>.Fail(
@@ -782,6 +791,19 @@ public sealed class TenantResetService : ITenantResetService
                 "SYSTEM",
                 metadata);
         }
+    }
+
+    private static PostgresException? FindPostgresException(Exception? ex)
+    {
+        while (ex != null)
+        {
+            if (ex is PostgresException pg)
+            {
+                return pg;
+            }
+            ex = ex.InnerException;
+        }
+        return null;
     }
 
     private async Task<bool> TableExistsAsync(string tableName, CancellationToken ct)

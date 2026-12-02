@@ -974,10 +974,12 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
         const baseMsg = resolveResetErrorMessage(json?.errorCode);
-        const step = json?.metadata?.step ? String(json.metadata.step) : '';
+        const step = json?.metadata?.step ? String(json.metadata.step) : `HTTP_${res.status}`;
         const sqlState = json?.metadata?.sqlState ? String(json.metadata.sqlState) : '';
-        const diag = step ? ` (${step}${sqlState ? `: ${sqlState}` : ''})` : '';
-        setResetErrorMsg(`${baseMsg}${diag}`);
+        const table = json?.metadata?.table ? String(json.metadata.table) : '';
+        const constraint = json?.metadata?.constraint ? String(json.metadata.constraint) : '';
+        const diagParts = [step, sqlState, table, constraint].filter(Boolean);
+        setResetErrorMsg(diagParts.length > 0 ? `${baseMsg} [${diagParts.join(' | ')}]` : baseMsg);
         return;
       }
 

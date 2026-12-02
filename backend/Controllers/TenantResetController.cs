@@ -54,25 +54,37 @@ public sealed class TenantResetController : ControllerBase
                             ?? User.FindFirst("username")?.Value
                             ?? callerUserId.ToString();
 
-        var result = await _tenantResetService.ExecuteSelectiveResetAsync(
-            tenantId,
-            callerUserId,
-            actorUsername,
-            request,
-            ct);
-
-        if (!result.Success)
+        try
         {
-            return result.ErrorCode switch
-            {
-                "ERR_FORBIDDEN_ACTION" => StatusCode(403, result),
-                "ERR_INVALID_PASSWORD" => StatusCode(403, result),
-                "ERR_UNAUTHORIZED" => Unauthorized(result),
-                "ERR_TENANT_RESET_FAILED" => StatusCode(500, result),
-                _ => BadRequest(result)
-            };
-        }
+            var result = await _tenantResetService.ExecuteSelectiveResetAsync(
+                tenantId,
+                callerUserId,
+                actorUsername,
+                request,
+                ct);
 
-        return Ok(result);
+            if (!result.Success)
+            {
+                return result.ErrorCode switch
+                {
+                    "ERR_FORBIDDEN_ACTION" => StatusCode(403, result),
+                    "ERR_INVALID_PASSWORD" => StatusCode(403, result),
+                    "ERR_UNAUTHORIZED" => Unauthorized(result),
+                    "ERR_TENANT_RESET_FAILED" => StatusCode(500, result),
+                    _ => BadRequest(result)
+                };
+            }
+
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            var meta = new Dictionary<string, object>
+            {
+                ["step"] = "controller_dispatch",
+                ["sqlState"] = ex.GetType().Name
+            };
+            return StatusCode(500, ApiResponse<SelectiveTenantResetSummaryDto>.Fail("ERR_TENANT_RESET_FAILED", "SYSTEM", meta));
+        }
     }
 }
