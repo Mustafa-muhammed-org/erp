@@ -229,6 +229,7 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
 
   // Slide-over inspection drawer & copy state
   const [inspectedEntry, setInspectedEntry] = useState<AuditLogEntry | null>(null);
+  const [showTechnicalMeta, setShowTechnicalMeta] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const pageSize = 20;
@@ -447,15 +448,26 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
 
     const candidates = [
       merged.BillNumber,
+      merged.billNumber,
       merged.VoucherNumber,
+      merged.voucherNumber,
       merged.InvoiceNumber,
+      merged.invoiceNumber,
       merged.ReceiptVoucherNumber,
       merged.BatchReference,
+      merged.ShiftCode,
+      merged.shiftCode,
       merged.CompanyName,
       merged.Title,
+      merged.title,
+      merged.Sku,
+      merged.sku,
+      merged.productName,
+      merged.ProductName,
+      merged.customerName,
+      merged.CustomerName,
       name,
-      code,
-      merged.Sku
+      code
     ];
     for (const c of candidates) {
       if (typeof c === 'string' && c.trim() && !UUID_REGEX.test(c.trim())) {
@@ -525,11 +537,23 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
       'paidamount',
       'remainingamount',
       'totalamount',
+      'paymentmethod',
+      'customername',
       'amount',
       'accounttype',
       'openingbalance',
       'quantity',
       'newquantity',
+      'minsellingprice',
+      'sellingprice',
+      'reason',
+      'sourcetype',
+      'productname',
+      'sku',
+      'isenabled',
+      'isloyaltyenabled',
+      'isrewardscatalogenabled',
+      'shiftcode',
       'status',
       'gridcols',
       'gridrows',
@@ -543,7 +567,16 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
       return priorityKeys.has(k.toLowerCase()) ? 0 : 1;
     };
 
-    const rows = rawKeys.map((k) => {
+    const rows = rawKeys
+      .filter((k) => {
+        const hasOld = Boolean(oldObj && k in oldObj);
+        const hasNew = Boolean(newObj && k in newObj);
+        const rawOld = hasOld ? oldObj![k] : null;
+        const rawNew = hasNew ? newObj![k] : null;
+        const bothEmptyArrays = Array.isArray(rawOld) && rawOld.length === 0 && Array.isArray(rawNew) && rawNew.length === 0;
+        return !bothEmptyArrays;
+      })
+      .map((k) => {
       const hasOld = Boolean(oldObj && k in oldObj);
       const hasNew = Boolean(newObj && k in newObj);
       const rawOld = hasOld ? oldObj![k] : null;
@@ -601,10 +634,13 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
     userFilter || moduleFilter !== 'ALL' || actionFilter !== 'ALL' || datePreset !== 'all' || dateFrom || dateTo || searchTerm
   );
 
-  const inspectedDiffs = useMemo(
-    () => (inspectedEntry ? extractDiffFields(inspectedEntry) : []),
-    [inspectedEntry, extractDiffFields]
-  );
+  const inspectedDiffs = useMemo(() => {
+    if (!inspectedEntry) return [];
+    const all = extractDiffFields(inspectedEntry);
+    if (showTechnicalMeta) return all;
+    const businessOnly = all.filter(d => !d.isTechnicalId);
+    return businessOnly.length > 0 ? businessOnly : all;
+  }, [inspectedEntry, extractDiffFields, showTechnicalMeta]);
 
   if (!isAuditAllowed) {
     return (
@@ -845,14 +881,19 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
                   const entityLabel = getEntityLabel(entry.entityName);
                   const entityRef = getHumanEntityReference(entry);
                   const diffRows = extractDiffFields(entry);
-                  const previewDiffs = diffRows.slice(0, 2);
-                  const remainingCount = Math.max(0, diffRows.length - 2);
+                  const businessDiffs = diffRows.filter(d => !d.isTechnicalId);
+                  const previewSource = businessDiffs.length > 0 ? businessDiffs : diffRows;
+                  const previewDiffs = previewSource.slice(0, 2);
+                  const remainingCount = Math.max(0, previewSource.length - previewDiffs.length);
                   const isCopied = copiedId === entry.id;
 
                   return (
                     <tr
                       key={entry.id}
-                      onClick={() => setInspectedEntry(entry)}
+                      onClick={() => {
+                        setShowTechnicalMeta(false);
+                        setInspectedEntry(entry);
+                      }}
                       className="hover:bg-muted/35 transition-colors align-middle cursor-pointer"
                     >
                       {/* Timestamp */}
@@ -950,11 +991,12 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  setShowTechnicalMeta(false);
                                   setInspectedEntry(entry);
                                 }}
                                 className="inline-flex items-center text-[11px] font-bold text-primary hover:underline cursor-pointer bg-transparent border-0 p-0"
                               >
-                                {t('showMoreDiffsBtn').replace('{count}', String(diffRows.length))}
+                                {t('showMoreDiffsBtn').replace('{count}', String(previewSource.length))}
                               </button>
                             )}
                           </div>
@@ -967,7 +1009,10 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          onClick={() => setInspectedEntry(entry)}
+                          onClick={() => {
+                            setShowTechnicalMeta(false);
+                            setInspectedEntry(entry);
+                          }}
                           title={t('inspectDetailsBtn')}
                           aria-label={t('inspectDetailsBtn')}
                           className="h-8 w-8 p-0 rounded-lg text-muted-foreground hover:text-primary hover:bg-primary/10"
@@ -1136,31 +1181,39 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
                 )}
               </div>
 
-              {/* Technical Audit Metadata */}
+              {/* Technical Audit Metadata (Collapsed by default so managers see business language first) */}
               <div className="space-y-2.5">
-                <h3 className="text-xs font-bold text-foreground m-0">{t('drawer.technicalSection')}</h3>
-                <div className="rounded-xl border border-border bg-muted/20 divide-y divide-border/60 text-xs">
-                  <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground font-medium">{t('drawer.recordUuid')}</span>
-                    <span dir="ltr" className="tabular-nums font-medium text-foreground select-all">{inspectedEntry.id}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowTechnicalMeta(prev => !prev)}
+                  className="text-xs font-semibold text-muted-foreground hover:text-foreground underline cursor-pointer bg-transparent border-0 p-0"
+                >
+                  {showTechnicalMeta ? t('drawer.hideTechnicalBtn') : t('drawer.showTechnicalBtn')}
+                </button>
+                {showTechnicalMeta && (
+                  <div className="rounded-xl border border-border bg-muted/20 divide-y divide-border/60 text-xs">
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">{t('drawer.recordUuid')}</span>
+                      <span dir="ltr" className="tabular-nums font-medium text-foreground select-all">{inspectedEntry.id}</span>
+                    </div>
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">{t('drawer.userUuid')}</span>
+                      <span dir="ltr" className="tabular-nums font-medium text-foreground select-all">{inspectedEntry.userId || '—'}</span>
+                    </div>
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">{t('drawer.entityTable')}</span>
+                      <span dir="ltr" className="font-medium text-foreground">{inspectedEntry.entityName}</span>
+                    </div>
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">{t('drawer.entityUuid')}</span>
+                      <span dir="ltr" className="tabular-nums font-medium text-foreground select-all">{inspectedEntry.entityId}</span>
+                    </div>
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground font-medium">{t('drawer.ipAddress')}</span>
+                      <span dir="ltr" className="tabular-nums font-medium text-foreground">{inspectedEntry.ipAddress || '—'}</span>
+                    </div>
                   </div>
-                  <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground font-medium">{t('drawer.userUuid')}</span>
-                    <span dir="ltr" className="tabular-nums font-medium text-foreground select-all">{inspectedEntry.userId || '—'}</span>
-                  </div>
-                  <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground font-medium">{t('drawer.entityTable')}</span>
-                    <span dir="ltr" className="font-medium text-foreground">{inspectedEntry.entityName}</span>
-                  </div>
-                  <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground font-medium">{t('drawer.entityUuid')}</span>
-                    <span dir="ltr" className="tabular-nums font-medium text-foreground select-all">{inspectedEntry.entityId}</span>
-                  </div>
-                  <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground font-medium">{t('drawer.ipAddress')}</span>
-                    <span dir="ltr" className="tabular-nums font-medium text-foreground">{inspectedEntry.ipAddress || '—'}</span>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
 
