@@ -81,7 +81,7 @@ public class DashboardController : ControllerBase
             }
             var invoicesCount = await invQuery.CountAsync(ct);
 
-            var allowedBranchFilter = branchAccess.AllBranchesAllowed ? null : branchAccess.AllowedBranchIds;
+            IReadOnlyList<Guid>? allowedBranchFilter = branchAccess.AllBranchesAllowed ? null : branchAccess.AllowedBranchIds;
             if (canViewProfitsOrPartners)
             {
                 partnersSummary = await _partnersService.GetSummaryAsync(
@@ -344,7 +344,9 @@ public class DashboardController : ControllerBase
 
             var openShiftsByBranch = await _context.CashierShifts
                 .AsNoTracking()
-                .Where(s => s.BranchId.HasValue && branchIds.Contains(s.BranchId.Value) && s.Status == ShiftStatuses.Open)
+                .Where(s => s.BranchId.HasValue
+                            && branchIds.Contains(s.BranchId.Value)
+                            && (s.Status == CashierShiftStatuses.Active || s.Status == "OPEN" || s.Status == "Active"))
                 .GroupBy(s => s.BranchId!.Value)
                 .Select(g => new { BranchId = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.BranchId, x => x.Count, ct);

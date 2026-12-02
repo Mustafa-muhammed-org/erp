@@ -329,7 +329,7 @@ public sealed class StockTransferService : IStockTransferService
                 ToWarehouseId = toWarehouse.Id,
                 Status = StockTransferStatuses.InTransit,
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
-                DispatchedByUserId = fromAccess.UserId != Guid.Empty ? fromAccess.UserId : null,
+                DispatchedByUserId = fromAccess.UserId != Guid.Empty ? fromAccess.UserId : (Guid?)null,
                 DispatchedBy = actorName,
                 DispatchedAtUtc = nowUtc,
                 CreatedAtUtc = nowUtc,
@@ -480,7 +480,7 @@ public sealed class StockTransferService : IStockTransferService
             }
 
             transfer.Status = StockTransferStatuses.Completed;
-            transfer.ReceivedByUserId = toAccess.UserId != Guid.Empty ? toAccess.UserId : null;
+            transfer.ReceivedByUserId = toAccess.UserId != Guid.Empty ? toAccess.UserId : (Guid?)null;
             transfer.ReceivedBy = actorName;
             transfer.ReceivedAtUtc = nowUtc;
 
@@ -620,7 +620,7 @@ public sealed class StockTransferService : IStockTransferService
             }
 
             transfer.Status = StockTransferStatuses.Cancelled;
-            transfer.CancelledByUserId = access.UserId != Guid.Empty ? access.UserId : null;
+            transfer.CancelledByUserId = access.UserId != Guid.Empty ? access.UserId : (Guid?)null;
             transfer.CancelledBy = actorName;
             transfer.CancelledAtUtc = nowUtc;
             transfer.CancelReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
@@ -714,7 +714,7 @@ public sealed class StockTransferService : IStockTransferService
             Items: t.Items.Select(i => new StockTransferItemDto(
                 Id: i.Id,
                 ProductId: i.ProductId,
-                ProductName: i.Product?.NameAr ?? i.Product?.NameEn ?? string.Empty,
+                ProductName: i.Product?.Name ?? string.Empty,
                 Sku: i.Product?.Sku ?? string.Empty,
                 Quantity: i.Quantity,
                 UnitCost: i.UnitCost)).ToList());

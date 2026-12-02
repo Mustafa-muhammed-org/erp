@@ -135,7 +135,7 @@ public sealed class BranchContextService : IBranchContextService
             return null;
         }
 
-        return Guid.TryParse(raw.Trim(), out var parsed) && parsed != Guid.Empty ? parsed : null;
+        return Guid.TryParse(raw.Trim(), out var parsed) && parsed != Guid.Empty ? parsed : (Guid?)null;
     }
 
     public async Task<BranchAccessResolution> ResolveBranchContextAsync(
@@ -164,7 +164,7 @@ public sealed class BranchContextService : IBranchContextService
 
         Guid? targetBranchId = requestedBranchId.HasValue && requestedBranchId.Value != Guid.Empty
             ? requestedBranchId.Value
-            : (Guid.TryParse(headerRaw, out var headerGuid) && headerGuid != Guid.Empty ? headerGuid : null);
+            : (Guid.TryParse(headerRaw, out var headerGuid) && headerGuid != Guid.Empty ? headerGuid : (Guid?)null);
 
         if (requireSingleBranch && explicitlyRequestedAll)
         {
@@ -298,7 +298,7 @@ public sealed class BranchContextService : IBranchContextService
             UserId: userId,
             AllBranchesAllowed: allBranchesAllowed,
             IsAllBranchesMode: allBranchesAllowed,
-            EffectiveBranchId: allBranchesAllowed ? null : (assignedBranchIds.Count == 1 ? assignedBranchIds[0] : null),
+            EffectiveBranchId: allBranchesAllowed ? null : (assignedBranchIds.Count == 1 ? assignedBranchIds[0] : (Guid?)null),
             AllowedBranchIds: assignedBranchIds);
     }
 
@@ -584,7 +584,7 @@ public sealed class BranchService : IBranchService
             if (!defaultWarehouseId.HasValue && request.CreateDefaultWarehouse)
             {
                 var whCode = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Warehouse, ct);
-                var newWh = new Warehouse
+                var newWh = new ERP.Warehouse.Api.Models.Warehouse
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId.Value,
