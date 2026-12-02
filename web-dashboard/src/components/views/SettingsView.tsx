@@ -59,7 +59,7 @@ import {
 import { getTranslation } from '../../lib/i18n';
 import { PlanFeatureKey } from '../../types/subscription';
 import { formatLatinDateTime } from '../../lib/formatters';
-import { getTenantAuthHeaders } from '../../lib/api-client';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { getAuthToken } from '../../services/purchasesService';
 import ShiftAutomationSettingsCard from '../settings/ShiftAutomationSettingsCard';
 import {
@@ -947,6 +947,10 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       setResetErrorMsg(resolveResetErrorMessage('ERR_AUTH_PASSWORD_REQUIRED'));
       return;
     }
+    if (!getStoredJwtToken()) {
+      setResetErrorMsg(resolveResetErrorMessage('ERR_UNAUTHORIZED'));
+      return;
+    }
 
     setIsResettingData(true);
     setResetErrorMsg('');
@@ -973,7 +977,14 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
 
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
-        const baseMsg = resolveResetErrorMessage(json?.errorCode);
+        const inferredCode =
+          json?.errorCode ||
+          (res.status === 401
+            ? 'ERR_UNAUTHORIZED'
+            : res.status === 403
+              ? 'ERR_FORBIDDEN_ACTION'
+              : null);
+        const baseMsg = resolveResetErrorMessage(inferredCode);
         const step = json?.metadata?.step ? String(json.metadata.step) : `HTTP_${res.status}`;
         const sqlState = json?.metadata?.sqlState ? String(json.metadata.sqlState) : '';
         const table = json?.metadata?.table ? String(json.metadata.table) : '';
