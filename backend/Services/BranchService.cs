@@ -314,6 +314,7 @@ public sealed class BranchService : IBranchService
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IAuditLogService? _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly ILogger<BranchService>? _logger;
 
     public BranchService(
         AppDbContext context,
@@ -321,7 +322,8 @@ public sealed class BranchService : IBranchService
         IBranchContextService branchContext,
         ITenantSequenceGenerator sequenceGenerator,
         IAuditLogService? auditLogService = null,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        ILogger<BranchService>? logger = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
@@ -329,6 +331,7 @@ public sealed class BranchService : IBranchService
         _sequenceGenerator = sequenceGenerator;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
+        _logger = logger;
     }
 
     public async Task<BranchServiceResult<BranchListResponseDto>> GetBranchesAsync(
@@ -556,10 +559,26 @@ public sealed class BranchService : IBranchService
                 defaultCashBoxName = cb.Name;
             }
 
-            var code = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Branch, ct);
-            var existingBranchCount = await _context.Branches
+            var existingBranchCodes = (await _context.Branches
                 .IgnoreQueryFilters()
-                .CountAsync(b => b.TenantId == tenantId.Value, ct);
+                .AsNoTracking()
+                .Where(b => b.TenantId == tenantId.Value)
+                .Select(b => b.Code)
+                .ToListAsync(ct))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var code = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Branch, ct);
+            if (existingBranchCodes.Contains(code))
+            {
+                var idx = existingBranchCodes.Count + 1;
+                while (existingBranchCodes.Contains($"BR-{idx:D2}"))
+                {
+                    idx++;
+                }
+                code = $"BR-{idx:D2}";
+            }
+
+            var existingBranchCount = existingBranchCodes.Count;
 
             var branch = new Branch
             {
@@ -583,7 +602,25 @@ public sealed class BranchService : IBranchService
 
             if (!defaultWarehouseId.HasValue && request.CreateDefaultWarehouse)
             {
+                var existingWhCodes = (await _context.Warehouses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(w => w.TenantId == tenantId.Value)
+                    .Select(w => w.Code)
+                    .ToListAsync(ct))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
                 var whCode = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Warehouse, ct);
+                if (existingWhCodes.Contains(whCode))
+                {
+                    var idx = existingWhCodes.Count + 1;
+                    while (existingWhCodes.Contains($"WH-{idx:D2}"))
+                    {
+                        idx++;
+                    }
+                    whCode = $"WH-{idx:D2}";
+                }
+
                 var newWh = new ERP.Warehouse.Api.Models.Warehouse
                 {
                     Id = Guid.NewGuid(),
@@ -599,6 +636,10 @@ public sealed class BranchService : IBranchService
                     UpdatedAt = DateTime.UtcNow
                 };
                 _context.Warehouses.Add(newWh);
+                // Persist warehouse before cash_boxes insert: cash_boxes.warehouse_id has a DB FK to warehouses(id)
+                // without an EF navigation property on CashBox.
+                await _context.SaveChangesAsync(ct);
+
                 branch.DefaultWarehouseId = newWh.Id;
                 defaultWarehouseId = newWh.Id;
                 defaultWarehouseName = newWh.Name;
@@ -606,8 +647,21 @@ public sealed class BranchService : IBranchService
 
             if (!defaultCashBoxId.HasValue && request.CreateDefaultCashBox)
             {
-                var existingBoxesCount = await _context.CashBoxes.IgnoreQueryFilters().CountAsync(c => c.TenantId == tenantId.Value, ct);
-                var cbCode = $"CB-{(existingBoxesCount + 1):D2}";
+                var existingBoxCodes = (await _context.CashBoxes
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(c => c.TenantId == tenantId.Value)
+                    .Select(c => c.Code)
+                    .ToListAsync(ct))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var cbIdx = existingBoxCodes.Count + 1;
+                while (existingBoxCodes.Contains($"CB-{cbIdx:D2}"))
+                {
+                    cbIdx++;
+                }
+                var cbCode = $"CB-{cbIdx:D2}";
+
                 var newCb = new CashBox
                 {
                     Id = Guid.NewGuid(),
@@ -616,7 +670,7 @@ public sealed class BranchService : IBranchService
                     WarehouseId = branch.DefaultWarehouseId,
                     Code = cbCode,
                     Name = $"صندوق {cleanName}",
-                    Currency = tenant.Currency,
+                    Currency = string.IsNullOrWhiteSpace(tenant.Currency) ? "IQD" : tenant.Currency,
                     AccountType = "Cashbox",
                     AccountSubtype = "CASH",
                     CurrentBalance = 0m,
@@ -667,8 +721,9 @@ public sealed class BranchService : IBranchService
                     branch.CreatedAtUtc,
                     0));
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.LogError(ex, "CreateBranchAsync failed for tenant {TenantId} and branch {BranchName}", tenantId, cleanName);
             await tx.RollbackAsync(ct);
             throw;
         }
@@ -912,8 +967,9 @@ public sealed class BranchService : IBranchService
                     branch.CreatedAtUtc,
                     userCount));
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.LogError(ex, "ToggleBranchStatusAsync failed for tenant {TenantId} and branch {BranchId}", tenantId, branchId);
             await tx.RollbackAsync(ct);
             throw;
         }

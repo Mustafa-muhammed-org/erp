@@ -348,16 +348,27 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
                 .Where(tt => tt.TenantId == tenantId && tt.ReferenceNumber != null && tt.ReferenceNumber.StartsWith(prefix))
                 .Select(tt => tt.ReferenceNumber!)
                 .ToListAsync(ct),
-            SequenceEntityType.Warehouse or SequenceEntityType.Branch => await _context.Warehouses
+            SequenceEntityType.Warehouse => await _context.Warehouses
                 .IgnoreQueryFilters().AsNoTracking()
                 .Where(w => w.TenantId == tenantId && w.Code.StartsWith(prefix))
                 .Select(w => w.Code)
                 .ToListAsync(ct),
-            SequenceEntityType.StockTransfer => await _context.StockMovements
+            SequenceEntityType.Branch => await _context.Branches
                 .IgnoreQueryFilters().AsNoTracking()
-                .Where(sm => sm.TenantId == tenantId && sm.ReferenceNumber != null && sm.ReferenceNumber.StartsWith(prefix))
-                .Select(sm => sm.ReferenceNumber!)
+                .Where(b => b.TenantId == tenantId && b.Code.StartsWith(prefix))
+                .Select(b => b.Code)
                 .ToListAsync(ct),
+            SequenceEntityType.StockTransfer => (await _context.StockTransfers
+                .IgnoreQueryFilters().AsNoTracking()
+                .Where(st => st.TenantId == tenantId && st.TransferNumber.StartsWith(prefix))
+                .Select(st => st.TransferNumber)
+                .ToListAsync(ct))
+                .Concat(await _context.StockMovements
+                    .IgnoreQueryFilters().AsNoTracking()
+                    .Where(sm => sm.TenantId == tenantId && sm.ReferenceNumber != null && sm.ReferenceNumber.StartsWith(prefix))
+                    .Select(sm => sm.ReferenceNumber!)
+                    .ToListAsync(ct))
+                .ToList(),
             _ => new List<string>()
         };
 

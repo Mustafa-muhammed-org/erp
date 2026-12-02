@@ -1071,12 +1071,27 @@ using (var scope = app.Services.CreateScope())
                         ON user_branches (tenant_id, branch_id);
 
                     ALTER TABLE IF EXISTS warehouses
-                        ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+                        ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT,
+                        ADD COLUMN IF NOT EXISTS location VARCHAR(255) NULL,
+                        ADD COLUMN IF NOT EXISTS type VARCHAR(20) NOT NULL DEFAULT 'STORE',
+                        ADD COLUMN IF NOT EXISTS storage_type VARCHAR(30) NOT NULL DEFAULT 'Standard',
+                        ADD COLUMN IF NOT EXISTS total_capacity NUMERIC(12, 2) DEFAULT 10000.00;
+                    ALTER TABLE IF EXISTS warehouses
+                        DROP CONSTRAINT IF EXISTS warehouses_code_key;
+                    DROP INDEX IF EXISTS ix_warehouses_code;
+                    CREATE UNIQUE INDEX IF NOT EXISTS ix_warehouses_tenant_code
+                        ON warehouses (tenant_id, code)
+                        WHERE tenant_id IS NOT NULL;
                     CREATE INDEX IF NOT EXISTS ix_warehouses_tenant_branch
                         ON warehouses (tenant_id, branch_id);
 
                     ALTER TABLE IF EXISTS cash_boxes
-                        ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+                        ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT,
+                        ADD COLUMN IF NOT EXISTS account_type VARCHAR(30) NOT NULL DEFAULT 'Cashbox',
+                        ADD COLUMN IF NOT EXISTS account_subtype VARCHAR(30) NULL,
+                        ADD COLUMN IF NOT EXISTS is_default_pos BOOLEAN NOT NULL DEFAULT FALSE,
+                        ADD COLUMN IF NOT EXISTS wallet_or_account_number VARCHAR(100) NULL,
+                        ADD COLUMN IF NOT EXISTS notes VARCHAR(500) NULL;
                     CREATE INDEX IF NOT EXISTS ix_cash_boxes_tenant_branch
                         ON cash_boxes (tenant_id, branch_id);
 
