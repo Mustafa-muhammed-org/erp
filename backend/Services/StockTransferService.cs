@@ -121,7 +121,7 @@ public sealed class StockTransferService : IStockTransferService
         int pageSize = 50,
         CancellationToken ct = default)
     {
-        var access = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, ct);
+        var access = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, ct, allowAllBranchesMode: true);
         if (!access.Success)
         {
             return Fail<StockTransferListResponseDto>(access.HttpStatusCode, access.ErrorCode!, access.Domain!);
@@ -396,7 +396,7 @@ public sealed class StockTransferService : IStockTransferService
         Guid transferId,
         CancellationToken ct = default)
     {
-        var baseAccess = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct);
+        var baseAccess = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct, allowAllBranchesMode: true);
         if (!baseAccess.Success)
         {
             return Fail<StockTransferDto>(baseAccess.HttpStatusCode, baseAccess.ErrorCode!, baseAccess.Domain!);
@@ -535,7 +535,7 @@ public sealed class StockTransferService : IStockTransferService
         string? reason = null,
         CancellationToken ct = default)
     {
-        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct);
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct, allowAllBranchesMode: true);
         if (!access.Success)
         {
             return Fail<StockTransferDto>(access.HttpStatusCode, access.ErrorCode!, access.Domain!);

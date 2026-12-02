@@ -75,15 +75,26 @@ export const BranchComparisonPanel: React.FC<BranchComparisonPanelProps> = ({
       .then(async (res) => {
         const body = await res.json().catch(() => null);
         if (!res.ok || body?.success === false) {
-          throw new Error(body?.errorCode || 'ERR_BRANCH_COMPARISON_FAILED');
+          const domain = body?.domain || 'BRANCH';
+          const code = body?.errorCode || 'ERR_BRANCH_COMPARISON_FAILED';
+          const err = new Error(code) as Error & { domain?: string; errorCode?: string };
+          err.domain = domain;
+          err.errorCode = code;
+          throw err;
         }
         return (body?.data || body) as BranchesComparisonResponse;
       })
       .then((payload) => {
         if (active) setData(payload);
       })
-      .catch(() => {
-        if (active) setErrorMsg(getTranslation(lang, 'branches.comparisonLoadError'));
+      .catch((err: any) => {
+        if (!active) return;
+        const code = typeof err?.errorCode === 'string' ? err.errorCode : '';
+        const domain = typeof err?.domain === 'string' ? err.domain : 'BRANCH';
+        const translated = code
+          ? getTranslation(lang, `errors.ERR.${domain}.${code}`, '')
+          : '';
+        setErrorMsg(translated || getTranslation(lang, 'branches.comparisonLoadError'));
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -92,7 +103,7 @@ export const BranchComparisonPanel: React.FC<BranchComparisonPanelProps> = ({
     return () => {
       active = false;
     };
-  }, [shouldRender, period, customDateFrom, customDateTo, refreshTrigger, lang]);
+  }, [shouldRender, period, customDateFrom, customDateTo, refreshTrigger, activeBranchId, lang]);
 
   if (!shouldRender) {
     return null;

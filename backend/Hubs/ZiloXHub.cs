@@ -51,7 +51,7 @@ public sealed class ZiloXHub : Hub
 
             if (_branchContextService != null)
             {
-                var access = await _branchContextService.ResolveBranchContextAsync(null, requireSingleBranch: false);
+                var access = await _branchContextService.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
                 if (access.Success)
                 {
                     foreach (var bid in access.AllowedBranchIds.Distinct())

@@ -281,7 +281,11 @@ public class DashboardController : ControllerBase
     {
         try
         {
-            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(
+                requestedBranchId: null,
+                requireSingleBranch: false,
+                ct: ct,
+                allowAllBranchesMode: true);
             if (!branchAccess.Success)
             {
                 return StatusCode(branchAccess.HttpStatusCode, ApiResponse<BranchesComparisonResponseDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
@@ -338,12 +342,26 @@ public class DashboardController : ControllerBase
                 .Select(g => new { BranchId = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.BranchId, x => x.Count, ct);
 
-            var warehousesByBranch = await _context.Warehouses
+            var internalWarehouses = await _context.Warehouses
                 .AsNoTracking()
-                .Where(w => w.IsActive && w.BranchId.HasValue && branchIds.Contains(w.BranchId.Value))
-                .GroupBy(w => w.BranchId!.Value)
-                .Select(g => new { BranchId = g.Key, Count = g.Count() })
-                .ToDictionaryAsync(x => x.BranchId, x => x.Count, ct);
+                .Where(w => w.IsActive &&
+                            ((w.OwnerBranchId.HasValue && branchIds.Contains(w.OwnerBranchId.Value)) ||
+                             (w.BranchId.HasValue && branchIds.Contains(w.BranchId.Value))))
+                .Select(w => new { w.Id, BranchId = w.OwnerBranchId ?? w.BranchId ?? Guid.Empty })
+                .ToListAsync(ct);
+
+            var linkedWarehouseRows = await _context.BranchWarehouseLinks
+                .AsNoTracking()
+                .Where(l => branchIds.Contains(l.BranchId) && l.Warehouse != null && l.Warehouse.IsActive)
+                .Select(l => new { l.BranchId, l.WarehouseId })
+                .ToListAsync(ct);
+
+            var warehousesByBranch = branchIds.ToDictionary(
+                bid => bid,
+                bid => internalWarehouses.Where(w => w.BranchId == bid).Select(w => w.Id)
+                    .Concat(linkedWarehouseRows.Where(l => l.BranchId == bid).Select(l => l.WarehouseId))
+                    .Distinct()
+                    .Count());
 
             var rows = new List<BranchComparisonRowDto>();
             foreach (var b in branches)
