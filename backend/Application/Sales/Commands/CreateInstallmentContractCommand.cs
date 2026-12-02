@@ -34,11 +34,16 @@ public sealed class CreateInstallmentContractCommandHandler
 {
     private readonly AppDbContext _context;
     private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator? _sequenceGenerator;
 
-    public CreateInstallmentContractCommandHandler(AppDbContext context, IAuditLogService? auditLogService = null)
+    public CreateInstallmentContractCommandHandler(
+        AppDbContext context,
+        IAuditLogService? auditLogService = null,
+        ITenantSequenceGenerator? sequenceGenerator = null)
     {
         _context = context;
         _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
     }
 
     public async Task<Result<InstallmentContract>> Handle(CreateInstallmentContractCommand cmd, CancellationToken ct)
@@ -137,7 +142,10 @@ public sealed class CreateInstallmentContractCommandHandler
             // If Down Payment > 0, log immediate down payment in Cash Box / Treasury if applicable
             if (cmd.DownPayment > 0)
             {
-                var receiptVoucher = $"REC-DP-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+                var dpTenantId = _context.CurrentTenantId;
+                var receiptVoucher = _sequenceGenerator != null && dpTenantId.HasValue && dpTenantId.Value != Guid.Empty
+                    ? await _sequenceGenerator.NextCodeAsync(dpTenantId.Value, SequenceEntityType.ReceiptVoucher, ct)
+                    : $"REC-DP-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
                 // Register in cash transactions / cash box if available
                 var activeCashBox = await _context.CashBoxes
                     .FirstOrDefaultAsync(cb => cb.IsActive, ct);

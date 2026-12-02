@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  HubConnectionBuilder,
+  HubConnectionState,
+  HttpTransportType,
+  LogLevel,
+} from '@microsoft/signalr';
+import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
@@ -62,22 +68,70 @@ export default function PublicLoyaltyCardPage({
   const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
   const [showAddToHomeHint, setShowAddToHomeHint] = useState(false);
 
-  const loadCard = async (targetToken: string) => {
-    setLoading(true);
-    setErrorCode(null);
+  const loadCard = async (targetToken: string, silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorCode(null);
+    }
     try {
       const data = await fetchPublicLoyaltyCard(targetToken);
       setCard(data);
     } catch (err: any) {
-      setCard(null);
-      setErrorCode(err?.message || 'ERR_LOYALTY_CARD_NOT_FOUND');
+      if (!silent) {
+        setCard(null);
+        setErrorCode(err?.message || 'ERR_LOYALTY_CARD_NOT_FOUND');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     loadCard(token);
+  }, [token]);
+
+  // Real-time SignalR sync for customer card /c/[token]
+  useEffect(() => {
+    if (!token) return;
+    let disposed = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const conn = new HubConnectionBuilder()
+      .withUrl(`/hubs/loyalty-public?token=${encodeURIComponent(token)}`, {
+        transport:
+          HttpTransportType.WebSockets |
+          HttpTransportType.ServerSentEvents |
+          HttpTransportType.LongPolling,
+      })
+      .withAutomaticReconnect([0, 2000, 5000, 15000, 30000])
+      .configureLogging(LogLevel.Warning)
+      .build();
+
+    conn.on('LoyaltyRealtimeEvent', () => {
+      if (disposed) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        void loadCard(token, true);
+      }, 150);
+    });
+
+    conn.onreconnected(() => {
+      if (!disposed) void loadCard(token, true);
+    });
+
+    void conn.start().catch((err) => {
+      if (!disposed) console.warn('[LoyaltyPublicHub] Card sync warning:', err);
+    });
+
+    return () => {
+      disposed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (conn.state !== HubConnectionState.Disconnected) {
+        void conn.stop().catch(() => {});
+      }
+    };
   }, [token]);
 
   useEffect(() => {

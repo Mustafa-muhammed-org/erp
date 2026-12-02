@@ -26,17 +26,23 @@ public class InvoicesController : ControllerBase
     private readonly ISalesReturnService _salesReturnService;
     private readonly IDiscountEngineService _discountEngine;
     private readonly ILogger<InvoicesController> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InvoicesController(
         AppDbContext context,
         ISalesReturnService salesReturnService,
         IDiscountEngineService discountEngine,
-        ILogger<InvoicesController> logger)
+        ILogger<InvoicesController> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _salesReturnService = salesReturnService;
         _discountEngine = discountEngine;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -400,7 +406,6 @@ public class InvoicesController : ControllerBase
         }
 
         var now = DateTime.UtcNow;
-        var rmaNumber = $"RTN-{now:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..4].ToUpperInvariant()}";
 
         var invoiceItemsSubtotal = invoice.Items.Sum(i => i.UnitPrice * i.Quantity);
         var returnItemsSubtotal = returnLines.Sum(x => x.Item.UnitPrice * x.Qty);
@@ -415,6 +420,14 @@ public class InvoicesController : ControllerBase
         await using var tx = await _context.Database.BeginTransactionAsync();
         try
         {
+            var rmaTenantId = invoice.TenantId ?? defaultWarehouse.TenantId ?? _context.CurrentTenantId;
+            if (!rmaTenantId.HasValue || rmaTenantId.Value == Guid.Empty)
+            {
+                await tx.RollbackAsync();
+                return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+            }
+            var rmaNumber = await _sequenceGenerator.NextCodeAsync(rmaTenantId.Value, SequenceEntityType.SalesReturn);
+
             var stockMovement = new StockMovement
             {
                 MovementNumber = rmaNumber,
@@ -616,6 +629,18 @@ public class InvoicesController : ControllerBase
             await _context.SaveChangesAsync();
             await tx.CommitAsync();
 
+            if (_realtimePublisher != null && rmaTenantId.HasValue && rmaTenantId.Value != Guid.Empty)
+            {
+                var invIdStr = invoice.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(rmaTenantId.Value, RealtimeEventTypes.InventoryUpdated, invIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(rmaTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invIdStr);
+                if (loyaltyClawedBack > 0m && invoice.CustomerId.HasValue)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rmaTenantId.Value, RealtimeEventTypes.LoyaltyUpdated, invoice.CustomerId.Value.ToString());
+                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(rmaTenantId.Value, invoice.CustomerId.Value, invIdStr);
+                }
+            }
+
             return Ok(new
             {
                 invoiceId = invoice.Id,
@@ -805,6 +830,14 @@ public class InvoicesController : ControllerBase
 
             await _context.SaveChangesAsync();
             await tx.CommitAsync();
+
+            var editTenantId = invoice.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && editTenantId.HasValue && editTenantId.Value != Guid.Empty)
+            {
+                var invIdStr = invoice.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(editTenantId.Value, RealtimeEventTypes.InventoryUpdated, invIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(editTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invIdStr);
+            }
 
             return Ok(new
             {

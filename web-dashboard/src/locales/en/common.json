@@ -22,5 +22,16 @@
     "confirm": "Confirm",
     "retry": "Retry",
     "refresh": "Refresh"
+  },
+  "autoCode": {
+    "systemGenerated": "Auto-Generated",
+    "badgeFormat": "Auto-Generated — {code}",
+    "skuLabel": "Unique Item SKU",
+    "skuHint": "Assigned sequentially by the server on save",
+    "barcodeLabel": "Factory Barcode (Optional)",
+    "barcodePlaceholder": "Scan box barcode or leave blank",
+    "customerCodeLabel": "Customer Code",
+    "loyaltyCodeLabel": "Loyalty Card",
+    "warehouseCodeLabel": "Warehouse / Branch Code"
   }
 }

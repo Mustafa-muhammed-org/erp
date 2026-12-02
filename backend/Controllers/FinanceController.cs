@@ -55,15 +55,21 @@ public class FinanceController : ControllerBase
     private readonly AppDbContext _context;
     private readonly ILogger<FinanceController> _logger;
     private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public FinanceController(
         AppDbContext context,
         ILogger<FinanceController> logger,
-        IAuditLogService? auditLogService = null)
+        ITenantSequenceGenerator sequenceGenerator,
+        IAuditLogService? auditLogService = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
         _auditLogService = auditLogService;
+        _realtimePublisher = realtimePublisher;
     }
 
     /// <summary>
@@ -173,7 +179,9 @@ public class FinanceController : ControllerBase
             cashBox.UpdatedAt = DateTime.UtcNow;
 
             var normalizedShiftId = string.IsNullOrWhiteSpace(request.ShiftId) ? null : request.ShiftId.Trim();
-            var refNumber = $"QEXP-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+            var seqTenantId = cashBox.TenantId ?? tenantId
+                ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+            var refNumber = await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.PaymentVoucher);
 
             var expense = new CashExpense
             {
@@ -229,6 +237,11 @@ public class FinanceController : ControllerBase
 
             await _context.SaveChangesAsync();
             await tx.CommitAsync();
+
+            if (_realtimePublisher != null && seqTenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, expense.Id.ToString());
+            }
 
             _logger.LogInformation("Quick expense registered: {Amount} {Currency} ({Category}) from CashBox {CashBoxName} ({CashBoxId}), Shift: {ShiftId}",
                 roundedAmount, resolvedCurrency, categoryName, cashBox.Name, cashBox.Id, normalizedShiftId);

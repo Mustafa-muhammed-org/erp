@@ -7,6 +7,7 @@ using StackExchange.Redis;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Domain.Constants;
+using ERP.Warehouse.Api.Hubs;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -73,18 +74,31 @@ void ExecRaw(string sql)
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
 
-// Configure Redis Cache (Optional fallback)
+// Configure Redis Cache & Optional SignalR Backplane
 var redisConnection = Environment.GetEnvironmentVariable("REDIS_URL") 
     ?? builder.Configuration.GetConnectionString("Redis") 
     ?? "localhost:6379";
+ConnectionMultiplexer? redisMultiplexer = null;
 try
 {
-    var multiplexer = ConnectionMultiplexer.Connect(redisConnection);
-    builder.Services.AddSingleton<IConnectionMultiplexer>(multiplexer);
+    redisMultiplexer = ConnectionMultiplexer.Connect(redisConnection);
+    builder.Services.AddSingleton<IConnectionMultiplexer>(redisMultiplexer);
 }
 catch
 {
     // Redis connection fallback for development/free environments
+}
+
+var signalRBuilder = builder.Services.AddSignalR(options =>
+{
+    options.EnableDetailedErrors = builder.Environment.IsDevelopment();
+});
+if (redisMultiplexer != null && redisMultiplexer.IsConnected)
+{
+    signalRBuilder.AddStackExchangeRedis(redisConnection, options =>
+    {
+        options.Configuration.ChannelPrefix = RedisChannel.Literal("zilox_erp_");
+    });
 }
 
 // Register Business Services
@@ -111,6 +125,8 @@ builder.Services.AddScoped<IShiftAutomationService, ShiftAutomationService>();
 builder.Services.AddHostedService<ShiftSchedulerBackgroundService>();
 builder.Services.AddScoped<IInvoiceOcrService, GeminiInvoiceOcrService>();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
+builder.Services.AddScoped<IRealtimeEventPublisher, RealtimeEventPublisher>();
+builder.Services.AddScoped<ITenantSequenceGenerator, TenantSequenceGenerator>();
 builder.Services.AddScoped<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<ITenantBackupService, TenantBackupService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
@@ -135,6 +151,20 @@ builder.Services.AddAuthentication(options =>
         ValidateIssuer = false,
         ValidateAudience = false,
         ClockSkew = TimeSpan.Zero
+    };
+    options.Events = new JwtBearerEvents
+    {
+        OnMessageReceived = context =>
+        {
+            var accessToken = context.Request.Query["access_token"];
+            var path = context.HttpContext.Request.Path;
+            if (!string.IsNullOrEmpty(accessToken) &&
+                path.StartsWithSegments("/hubs/zilox", StringComparison.OrdinalIgnoreCase))
+            {
+                context.Token = accessToken;
+            }
+            return Task.CompletedTask;
+        }
     };
 });
 
@@ -182,14 +212,15 @@ builder.Services.AddAuthorization(options =>
         policy.RequireClaim("Permission", Permissions.SettingsAudit));
 });
 
-// Enable CORS for Next.js Web Dashboard & Flutter
+// Enable CORS for Web Dashboard & Flutter (AllowCredentials supports SignalR WebSockets)
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowAll", policy =>
     {
-        policy.AllowAnyOrigin()
+        policy.SetIsOriginAllowed(_ => true)
               .AllowAnyMethod()
-              .AllowAnyHeader();
+              .AllowAnyHeader()
+              .AllowCredentials();
     });
 });
 
@@ -317,6 +348,8 @@ app.Use(async (context, next) =>
 });
 
 app.MapControllers();
+app.MapHub<ZiloXHub>("/hubs/zilox");
+app.MapHub<LoyaltyPublicHub>("/hubs/loyalty-public").AllowAnonymous();
 
 // Health Check Endpoint for Desktop Host, Load Balancer & Render
 app.MapGet("/health", () => Results.Ok(new 
@@ -704,6 +737,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("42_tenant_tax_settings.sql");
                 RunScriptSafe("43_loyalty_rewards_catalog_toggle.sql");
                 RunScriptSafe("44_defective_items_quarantine.sql");
+                RunScriptSafe("45_tenant_sequences.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

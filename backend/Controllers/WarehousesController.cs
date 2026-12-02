@@ -35,12 +35,18 @@ public class WarehousesController : ControllerBase
     private readonly AppDbContext _context;
     private readonly ITenantPlanService _planService;
     private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
 
-    public WarehousesController(AppDbContext context, ITenantPlanService planService, IAuditLogService auditLogService)
+    public WarehousesController(
+        AppDbContext context,
+        ITenantPlanService planService,
+        IAuditLogService auditLogService,
+        ITenantSequenceGenerator sequenceGenerator)
     {
         _context = context;
         _planService = planService;
         _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
     }
 
     /// <summary>
@@ -228,59 +234,62 @@ public class WarehousesController : ControllerBase
     [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult<object>> CreateWarehouse([FromBody] ERP.Warehouse.Api.Models.Warehouse input)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
-        Guid? tenantGuid = null;
-        if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
+        if (input == null || string.IsNullOrWhiteSpace(input.Name))
         {
-            tenantGuid = parsedGuid;
+            return BadRequest(new { success = false, errorCode = "ERR_WAREHOUSE_NAME_REQUIRED" });
         }
 
-        if (!tenantGuid.HasValue)
+        var tenantGuid = await ResolveCallerTenantIdAsync();
+        if (!tenantGuid.HasValue || tenantGuid.Value == Guid.Empty)
         {
-            var tenantSlugClaim = User.FindFirst("tenant_slug")?.Value;
-            if (!string.IsNullOrWhiteSpace(tenantSlugClaim))
+            return Unauthorized(new { success = false, errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var isBranch = string.Equals(input.Type, "BRANCH", StringComparison.OrdinalIgnoreCase);
+        var quotaCheck = isBranch
+            ? await _planService.CheckBranchQuotaAsync(tenantGuid.Value)
+            : await _planService.CheckWarehouseQuotaAsync(tenantGuid.Value);
+
+        if (!quotaCheck.IsAllowed)
+        {
+            return StatusCode(403, new
             {
-                var matchedTenant = await _context.Tenants
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(t => t.Slug.ToLower() == tenantSlugClaim.Trim().ToLower());
-                if (matchedTenant != null)
+                success = false,
+                errorCode = quotaCheck.ErrorCode,
+                details = new
                 {
-                    tenantGuid = matchedTenant.Id;
+                    currentCount = quotaCheck.CurrentCount,
+                    maxAllowed = quotaCheck.MaxAllowed,
+                    requiredPlan = quotaCheck.RequiredPlan
                 }
-            }
+            });
         }
 
-        if (tenantGuid.HasValue)
-        {
-            var isBranch = string.Equals(input.Type, "BRANCH", StringComparison.OrdinalIgnoreCase);
-            var quotaCheck = isBranch
-                ? await _planService.CheckBranchQuotaAsync(tenantGuid.Value)
-                : await _planService.CheckWarehouseQuotaAsync(tenantGuid.Value);
+        await using var tx = await _context.Database.BeginTransactionAsync();
 
-            if (!quotaCheck.IsAllowed)
-            {
-                return StatusCode(403, new
-                {
-                    success = false,
-                    errorCode = quotaCheck.ErrorCode,
-                    details = new
-                    {
-                        currentCount = quotaCheck.CurrentCount,
-                        maxAllowed = quotaCheck.MaxAllowed,
-                        requiredPlan = quotaCheck.RequiredPlan
-                    }
-                });
-            }
+        var resolvedCode = string.IsNullOrWhiteSpace(input.Code) || input.Code.Trim().StartsWith("WH-LOC-", StringComparison.OrdinalIgnoreCase)
+            ? await _sequenceGenerator.NextCodeAsync(
+                tenantGuid.Value,
+                isBranch ? SequenceEntityType.Branch : SequenceEntityType.Warehouse)
+            : input.Code.Trim().ToUpperInvariant();
+
+        var duplicateCode = await _context.Warehouses
+            .IgnoreQueryFilters()
+            .AnyAsync(w => w.TenantId == tenantGuid.Value && w.Code == resolvedCode);
+        if (duplicateCode)
+        {
+            await tx.RollbackAsync();
+            return Conflict(new { success = false, errorCode = "ERR_WAREHOUSE_CODE_ALREADY_EXISTS" });
         }
 
         input.Id = Guid.NewGuid();
-        if (tenantGuid.HasValue)
-        {
-            input.TenantId = tenantGuid.Value;
-        }
+        input.TenantId = tenantGuid.Value;
+        input.Code = resolvedCode;
+        input.Name = input.Name.Trim();
         input.CreatedAt = DateTime.UtcNow;
         input.UpdatedAt = DateTime.UtcNow;
         input.StorageType = WarehouseStorageTypes.Normalize(input.StorageType);
+        input.Type = isBranch ? "BRANCH" : (string.IsNullOrWhiteSpace(input.Type) ? "WAREHOUSE" : input.Type.Trim().ToUpperInvariant());
         input.IsActive = true;
 
         _context.Warehouses.Add(input);
@@ -298,9 +307,10 @@ public class WarehousesController : ControllerBase
                 warehouseType = input.Type,
                 isActive = input.IsActive
             },
-            tenantIdOverride: tenantGuid);
+            tenantIdOverride: tenantGuid.Value);
 
         await _context.SaveChangesAsync();
+        await tx.CommitAsync();
 
         return CreatedAtAction(nameof(GetWarehouseById), new { id = input.Id.ToString() }, new
         {
@@ -309,6 +319,7 @@ public class WarehousesController : ControllerBase
             name = input.Name,
             location = input.Location,
             storageType = input.StorageType,
+            type = input.Type,
             isActive = input.IsActive
         });
     }

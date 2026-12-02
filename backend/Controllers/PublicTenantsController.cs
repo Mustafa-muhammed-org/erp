@@ -21,15 +21,18 @@ public class PublicTenantsController : ControllerBase
     private readonly AppDbContext _dbContext;
     private readonly IConfiguration _configuration;
     private readonly ILogger<PublicTenantsController> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
 
     public PublicTenantsController(
         AppDbContext dbContext,
         IConfiguration configuration,
-        ILogger<PublicTenantsController> logger)
+        ILogger<PublicTenantsController> logger,
+        ITenantSequenceGenerator sequenceGenerator)
     {
         _dbContext = dbContext;
         _configuration = configuration;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
     }
 
     /// <summary>
@@ -221,12 +224,13 @@ public class PublicTenantsController : ControllerBase
             // that the EF model doesn't know about, so EF can't order these inserts itself.
             await _dbContext.SaveChangesAsync();
 
-            // Create Default Main Warehouse & Main Branch
+            // Create Default Main Warehouse & Main Branch via TenantSequenceGenerator (WH-01)
+            var defaultWarehouseCode = await _sequenceGenerator.NextCodeAsync(tenant.Id, SequenceEntityType.Warehouse, ct);
             var warehouse = new ERP.Warehouse.Api.Models.Warehouse
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
-                Code = "WH-01",
+                Code = defaultWarehouseCode,
                 Type = "STORE",
                 Name = "المستودع الرئيسي",
                 LocationAddress = "الفرع الرئيسي - الإدارة المركزية",

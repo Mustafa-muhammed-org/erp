@@ -48,6 +48,8 @@ public class InventoryController : ControllerBase
     private readonly IConnectionMultiplexer? _redis;
     private readonly ITenantFeatureService _tenantFeatureService;
     private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InventoryController(
         AppDbContext context,
@@ -59,6 +61,8 @@ public class InventoryController : ControllerBase
         _redis = serviceProvider.GetService<IConnectionMultiplexer>();
         _tenantFeatureService = tenantFeatureService;
         _auditLogService = auditLogService;
+        _sequenceGenerator = serviceProvider.GetRequiredService<ITenantSequenceGenerator>();
+        _realtimePublisher = serviceProvider.GetService<IRealtimeEventPublisher>();
     }
 
     /// <summary>
@@ -249,6 +253,12 @@ public class InventoryController : ControllerBase
 
             await _context.SaveChangesAsync();
             await dbTransaction.CommitAsync();
+
+            var adjTenantId = tenantGuid ?? warehouse.TenantId ?? product.TenantId;
+            if (_realtimePublisher != null && adjTenantId.HasValue && adjTenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(adjTenantId.Value, RealtimeEventTypes.InventoryUpdated, invTx.TransactionId.ToString());
+            }
 
             return Ok(new
             {
@@ -725,15 +735,10 @@ public class InventoryController : ControllerBase
                     destStock.LastCountedAt = DateTime.UtcNow;
                 }
 
-                // Generate sequential TRF-YYYYMMDD-XXXX reference
-                var datePrefix = $"TRF-{DateTime.UtcNow:yyyyMMdd}-";
-                var todayTransfersCount = await _context.StockMovements
-                    .CountAsync(m =>
-                        (!tenantId.HasValue || m.TenantId == tenantId.Value) &&
-                        m.ReferenceNumber != null &&
-                        m.ReferenceNumber.StartsWith(datePrefix) &&
-                        m.MovementType == "TransferOut");
-                var transferRef = $"{datePrefix}{(todayTransfersCount + 1):D4}";
+                // Generate atomic sequential TRF-1001 reference scoped strictly to tenant
+                var seqTenantId = tenantId ?? sourceWh.TenantId ?? product.TenantId
+                    ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+                var transferRef = await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.StockTransfer);
 
                 var driverName = string.IsNullOrWhiteSpace(request.DriverOrResponsibleName)
                     ? null
@@ -823,6 +828,11 @@ public class InventoryController : ControllerBase
 
                 await _context.SaveChangesAsync();
                 await dbTransaction.CommitAsync();
+
+                if (_realtimePublisher != null)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InventoryUpdated, transferRef);
+                }
 
                 return Ok(new
                 {

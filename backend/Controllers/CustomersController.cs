@@ -18,12 +18,18 @@ public class CustomersController : ControllerBase
     private readonly AppDbContext _context;
     private readonly ILoyaltyService _loyaltyService;
     private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
 
-    public CustomersController(AppDbContext context, ILoyaltyService loyaltyService, IAuditLogService auditLogService)
+    public CustomersController(
+        AppDbContext context,
+        ILoyaltyService loyaltyService,
+        IAuditLogService auditLogService,
+        ITenantSequenceGenerator sequenceGenerator)
     {
         _context = context;
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
     }
 
     [HttpGet]
@@ -195,7 +201,7 @@ public class CustomersController : ControllerBase
 
     [HttpPost]
     [HasPermission(Permissions.Sales.CustomersManage)]
-    public async Task<ActionResult<object>> CreateCustomer([FromBody] QuickCreateCustomerDto dto)
+    public async Task<ActionResult<object>> CreateCustomer([FromBody] QuickCreateCustomerDto dto, CancellationToken ct)
     {
         var trimmedName = dto.Name?.Trim();
         if (string.IsNullOrWhiteSpace(trimmedName))
@@ -203,11 +209,29 @@ public class CustomersController : ControllerBase
             return BadRequest(new { errorCode = "ERR_CUSTOMER_NAME_REQUIRED" });
         }
 
+        var rawTenant = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        Guid? tenantId = Guid.TryParse(rawTenant, out var parsedTenant) && parsedTenant != Guid.Empty
+            ? parsedTenant
+            : _context.CurrentTenantId;
+
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         var now = DateTime.UtcNow;
         var trimmedPhone = dto.Phone?.Trim();
-        var memberCode = !string.IsNullOrWhiteSpace(dto.LoyaltyMemberCode)
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+
+        var customerCode = !string.IsNullOrWhiteSpace(dto.Code) && !dto.Code.Trim().StartsWith("CUST-", StringComparison.OrdinalIgnoreCase)
+            ? dto.Code.Trim().ToUpperInvariant()
+            : await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Customer, ct);
+
+        var memberCode = !string.IsNullOrWhiteSpace(dto.LoyaltyMemberCode) && !dto.LoyaltyMemberCode.Trim().StartsWith("LOY-", StringComparison.OrdinalIgnoreCase)
             ? dto.LoyaltyMemberCode.Trim().ToUpperInvariant()
-            : LoyaltyTokenHelper.GenerateMemberCode();
+            : await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.LoyaltyCard, ct);
+
         var cardToken = !string.IsNullOrWhiteSpace(dto.LoyaltyCardToken)
             ? dto.LoyaltyCardToken.Trim()
             : LoyaltyTokenHelper.GenerateUrlSafeCardToken();
@@ -215,7 +239,8 @@ public class CustomersController : ControllerBase
         var customer = new Customer
         {
             Id = Guid.NewGuid(),
-            Code = string.IsNullOrWhiteSpace(dto.Code) ? $"CUST-{now:yyMMdd}-{Random.Shared.Next(1000, 9999)}" : dto.Code.Trim(),
+            TenantId = tenantId.Value,
+            Code = customerCode,
             Name = trimmedName,
             Phone = trimmedPhone,
             NormalizedPhone = LoyaltyTokenHelper.NormalizePhone(trimmedPhone),
@@ -235,7 +260,7 @@ public class CustomersController : ControllerBase
         _context.AuditLogs.Add(new AuditLog
         {
             Id = Guid.NewGuid(),
-            TenantId = customer.TenantId,
+            TenantId = tenantId.Value,
             UserId = User.Identity?.Name ?? "System",
             Username = User.Identity?.Name ?? "System",
             Action = "CUSTOMER_CREATE",
@@ -246,11 +271,13 @@ public class CustomersController : ControllerBase
                 code = customer.Code,
                 name = customer.Name,
                 phone = customer.Phone,
-                creditLimit = customer.CreditLimit
+                creditLimit = customer.CreditLimit,
+                loyaltyMemberCode = customer.LoyaltyMemberCode
             }),
             Timestamp = now
         });
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return Ok(new
         {
@@ -280,12 +307,24 @@ public class CustomersController : ControllerBase
             return Ok(ApiResponse<List<PosCustomerLookupDto>>.Ok(new List<PosCustomerLookupDto>()));
         }
 
+        var rawTenant = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        Guid? tenantId = Guid.TryParse(rawTenant, out var parsedTenant) && parsedTenant != Guid.Empty
+            ? parsedTenant
+            : _context.CurrentTenantId;
+
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return Unauthorized(ApiResponse<List<PosCustomerLookupDto>>.Fail("ERR_TENANT_REQUIRED", "CUSTOMER"));
+        }
+
         var existing = await _context.Customers
             .Where(c => c.IsActive && !c.IsDefaultCashCustomer)
             .ToListAsync(ct);
 
         var now = DateTime.UtcNow;
         var results = new List<PosCustomerLookupDto>();
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
 
         foreach (var item in items.Take(200))
         {
@@ -307,7 +346,7 @@ public class CustomersController : ControllerBase
                 {
                     matched.LoyaltyMemberCode = !string.IsNullOrWhiteSpace(item.LoyaltyMemberCode)
                         ? item.LoyaltyMemberCode.Trim().ToUpperInvariant()
-                        : LoyaltyTokenHelper.GenerateMemberCode();
+                        : await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.LoyaltyCard, ct);
                 }
                 if (string.IsNullOrWhiteSpace(matched.LoyaltyCardToken))
                 {
@@ -322,19 +361,25 @@ public class CustomersController : ControllerBase
             }
             else
             {
+                var customerCode = !string.IsNullOrWhiteSpace(item.Code) && !item.Code.Trim().StartsWith("CUST-", StringComparison.OrdinalIgnoreCase)
+                    ? item.Code.Trim().ToUpperInvariant()
+                    : await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Customer, ct);
+                var loyaltyCode = !string.IsNullOrWhiteSpace(item.LoyaltyMemberCode)
+                    ? item.LoyaltyMemberCode.Trim().ToUpperInvariant()
+                    : await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.LoyaltyCard, ct);
+
                 matched = new Customer
                 {
                     Id = item.Id.HasValue && item.Id.Value != Guid.Empty ? item.Id.Value : Guid.NewGuid(),
-                    Code = !string.IsNullOrWhiteSpace(item.Code) ? item.Code.Trim() : $"CUST-{now:yyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                    TenantId = tenantId.Value,
+                    Code = customerCode,
                     Name = trimmedName,
                     Phone = trimmedPhone,
                     NormalizedPhone = normPhone,
                     Email = item.Email?.Trim(),
                     CreditLimit = item.CreditLimit ?? 0m,
                     LoyaltyPointsBalance = item.LoyaltyPointsBalance ?? 0.0000m,
-                    LoyaltyMemberCode = !string.IsNullOrWhiteSpace(item.LoyaltyMemberCode)
-                        ? item.LoyaltyMemberCode.Trim().ToUpperInvariant()
-                        : LoyaltyTokenHelper.GenerateMemberCode(),
+                    LoyaltyMemberCode = loyaltyCode,
                     LoyaltyCardToken = !string.IsNullOrWhiteSpace(item.LoyaltyCardToken)
                         ? item.LoyaltyCardToken.Trim()
                         : LoyaltyTokenHelper.GenerateUrlSafeCardToken(),
@@ -358,7 +403,7 @@ public class CustomersController : ControllerBase
                         phone = matched.Phone,
                         creditLimit = matched.CreditLimit
                     },
-                    tenantIdOverride: _context.CurrentTenantId);
+                    tenantIdOverride: tenantId.Value);
             }
 
             results.Add(new PosCustomerLookupDto
@@ -377,6 +422,7 @@ public class CustomersController : ControllerBase
         }
 
         await _context.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok(ApiResponse<List<PosCustomerLookupDto>>.Ok(results));
     }
 }

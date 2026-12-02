@@ -62,6 +62,13 @@ export default function RewardsStorePanel({ lang, onToast }: RewardsStorePanelPr
 
   useEffect(() => {
     loadRewards();
+    const handleRealtimeLoyalty = () => {
+      loadRewards();
+    };
+    window.addEventListener('zilox_realtime_loyalty', handleRealtimeLoyalty);
+    return () => {
+      window.removeEventListener('zilox_realtime_loyalty', handleRealtimeLoyalty);
+    };
   }, []);
 
   const stats = useMemo(
@@ -147,9 +154,16 @@ export default function RewardsStorePanel({ lang, onToast }: RewardsStorePanelPr
   };
 
   const handleToggle = async (reward: LoyaltyRewardItem) => {
-    await toggleLoyaltyReward(reward.id);
-    await loadRewards();
-    onToast(tr('toggledToast'));
+    const previous = rewards;
+    setRewards(prev => prev.map(r => (r.id === reward.id ? { ...r, isActive: !r.isActive } : r)));
+    try {
+      await toggleLoyaltyReward(reward.id);
+      await loadRewards();
+      onToast(tr('toggledToast'));
+    } catch (err: any) {
+      setRewards(previous);
+      onToast(err?.message || tr('validationError'));
+    }
   };
 
   const handleDelete = async (reward: LoyaltyRewardItem) => {

@@ -26,15 +26,21 @@ public class ExpenseService : IExpenseService
     private readonly AppDbContext _context;
     private readonly ILogger<ExpenseService> _logger;
     private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public ExpenseService(
         AppDbContext context,
         ILogger<ExpenseService> logger,
-        IAuditLogService? auditLogService = null)
+        ITenantSequenceGenerator sequenceGenerator,
+        IAuditLogService? auditLogService = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
         _auditLogService = auditLogService;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<List<ExpenseCategoryDto>> GetCategoriesAsync()
@@ -298,9 +304,15 @@ public class ExpenseService : IExpenseService
             }
         }
 
+        var tenantId = _context.CurrentTenantId;
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return ApiResponse<ExpenseVoucherDto>.Fail("ERR_TENANT_REQUIRED", "EXPENSES");
+        }
+
         var exchangeRate = request.ExchangeRate > 0 ? request.ExchangeRate : 1.0000m;
         var baseAmount = request.Amount * exchangeRate;
-        var voucherNumber = $"EXPV-{DateTime.UtcNow:yyyyMMdd}-{new Random().Next(1000, 9999)}";
+        var voucherNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.PaymentVoucher);
 
         var voucher = new ExpenseVoucher
         {
@@ -552,6 +564,12 @@ public class ExpenseService : IExpenseService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            var expTenantId = voucher.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && expTenantId.HasValue && expTenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(expTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, voucher.Id.ToString());
+            }
+
             var dto = new ExpenseVoucherDto(
                 voucher.Id,
                 voucher.VoucherNumber,
@@ -745,6 +763,12 @@ public class ExpenseService : IExpenseService
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            var voidTenantId = voucher.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && voidTenantId.HasValue && voidTenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(voidTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, voucher.Id.ToString());
+            }
 
             var dto = new ExpenseVoucherDto(
                 voucher.Id,

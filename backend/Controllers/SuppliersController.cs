@@ -20,12 +20,21 @@ public class SuppliersController : ControllerBase
     private readonly AppDbContext _context;
     private readonly ILogger<SuppliersController> _logger;
     private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
-    public SuppliersController(AppDbContext context, ILogger<SuppliersController> logger, IAuditLogService auditLogService)
+    public SuppliersController(
+        AppDbContext context,
+        ILogger<SuppliersController> logger,
+        IAuditLogService auditLogService,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
         _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -242,9 +251,11 @@ public class SuppliersController : ControllerBase
             supplier.CurrentBalance = Math.Round(supplier.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             supplier.UpdatedAt = DateTime.UtcNow;
 
+            var seqTenantId = tenantId ?? supplier.TenantId ?? cashBox.TenantId
+                ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
             var voucherNo = !string.IsNullOrWhiteSpace(dto.ReferenceNumber)
                 ? dto.ReferenceNumber.Trim()
-                : $"SUP-PAY-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+                : await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.PaymentVoucher);
 
             var notes = string.IsNullOrWhiteSpace(dto.Notes)
                 ? $"{voucherNo} - {supplier.CompanyName}"
@@ -305,6 +316,11 @@ public class SuppliersController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null && seqTenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, voucherNo);
+            }
 
             return Ok(new
             {

@@ -20,6 +20,8 @@ public class SuperAdminTenantsController : ControllerBase
     private readonly AppDbContext _dbContext;
     private readonly ILogger<SuperAdminTenantsController> _logger;
     private readonly IConfiguration _configuration;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public SuperAdminTenantsController(
         ITenantFeatureService featureService,
@@ -27,7 +29,9 @@ public class SuperAdminTenantsController : ControllerBase
         ITenantPlanService planService,
         AppDbContext dbContext,
         ILogger<SuperAdminTenantsController> logger,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _featureService = featureService;
         _featureGateService = featureGateService;
@@ -35,6 +39,8 @@ public class SuperAdminTenantsController : ControllerBase
         _dbContext = dbContext;
         _logger = logger;
         _configuration = configuration;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private bool IsCallerPlatformSuperAdmin()
@@ -383,11 +389,12 @@ public class SuperAdminTenantsController : ControllerBase
             await _dbContext.Tenants.AddAsync(tenant, ct);
             await _dbContext.SaveChangesAsync(ct);
 
+            var defaultWarehouseCode = await _sequenceGenerator.NextCodeAsync(tenant.Id, SequenceEntityType.Warehouse, ct);
             var warehouse = new ERP.Warehouse.Api.Models.Warehouse
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenant.Id,
-                Code = "WH-01",
+                Code = defaultWarehouseCode,
                 Type = "STORE",
                 Name = "المستودع الرئيسي",
                 LocationAddress = "الفرع الرئيسي",
@@ -509,8 +516,13 @@ public class SuperAdminTenantsController : ControllerBase
             // Also update in-memory AuthController SupportedTenants if present (demo resilience)
             AuthController.UpdateTenantFeaturesInMemory(id.ToString(), request.Preset, result.Features);
 
+            if (_realtimePublisher != null && id != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(id, RealtimeEventTypes.EntitlementsUpdated, request.Preset.ToString(), ct);
+            }
+
             return Ok(ApiResponse<TenantFeaturesResponseDto>.Ok(
-                result, 
+                result,
                 new Dictionary<string, object>
                 {
                     { "message", $"تم تطبيق باقة {BusinessPresetFactory.GetPresetArabicName(request.Preset)} بنجاح وتم تحديث الكاش الفوري." },
@@ -564,6 +576,11 @@ public class SuperAdminTenantsController : ControllerBase
 
             // Also update in-memory AuthController SupportedTenants if present
             AuthController.UpdateTenantFeaturesInMemory(id.ToString(), BusinessPreset.Custom, result.Features);
+
+            if (_realtimePublisher != null && id != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(id, RealtimeEventTypes.EntitlementsUpdated, id.ToString(), ct);
+            }
 
             return Ok(ApiResponse<TenantFeaturesResponseDto>.Ok(
                 result,
@@ -732,6 +749,10 @@ public class SuperAdminTenantsController : ControllerBase
             await transaction.CommitAsync(ct);
 
             await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
+            if (_realtimePublisher != null && tenant.Id != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenant.Id, RealtimeEventTypes.EntitlementsUpdated, plan.ToString(), ct);
+            }
 
             return Ok(new
             {
@@ -794,6 +815,10 @@ public class SuperAdminTenantsController : ControllerBase
 
         await _dbContext.SaveChangesAsync(ct);
         await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, updatedFeatures);
+        if (_realtimePublisher != null && tenant.Id != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenant.Id, RealtimeEventTypes.EntitlementsUpdated, tenant.Id.ToString(), ct);
+        }
 
         return Ok(new
         {
@@ -825,6 +850,10 @@ public class SuperAdminTenantsController : ControllerBase
         tenant.UpdatedAt = DateTime.UtcNow;
         await _dbContext.SaveChangesAsync(ct);
         await _featureGateService.InvalidateTenantCacheAsync(tenant.Id, tenant.Features);
+        if (_realtimePublisher != null && tenant.Id != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenant.Id, RealtimeEventTypes.EntitlementsUpdated, tenant.Id.ToString(), ct);
+        }
 
         return Ok(new
         {

@@ -17,11 +17,19 @@ public class QuotationService : IQuotationService
 {
     private readonly AppDbContext _context;
     private readonly ILogger<QuotationService> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
-    public QuotationService(AppDbContext context, ILogger<QuotationService> logger)
+    public QuotationService(
+        AppDbContext context,
+        ILogger<QuotationService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<List<SalesQuotationDto>> GetQuotationsAsync(Guid? customerId, string? status, DateTime? fromDate, DateTime? toDate)
@@ -297,7 +305,10 @@ public class QuotationService : IQuotationService
             }
 
             // 2. Create Sales Invoice
-            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+            var tenantId = quotation.TenantId ?? _context.CurrentTenantId;
+            var invoiceNumber = tenantId.HasValue && tenantId.Value != Guid.Empty
+                ? await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Invoice)
+                : throw new InvalidOperationException("ERR_TENANT_REQUIRED");
             var dispenseMode = string.IsNullOrWhiteSpace(request.DispenseMode) ? "IN_STORE" : request.DispenseMode.ToUpper();
             var isWarehouseDispatch = dispenseMode == "WAREHOUSE_DISPATCH";
             var methodNorm = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
@@ -560,6 +571,13 @@ public class QuotationService : IQuotationService
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                var invIdStr = invoice.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InventoryUpdated, invIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invIdStr);
+            }
 
             var response = new ConvertQuotationResponseDto(
                 InvoiceId: invoice.Id,

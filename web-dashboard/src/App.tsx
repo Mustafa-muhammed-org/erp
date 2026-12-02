@@ -68,6 +68,7 @@ import { fetchDashboardSummary, DashboardSummaryResponse } from './services/part
 import { useTenantFeatures } from './hooks/useAuth';
 import { usePermissions } from './hooks/usePermissions';
 import { TenantPlanProvider } from './context/TenantPlanContext';
+import { ZiloxRealtimeProvider, useZiloxRealtime } from './context/ZiloxRealtimeContext';
 import { useTenantPlan } from './hooks/useTenantPlan';
 import SubscriptionUpgradeModal from './components/modals/SubscriptionUpgradeModal';
 import TransactionModal, { TransactionDetail } from './components/TransactionModal';
@@ -154,7 +155,9 @@ import {
   getStoredAuthSession,
   saveStoredAuthSession,
   clearStoredAuthSession,
+  resetAllClientTenantState,
   getStoredWarehouses,
+  saveStoredWarehouses,
   createWarehouse,
   updateWarehouse,
   deleteWarehouse,
@@ -304,6 +307,7 @@ function DashboardApp() {
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
   const { isFeatureEnabled } = useTenantFeatures();
   const { plan: tenantPlan, canAccess, isFeatureVisible, usage: planUsage, openUpgradeModal } = useTenantPlan();
+  const { inventoryVersion, financeVersion } = useZiloxRealtime();
   const isSerialModuleEnabled = isFeatureVisible('SerialTracking');
   const isInstallmentsEnabled = isFeatureVisible('Installments');
 
@@ -440,13 +444,7 @@ function DashboardApp() {
   };
 
   const handleLogout = () => {
-    clearStoredAuthSession();
-    try {
-      Object.keys(localStorage).forEach((k) => {
-        if (k.startsWith('zilox_pos_drafts_')) localStorage.removeItem(k);
-      });
-    } catch { /* ignore storage errors on logout */ }
-    sessionStorage.removeItem('zilox_impersonating_superadmin');
+    resetAllClientTenantState();
     sessionStorage.removeItem('zilox_impersonating_superadmin_token');
     setImpersonatingSuperAdminProfile(null);
     setCurrentUser(null);
@@ -815,7 +813,7 @@ function DashboardApp() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser, activeNav, lang]);
+  }, [currentUser, activeNav, lang, financeVersion]);
 
   // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated
   useEffect(() => {
@@ -851,7 +849,8 @@ function DashboardApp() {
 
   // Warehouse CRUD Handlers
   const handleCreateWarehouse = async (data: {
-    code: string;
+    code?: string;
+    type?: 'WAREHOUSE' | 'BRANCH' | 'STORE';
     nameAr: string;
     nameEn?: string;
     city: string;
@@ -861,25 +860,79 @@ function DashboardApp() {
     managerEn?: string;
     phone: string;
     capacity: number;
+    storageType?: string;
     status?: 'active' | 'maintenance';
-  }) => {
+  }): Promise<boolean> => {
     if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
       openUpgradeModal(
         'Enterprise',
         'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
         { current: warehouses.length, max: planUsage.maxWarehouses }
       );
-      return;
+      return false;
     }
+
+    const token = getStoredJwtToken();
     try {
-      const newWh = createWarehouse(data);
-      setWarehouses(getStoredWarehouses());
+      const res = await fetch('/api/v1/warehouses', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : getTenantAuthHeaders())
+        },
+        body: JSON.stringify({
+          name: data.nameAr.trim(),
+          location: data.cityAr || data.city || null,
+          managerName: data.manager?.trim() || null,
+          contactPhone: data.phone?.trim() || null,
+          storageType: data.storageType || 'Standard',
+          type: data.type || 'WAREHOUSE',
+          totalCapacity: Number(data.capacity) || 10000
+        })
+      });
+
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.id) {
+        const domain = body?.domain || 'INVENTORY';
+        const code = body?.errorCode || 'ERR_UNKNOWN';
+        const errMsg = getTranslation(
+          lang,
+          `errors.ERR.${domain}.${code}`,
+          getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')
+        );
+        toast.error(errMsg);
+        return false;
+      }
+
+      const createdWh: Warehouse = {
+        id: String(body.id),
+        code: String(body.code || ''),
+        type: (body.type as any) || data.type || 'WAREHOUSE',
+        nameAr: String(body.name || data.nameAr.trim()),
+        nameEn: data.nameEn?.trim() || String(body.name || data.nameAr.trim()),
+        city: data.city?.trim() || '',
+        cityAr: data.cityAr || data.city || '',
+        cityEn: data.cityEn || data.city || '',
+        manager: data.manager?.trim() || '',
+        managerEn: data.managerEn || data.manager || '',
+        phone: data.phone?.trim() || '',
+        storageType: (body.storageType as any) || (data.storageType === 'ColdStorage' ? 'ColdStorage' : 'Standard'),
+        capacity: Number(data.capacity) || 10000,
+        occupied: 0,
+        itemsCount: 0,
+        status: data.status || 'active'
+      };
+
+      const updatedList = [...warehouses, createdWh];
+      setWarehouses(updatedList);
+      saveStoredWarehouses(updatedList);
       showToast(isAr
-        ? `تم تسجيل المستودع بنجاح: ${newWh.nameAr} (${newWh.code})`
-        : `Warehouse registered: ${newWh.nameAr} (${newWh.code})`);
-      reportWarehouseSync(await syncWarehouseToServer(newWh));
-    } catch (err: any) {
-      showToast(`${err?.message || 'Error registering warehouse'}`);
+        ? `تم تسجيل المستودع بنجاح: ${createdWh.nameAr} (${createdWh.code})`
+        : `Warehouse registered: ${createdWh.nameAr} (${createdWh.code})`);
+      return true;
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      return false;
     }
   };
 
@@ -1039,7 +1092,7 @@ function DashboardApp() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser?.username, settings.tenantCountryCode]);
+  }, [currentUser?.username, settings.tenantCountryCode, inventoryVersion]);
 
   // Synchronize warehouses with server UUIDs so purchases, shelves, and inventory operations reference real DB rows
   useEffect(() => {
@@ -1737,7 +1790,7 @@ function DashboardApp() {
     return () => {
       active = false;
     };
-  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, invoices.length, transactions.length]);
+  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, invoices.length, transactions.length, financeVersion, inventoryVersion]);
 
   // Dynamic Shipments & Logistics counters
   const shipmentStats = useMemo(() => {
@@ -3134,10 +3187,12 @@ export default function App() {
   return (
     <SettingsProvider>
       <ErrorBoundary>
-        <TenantPlanProvider>
-          <DashboardApp />
-          <SubscriptionUpgradeModal />
-        </TenantPlanProvider>
+        <ZiloxRealtimeProvider>
+          <TenantPlanProvider>
+            <DashboardApp />
+            <SubscriptionUpgradeModal />
+          </TenantPlanProvider>
+        </ZiloxRealtimeProvider>
       </ErrorBoundary>
       <Toaster position="top-center" richColors closeButton />
     </SettingsProvider>

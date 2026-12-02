@@ -17,16 +17,22 @@ public class PublicLoyaltyPortalController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILogger<PublicLoyaltyPortalController> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IWebPushService? _webPushService;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public PublicLoyaltyPortalController(
         AppDbContext context,
         ILogger<PublicLoyaltyPortalController> logger,
-        IWebPushService? webPushService = null)
+        ITenantSequenceGenerator sequenceGenerator,
+        IWebPushService? webPushService = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
         _webPushService = webPushService;
+        _realtimePublisher = realtimePublisher;
     }
 
     private sealed record ResolvedStoreLoyalty(Tenant Tenant, LoyaltySettings Settings, string EffectiveSlug, string AppDisplayName, string BrandColorHex, string? LogoUrl);
@@ -524,7 +530,7 @@ public class PublicLoyaltyPortalController : ControllerBase
             customer.LoyaltyFailedPinAttempts = 0;
             customer.LoyaltyPinLockedUntil = null;
             customer.LoyaltyCardToken ??= LoyaltyTokenHelper.GenerateUrlSafeCardToken();
-            customer.LoyaltyMemberCode ??= $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}";
+            customer.LoyaltyMemberCode ??= await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard, ct);
             customer.UpdatedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(ct);
 
@@ -549,16 +555,18 @@ public class PublicLoyaltyPortalController : ControllerBase
                 isNewMember = true;
                 var now = DateTime.UtcNow;
                 welcomeGranted = Math.Max(0, resolved.Settings.WelcomeBonusPoints);
+                var customerCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.Customer, ct);
+                var memberCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard, ct);
                 customer = new Customer
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
-                    Code = $"CUS-{DateTime.UtcNow:yyyyMMdd}-{RandomNumberGenerator.GetInt32(1000, 9999)}",
+                    Code = customerCode,
                     Name = trimmedName,
                     Phone = normalizedPhone,
                     NormalizedPhone = normalizedPhone,
                     LoyaltyPointsBalance = welcomeGranted,
-                    LoyaltyMemberCode = $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}",
+                    LoyaltyMemberCode = memberCode,
                     LoyaltyCardToken = LoyaltyTokenHelper.GenerateUrlSafeCardToken(),
                     LoyaltyPinHash = PasswordHasher.Hash(normalizedPin),
                     LoyaltyFailedPinAttempts = 0,
@@ -593,7 +601,7 @@ public class PublicLoyaltyPortalController : ControllerBase
                 customer.LoyaltyFailedPinAttempts = 0;
                 customer.LoyaltyPinLockedUntil = null;
                 customer.LoyaltyCardToken ??= LoyaltyTokenHelper.GenerateUrlSafeCardToken();
-                customer.LoyaltyMemberCode ??= $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}";
+                customer.LoyaltyMemberCode ??= await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard, ct);
                 customer.UpdatedAt = DateTime.UtcNow;
             }
 
@@ -605,6 +613,12 @@ public class PublicLoyaltyPortalController : ControllerBase
             await tx.RollbackAsync(ct);
             _logger.LogError(ex, "Error during verify-or-register for slug {Slug}", slug);
             return StatusCode(500, ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_PORTAL_JOIN_FAILED", "LOYALTY"));
+        }
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, customer.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyCustomerEventAsync(tenantId, customer.Id, customer.Id.ToString(), ct);
         }
 
         var response = await BuildCustomerCardResponseAsync(resolved, customer, isNewMember, welcomeGranted, ct);
@@ -661,14 +675,15 @@ public class PublicLoyaltyPortalController : ControllerBase
                 isNewMember = true;
                 var now = DateTime.UtcNow;
                 welcomeGranted = Math.Max(0, resolved.Settings.WelcomeBonusPoints);
-                var memberCode = $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}";
+                var customerCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.Customer, ct);
+                var memberCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard, ct);
                 var cardToken = LoyaltyTokenHelper.GenerateUrlSafeCardToken();
 
                 customer = new Customer
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
-                    Code = $"CUS-{DateTime.UtcNow:yyyyMMdd}-{RandomNumberGenerator.GetInt32(1000, 9999)}",
+                    Code = customerCode,
                     Name = trimmedName,
                     Phone = normalizedPhone,
                     LoyaltyPointsBalance = welcomeGranted,
@@ -703,7 +718,7 @@ public class PublicLoyaltyPortalController : ControllerBase
             else if (string.IsNullOrWhiteSpace(customer.LoyaltyCardToken) || string.IsNullOrWhiteSpace(customer.LoyaltyMemberCode))
             {
                 customer.LoyaltyCardToken ??= LoyaltyTokenHelper.GenerateUrlSafeCardToken();
-                customer.LoyaltyMemberCode ??= $"MEM-{RandomNumberGenerator.GetInt32(100000, 999999)}";
+                customer.LoyaltyMemberCode ??= await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard, ct);
                 customer.UpdatedAt = DateTime.UtcNow;
                 await _context.SaveChangesAsync(ct);
             }
@@ -715,6 +730,12 @@ public class PublicLoyaltyPortalController : ControllerBase
             await tx.RollbackAsync(ct);
             _logger.LogError(ex, "Error during lookup-or-join for slug {Slug}", slug);
             return StatusCode(500, ApiResponse<PublicLoyaltyCustomerCardResponseDto>.Fail("ERR_LOYALTY_PORTAL_JOIN_FAILED", "LOYALTY"));
+        }
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, customer.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyCustomerEventAsync(tenantId, customer.Id, customer.Id.ToString(), ct);
         }
 
         var recentTxs = await _context.LoyaltyTransactions

@@ -66,17 +66,23 @@ public class ProductImportService : IProductImportService
     private readonly ITenantProvider _tenantProvider;
     private readonly IAuditLogService _auditLogService;
     private readonly ILogger<ProductImportService> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public ProductImportService(
         AppDbContext context,
         ITenantProvider tenantProvider,
         IAuditLogService auditLogService,
-        ILogger<ProductImportService> logger)
+        ILogger<ProductImportService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _auditLogService = auditLogService;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     public byte[] GenerateTemplateCsv()
@@ -291,12 +297,7 @@ public class ProductImportService : IProductImportService
                 errorCode = "ERR_IMPORT_MISSING_NAME";
                 errorField = "Name";
             }
-            else if (string.IsNullOrWhiteSpace(sku))
-            {
-                errorCode = "ERR_IMPORT_MISSING_SKU";
-                errorField = "SKU";
-            }
-            else if (existingSkus.Contains(sku) || !seenFileSkus.Add(sku))
+            else if (!string.IsNullOrWhiteSpace(sku) && (existingSkus.Contains(sku) || !seenFileSkus.Add(sku)))
             {
                 errorCode = "ERR_IMPORT_DUPLICATE_SKU";
                 errorField = "SKU";
@@ -439,9 +440,32 @@ public class ProductImportService : IProductImportService
                 .GroupBy(c => c.Name.Trim(), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
+            var autoSkuQueue = new Queue<string>();
+            var blankSkuCount = pendingCreations.Count(x => string.IsNullOrWhiteSpace(x.Row.Sku));
+            if (blankSkuCount > 0)
+            {
+                if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+                {
+                    throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+                }
+                var generatedSkus = await _sequenceGenerator.NextCodesAsync(
+                    tenantId.Value,
+                    SequenceEntityType.Product,
+                    blankSkuCount,
+                    ct);
+                foreach (var gs in generatedSkus)
+                {
+                    autoSkuQueue.Enqueue(gs);
+                }
+            }
+
             foreach (var item in pendingCreations)
             {
                 var r = item.Row;
+                var effectiveSku = string.IsNullOrWhiteSpace(r.Sku)
+                    ? autoSkuQueue.Dequeue()
+                    : (r.Sku.Length > 100 ? r.Sku[..100] : r.Sku.Trim().ToUpperInvariant());
+                var effectiveBarcode = string.IsNullOrWhiteSpace(r.Barcode) ? null : r.Barcode.Trim();
                 Guid? categoryId = null;
 
                 if (!string.IsNullOrWhiteSpace(r.Category))
@@ -468,8 +492,8 @@ public class ProductImportService : IProductImportService
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     Name = r.Name.Length > 255 ? r.Name[..255] : r.Name,
-                    Sku = r.Sku.Length > 100 ? r.Sku[..100] : r.Sku,
-                    Barcode = r.Barcode,
+                    Sku = effectiveSku,
+                    Barcode = effectiveBarcode,
                     CategoryId = categoryId,
                     CostPrice = r.CostPrice,
                     SellingPrice = r.SalePrice,
@@ -497,7 +521,7 @@ public class ProductImportService : IProductImportService
                         LastCountedAt = now
                     });
 
-                    var movementNumber = $"MOV-IMP-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+                    var movementNumber = $"MOV-IMP-{effectiveSku}";
                     _context.StockMovements.Add(new StockMovement
                     {
                         Id = Guid.NewGuid(),
@@ -506,7 +530,7 @@ public class ProductImportService : IProductImportService
                         MovementType = "Inbound",
                         FromWarehouseId = null,
                         ToWarehouseId = item.TargetWarehouse.Id,
-                        ReferenceNumber = r.Sku,
+                        ReferenceNumber = effectiveSku,
                         ReferenceType = "BULK_EXCEL_IMPORT",
                         Notes = $"Opening stock bulk import ({r.Name})",
                         CreatedBy = actor,
@@ -558,6 +582,11 @@ public class ProductImportService : IProductImportService
 
             await _context.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+
+            if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InventoryUpdated, file.FileName, ct);
+            }
 
             var result = new BulkProductImportResultDto(
                 DryRun: false,

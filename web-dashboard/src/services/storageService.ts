@@ -3,6 +3,7 @@ import { TransactionDetail } from '../components/TransactionModal';
 import { localizeCategory, localizeUnit, localizeWarehouse } from '../lib/localeHelpers';
 import { parseDateSafely } from '../utils/dateFormatter';
 import { formatLatinDateTime, formatLatinNumber, formatLatinTime, toLatinDigits } from '../lib/formatters';
+import { disposeZiloxRealtimeConnection } from '../context/ZiloxRealtimeContext';
 import { UserAccount, DEFAULT_USER_ACCOUNTS, UserProfile, UserRole } from '../types/rbac';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchaseJournalEntry } from '../types/purchases';
 import { 
@@ -2098,9 +2099,13 @@ export function saveStoredAuthSession(user: UserProfile | null): void {
   } else {
     localStorage.removeItem(KEYS.AUTH_SESSION);
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
+  }
 }
 
 export function clearStoredAuthSession(): void {
+  void disposeZiloxRealtimeConnection();
   if (typeof window !== 'undefined') {
     localStorage.removeItem(KEYS.AUTH_SESSION);
     localStorage.removeItem('logistock_erp_v3_auth_session');
@@ -2113,6 +2118,31 @@ export function clearStoredAuthSession(): void {
     localStorage.removeItem('token_expires_at');
     sessionStorage.removeItem('zilox_impersonating_superadmin');
     sessionStorage.clear();
+    window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
+  }
+}
+
+/**
+ * Cleanly terminates SignalR connections and clears all client-side tenant state
+ * and auth tokens on logout or account/tenant switch.
+ */
+export function resetAllClientTenantState(): void {
+  void disposeZiloxRealtimeConnection();
+  clearStoredAuthSession();
+  if (typeof window !== 'undefined') {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('zilox_tenant_') || k.startsWith('zilox_pos_drafts_'))) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      console.warn('[Auth] Failed clearing tenant cache keys during client reset');
+    }
+    window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
   }
 }
 

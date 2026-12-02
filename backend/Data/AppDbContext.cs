@@ -78,6 +78,7 @@ public class AppDbContext : DbContext
     public DbSet<CashierShift> CashierShifts => Set<CashierShift>();
     public DbSet<PlatformPlanConfig> PlatformPlanConfigs => Set<PlatformPlanConfig>();
     public DbSet<PlatformBillingPayment> PlatformBillingPayments => Set<PlatformBillingPayment>();
+    public DbSet<TenantSequence> TenantSequences => Set<TenantSequence>();
     public DbSet<DefectiveItem> DefectiveItems => Set<DefectiveItem>();
 
 
@@ -361,9 +362,9 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Customer>(entity =>
         {
             entity.HasIndex(c => new { c.TenantId, c.Code });
-            entity.HasIndex(c => c.LoyaltyMemberCode)
+            entity.HasIndex(c => new { c.TenantId, c.LoyaltyMemberCode })
                 .IsUnique()
-                .HasFilter("loyalty_member_code IS NOT NULL");
+                .HasFilter("tenant_id IS NOT NULL AND loyalty_member_code IS NOT NULL");
             entity.HasIndex(c => c.LoyaltyCardToken)
                 .IsUnique()
                 .HasFilter("loyalty_card_token IS NOT NULL");
@@ -788,6 +789,12 @@ public class AppDbContext : DbContext
         {
             entity.HasIndex(p => new { p.TenantId, p.PaidAt });
             entity.Property(p => p.Amount).HasColumnType("numeric(18, 4)");
+        });
+
+        modelBuilder.Entity<TenantSequence>(entity =>
+        {
+            entity.HasIndex(ts => new { ts.TenantId, ts.EntityKey }).IsUnique();
+            entity.HasIndex(ts => ts.TenantId);
         });
     }
 }

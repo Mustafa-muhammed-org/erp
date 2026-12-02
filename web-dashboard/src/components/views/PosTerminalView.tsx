@@ -741,35 +741,44 @@ export default function PosTerminalView({
     const token = localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token');
     if (!token) return;
     let active = true;
-    fetch('/api/loyalty/settings', {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((remote) => {
-        if (!active || !remote || typeof remote.profitUnitAmount !== 'number') return;
-        const synced = {
-          isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
-          isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
-          profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
-          pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
-          pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
-          currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
-          minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
-          publicSlug: remote.publicSlug ?? undefined,
-          appDisplayName: remote.appDisplayName ?? undefined,
-          logoUrl: remote.logoUrl ?? undefined,
-          brandColorHex: remote.brandColorHex || '#2563EB',
-          welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
-          requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
-          installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
-            ? (remote.installmentPointsPolicy as 'NoPoints' | 'Immediate')
-            : ('FreezeUntilPaid' as const)
-        };
-        saveStoredLoyaltySettings(synced);
-        void updateSetting('loyaltySettings', synced, { silent: true });
+
+    const syncLoyaltySettingsFromServer = () => {
+      fetch('/api/loyalty/settings', {
+        headers: { Authorization: `Bearer ${token}` }
       })
-      .catch(() => { /* ignore transient sync error */ });
-    return () => { active = false; };
+        .then((res) => (res.ok ? res.json() : null))
+        .then((remote) => {
+          if (!active || !remote || typeof remote.profitUnitAmount !== 'number') return;
+          const synced = {
+            isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+            isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+            profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+            pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+            pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+            currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+            minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+            publicSlug: remote.publicSlug ?? undefined,
+            appDisplayName: remote.appDisplayName ?? undefined,
+            logoUrl: remote.logoUrl ?? undefined,
+            brandColorHex: remote.brandColorHex || '#2563EB',
+            welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+            requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+            installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+              ? (remote.installmentPointsPolicy as 'NoPoints' | 'Immediate')
+              : ('FreezeUntilPaid' as const)
+          };
+          saveStoredLoyaltySettings(synced);
+          void updateSetting('loyaltySettings', synced, { silent: true });
+        })
+        .catch(() => { /* ignore transient sync error */ });
+    };
+
+    syncLoyaltySettingsFromServer();
+    window.addEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    return () => {
+      active = false;
+      window.removeEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    };
   }, []);
 
   useEffect(() => {
@@ -3259,7 +3268,7 @@ export default function PosTerminalView({
               <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: 'var(--foreground)' }}>Bontu Retail Cloud</h3>
               <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--muted-foreground)' }}>{isAr ? 'إيصال دفع إلكتروني معتمد' : 'Authorized Sales Receipt'}</p>
               <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '4px', fontSize: '11px', color: 'var(--primary)', fontFamily: 'monospace', fontWeight: 700 }}>
-                <span>#{lastCompletedOrder.orderNumber}</span>
+                <span dir="ltr" className="tabular-nums">#{toLatinDigits(lastCompletedOrder.orderNumber || '')}</span>
                 <span>•</span>
                 <span>{lastCompletedOrder.cashierName}</span>
                 {(lastCompletedOrder.warehouseName || lastCompletedOrder.warehouse?.name) && (
@@ -3455,7 +3464,7 @@ export default function PosTerminalView({
                       companyName: (settings as any)?.companyName || 'ZiloX Store',
                       companyPhone: (settings as any)?.phone || '',
                       companyAddress: (settings as any)?.address || '',
-                      invoiceNumber: lastCompletedOrder.orderNumber,
+                      invoiceNumber: toLatinDigits(lastCompletedOrder.orderNumber || ''),
                       invoiceDate: toLatinDigits(lastCompletedOrder.timestamp || formatLatinDateTime(new Date(), isAr ? 'ar' : 'en')),
                       cashierName: lastCompletedOrder.cashierName,
                       customerName: (lastCompletedOrder as any).customerName || lastCompletedOrder.installmentDetails?.guarantorName || '',

@@ -30,20 +30,26 @@ public class SalesReturnService : ISalesReturnService
     private readonly ILogger<SalesReturnService> _logger;
     private readonly ILoyaltyService? _loyaltyService;
     private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public SalesReturnService(
         AppDbContext context,
         ILogger<SalesReturnService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
-        IAuditLogService? auditLogService = null)
+        IAuditLogService? auditLogService = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
         _redis = redis;
         _redisDb = _redis?.GetDatabase();
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null)
@@ -246,8 +252,11 @@ public class SalesReturnService : ISalesReturnService
                 : "EXPIRED";
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : (invoice.CashierName ?? "System");
 
+            var rmaTenantId = invoice.TenantId ?? targetWarehouse.TenantId ?? _context.CurrentTenantId;
             var rmaNumber = string.IsNullOrWhiteSpace(request.RmaNumber)
-                ? $"RMA-{DateTime.UtcNow:yyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}"
+                ? (rmaTenantId.HasValue && rmaTenantId.Value != Guid.Empty
+                    ? await _sequenceGenerator.NextCodeAsync(rmaTenantId.Value, SequenceEntityType.SalesReturn)
+                    : throw new InvalidOperationException("ERR_TENANT_REQUIRED"))
                 : request.RmaNumber.Trim();
 
             var rmaRecord = new RmaReturnRequest
@@ -351,6 +360,22 @@ public class SalesReturnService : ISalesReturnService
             if (shouldRestockNow)
             {
                 await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalRestockPlan.Select(x => x.Product).Append(returnedProduct));
+            }
+
+            var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
+            {
+                var rmaIdStr = rmaRecord.Id.ToString();
+                if (shouldRestockNow)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InventoryUpdated, rmaIdStr);
+                }
+                await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, rmaIdStr);
+                if (reversedPoints > 0m && invoice.CustomerId.HasValue)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.LoyaltyUpdated, invoice.CustomerId.Value.ToString());
+                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(rtTenant.Value, invoice.CustomerId.Value, rmaIdStr);
+                }
             }
 
             return new SalesReturnOperationResult
@@ -523,6 +548,18 @@ public class SalesReturnService : ISalesReturnService
 
             await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalRestockPlan.Select(x => x.Product).Append(returnedProduct));
 
+            var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
+            {
+                var rmaIdStr = rmaRecord.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InventoryUpdated, rmaIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, rmaIdStr);
+                if (reversedPoints > 0m)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.LoyaltyUpdated, rmaIdStr);
+                }
+            }
+
             return new SalesReturnOperationResult
             {
                 Success = true,
@@ -650,7 +687,7 @@ public class SalesReturnService : ISalesReturnService
 
         var stockMovement = new StockMovement
         {
-            MovementNumber = $"MOV-RMA-{now:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+            MovementNumber = $"MOV-{rmaRecord.RmaNumber}",
             MovementType = "SalesReturn",
             FromWarehouseId = null,
             ToWarehouseId = targetWarehouse.Id,

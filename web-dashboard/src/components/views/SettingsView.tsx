@@ -407,35 +407,42 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
     if (!token) return;
-    fetch('/api/loyalty/settings', {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then(res => (res.ok ? res.json() : null))
-      .then((remote) => {
-        if (remote && typeof remote.profitUnitAmount === 'number') {
-          const synced: LoyaltySettings = {
-            isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
-            isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
-            profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
-            pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
-            pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
-            currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
-            minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
-            publicSlug: remote.publicSlug ?? undefined,
-            appDisplayName: remote.appDisplayName ?? undefined,
-            logoUrl: remote.logoUrl ?? undefined,
-            brandColorHex: remote.brandColorHex || '#2563EB',
-            welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
-            requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
-            installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
-              ? remote.installmentPointsPolicy
-              : 'FreezeUntilPaid'
-          };
-          setLoyaltyForm(synced);
-          saveStoredLoyaltySettings(synced);
-        }
+    let active = true;
+
+    const syncLoyaltySettingsFromServer = () => {
+      fetch('/api/loyalty/settings', {
+        headers: { Authorization: `Bearer ${token}` }
       })
-      .catch(() => {});
+        .then(res => (res.ok ? res.json() : null))
+        .then((remote) => {
+          if (!active) return;
+          if (remote && typeof remote.profitUnitAmount === 'number') {
+            const synced: LoyaltySettings = {
+              isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+              isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+              profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+              pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+              pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+              currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+              minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+              publicSlug: remote.publicSlug ?? undefined,
+              appDisplayName: remote.appDisplayName ?? undefined,
+              logoUrl: remote.logoUrl ?? undefined,
+              brandColorHex: remote.brandColorHex || '#2563EB',
+              welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+              requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+              installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+                ? remote.installmentPointsPolicy
+                : 'FreezeUntilPaid'
+            };
+            setLoyaltyForm(synced);
+            saveStoredLoyaltySettings(synced);
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncLoyaltySettingsFromServer();
 
     fetch('/api/tenant/tax-settings', {
       headers: { Authorization: `Bearer ${token}` }
@@ -445,6 +452,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
         return res.json();
       })
       .then((json) => {
+        if (!active) return;
         const remote = json?.data ?? json;
         if (remote && typeof remote.isTaxEnabled === 'boolean') {
           setLocalSettings(prev => ({
@@ -457,6 +465,12 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
         }
       })
       .catch(() => {});
+
+    window.addEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    return () => {
+      active = false;
+      window.removeEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    };
   }, []);
 
   const [isTogglingLoyalty, setIsTogglingLoyalty] = useState(false);
@@ -467,6 +481,16 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
     if (!token) return;
+    const previousForm = loyaltyForm;
+    const optimisticForm: LoyaltySettings = {
+      ...loyaltyForm,
+      isLoyaltyEnabled: patch.isEnabled !== undefined ? patch.isEnabled : loyaltyForm.isLoyaltyEnabled,
+      isRewardsCatalogEnabled: patch.isRewardsCatalogEnabled !== undefined
+        ? patch.isRewardsCatalogEnabled
+        : (loyaltyForm.isRewardsCatalogEnabled ?? true),
+    };
+    setLoyaltyForm(optimisticForm);
+    saveStoredLoyaltySettings(optimisticForm);
     setIsTogglingLoyalty(true);
     const uiLang = effectiveLanguage === 'en' ? 'en' : 'ar';
     try {
@@ -480,6 +504,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        setLoyaltyForm(previousForm);
+        saveStoredLoyaltySettings(previousForm);
         const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
         toast.error(getTranslation(uiLang, `errors.ERR.LOYALTY.${code}`, getTranslation(uiLang, `errors.${code}`, code)));
         return;
@@ -487,16 +513,18 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       const remote = json?.data ?? json;
       const updated: LoyaltySettings = {
         ...loyaltyForm,
-        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : (patch.isEnabled ?? loyaltyForm.isLoyaltyEnabled),
+        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : optimisticForm.isLoyaltyEnabled,
         isRewardsCatalogEnabled: remote?.isRewardsCatalogEnabled !== undefined
           ? Boolean(remote.isRewardsCatalogEnabled)
-          : (patch.isRewardsCatalogEnabled ?? loyaltyForm.isRewardsCatalogEnabled ?? true),
+          : optimisticForm.isRewardsCatalogEnabled,
       };
       setLoyaltyForm(updated);
       saveStoredLoyaltySettings(updated);
       await updateSetting('loyaltySettings', updated, { silent: true });
       toast.success(getTranslation(uiLang, 'loyalty.toggle.toggleSaved'));
     } catch {
+      setLoyaltyForm(previousForm);
+      saveStoredLoyaltySettings(previousForm);
       toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));
     } finally {
       setIsTogglingLoyalty(false);

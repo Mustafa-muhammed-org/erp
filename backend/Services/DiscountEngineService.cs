@@ -15,6 +15,8 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly ILoyaltyService? _loyaltyService;
     private readonly IAuditLogService? _auditLogService;
     private readonly IShiftAutomationService? _shiftAutomationService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
@@ -23,17 +25,21 @@ public class DiscountEngineService : IDiscountEngineService
     public DiscountEngineService(
         AppDbContext context,
         ILogger<DiscountEngineService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
-        IShiftAutomationService? shiftAutomationService = null)
+        IShiftAutomationService? shiftAutomationService = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
         _redisDb = redis?.GetDatabase();
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
         _shiftAutomationService = shiftAutomationService;
+        _realtimePublisher = realtimePublisher;
     }
 
     /// <summary>
@@ -462,7 +468,9 @@ public class DiscountEngineService : IDiscountEngineService
                 }
             }
 
-            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+            var sequenceTenantId = fulfillmentWarehouse.TenantId ?? warehouse.TenantId ?? _context.CurrentTenantId
+                ?? throw new ApplicationException("ERR_TENANT_REQUIRED");
+            var invoiceNumber = await _sequenceGenerator.NextCodeAsync(sequenceTenantId, SequenceEntityType.Invoice);
             var salesInvoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
@@ -481,7 +489,7 @@ public class DiscountEngineService : IDiscountEngineService
 
             var stockMovement = new StockMovement
             {
-                MovementNumber = $"MOV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                MovementNumber = $"MOV-{invoiceNumber}",
                 MovementType = "POS Sale",
                 FromWarehouseId = fulfillmentWarehouseId,
                 ToWarehouseId = null,
@@ -974,6 +982,19 @@ public class DiscountEngineService : IDiscountEngineService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (_realtimePublisher != null)
+            {
+                var rtTenantId = salesInvoice.TenantId ?? sequenceTenantId;
+                var invId = salesInvoice.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InventoryUpdated, invId);
+                await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invId);
+                if (salesInvoice.CustomerId.HasValue && (salesInvoice.LoyaltyPointsEarned > 0m || salesInvoice.LoyaltyPointsRedeemed > 0m))
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.LoyaltyUpdated, salesInvoice.CustomerId.Value.ToString());
+                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(rtTenantId, salesInvoice.CustomerId.Value, invId);
+                }
+            }
+
             return new PosInvoiceResponse
             {
                 InvoiceId = salesInvoice.Id,
@@ -1309,6 +1330,16 @@ public class DiscountEngineService : IDiscountEngineService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (_realtimePublisher != null)
+            {
+                var dispTenantId = order.TenantId ?? _context.CurrentTenantId;
+                if (dispTenantId.HasValue && dispTenantId.Value != Guid.Empty)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(dispTenantId.Value, RealtimeEventTypes.InventoryUpdated, order.Id.ToString());
+                    await _realtimePublisher.PublishTenantEventAsync(dispTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, order.InvoiceId.ToString());
+                }
+            }
+
             return new ApproveDispatchOrderResponse
             {
                 Success = true,
@@ -1361,14 +1392,19 @@ public class DiscountEngineService : IDiscountEngineService
 
         if (!isWalkInAlias && !string.IsNullOrWhiteSpace(trimmedName))
         {
+            var tenantId = _context.CurrentTenantId
+                ?? throw new ApplicationException("ERR_TENANT_REQUIRED");
+            var customerCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.Customer);
+            var loyaltyMemberCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard);
             var newCustomer = new Customer
             {
                 Id = Guid.NewGuid(),
-                Code = $"CUST-{now:yyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                TenantId = tenantId,
+                Code = customerCode,
                 Name = trimmedName,
                 IsDefaultCashCustomer = false,
                 LoyaltyPointsBalance = 0.0000m,
-                LoyaltyMemberCode = LoyaltyTokenHelper.GenerateMemberCode(),
+                LoyaltyMemberCode = loyaltyMemberCode,
                 LoyaltyCardToken = LoyaltyTokenHelper.GenerateUrlSafeCardToken(),
                 IsActive = true,
                 CreatedBy = actor,

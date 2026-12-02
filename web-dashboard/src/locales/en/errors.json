@@ -323,7 +323,12 @@
     },
     "COMMON": {
       "ERR_UNKNOWN": "An unexpected error occurred while processing the request.",
-      "ERR_NETWORK": "Could not reach the server. Please check your connection and try again."
+      "ERR_NETWORK": "Could not reach the server. Please check your connection and try again.",
+      "ERR_TENANT_REQUIRED": "Organization context missing from session. Please sign in again.",
+      "ERR_SEQUENCE_GENERATION_FAILED": "Failed to generate the sequential code on the server. Please retry.",
+      "ERR_CUSTOMER_NAME_REQUIRED": "Customer name is required.",
+      "ERR_INVALID_PRODUCT_DATA": "Please provide valid product details.",
+      "ERR_INVALID_AMOUNT": "Entered amount is invalid."
     }
   }
 }

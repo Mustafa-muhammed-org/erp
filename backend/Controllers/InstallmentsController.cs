@@ -256,11 +256,13 @@ public class InstallmentsController : ControllerBase
     [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<InstallmentContract>> CreateContract(
         [FromBody] CreateInstallmentContractDto dto,
-        [FromServices] IAuditLogService? auditLogService = null)
+        [FromServices] IAuditLogService? auditLogService = null,
+        [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
+        [FromServices] IRealtimeEventPublisher? realtimePublisher = null)
     {
         try
         {
-            var handler = new CreateInstallmentContractCommandHandler(_context, auditLogService);
+            var handler = new CreateInstallmentContractCommandHandler(_context, auditLogService, sequenceGenerator);
             var cmd = new CreateInstallmentContractCommand(
                 dto.InvoiceId,
                 dto.InvoiceNumber,
@@ -289,6 +291,15 @@ public class InstallmentsController : ControllerBase
                 });
             }
 
+            if (realtimePublisher != null && _context.CurrentTenantId.HasValue && _context.CurrentTenantId.Value != Guid.Empty)
+            {
+                await realtimePublisher.PublishTenantEventAsync(
+                    _context.CurrentTenantId.Value,
+                    RealtimeEventTypes.InvoiceOrTreasuryUpdated,
+                    result.Value!.Id.ToString(),
+                    HttpContext.RequestAborted);
+            }
+
             return CreatedAtAction(nameof(GetContractById), new { id = result.Value!.Id }, result.Value);
         }
         catch (Exception ex)
@@ -307,11 +318,13 @@ public class InstallmentsController : ControllerBase
     public async Task<ActionResult<InstallmentScheduleItem>> PayInstallment(
         [FromBody] PayInstallmentItemDto dto,
         [FromServices] ILoyaltyService? loyaltyService,
-        [FromServices] IAuditLogService? auditLogService = null)
+        [FromServices] IAuditLogService? auditLogService = null,
+        [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
+        [FromServices] IRealtimeEventPublisher? realtimePublisher = null)
     {
         try
         {
-            var handler = new PayInstallmentCommandHandler(_context, loyaltyService, auditLogService);
+            var handler = new PayInstallmentCommandHandler(_context, loyaltyService, auditLogService, sequenceGenerator);
             var cmd = new PayInstallmentCommand(
                 dto.ScheduleItemId,
                 dto.PaidAmount,
@@ -328,6 +341,18 @@ public class InstallmentsController : ControllerBase
                     errorCode = result.ErrorCode,
                     message = result.Errors?.FirstOrDefault()?.ErrorMessage ?? "فشل سداد القسط"
                 });
+            }
+
+            var rtTenantId = result.Value?.Contract?.TenantId ?? _context.CurrentTenantId;
+            if (realtimePublisher != null && rtTenantId.HasValue && rtTenantId.Value != Guid.Empty)
+            {
+                var itemIdStr = result.Value!.Id.ToString();
+                await realtimePublisher.PublishTenantEventAsync(rtTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, itemIdStr, HttpContext.RequestAborted);
+                if (result.Value.Contract?.Status == InstallmentContractStatus.Completed && result.Value.Contract.CustomerId != Guid.Empty)
+                {
+                    await realtimePublisher.PublishTenantEventAsync(rtTenantId.Value, RealtimeEventTypes.LoyaltyUpdated, result.Value.Contract.CustomerId.ToString(), HttpContext.RequestAborted);
+                    await realtimePublisher.PublishLoyaltyCustomerEventAsync(rtTenantId.Value, result.Value.Contract.CustomerId, itemIdStr, HttpContext.RequestAborted);
+                }
             }
 
             return Ok(result.Value);

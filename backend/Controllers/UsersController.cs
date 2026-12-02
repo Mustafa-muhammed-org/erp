@@ -19,12 +19,18 @@ public class UsersController : ControllerBase
     private readonly AppDbContext _context;
     private readonly ITenantPlanService _planService;
     private readonly IAuditLogService _auditLogService;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
-    public UsersController(AppDbContext context, ITenantPlanService planService, IAuditLogService auditLogService)
+    public UsersController(
+        AppDbContext context,
+        ITenantPlanService planService,
+        IAuditLogService auditLogService,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _planService = planService;
         _auditLogService = auditLogService;
+        _realtimePublisher = realtimePublisher;
     }
 
     private sealed record WarehouseBranchInfo(Guid Id, Guid? TenantId, string Code, string Name);
@@ -841,6 +847,12 @@ public class UsersController : ControllerBase
             tenantIdOverride: targetUser.TenantId);
 
         await _context.SaveChangesAsync(ct);
+
+        var permTenantId = targetUser.TenantId ?? ResolveTokenTenantId();
+        if (_realtimePublisher != null && permTenantId.HasValue && permTenantId.Value != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(permTenantId.Value, RealtimeEventTypes.EntitlementsUpdated, targetUser.Id.ToString(), ct);
+        }
 
         return Ok(new
         {

@@ -20,6 +20,8 @@ public class TreasuryController : ControllerBase
     private readonly AppDbContext _context;
     private readonly ITenantPlanService _planService;
     private readonly ILogger<TreasuryController> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     private static readonly HashSet<string> ValidCurrencies = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -27,11 +29,18 @@ public class TreasuryController : ControllerBase
         "USD"
     };
 
-    public TreasuryController(AppDbContext context, ITenantPlanService planService, ILogger<TreasuryController> logger)
+    public TreasuryController(
+        AppDbContext context,
+        ITenantPlanService planService,
+        ILogger<TreasuryController> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _planService = planService;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -296,7 +305,9 @@ public class TreasuryController : ControllerBase
             cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + roundedAmount, 4, MidpointRounding.AwayFromZero);
             cashBox.UpdatedAt = DateTime.UtcNow;
 
-            var voucherNo = $"RV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            var seqTenantId = tenantId ?? cashBox.TenantId
+                ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+            var voucherNo = await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.ReceiptVoucher);
             var voucherDate = dto.VoucherDate?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
             var partyName = customer != null
                 ? customer.Name
@@ -368,6 +379,11 @@ public class TreasuryController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null && seqTenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, entry.Id.ToString());
+            }
 
             return Ok(new
             {
@@ -495,7 +511,9 @@ public class TreasuryController : ControllerBase
             cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             cashBox.UpdatedAt = DateTime.UtcNow;
 
-            var voucherNo = $"PV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            var seqTenantId = tenantId ?? cashBox.TenantId
+                ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+            var voucherNo = await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.PaymentVoucher);
             var voucherDate = dto.VoucherDate?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
             var partyName = supplier != null
                 ? supplier.CompanyName
@@ -567,6 +585,11 @@ public class TreasuryController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null && seqTenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, entry.Id.ToString());
+            }
 
             return Ok(new
             {
@@ -737,6 +760,12 @@ public class TreasuryController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            var trTenantId = tenantId ?? source.TenantId;
+            if (_realtimePublisher != null && trTenantId.HasValue && trTenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(trTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, transferRef);
+            }
 
             return Ok(new
             {
@@ -995,6 +1024,11 @@ public class TreasuryController : ControllerBase
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (_realtimePublisher != null)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, cashBox.Id.ToString());
+            }
+
             return Ok(new
             {
                 cashBox.Id,
@@ -1142,6 +1176,11 @@ public class TreasuryController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, cashBox.Id.ToString());
+            }
 
             return Ok(new
             {

@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
+import { getTranslation } from '../../lib/i18n';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { fetchNextSequencePreviews } from '../../services/sequenceService';
+import { toLatinDigits } from '../../lib/formatters';
 import { 
   X, 
   UserPlus, 
@@ -19,12 +24,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { useSettings } from '../../context/settings-context';
-import {
-  generateLocalCardToken,
-  generateLocalMemberCode,
-  getStoredCustomers,
-  normalizeLoyaltyPhone
-} from '../../services/storageService';
+import { normalizeLoyaltyPhone } from '../../services/storageService';
 
 export interface CustomerData {
   id: string;
@@ -54,12 +54,13 @@ export default function NewCustomerModal({
   lang = 'ar',
   onSubmit
 }: NewCustomerModalProps) {
-  if (!isOpen) return null;
-  const isAr = lang === 'ar';
+  const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
+  const isAr = localeKey === 'ar';
   const { financialSettings } = useSettings();
   const effectiveCurrencySymbol = financialSettings.baseCurrency.symbol;
 
-  const [customerCode, setCustomerCode] = useState(() => `CUST-${Math.floor(1000 + Math.random() * 9000)}`);
+  const [autoCustomerCode, setAutoCustomerCode] = useState('CUS-1001');
+  const [autoLoyaltyCode, setAutoLoyaltyCode] = useState('LOY-1001');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
@@ -68,42 +69,96 @@ export default function NewCustomerModal({
   const [loyaltyTier, setLoyaltyTier] = useState<'BRONZE' | 'SILVER' | 'GOLD' | 'PLATINUM'>('BRONZE');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setFormError('');
+    fetchNextSequencePreviews()
+      .then((previews) => {
+        if (cancelled) return;
+        if (previews.Customer) setAutoCustomerCode(previews.Customer);
+        if (previews.LoyaltyCard) setAutoLoyaltyCode(previews.LoyaltyCard);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError('');
 
     if (!name.trim()) {
-      setFormError(isAr ? 'يرجى إدخال اسم العميل' : 'Customer name is required');
+      setFormError(getTranslation(localeKey, 'errors.ERR.COMMON.ERR_CUSTOMER_NAME_REQUIRED'));
       return;
     }
     if (!phone.trim()) {
-      setFormError(isAr ? 'يرجى إدخال رقم الهاتف' : 'Phone number is required');
+      setFormError(getTranslation(localeKey, 'errors.ERR_INVALID_PHONE_NUMBER'));
       return;
     }
 
-    const existing = getStoredCustomers();
-    const usedCodes = new Set<string>(
-      existing.map(c => String(c?.loyaltyMemberCode || '').toUpperCase()).filter(Boolean)
-    );
-    const trimmedPhone = phone.trim();
+    const trimmedPhone = toLatinDigits(phone).trim();
+    setIsSubmitting(true);
 
-    const newCustomer: CustomerData = {
-      id: `CUST-${Date.now()}`,
-      code: customerCode.trim() || `CUST-${Math.floor(1000 + Math.random() * 9000)}`,
-      name: name.trim(),
-      phone: trimmedPhone,
-      normalizedPhone: normalizeLoyaltyPhone(trimmedPhone),
-      city: city.trim(),
-      creditLimit: Math.max(0, Number(creditLimit) || 0),
-      currentBalance: Math.max(0, Number(currentBalance) || 0),
-      loyaltyTier,
-      loyaltyPoints: 0,
-      loyaltyMemberCode: generateLocalMemberCode(usedCodes),
-      loyaltyCardToken: generateLocalCardToken()
-    };
+    try {
+      const token = getStoredJwtToken();
+      const res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : getTenantAuthHeaders())
+        },
+        body: JSON.stringify({
+          name: name.trim(),
+          phone: trimmedPhone,
+          creditLimit: Math.max(0, Number(creditLimit) || 0),
+          loyaltyPointsBalance: 0
+        })
+      });
 
-    onSubmit(newCustomer);
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.id) {
+        const domain = body?.domain || 'COMMON';
+        const code = body?.errorCode || 'ERR_UNKNOWN';
+        const msg = getTranslation(
+          localeKey,
+          `errors.ERR.${domain}.${code}`,
+          getTranslation(localeKey, `errors.${code}`, getTranslation(localeKey, 'errors.ERR.COMMON.ERR_UNKNOWN'))
+        );
+        setFormError(msg);
+        toast.error(msg);
+        return;
+      }
+
+      const newCustomer: CustomerData = {
+        id: String(body.id),
+        code: toLatinDigits(String(body.code || autoCustomerCode)),
+        name: String(body.name || name.trim()),
+        phone: String(body.phone || trimmedPhone),
+        normalizedPhone: String(body.normalizedPhone || normalizeLoyaltyPhone(trimmedPhone)),
+        city: city.trim(),
+        creditLimit: Number(body.creditLimit ?? creditLimit) || 0,
+        currentBalance: Number(body.currentBalance ?? currentBalance) || 0,
+        loyaltyTier,
+        loyaltyPoints: Number(body.loyaltyPointsBalance ?? 0) || 0,
+        loyaltyMemberCode: toLatinDigits(String(body.loyaltyMemberCode || autoLoyaltyCode)),
+        loyaltyCardToken: String(body.loyaltyCardToken || '')
+      };
+
+      onSubmit(newCustomer);
+    } catch {
+      const netMsg = getTranslation(localeKey, 'errors.ERR.COMMON.ERR_NETWORK');
+      setFormError(netMsg);
+      toast.error(netMsg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -134,8 +189,8 @@ export default function NewCustomerModal({
                 <h3 className="text-base font-bold text-foreground m-0 leading-tight">
                   {isAr ? 'فتح حساب عميل جديد' : 'Register New Customer Account'}
                 </h3>
-                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
-                  {customerCode}
+                <span dir="ltr" className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary border border-primary/20 tabular-nums">
+                  {getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', autoCustomerCode)}
                 </span>
               </div>
               <p className="text-xs text-muted-foreground m-0 mt-0.5 leading-normal">
@@ -284,23 +339,26 @@ export default function NewCustomerModal({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* Customer Code */}
+                    {/* Auto-Generated Customer & Loyalty Code (Read-Only) */}
                     <div className="space-y-1 sm:col-span-2">
                       <span className="text-[11px] font-semibold text-foreground/80 flex items-center justify-between">
-                        <span>{isAr ? 'كود الحساب' : 'Customer Code'} *</span>
-                        <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-normal">
-                          {isAr ? 'معرّف فريد' : 'Auto Generated'}
+                        <span>{getTranslation(localeKey, 'common.autoCode.customerCodeLabel')}</span>
+                        <span className="text-[10px] text-primary font-semibold">
+                          {getTranslation(localeKey, 'common.autoCode.systemGenerated')}
                         </span>
                       </span>
                       <div className="relative">
                         <Input
-                          value={customerCode}
-                          onChange={(e) => setCustomerCode(e.target.value)}
-                          required
-                          autoComplete="new-password"
-                          className="font-mono font-bold tracking-wider h-9 bg-muted/40 border-border/80 text-foreground px-2.5 text-xs"
+                          value={getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', autoCustomerCode)}
+                          readOnly
+                          dir="ltr"
+                          className="font-semibold tracking-wider h-9 bg-muted/40 border-border/80 text-foreground px-2.5 text-xs cursor-default tabular-nums"
                         />
                         <Hash className="w-3.5 h-3.5 absolute end-2.5 top-2.5 text-muted-foreground pointer-events-none" />
+                      </div>
+                      <div className="text-[10px] text-muted-foreground flex items-center justify-between pt-0.5">
+                        <span>{getTranslation(localeKey, 'common.autoCode.loyaltyCodeLabel')}</span>
+                        <span dir="ltr" className="font-semibold text-foreground tabular-nums">{autoLoyaltyCode}</span>
                       </div>
                     </div>
 
@@ -404,10 +462,11 @@ export default function NewCustomerModal({
 
             <Button
               type="submit"
-              className="h-9 px-5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm flex items-center gap-2"
+              disabled={isSubmitting}
+              className="h-9 px-5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm flex items-center gap-2 disabled:opacity-60"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>{isAr ? 'حفظ وتثبيت العميل' : 'Save Customer'}</span>
+              <span>{isSubmitting ? getTranslation(localeKey, 'common.saving') : (isAr ? 'حفظ وتثبيت العميل' : 'Save Customer')}</span>
             </Button>
           </div>
         </form>

@@ -125,9 +125,20 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
         setLiveEntitlements(data.entitlements);
       }
       if (data?.features && activeProfile) {
-        safeSet(KEYS.AUTH_SESSION, { ...activeProfile, features: data.features, plan: data.entitlements?.planTier || (activeProfile as any).plan });
+        const updatedProfile: UserProfile = {
+          ...activeProfile,
+          features: data.features,
+          plan: data.entitlements?.planTier || (activeProfile as any).plan,
+          ...(Array.isArray(data?.permissions) ? { permissions: data.permissions } : {}),
+          ...(data?.role ? { role: data.role } : {}),
+        };
+        safeSet(KEYS.AUTH_SESSION, updatedProfile);
+        setSession(updatedProfile);
+        window.dispatchEvent(new CustomEvent('zilox_query_invalidate', { detail: { queryKey: ['currentUser', 'auth'] } }));
       }
-    } catch { /* ignore transient network failures */ }
+    } catch (err) {
+      console.warn('[Auth] Failed refreshing live entitlements:', err);
+    }
   }, [activeProfile]);
 
   useEffect(() => {

@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  HubConnection,
+  HubConnectionBuilder,
+  HubConnectionState,
+  HttpTransportType,
+  LogLevel,
+} from '@microsoft/signalr';
+import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
@@ -161,6 +168,94 @@ export default function PublicStoreLoyaltyPortal({ slug }: PublicStoreLoyaltyPor
       active = false;
     };
   }, [slug]);
+
+  // Real-time SignalR sync on /hubs/loyalty-public (store updates + signed-in customer points/vouchers)
+  const portalHubRef = useRef<HubConnection | null>(null);
+  const activeCardToken = card?.loyaltyCardToken || (typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null) || '';
+
+  useEffect(() => {
+    if (!slug) return;
+    let disposed = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const refreshLivePortalAndCard = () => {
+      fetch(`/api/public/loyalty/${encodeURIComponent(slug)}/portal`)
+        .then(async (res) => {
+          const json = await res.json().catch(() => null);
+          if (!res.ok || !json?.success) return null;
+          return json.data as PublicLoyaltyPortalInfo;
+        })
+        .then((latestPortal) => {
+          if (disposed || !latestPortal) return;
+          setPortal(latestPortal);
+          const tokenToLoad = (typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null) || activeCardToken;
+          if (tokenToLoad) {
+            fetchPublicLoyaltyCard(tokenToLoad)
+              .then((latestCard) => {
+                if (disposed) return;
+                setCard(latestCard);
+                if (latestPortal.pointsRedemptionUnit > 0) {
+                  setCurrencyEquivalent(
+                    Math.round((latestCard.loyaltyPointsBalance / latestPortal.pointsRedemptionUnit) * latestPortal.currencyValuePerUnit)
+                  );
+                }
+              })
+              .catch(() => {
+                if (typeof window !== 'undefined') localStorage.removeItem(storageKey);
+              });
+          }
+        })
+        .catch(() => { /* keep visible portal snapshot until next event */ });
+    };
+
+    const query = `slug=${encodeURIComponent(slug)}${activeCardToken ? `&token=${encodeURIComponent(activeCardToken)}` : ''}`;
+    const conn = new HubConnectionBuilder()
+      .withUrl(`/hubs/loyalty-public?${query}`, {
+        transport:
+          HttpTransportType.WebSockets |
+          HttpTransportType.ServerSentEvents |
+          HttpTransportType.LongPolling,
+      })
+      .withAutomaticReconnect([0, 2000, 5000, 15000, 30000])
+      .configureLogging(LogLevel.Warning)
+      .build();
+
+    portalHubRef.current = conn;
+
+    conn.on('LoyaltyRealtimeEvent', () => {
+      if (disposed) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        refreshLivePortalAndCard();
+      }, 150);
+    });
+
+    conn.onreconnected(() => {
+      if (disposed) return;
+      const latestTok = (typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null) || activeCardToken;
+      void conn.invoke('JoinStorePortal', slug, latestTok || null).catch(() => {});
+      refreshLivePortalAndCard();
+    });
+
+    void conn.start().catch((err) => {
+      if (!disposed) console.warn('[LoyaltyPublicHub] Connection warning:', err);
+    });
+
+    return () => {
+      disposed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      portalHubRef.current = null;
+      if (conn.state !== HubConnectionState.Disconnected) {
+        void conn.stop().catch(() => {});
+      }
+    };
+  }, [slug, storageKey]);
+
+  useEffect(() => {
+    const conn = portalHubRef.current;
+    if (!conn || conn.state !== HubConnectionState.Connected || !activeCardToken) return;
+    void conn.invoke('JoinStorePortal', slug, activeCardToken).catch(() => {});
+  }, [slug, activeCardToken]);
 
   // Restore saved member session token for this store if present
   useEffect(() => {

@@ -58,17 +58,20 @@ public class LoyaltyService : ILoyaltyService
     private readonly ITenantProvider _tenantProvider;
     private readonly IWebPushService? _webPushService;
     private readonly IAuditLogService? _auditLogService;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public LoyaltyService(
         AppDbContext context,
         ITenantProvider tenantProvider,
         IWebPushService? webPushService = null,
-        IAuditLogService? auditLogService = null)
+        IAuditLogService? auditLogService = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _webPushService = webPushService;
         _auditLogService = auditLogService;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<LoyaltySettingsDto> GetSettingsAsync(CancellationToken ct = default)
@@ -212,6 +215,11 @@ public class LoyaltyService : ILoyaltyService
         });
 
         await _context.SaveChangesAsync(ct);
+        if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.LoyaltyUpdated, existing.PublicSlug, ct);
+            await _realtimePublisher.PublishLoyaltyStoreEventAsync(tenantId.Value, existing.PublicSlug, ct);
+        }
         return MapSettingsToDto(existing);
     }
 
@@ -290,6 +298,11 @@ public class LoyaltyService : ILoyaltyService
 
             await _context.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
+            if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.LoyaltyUpdated, existing.PublicSlug, ct);
+                await _realtimePublisher.PublishLoyaltyStoreEventAsync(tenantId.Value, existing.PublicSlug, ct);
+            }
             return MapSettingsToDto(existing);
         }
         catch
@@ -418,6 +431,13 @@ public class LoyaltyService : ILoyaltyService
             usernameOverride: actorName);
 
         await _context.SaveChangesAsync(ct);
+
+        var adjTenantId = customer.TenantId ?? _tenantProvider.CurrentTenantId;
+        if (_realtimePublisher != null && adjTenantId.HasValue && adjTenantId.Value != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(adjTenantId.Value, RealtimeEventTypes.LoyaltyUpdated, customer.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyCustomerEventAsync(adjTenantId.Value, customer.Id, entry.Id.ToString(), ct);
+        }
 
         return new LoyaltyTransactionDto
         {

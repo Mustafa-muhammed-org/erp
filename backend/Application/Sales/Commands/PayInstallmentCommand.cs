@@ -24,15 +24,18 @@ public sealed class PayInstallmentCommandHandler
     private readonly AppDbContext _context;
     private readonly ILoyaltyService? _loyaltyService;
     private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator? _sequenceGenerator;
 
     public PayInstallmentCommandHandler(
         AppDbContext context,
         ILoyaltyService? loyaltyService = null,
-        IAuditLogService? auditLogService = null)
+        IAuditLogService? auditLogService = null,
+        ITenantSequenceGenerator? sequenceGenerator = null)
     {
         _context = context;
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
     }
 
     public async Task<Result<InstallmentScheduleItem>> Handle(PayInstallmentCommand cmd, CancellationToken ct)
@@ -84,7 +87,10 @@ public sealed class PayInstallmentCommandHandler
             item.CashierShiftId = cmd.CashierShiftId;
             item.PaymentMethod = cmd.PaymentMethod;
             item.Notes = cmd.Notes;
-            item.ReceiptVoucherNumber = $"REC-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+            var receiptTenantId = item.Contract?.TenantId ?? _context.CurrentTenantId;
+            item.ReceiptVoucherNumber = _sequenceGenerator != null && receiptTenantId.HasValue && receiptTenantId.Value != Guid.Empty
+                ? await _sequenceGenerator.NextCodeAsync(receiptTenantId.Value, SequenceEntityType.ReceiptVoucher, ct)
+                : $"REC-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
 
             if (item.PaidAmount >= item.Amount)
             {

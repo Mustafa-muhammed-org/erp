@@ -127,6 +127,16 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
     if (!token) return;
+    const previousSettings = loyaltySettings;
+    const optimisticSettings: LoyaltySettingsConfig = {
+      ...loyaltySettings,
+      isLoyaltyEnabled: patch.isEnabled !== undefined ? patch.isEnabled : loyaltySettings.isLoyaltyEnabled,
+      isRewardsCatalogEnabled: patch.isRewardsCatalogEnabled !== undefined
+        ? patch.isRewardsCatalogEnabled
+        : (loyaltySettings.isRewardsCatalogEnabled ?? true),
+    };
+    setLoyaltySettings(optimisticSettings);
+    saveStoredLoyaltySettings(optimisticSettings);
     setIsTogglingLoyalty(true);
     try {
       const res = await fetch('/api/loyalty/settings/toggle', {
@@ -139,6 +149,8 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
+        setLoyaltySettings(previousSettings);
+        saveStoredLoyaltySettings(previousSettings);
         const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
         toast.error(getTranslation(lang, `errors.ERR.LOYALTY.${code}`, getTranslation(lang, `errors.${code}`, code)));
         return;
@@ -146,97 +158,113 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       const remote = json?.data ?? json;
       const updated: LoyaltySettingsConfig = {
         ...loyaltySettings,
-        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : (patch.isEnabled ?? loyaltySettings.isLoyaltyEnabled),
+        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : optimisticSettings.isLoyaltyEnabled,
         isRewardsCatalogEnabled: remote?.isRewardsCatalogEnabled !== undefined
           ? Boolean(remote.isRewardsCatalogEnabled)
-          : (patch.isRewardsCatalogEnabled ?? loyaltySettings.isRewardsCatalogEnabled ?? true),
+          : optimisticSettings.isRewardsCatalogEnabled,
       };
       setLoyaltySettings(updated);
       saveStoredLoyaltySettings(updated);
       await updateSetting('loyaltySettings', updated, { silent: true });
       toast.success(getTranslation(lang, 'loyalty.toggle.toggleSaved'));
     } catch {
+      setLoyaltySettings(previousSettings);
+      saveStoredLoyaltySettings(previousSettings);
       toast.error(getTranslation(lang, 'errors.ERR_NETWORK_ERROR'));
     } finally {
       setIsTogglingLoyalty(false);
     }
   };
 
-  // Sync live backend customers & immutable loyalty ledger when online
+  // Sync live backend customers & immutable loyalty ledger when online and on SignalR updates
   useEffect(() => {
     const token = typeof window !== 'undefined'
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
     if (!token) return;
+    let active = true;
     const headers = { Authorization: `Bearer ${token}` };
 
-    syncCustomersToBackend().catch(() => {});
+    const syncLoyaltyData = () => {
+      syncCustomersToBackend().catch(() => {});
 
-    fetch('/api/customers', { headers })
-      .then(res => (res.ok ? res.json() : null))
-      .then((remote) => {
-        if (Array.isArray(remote) && remote.length > 0) {
-          setCustomers(prev => {
-            const byId = new Map(prev.map(c => [c.id, c]));
-            for (const rc of remote) {
-              const ex = byId.get(String(rc.id));
-              const pts = Number(rc.loyaltyPointsBalance ?? ex?.loyaltyPointsBalance ?? ex?.loyaltyPoints ?? 0) || 0;
-              byId.set(String(rc.id), {
-                id: String(rc.id),
-                code: rc.code || ex?.code || '',
-                name: rc.name || ex?.name || '',
-                phone: rc.phone || ex?.phone || '—',
-                city: ex?.city || '—',
-                creditLimit: Number(rc.creditLimit ?? ex?.creditLimit ?? 0),
-                currentBalance: Number(rc.currentBalance ?? ex?.currentBalance ?? 0),
-                loyaltyTier: ex?.loyaltyTier || (pts >= 5000 ? 'PLATINUM' : pts >= 2000 ? 'GOLD' : pts >= 500 ? 'SILVER' : 'BRONZE'),
-                loyaltyPoints: pts,
-                loyaltyPointsBalance: pts,
-                loyaltyMemberCode: rc.loyaltyMemberCode || ex?.loyaltyMemberCode,
-                loyaltyCardToken: rc.loyaltyCardToken || ex?.loyaltyCardToken,
-                normalizedPhone: rc.normalizedPhone || ex?.normalizedPhone,
-                isDefaultCashCustomer: Boolean(rc.isDefaultCashCustomer)
-              });
-            }
-            const next = Array.from(byId.values());
-            saveStoredCustomers(next);
-            return next;
-          });
-        }
-      })
-      .catch(() => {});
+      fetch('/api/customers', { headers })
+        .then(res => (res.ok ? res.json() : null))
+        .then((remote) => {
+          if (!active) return;
+          if (Array.isArray(remote) && remote.length > 0) {
+            setCustomers(prev => {
+              const byId = new Map(prev.map(c => [c.id, c]));
+              for (const rc of remote) {
+                const ex = byId.get(String(rc.id));
+                const pts = Number(rc.loyaltyPointsBalance ?? ex?.loyaltyPointsBalance ?? ex?.loyaltyPoints ?? 0) || 0;
+                byId.set(String(rc.id), {
+                  id: String(rc.id),
+                  code: rc.code || ex?.code || '',
+                  name: rc.name || ex?.name || '',
+                  phone: rc.phone || ex?.phone || '—',
+                  city: ex?.city || '—',
+                  creditLimit: Number(rc.creditLimit ?? ex?.creditLimit ?? 0),
+                  currentBalance: Number(rc.currentBalance ?? ex?.currentBalance ?? 0),
+                  loyaltyTier: ex?.loyaltyTier || (pts >= 5000 ? 'PLATINUM' : pts >= 2000 ? 'GOLD' : pts >= 500 ? 'SILVER' : 'BRONZE'),
+                  loyaltyPoints: pts,
+                  loyaltyPointsBalance: pts,
+                  loyaltyMemberCode: rc.loyaltyMemberCode || ex?.loyaltyMemberCode,
+                  loyaltyCardToken: rc.loyaltyCardToken || ex?.loyaltyCardToken,
+                  normalizedPhone: rc.normalizedPhone || ex?.normalizedPhone,
+                  isDefaultCashCustomer: Boolean(rc.isDefaultCashCustomer)
+                });
+              }
+              const next = Array.from(byId.values());
+              saveStoredCustomers(next);
+              return next;
+            });
+          }
+        })
+        .catch(() => {});
 
-    fetch('/api/loyalty/transactions?limit=200', { headers })
-      .then(res => (res.ok ? res.json() : null))
-      .then((remoteTxs) => {
-        if (Array.isArray(remoteTxs) && remoteTxs.length > 0) {
-          setLoyaltyTransactions(prev => {
-            const byId = new Map<string, LoyaltyTransactionRecord>(prev.map(t => [t.id, t]));
-            for (const rt of remoteTxs) {
-              byId.set(String(rt.id), {
-                id: String(rt.id),
-                customerId: String(rt.customerId),
-                customerName: rt.customerName || '—',
-                invoiceId: rt.invoiceId ? String(rt.invoiceId) : undefined,
-                invoiceNumber: rt.invoiceNumber || undefined,
-                returnId: rt.returnId ? String(rt.returnId) : undefined,
-                rmaNumber: rt.rmaNumber || undefined,
-                type: rt.type,
-                pointsChange: Number(rt.pointsChange) || 0,
-                profitBasis: Number(rt.profitBasis) || 0,
-                balanceAfter: Number(rt.balanceAfter) || 0,
-                notes: rt.notes || undefined,
-                createdBy: rt.createdBy || 'System',
-                createdAt: rt.createdAt
-              });
-            }
-            return Array.from(byId.values()).sort(
-              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
-          });
-        }
-      })
-      .catch(() => {});
+      fetch('/api/loyalty/transactions?limit=200', { headers })
+        .then(res => (res.ok ? res.json() : null))
+        .then((remoteTxs) => {
+          if (!active) return;
+          if (Array.isArray(remoteTxs) && remoteTxs.length > 0) {
+            setLoyaltyTransactions(prev => {
+              const byId = new Map<string, LoyaltyTransactionRecord>(prev.map(t => [t.id, t]));
+              for (const rt of remoteTxs) {
+                byId.set(String(rt.id), {
+                  id: String(rt.id),
+                  customerId: String(rt.customerId),
+                  customerName: rt.customerName || '—',
+                  invoiceId: rt.invoiceId ? String(rt.invoiceId) : undefined,
+                  invoiceNumber: rt.invoiceNumber || undefined,
+                  returnId: rt.returnId ? String(rt.returnId) : undefined,
+                  rmaNumber: rt.rmaNumber || undefined,
+                  type: rt.type,
+                  pointsChange: Number(rt.pointsChange) || 0,
+                  profitBasis: Number(rt.profitBasis) || 0,
+                  balanceAfter: Number(rt.balanceAfter) || 0,
+                  notes: rt.notes || undefined,
+                  createdBy: rt.createdBy || 'System',
+                  createdAt: rt.createdAt
+                });
+              }
+              return Array.from(byId.values()).sort(
+                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              );
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncLoyaltyData();
+    window.addEventListener('zilox_realtime_loyalty', syncLoyaltyData);
+    window.addEventListener('zilox_realtime_finance', syncLoyaltyData);
+    return () => {
+      active = false;
+      window.removeEventListener('zilox_realtime_loyalty', syncLoyaltyData);
+      window.removeEventListener('zilox_realtime_finance', syncLoyaltyData);
+    };
   }, []);
 
   const showToast = (msg: string) => {
@@ -1154,17 +1182,14 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
         onClose={() => setIsNewCustomerModalOpen(false)}
         lang={lang}
         onSubmit={(newCustomer) => {
-          const next = [newCustomer, ...customers];
+          const next = [newCustomer, ...customers.filter(c => c.id !== newCustomer.id)];
           setCustomers(next);
           saveStoredCustomers(next);
-          syncCustomersToBackend([newCustomer]).then(() => {
-            setCustomers(getStoredCustomers());
-          }).catch(() => {});
           setIsNewCustomerModalOpen(false);
           showToast(
             isAr
-              ? `تم تسجيل العميل (${newCustomer.name}) بنجاح!`
-              : `Customer (${newCustomer.name}) registered successfully!`
+              ? `تم تسجيل العميل (${newCustomer.name}) بنجاح (${newCustomer.code})!`
+              : `Customer (${newCustomer.name}) registered (${newCustomer.code})!`
           );
         }}
       />

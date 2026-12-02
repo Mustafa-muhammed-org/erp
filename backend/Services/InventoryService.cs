@@ -33,8 +33,14 @@ public class InventoryService : IInventoryService
 
     public async Task<Product?> GetProductByBarcodeAsync(string barcode)
     {
+        var normalized = DigitNormalizer.ToLatinDigits(barcode).Trim();
+        if (string.IsNullOrWhiteSpace(normalized)) return null;
+
+        var lowerCode = normalized.ToLowerInvariant();
         var tenantId = _context.CurrentTenantId;
-        var cacheKey = tenantId.HasValue ? $"erp:{tenantId.Value}:barcode:{barcode}" : null;
+        var cacheKey = tenantId.HasValue
+            ? $"erp:{tenantId.Value}:code:{normalized.ToUpperInvariant()}"
+            : null;
 
         // 1. Check Redis Cache (strictly tenant-scoped)
         if (_cache != null && cacheKey != null)
@@ -46,11 +52,14 @@ public class InventoryService : IInventoryService
             }
         }
 
-        // 2. Query PostgreSQL
+        // 2. Query PostgreSQL matching either factory Barcode or system SKU (kept strictly separate)
         var product = await _context.Products
             .Include(p => p.Category)
             .Include(p => p.WarehouseStocks)
-            .FirstOrDefaultAsync(p => p.Barcode == barcode);
+            .FirstOrDefaultAsync(p =>
+                (!tenantId.HasValue || p.TenantId == tenantId.Value) &&
+                ((p.Barcode != null && p.Barcode.ToLower() == lowerCode) ||
+                 p.Sku.ToLower() == lowerCode));
 
         // 3. Cache Result in Redis (10 minutes TTL)
         if (product != null && _cache != null && cacheKey != null)

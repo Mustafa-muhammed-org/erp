@@ -17,7 +17,9 @@ import {
   validateQuantityTierRanges
 } from '../services/storageService';
 import { getTranslation } from '../lib/i18n';
-import { apiClient, getTenantAuthHeaders } from '../lib/api-client';
+import { apiClient, getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
+import { fetchNextSequencePreviews } from '../services/sequenceService';
+import { toLatinDigits } from '../lib/formatters';
 import { ChevronDown, Trash2 } from 'lucide-react';
 import { ModalBackdropPortal } from './ui/dialog';
 import { toast } from 'sonner';
@@ -73,8 +75,9 @@ export default function AddProductModal({
   // ---------------- New Product Form State ----------------
   const [nameAr, setNameAr] = useState('');
   const [nameEn, setNameEn] = useState('');
-  const [sku, setSku] = useState(`SKU-${Math.floor(1000 + Math.random() * 9000)}`);
-  const [barcode, setBarcode] = useState(`${Math.floor(1000000000000 + Math.random() * 9000000000000)}`);
+  const [autoSkuPreview, setAutoSkuPreview] = useState('PRD-1001');
+  const [barcode, setBarcode] = useState('');
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [category, setCategory] = useState<string>(() => {
     const fromStorage = getStoredCategories().map(c => c.name?.trim()).filter(Boolean);
     const fromProducts = Array.from(new Set((products || []).map(p => p.category?.trim()).filter(Boolean)));
@@ -151,17 +154,21 @@ export default function AddProductModal({
     }
   }, [warehouses, warehouseId, restockWarehouseId]);
 
-  // Auto-generate SKU
-  const handleGenerateSku = () => {
-    const code = Math.floor(1000 + Math.random() * 9000);
-    setSku(`PRD-${code}`);
-  };
-
-  // Auto-generate Barcode
-  const handleGenerateBarcode = () => {
-    const code = `${Math.floor(6000000000000 + Math.random() * 3999999999999)}`;
-    setBarcode(code);
-  };
+  // Fetch read-only server sequence preview for SKU badge when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    fetchNextSequencePreviews()
+      .then((previews) => {
+        if (!cancelled && previews.Product) {
+          setAutoSkuPreview(previews.Product);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   // Calculated profit margin for new product
   const profitMargin = useMemo(() => {
@@ -198,12 +205,10 @@ export default function AddProductModal({
   // Submit New Product (Server-First)
   const handleSubmitNewProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProduct) return;
+    setNewProdError('');
     if (!nameAr.trim()) {
-      setNewProdError(isAr ? 'يرجى إدخال اسم المنتج باللغة العربية' : 'Please enter product name');
-      return;
-    }
-    if (!sku.trim()) {
-      setNewProdError(isAr ? 'يرجى إدخال كود الصنف SKU' : 'Please enter SKU code');
+      setNewProdError(getTranslation(localeKey, 'errors.ERR.COMMON.ERR_INVALID_PRODUCT_DATA'));
       return;
     }
 
@@ -231,25 +236,31 @@ export default function AddProductModal({
       const tierCheck = validateQuantityTierRanges(parsedTiers);
       if (!tierCheck.valid) {
         const errKey = tierCheck.errorCode ? `errors.${tierCheck.errorCode}` : 'errors.ERR_INVALID_QTY_RANGE';
-        setNewProdError(getTranslation(lang === 'en' ? 'en' : 'ar', errKey));
+        setNewProdError(getTranslation(localeKey, errKey));
         return;
       }
     }
 
     const selectedWh = warehouses.find(w => w.id === warehouseId);
-    const resolvedWhName = selectedWh?.nameAr ? localizeWarehouse(selectedWh.nameAr, lang === 'en' ? 'en' : 'ar') : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
+    const resolvedWhName = selectedWh?.nameAr ? localizeWarehouse(selectedWh.nameAr, localeKey) : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
     const resolvedWhNameEn = selectedWh?.nameEn ? localizeWarehouse(selectedWh.nameEn, 'en') : 'Main Warehouse';
 
+    setIsSavingProduct(true);
     let serverProductId = '';
+    let serverSku = autoSkuPreview;
+    let serverBarcode = toLatinDigits(barcode).trim();
     try {
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       const validWarehouseId = uuidRegex.test(warehouseId || '') ? warehouseId : undefined;
+      const token = getStoredJwtToken();
       const res = await fetch('/api/products', {
         method: 'POST',
-        headers: getTenantAuthHeaders(),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : getTenantAuthHeaders())
+        },
         body: JSON.stringify({
-          sku: sku.toUpperCase().trim(),
-          barcode: barcode.trim(),
+          barcode: serverBarcode || null,
           name: nameAr.trim(),
           description: nameEn.trim() || nameAr.trim(),
           categoryName: category.trim(),
@@ -267,23 +278,33 @@ export default function AddProductModal({
       });
       const created = await res.json().catch(() => null);
       if (!res.ok || !created?.id) {
-        const msg = created?.message || (isAr ? 'فشل حفظ المنتج على الخادم.' : 'Failed to create product on server.');
+        const domain = created?.domain || 'COMMON';
+        const code = created?.errorCode || 'ERR_UNKNOWN';
+        const msg = getTranslation(
+          localeKey,
+          `errors.ERR.${domain}.${code}`,
+          getTranslation(localeKey, `errors.${code}`, getTranslation(localeKey, 'errors.ERR.COMMON.ERR_UNKNOWN'))
+        );
         setNewProdError(msg);
         toast.error(msg);
         return;
       }
       serverProductId = String(created.id);
+      serverSku = toLatinDigits(String(created.sku || autoSkuPreview));
+      serverBarcode = toLatinDigits(String(created.barcode || serverBarcode || ''));
     } catch {
-      const netMsg = getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+      const netMsg = getTranslation(localeKey, 'errors.ERR.COMMON.ERR_NETWORK');
       setNewProdError(netMsg);
       toast.error(netMsg);
       return;
+    } finally {
+      setIsSavingProduct(false);
     }
 
     const newProd: Product = {
       id: serverProductId,
-      sku: sku.toUpperCase().trim(),
-      barcode: barcode.trim(),
+      sku: serverSku,
+      barcode: serverBarcode,
       nameAr: nameAr.trim(),
       nameEn: nameEn.trim() || nameAr.trim(),
       category,
@@ -480,52 +501,40 @@ export default function AddProductModal({
                   />
                 </div>
 
-                {/* SKU & Barcode Generation Row */}
+                {/* Read-Only Auto-Generated SKU & Optional Barcode Row */}
                 <div className="form-grid-2" style={{ marginTop: '12px' }}>
                   <div className="goods-input-group">
                     <div className="label-with-action">
-                      <label>{isAr ? 'رمز الصنف الفريد *' : 'Unique SKU Code *'}</label>
-                      <button 
-                        type="button" 
-                        className="btn-tiny-generate" 
-                        onClick={handleGenerateSku}
-                        title={isAr ? 'توليد تلقائي' : 'Auto Generate'}
-                      >
-                        <RefreshCw size={11} />
-                        <span>{isAr ? 'توليد كود' : 'Generate'}</span>
-                      </button>
+                      <label>{getTranslation(localeKey, 'common.autoCode.skuLabel')}</label>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-primary/10 text-primary border border-primary/20">
+                        {getTranslation(localeKey, 'common.autoCode.systemGenerated')}
+                      </span>
                     </div>
-                    <input 
-                      type="text" 
-                      required
-                      value={sku}
-                      onChange={(e) => setSku(e.target.value)}
-                      className="goods-text-input font-mono"
+                    <input
+                      type="text"
+                      readOnly
+                      dir="ltr"
+                      value={getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', autoSkuPreview)}
+                      title={getTranslation(localeKey, 'common.autoCode.skuHint')}
+                      className="goods-text-input font-semibold bg-muted/50 text-foreground cursor-default select-all tabular-nums"
                     />
                   </div>
 
                   <div className="goods-input-group">
                     <div className="label-with-action">
-                      <label>{isAr ? 'الباركود الدولي' : 'Barcode'}</label>
-                      <button 
-                        type="button" 
-                        className="btn-tiny-generate" 
-                        onClick={handleGenerateBarcode}
-                        title={isAr ? 'توليد باركود تلقائي' : 'Generate Barcode'}
-                      >
-                        <RefreshCw size={11} />
-                        <span>{isAr ? 'توليد باركود' : 'New Barcode'}</span>
-                      </button>
+                      <label>{getTranslation(localeKey, 'common.autoCode.barcodeLabel')}</label>
                     </div>
                     <div className="barcode-input-container">
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
+                        dir="ltr"
                         value={barcode}
-                        onChange={(e) => setBarcode(e.target.value)}
-                        className="goods-text-input font-mono"
+                        placeholder={getTranslation(localeKey, 'common.autoCode.barcodePlaceholder')}
+                        onChange={(e) => setBarcode(toLatinDigits(e.target.value))}
+                        className="goods-text-input tabular-nums"
                       />
                       <div className="mini-barcode-box" title="Live Barcode Preview">
-                        <BarcodeSvg value={barcode} width={65} height={20} color="#000000" />
+                        <BarcodeSvg value={barcode.trim() || autoSkuPreview} width={65} height={20} color="#000000" />
                       </div>
                     </div>
                   </div>
@@ -1019,9 +1028,9 @@ export default function AddProductModal({
 
               {/* Form Action Buttons */}
               <div className="goods-modal-actions">
-                <button type="submit" className="btn-modal-submit emerald-btn">
+                <button type="submit" disabled={isSavingProduct} className="btn-modal-submit emerald-btn disabled:opacity-60">
                   <Plus size={16} />
-                  <span>{isAr ? 'حفظ وإضافة الصنف للمستودع' : 'Save & Register SKU'}</span>
+                  <span>{isSavingProduct ? getTranslation(localeKey, 'common.saving') : (isAr ? 'حفظ وإضافة الصنف للمستودع' : 'Save & Register SKU')}</span>
                 </button>
                 <button type="button" className="btn-modal-cancel" onClick={onClose}>
                   {isAr ? 'إلغاء' : 'Cancel'}

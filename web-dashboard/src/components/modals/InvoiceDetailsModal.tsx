@@ -7,6 +7,7 @@ import { useSettings } from '../../context/settings-context';
 import { getStoredAuthSession } from '../../services/storageService';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
 import { formatInvoiceWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
 import { toast } from 'sonner';
 
@@ -344,11 +345,11 @@ export default function InvoiceDetailsModal({
                 </div>
                 <div className="inv-meta-row">
                   <strong>{isAr ? 'رقم الفاتورة: ' : 'Invoice No: '}</strong>
-                  <span style={{ fontFamily: 'monospace', fontWeight: 800 }}>{invoice.invoiceNo}</span>
+                  <span dir="ltr" className="tabular-nums" style={{ fontFamily: 'monospace', fontWeight: 800 }}>{toLatinDigits(invoice.invoiceNo || '')}</span>
                 </div>
                 <div className="inv-meta-row">
                   <strong>{isAr ? 'تاريخ الإصدار: ' : 'Issue Date: '}</strong>
-                  <span>{invoice.date}</span>
+                  <span dir="ltr" className="tabular-nums">{toLatinDigits(invoice.date || '')}</span>
                 </div>
                 <div className="inv-meta-row">
                   <strong>{isAr ? 'مستودع التجهيز: ' : 'Fulfilled Warehouse: '}</strong>
@@ -406,12 +407,12 @@ export default function InvoiceDetailsModal({
                 {invoice.items && invoice.items.length > 0 ? (
                   invoice.items.map((item, index) => (
                     <tr key={item.id || index}>
-                      <td>{index + 1}</td>
-                      <td style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--primary)' }}>{item.sku}</td>
+                      <td className="tabular-nums">{index + 1}</td>
+                      <td dir="ltr" className="tabular-nums" style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--primary)' }}>{toLatinDigits(item.sku || '')}</td>
                       <td>
                         <strong dir="auto">{item.nameAr}</strong>
                       </td>
-                      <td style={{ textAlign: 'center', fontWeight: 800 }}>{item.quantity}</td>
+                      <td className="tabular-nums" style={{ textAlign: 'center', fontWeight: 800 }}>{toLatinDigits(String(item.quantity))}</td>
                       <td style={{ textAlign: 'center', color: '#64748b' }}>{localizeUnit(item.unit, lang)}</td>
                       <td style={{ textAlign: 'center', fontFamily: 'monospace' }}>{formatMoney(Number(item.unitPrice))}</td>
                       <td style={{ textAlign: isAr ? 'left' : 'right', fontFamily: 'monospace', fontWeight: 800 }}>
@@ -456,7 +457,7 @@ export default function InvoiceDetailsModal({
                   </svg>
                 </div>
                 <span style={{ fontSize: '7.5pt', color: '#64748b', fontWeight: 600 }}>{isAr ? 'رمز التحقق الضريبي المعتمد' : 'ZATCA Tax QR Code'}</span>
-                <BarcodeSvg value={invoice.invoiceNo.replace(/[^0-9]/g, '') || '20260041'} width={100} height={20} color="#000000" />
+                <BarcodeSvg value={toLatinDigits(invoice.invoiceNo || '') || 'INV-1001'} width={100} height={20} color="#000000" />
               </div>
 
               {/* Financial calculations with sanity guards against abnormal inputs */}

@@ -3510,3 +3510,38 @@ public class DefectiveItem : ITenantEntity
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+
+[Table("tenant_sequences")]
+public class TenantSequence
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Required]
+    [Column("tenant_id")]
+    public Guid TenantId { get; set; }
+
+    [Required]
+    [MaxLength(64)]
+    [Column("entity_key")]
+    public string EntityKey { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(16)]
+    [Column("prefix")]
+    public string Prefix { get; set; } = string.Empty;
+
+    [Column("last_number")]
+    public long LastNumber { get; set; } = 0;
+
+    [Column("padding_length")]
+    public int PaddingLength { get; set; } = 4;
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}

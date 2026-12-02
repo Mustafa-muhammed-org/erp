@@ -21,6 +21,7 @@ import { usePermissions } from '../../hooks/usePermissions';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
 import { saveStoredProducts } from '../../services/storageService';
 import { ModalBackdropPortal } from '../ui/dialog';
 
@@ -337,17 +338,17 @@ export default function InventoryView({
         </style>
       </head>
       <body>
-        <div class="brand">LOGISTOCK ERP • WAREHOUSE</div>
+        <div class="brand">ZILOX ERP • WAREHOUSE</div>
         <div class="title" dir="auto">${p.nameAr}</div>
-        <div class="sku">SKU: <strong>${p.sku}</strong> | REF: ${p.shelf}</div>
+        <div class="sku" dir="ltr">SKU: <strong>${toLatinDigits(p.sku || '')}</strong> | REF: ${toLatinDigits(p.shelf || '')}</div>
         <div class="barcode-wrap">
           <svg viewBox="0 0 100 28" width="80%" height="38" preserveAspectRatio="none">
             <rect width="100%" height="100%" fill="#fff"/>
             <path d="M4 0h2v28H4z M8 0h3v28H8z M13 0h1v28h-1z M16 0h4v28h-4z M22 0h2v28h-2z M26 0h1v28h-1z M29 0h3v28h-3z M34 0h2v28h-2z M38 0h4v28h-4z M44 0h1v28h-1z M47 0h3v28h-3z M52 0h2v28h-2z M56 0h4v28h-4z M62 0h1v28h-1z M65 0h2v28h-2z M69 0h3v28h-3z M74 0h2v28h-2z M78 0h4v28h-4z M84 0h1v28h-1z M87 0h3v28h-3z M92 0h2v28h-2z M96 0h2v28h-2z" fill="#000"/>
           </svg>
         </div>
-        <div class="barcode-num">${p.barcode}</div>
-        <div class="loc">LOC: ${p.warehouseName} [${p.shelf}]</div>
+        <div class="barcode-num" dir="ltr">${toLatinDigits(p.barcode?.trim() || p.sku || '')}</div>
+        <div class="loc">LOC: ${p.warehouseName} [${toLatinDigits(p.shelf || '')}]</div>
       </body>
       </html>
     `);
@@ -1075,9 +1076,9 @@ export default function InventoryView({
                               </div>
                               <div className="inv-identifiers-row" style={{ marginTop: '4px', display: 'flex', gap: '6px' }}>
                                 {/* Clean Monospace SKU with Copy */}
-                                <div className="sku-mono-box" dir="ltr" title={isAr ? 'رمز الصنف (SKU)' : 'SKU Code'}>
+                                <div className="sku-mono-box tabular-nums" dir="ltr" title={isAr ? 'رمز الصنف (SKU)' : 'SKU Code'}>
                                   <span style={{ fontSize: '0.68rem', fontWeight: 700, opacity: 0.7, marginRight: '3px' }}>SKU:</span>
-                                  <span>{p.sku}</span>
+                                  <span>{toLatinDigits(p.sku || '')}</span>
                                   <button 
                                     type="button" 
                                     className="btn-copy-sku" 
@@ -1088,19 +1089,21 @@ export default function InventoryView({
                                   </button>
                                 </div>
 
-                                {/* Clean Monospace Barcode with Copy */}
-                                <div className="barcode-mono-box" dir="ltr" title={isAr ? 'الباركود الدولي' : 'Barcode'}>
-                                  <span style={{ fontSize: '0.68rem', fontWeight: 700, opacity: 0.7, marginRight: '3px' }}>{isAr ? 'باركود:' : 'BAR:'}</span>
-                                  <span>{p.barcode}</span>
-                                  <button 
-                                    type="button" 
-                                    className="btn-copy-sku" 
-                                    onClick={(e) => handleCopyCode(p.barcode, e)}
-                                    title={isAr ? 'نسخ رقم الباركود' : 'Copy Barcode'}
-                                  >
-                                    {copiedCode === p.barcode ? <Check size={11} color="#10b981" /> : <Copy size={11} />}
-                                  </button>
-                                </div>
+                                {/* Optional Factory Barcode with Copy */}
+                                {Boolean(p.barcode?.trim()) && (
+                                  <div className="barcode-mono-box tabular-nums" dir="ltr" title={isAr ? 'الباركود المصنعي' : 'Factory Barcode'}>
+                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, opacity: 0.7, marginRight: '3px' }}>{isAr ? 'باركود:' : 'BAR:'}</span>
+                                    <span>{toLatinDigits(p.barcode)}</span>
+                                    <button 
+                                      type="button" 
+                                      className="btn-copy-sku" 
+                                      onClick={(e) => handleCopyCode(p.barcode, e)}
+                                      title={isAr ? 'نسخ رقم الباركود' : 'Copy Barcode'}
+                                    >
+                                      {copiedCode === p.barcode ? <Check size={11} color="#10b981" /> : <Copy size={11} />}
+                                    </button>
+                                  </div>
+                                )}
                                 {Number(p.warrantyMonths) > 0 && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[10px] font-semibold tabular-nums">
                                     <Shield size={10} />

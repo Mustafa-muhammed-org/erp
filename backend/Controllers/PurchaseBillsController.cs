@@ -21,15 +21,21 @@ public class PurchaseBillsController : ControllerBase
     private readonly AppDbContext _context;
     private readonly IInvoiceOcrService _invoiceOcrService;
     private readonly ILogger<PurchaseBillsController> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public PurchaseBillsController(
         AppDbContext context,
         IInvoiceOcrService invoiceOcrService,
-        ILogger<PurchaseBillsController> logger)
+        ILogger<PurchaseBillsController> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _invoiceOcrService = invoiceOcrService;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -512,15 +518,19 @@ public class PurchaseBillsController : ControllerBase
                         catId = cat.Id;
                     }
 
+                    var resolvedSku = !string.IsNullOrWhiteSpace(itemDto.Sku)
+                        ? itemDto.Sku.Trim().ToUpperInvariant()
+                        : (tenantId.HasValue && tenantId.Value != Guid.Empty
+                            ? await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Product)
+                            : throw new InvalidOperationException("ERR_TENANT_REQUIRED"));
+
                     targetProduct = new Product
                     {
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
-                        Sku = string.IsNullOrWhiteSpace(itemDto.Sku)
-                            ? $"SKU-{DateTime.UtcNow.Ticks.ToString()[^5..]}"
-                            : itemDto.Sku.Trim(),
+                        Sku = resolvedSku,
                         Barcode = string.IsNullOrWhiteSpace(itemDto.Barcode)
-                            ? $"{Random.Shared.NextInt64(1000000000000, 9999999999999)}"
+                            ? null
                             : itemDto.Barcode.Trim(),
                         Name = itemDto.Name.Trim(),
                         CategoryId = catId,
@@ -814,6 +824,13 @@ public class PurchaseBillsController : ControllerBase
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                var billIdStr = purchaseBill.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InventoryUpdated, billIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, billIdStr);
+            }
+
             _logger.LogInformation(
                 "Posted purchase bill {BillNumber} ({PaymentType}) for supplier {SupplierName}: Net={NetTotal}, Paid={PaidAmount}, Remaining={RemainingAmount}",
                 purchaseBill.BillNumber, purchaseBill.PaymentType, supplier.CompanyName, netTotal, paidAmount, remainingAmount);
@@ -1066,6 +1083,14 @@ public class PurchaseBillsController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            var cancelTenantId = bill.TenantId ?? tenantId;
+            if (_realtimePublisher != null && cancelTenantId.HasValue && cancelTenantId.Value != Guid.Empty)
+            {
+                var billIdStr = bill.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(cancelTenantId.Value, RealtimeEventTypes.InventoryUpdated, billIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(cancelTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, billIdStr);
+            }
 
             return Ok(new
             {

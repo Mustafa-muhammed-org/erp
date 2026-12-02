@@ -19,17 +19,23 @@ public class ProductsController : ControllerBase
     private readonly IInventoryService _inventoryService;
     private readonly IProductImportService _productImportService;
     private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public ProductsController(
         AppDbContext context,
         IInventoryService inventoryService,
         IProductImportService productImportService,
-        IAuditLogService auditLogService)
+        IAuditLogService auditLogService,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _inventoryService = inventoryService;
         _productImportService = productImportService;
         _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -131,13 +137,13 @@ public class ProductsController : ControllerBase
     public async Task<ActionResult<Product>> GetByBarcode(string barcode)
     {
         var product = await _inventoryService.GetProductByBarcodeAsync(barcode);
-        if (product == null) return NotFound(new { message = "المنتج غير موجود" });
+        if (product == null) return NotFound(new { errorCode = "ERR_PRODUCT_NOT_FOUND" });
         return Ok(product);
     }
 
     public sealed class CreateProductRequestDto
     {
-        public string Sku { get; set; } = string.Empty;
+        public string? Sku { get; set; }
         public string? Barcode { get; set; }
         public string Name { get; set; } = string.Empty;
         public string? Description { get; set; }
@@ -164,9 +170,19 @@ public class ProductsController : ControllerBase
         [FromQuery] int? initialStock = null,
         [FromQuery] Guid? warehouseId = null)
     {
-        if (dto == null || string.IsNullOrWhiteSpace(dto.Name) || string.IsNullOrWhiteSpace(dto.Sku))
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Name))
         {
             return BadRequest(new { success = false, errorCode = "ERR_INVALID_PRODUCT_DATA" });
+        }
+
+        var rawTenant = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        Guid? effectiveTenantId = Guid.TryParse(rawTenant, out var jwtTenantId) && jwtTenantId != Guid.Empty
+            ? jwtTenantId
+            : _context.CurrentTenantId;
+
+        if (!effectiveTenantId.HasValue || effectiveTenantId.Value == Guid.Empty)
+        {
+            return Unauthorized(new { success = false, errorCode = "ERR_TENANT_REQUIRED" });
         }
 
         if (dto.CostPrice < 0m || dto.SellingPrice < 0m || dto.MinSellingPrice < 0m)
@@ -175,6 +191,14 @@ public class ProductsController : ControllerBase
         }
 
         var now = DateTime.UtcNow;
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+
+        var resolvedSku = string.IsNullOrWhiteSpace(dto.Sku)
+            ? await _sequenceGenerator.NextCodeAsync(effectiveTenantId.Value, SequenceEntityType.Product)
+            : dto.Sku.Trim().ToUpperInvariant();
+
+        var resolvedBarcode = string.IsNullOrWhiteSpace(dto.Barcode) ? null : dto.Barcode.Trim();
+
         var cleanCategoryId = dto.CategoryId;
         if ((!cleanCategoryId.HasValue || cleanCategoryId.Value == Guid.Empty) && !string.IsNullOrWhiteSpace(dto.CategoryName))
         {
@@ -189,7 +213,7 @@ public class ProductsController : ControllerBase
                 var newCat = new Category
                 {
                     Id = Guid.NewGuid(),
-                    TenantId = _context.CurrentTenantId,
+                    TenantId = effectiveTenantId.Value,
                     Name = catName,
                     Code = $"CAT-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}"
                 };
@@ -201,9 +225,9 @@ public class ProductsController : ControllerBase
         var product = new Product
         {
             Id = Guid.NewGuid(),
-            TenantId = _context.CurrentTenantId,
-            Sku = dto.Sku.Trim().ToUpperInvariant(),
-            Barcode = dto.Barcode?.Trim() ?? string.Empty,
+            TenantId = effectiveTenantId.Value,
+            Sku = resolvedSku,
+            Barcode = resolvedBarcode,
             Name = dto.Name.Trim(),
             CategoryId = cleanCategoryId ?? Guid.Empty,
             CostPrice = dto.CostPrice,
@@ -220,7 +244,6 @@ public class ProductsController : ControllerBase
             UpdatedAt = now
         };
 
-        await using var transaction = await _context.Database.BeginTransactionAsync();
         _context.Products.Add(product);
 
         if (!product.IsBundle)
@@ -301,6 +324,10 @@ public class ProductsController : ControllerBase
 
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
+        if (_realtimePublisher != null && effectiveTenantId.Value != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(effectiveTenantId.Value, RealtimeEventTypes.InventoryUpdated, product.Id.ToString());
+        }
         return CreatedAtAction(nameof(GetProducts), new { id = product.Id }, product);
     }
 
@@ -423,6 +450,10 @@ public class ProductsController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(product.TenantId, RealtimeEventTypes.InventoryUpdated, product.Id.ToString());
+        }
         return Ok(product);
     }
 
@@ -479,6 +510,10 @@ public class ProductsController : ControllerBase
 
         _context.Products.Remove(product);
         await _context.SaveChangesAsync();
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(product.TenantId, RealtimeEventTypes.InventoryUpdated, id.ToString());
+        }
         return Ok(new { success = true, message = "تم حذف الصنف بنجاح" });
     }
 

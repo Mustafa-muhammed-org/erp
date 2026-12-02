@@ -22,5 +22,16 @@
     "confirm": "تأكيد",
     "retry": "إعادة المحاولة",
     "refresh": "تحديث"
+  },
+  "autoCode": {
+    "systemGenerated": "تلقائي من النظام",
+    "badgeFormat": "تلقائي من النظام — {code}",
+    "skuLabel": "رمز الصنف الفريد (SKU)",
+    "skuHint": "يُنشأ تلقائياً من الخادم عند الحفظ",
+    "barcodeLabel": "الباركود المصنعي (اختياري)",
+    "barcodePlaceholder": "امسح باركود العلبة أو اتركه فارغاً",
+    "customerCodeLabel": "كود العميل",
+    "loyaltyCodeLabel": "بطاقة الولاء",
+    "warehouseCodeLabel": "كود المستودع / الفرع"
   }
 }
