@@ -32,6 +32,7 @@ import {
 } from '../../services/storageService';
 import { useSettings } from '../../context/settings-context';
 import { useTenantFeatures } from '../../hooks/useAuth';
+import { usePermissions } from '../../hooks/usePermissions';
 import { localizeWarehouse, localizeUnit } from '../../lib/localeHelpers';
 import { validateProductPricing } from '../../schemas/ProductValidationSchema';
 import { getTranslation } from '../../lib/i18n';
@@ -68,6 +69,7 @@ export default function EditProductModal({
   const t = (key: string) => getTranslation(localeKey, key);
   const { financialSettings, formatMoney } = useSettings();
   const { isFeatureEnabled } = useTenantFeatures();
+  const { canViewCostPrice, canViewPrices } = usePermissions();
   const isSerialModuleEnabled = isFeatureEnabled('enableSerialNumbers');
   const effectiveCurrencySymbol = financialSettings.baseCurrency.symbol;
 
@@ -186,16 +188,18 @@ export default function EditProductModal({
   };
 
   // Real-time pricing validation
-  const pricingValidation = validateProductPricing({
-    costPrice: Number(costPrice) || 0,
-    sellingPrice: Number(sellingPrice) || 0,
-    minSellingPrice: Number(minSellingPrice) || 0
-  }, lang);
+  const pricingValidation = canViewPrices
+    ? validateProductPricing({
+        costPrice: canViewCostPrice ? (Number(costPrice) || 0) : 0,
+        sellingPrice: Number(sellingPrice) || 0,
+        minSellingPrice: Number(minSellingPrice) || 0
+      }, lang)
+    : { isValid: true, errorMessage: '' };
 
-  const hasPricingViolation = !pricingValidation.isValid;
-  const isCostPriceInvalid = hasPricingViolation && (costPrice > sellingPrice || costPrice > minSellingPrice);
-  const isSellingPriceInvalid = hasPricingViolation && (sellingPrice < costPrice || sellingPrice < minSellingPrice);
-  const isMinPriceInvalid = hasPricingViolation && (minSellingPrice < costPrice || minSellingPrice > sellingPrice);
+  const hasPricingViolation = canViewPrices && !pricingValidation.isValid;
+  const isCostPriceInvalid = canViewCostPrice && hasPricingViolation && (costPrice > sellingPrice || costPrice > minSellingPrice);
+  const isSellingPriceInvalid = canViewPrices && hasPricingViolation && ((canViewCostPrice && sellingPrice < costPrice) || sellingPrice < minSellingPrice);
+  const isMinPriceInvalid = canViewPrices && hasPricingViolation && ((canViewCostPrice && minSellingPrice < costPrice) || minSellingPrice > sellingPrice);
 
   // Stock & Margin metrics
   const currentStockVal = Number(product?.currentStock ?? 0);
@@ -219,15 +223,17 @@ export default function EditProductModal({
       return;
     }
 
-    const validation = validateProductPricing({
-      costPrice: Number(costPrice) || 0,
-      sellingPrice: Number(sellingPrice) || 0,
-      minSellingPrice: Number(minSellingPrice) || 0
-    }, lang);
+    if (canViewPrices) {
+      const validation = validateProductPricing({
+        costPrice: canViewCostPrice ? (Number(costPrice) || 0) : 0,
+        sellingPrice: Number(sellingPrice) || 0,
+        minSellingPrice: Number(minSellingPrice) || 0
+      }, lang);
 
-    if (!validation.isValid) {
-      setActiveTab('GENERAL');
-      return;
+      if (!validation.isValid) {
+        setActiveTab('GENERAL');
+        return;
+      }
     }
 
     const selectedWh = warehouses.find(w => w.id === warehouseId);
@@ -249,16 +255,18 @@ export default function EditProductModal({
       }
     }
 
-    const parsedTiers = tierDrafts
-      .filter(tier => tier.minQty.trim() !== '' || tier.unitPrice.trim() !== '')
-      .map(tier => ({
-        id: tier.id,
-        minQty: Number(tier.minQty),
-        maxQty: tier.maxQty.trim() !== '' ? Number(tier.maxQty) : null,
-        unitPrice: Number(tier.unitPrice),
-      }));
+    const parsedTiers = canViewPrices
+      ? tierDrafts
+          .filter(tier => tier.minQty.trim() !== '' || tier.unitPrice.trim() !== '')
+          .map(tier => ({
+            id: tier.id,
+            minQty: Number(tier.minQty),
+            maxQty: tier.maxQty.trim() !== '' ? Number(tier.maxQty) : null,
+            unitPrice: Number(tier.unitPrice),
+          }))
+      : [];
 
-    if (parsedTiers.length > 0) {
+    if (canViewPrices && parsedTiers.length > 0) {
       const check = validateQuantityTierRanges(parsedTiers);
       if (!check.valid) {
         const errKey = check.errorCode ? `errors.${check.errorCode}` : 'errors.ERR_INVALID_QTY_RANGE';
@@ -268,16 +276,20 @@ export default function EditProductModal({
       }
     }
 
-    const updatedTiers = saveProductQuantityTiers(product.id, parsedTiers, {
-      sku: sku.trim() || product.sku,
-      name: cleanName,
-      baseSellingPrice: Number(sellingPrice) || 0,
-    });
+    const updatedTiers = canViewPrices
+      ? saveProductQuantityTiers(product.id, parsedTiers, {
+          sku: sku.trim() || product.sku,
+          name: cleanName,
+          baseSellingPrice: Number(sellingPrice) || 0,
+        })
+      : (product.quantityTiers || []);
 
-    apiClient.put('/api/quantity-tiers', {
-      productId: product.id,
-      tiers: parsedTiers.map(tier => ({ minQty: tier.minQty, maxQty: tier.maxQty, unitPrice: tier.unitPrice })),
-    }).catch(() => {});
+    if (canViewPrices) {
+      apiClient.put('/api/quantity-tiers', {
+        productId: product.id,
+        tiers: parsedTiers.map(tier => ({ minQty: tier.minQty, maxQty: tier.maxQty, unitPrice: tier.unitPrice })),
+      }).catch(() => {});
+    }
 
     const updated: Product = {
       ...product,
@@ -288,9 +300,9 @@ export default function EditProductModal({
       category: finalCategory,
       unit: unit || product.unit || t('editProduct.unitPiece'),
       unitEn: localizeUnit(unit || product.unit || 'قطعة', 'en'),
-      costPrice: Number(costPrice) || 0,
-      sellingPrice: Number(sellingPrice) || 0,
-      minSellingPrice: Number(minSellingPrice) || 0,
+      costPrice: canViewCostPrice ? (Number(costPrice) || 0) : product.costPrice,
+      sellingPrice: canViewPrices ? (Number(sellingPrice) || 0) : product.sellingPrice,
+      minSellingPrice: canViewPrices ? (Number(minSellingPrice) || 0) : product.minSellingPrice,
       minStockAlert: Number(minStockAlert) || 0,
       shelf: shelf?.trim() || 'A-01',
       warehouseId,
@@ -375,7 +387,7 @@ export default function EditProductModal({
               }`}
             >
               <CreditCard className="w-3.5 h-3.5" />
-              <span>{t('editProduct.tabGeneralPricing')}</span>
+              <span>{canViewPrices ? t('editProduct.tabGeneralPricing') : t('editProduct.tabGeneral')}</span>
             </button>
 
             <button
@@ -391,23 +403,25 @@ export default function EditProductModal({
               <span>{t('editProduct.tabStockLocation')}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('TIERS')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer bg-transparent ${
-                activeTab === 'TIERS'
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>{t('editProduct.tabVolumePricing')}</span>
-              {tierDrafts.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums bg-muted text-foreground border border-border">
-                  {tierDrafts.length}
-                </span>
-              )}
-            </button>
+            {canViewPrices && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('TIERS')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer bg-transparent ${
+                  activeTab === 'TIERS'
+                    ? 'border-primary text-primary'
+                    : 'border-transparent text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>{t('editProduct.tabVolumePricing')}</span>
+                {tierDrafts.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums bg-muted text-foreground border border-border">
+                    {tierDrafts.length}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -569,132 +583,138 @@ export default function EditProductModal({
                   </div>
                 </div>
 
-                {/* Clean 3-Column Pricing Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                  {/* Cost Price with subtle lock icon tooltip */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                        <span>{t('editProduct.costPrice')} *</span>
-                        <span
-                          title={t('editProduct.costPriceHiddenTooltip')}
-                          className="inline-flex items-center text-muted-foreground cursor-help"
-                        >
-                          <Lock className="w-3 h-3" />
-                        </span>
-                      </label>
-                      <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
-                    </div>
-                    <Input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={costPrice || ''}
-                      onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
-                      required
-                      dir="ltr"
-                      className={`h-9 font-mono text-xs font-semibold tabular-nums ${
-                        isCostPriceInvalid
-                          ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
-                          : 'bg-background border-border text-foreground'
-                      }`}
-                    />
-                  </div>
+                {/* Clean Pricing Strip */}
+                {canViewPrices && (
+                  <div className={`grid grid-cols-1 ${canViewCostPrice ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3 pt-1`}>
+                    {/* Cost Price with subtle lock icon tooltip */}
+                    {canViewCostPrice && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <span>{t('editProduct.costPrice')} *</span>
+                            <span
+                              title={t('editProduct.costPriceHiddenTooltip')}
+                              className="inline-flex items-center text-muted-foreground cursor-help"
+                            >
+                              <Lock className="w-3 h-3" />
+                            </span>
+                          </label>
+                          <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
+                        </div>
+                        <Input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={costPrice || ''}
+                          onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
+                          required
+                          dir="ltr"
+                          className={`h-9 font-mono text-xs font-semibold tabular-nums ${
+                            isCostPriceInvalid
+                              ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
+                              : 'bg-background border-border text-foreground'
+                          }`}
+                        />
+                      </div>
+                    )}
 
-                  {/* Selling Price */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-foreground">
-                        {t('editProduct.sellingPrice')} *
-                      </label>
-                      <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
+                    {/* Selling Price */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-foreground">
+                          {t('editProduct.sellingPrice')} *
+                        </label>
+                        <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
+                      </div>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={sellingPrice || ''}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value) || 0;
+                          setSellingPrice(val);
+                          if (minSellingPrice === Math.round(sellingPrice * 0.88) || minSellingPrice === 0) {
+                            setMinSellingPrice(Math.round(val * 0.88));
+                          }
+                        }}
+                        required
+                        dir="ltr"
+                        className={`h-9 font-mono text-xs font-semibold tabular-nums ${
+                          isSellingPriceInvalid
+                            ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
+                            : 'bg-background border-border text-foreground'
+                        }`}
+                      />
                     </div>
-                    <Input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={sellingPrice || ''}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        setSellingPrice(val);
-                        if (minSellingPrice === Math.round(sellingPrice * 0.88) || minSellingPrice === 0) {
-                          setMinSellingPrice(Math.round(val * 0.88));
-                        }
-                      }}
-                      required
-                      dir="ltr"
-                      className={`h-9 font-mono text-xs font-semibold tabular-nums ${
-                        isSellingPriceInvalid
-                          ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
-                          : 'bg-background border-border text-foreground'
-                      }`}
-                    />
-                  </div>
 
-                  {/* Min Selling Price */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-foreground">
-                        {t('editProduct.minSellingPrice')} *
-                      </label>
-                      <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
+                    {/* Min Selling Price */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-foreground">
+                          {t('editProduct.minSellingPrice')} *
+                        </label>
+                        <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
+                      </div>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={minSellingPrice || ''}
+                        onChange={(e) => setMinSellingPrice(parseFloat(e.target.value) || 0)}
+                        required
+                        dir="ltr"
+                        className={`h-9 font-mono text-xs font-semibold tabular-nums ${
+                          isMinPriceInvalid
+                            ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
+                            : 'bg-background border-border text-foreground'
+                        }`}
+                      />
                     </div>
-                    <Input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={minSellingPrice || ''}
-                      onChange={(e) => setMinSellingPrice(parseFloat(e.target.value) || 0)}
-                      required
-                      dir="ltr"
-                      className={`h-9 font-mono text-xs font-semibold tabular-nums ${
-                        isMinPriceInvalid
-                          ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
-                          : 'bg-background border-border text-foreground'
-                      }`}
-                    />
                   </div>
-                </div>
+                )}
 
                 {/* Compact 1-Line Profit Summary Bar */}
-                <div
-                  className="bg-muted/50 border border-border rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm"
-                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 50%, transparent)' }}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {t('editProduct.netProfit')}
-                    </span>
-                    <span
-                      className={`font-mono font-bold tabular-nums ${
-                        unitProfit < 0
-                          ? 'text-destructive'
-                          : 'text-foreground'
-                      }`}
-                    >
-                      {formatMoney(unitProfit)}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono font-bold tabular-nums ${
-                        unitProfit < 0
-                          ? 'bg-red-500/10 text-destructive'
-                          : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      {unitProfit >= 0 ? `+${marginPercent}%` : `${marginPercent}%`}
-                    </span>
-                  </div>
+                {canViewCostPrice && canViewPrices && (
+                  <div
+                    className="bg-muted/50 border border-border rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm"
+                    style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 50%, transparent)' }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t('editProduct.netProfit')}
+                      </span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          unitProfit < 0
+                            ? 'text-destructive'
+                            : 'text-foreground'
+                        }`}
+                      >
+                        {formatMoney(unitProfit)}
+                      </span>
+                      <span
+                        dir="ltr"
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono font-bold tabular-nums ${
+                          unitProfit < 0
+                            ? 'bg-red-500/10 text-destructive'
+                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {unitProfit >= 0 ? `+${marginPercent}%` : `${marginPercent}%`}
+                      </span>
+                    </div>
 
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {t('editProduct.discountCeiling')}
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums text-foreground">
-                      {formatMoney(discountBuffer)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t('editProduct.discountCeiling')}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-foreground">
+                        {formatMoney(discountBuffer)}
+                      </span>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
 
@@ -910,7 +930,7 @@ export default function EditProductModal({
             )}
 
             {/* TAB 3: Volume Pricing */}
-            {activeTab === 'TIERS' && (
+            {canViewPrices && activeTab === 'TIERS' && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-muted-foreground">

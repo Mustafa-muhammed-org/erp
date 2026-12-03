@@ -9,6 +9,7 @@ import BarcodeSvg from './BarcodeSvg';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
 import { useSettings } from '../context/settings-context';
 import { useTenantFeatures } from '../hooks/useAuth';
+import { usePermissions } from '../hooks/usePermissions';
 import { validateProductPricing } from '../schemas/ProductValidationSchema';
 import {
   getStoredCategories,
@@ -47,12 +48,11 @@ export default function AddProductModal({
   onAddProduct,
   onRestockProduct
 }: AddProductModalProps) {
-  if (!isOpen) return null;
-
   const isAr = lang === 'ar';
   const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
   const { currencySymbol } = useSettings();
   const { isFeatureEnabled } = useTenantFeatures();
+  const { canViewCostPrice, canViewPrices } = usePermissions();
   const isSerialModuleEnabled = isFeatureEnabled('enableSerialNumbers');
   const [activeTab, setActiveTab] = useState<'new_product' | 'restock'>(initialMode);
 
@@ -121,9 +121,9 @@ export default function AddProductModal({
   };
   const [warehouseId, setWarehouseId] = useState(initialWarehouseId || warehouses[0]?.id || '');
   const [shelf, setShelf] = useState('A-02-04');
-  const [costPrice, setCostPrice] = useState(120);
-  const [sellingPrice, setSellingPrice] = useState(175);
-  const [minSellingPrice, setMinSellingPrice] = useState(150);
+  const [costPrice, setCostPrice] = useState(() => (canViewCostPrice && canViewPrices ? 120 : 0));
+  const [sellingPrice, setSellingPrice] = useState(() => (canViewPrices ? 175 : 0));
+  const [minSellingPrice, setMinSellingPrice] = useState(() => (canViewPrices ? 150 : 0));
   const [unit, setUnit] = useState('قطعة');
   const [currentStock, setCurrentStock] = useState(30);
   const [minStockAlert, setMinStockAlert] = useState(10);
@@ -193,6 +193,8 @@ export default function AddProductModal({
     return products.find(p => p.id === restockProductId && !p.isBundle) || products.find(p => !p.isBundle);
   }, [products, restockProductId]);
 
+  if (!isOpen) return null;
+
   // Quick suppliers presets
   const quickSuppliers = [
     'سامسونج إلكترونيكس الشرق الأوسط',
@@ -212,27 +214,31 @@ export default function AddProductModal({
       return;
     }
 
-    // Strict 3-Tier Pricing Validation
-    const pricingVal = validateProductPricing({
-      costPrice: Number(costPrice) || 0,
-      sellingPrice: Number(sellingPrice) || 0,
-      minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88)
-    }, lang as any);
+    // Strict 3-Tier Pricing Validation (skipped when user has no price visibility)
+    if (canViewPrices) {
+      const pricingVal = validateProductPricing({
+        costPrice: canViewCostPrice ? (Number(costPrice) || 0) : 0,
+        sellingPrice: Number(sellingPrice) || 0,
+        minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88)
+      }, lang as any);
 
-    if (!pricingVal.isValid) {
-      setNewProdError(pricingVal.errorMessage || '');
-      return;
+      if (!pricingVal.isValid) {
+        setNewProdError(pricingVal.errorMessage || '');
+        return;
+      }
     }
 
-    const parsedTiers = tierDrafts
-      .filter(t => t.minQty.trim() !== '' || t.unitPrice.trim() !== '')
-      .map(t => ({
-        minQty: Number(t.minQty),
-        maxQty: t.maxQty.trim() !== '' ? Number(t.maxQty) : null,
-        unitPrice: Number(t.unitPrice),
-      }));
+    const parsedTiers = canViewPrices
+      ? tierDrafts
+          .filter(t => t.minQty.trim() !== '' || t.unitPrice.trim() !== '')
+          .map(t => ({
+            minQty: Number(t.minQty),
+            maxQty: t.maxQty.trim() !== '' ? Number(t.maxQty) : null,
+            unitPrice: Number(t.unitPrice),
+          }))
+      : [];
 
-    if (parsedTiers.length > 0) {
+    if (canViewPrices && parsedTiers.length > 0) {
       const tierCheck = validateQuantityTierRanges(parsedTiers);
       if (!tierCheck.valid) {
         const errKey = tierCheck.errorCode ? `errors.${tierCheck.errorCode}` : 'errors.ERR_INVALID_QTY_RANGE';
@@ -240,6 +246,12 @@ export default function AddProductModal({
         return;
       }
     }
+
+    const effectiveCostPrice = canViewCostPrice && canViewPrices ? (Number(costPrice) || 0) : 0;
+    const effectiveSellingPrice = canViewPrices ? (Number(sellingPrice) || 0) : 0;
+    const effectiveMinSellingPrice = canViewPrices
+      ? (Number(minSellingPrice) || Math.round(effectiveSellingPrice * 0.88))
+      : 0;
 
     const selectedWh = warehouses.find(w => w.id === warehouseId);
     const resolvedWhName = selectedWh?.nameAr ? localizeWarehouse(selectedWh.nameAr, localeKey) : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
@@ -264,9 +276,9 @@ export default function AddProductModal({
           name: nameAr.trim(),
           description: nameEn.trim() || nameAr.trim(),
           categoryName: category.trim(),
-          costPrice: Number(costPrice) || 0,
-          sellingPrice: Number(sellingPrice) || 0,
-          minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88),
+          costPrice: effectiveCostPrice,
+          sellingPrice: effectiveSellingPrice,
+          minSellingPrice: effectiveMinSellingPrice,
           minStockLevel: Number(minStockAlert) || 5,
           unit: unit || 'Piece',
           requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
@@ -309,9 +321,9 @@ export default function AddProductModal({
       nameEn: nameEn.trim() || nameAr.trim(),
       category,
       categoryEn: localizeCategory(category, 'en'),
-      costPrice: Number(costPrice) || 0,
-      sellingPrice: Number(sellingPrice) || 0,
-      minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88),
+      costPrice: effectiveCostPrice,
+      sellingPrice: effectiveSellingPrice,
+      minSellingPrice: effectiveMinSellingPrice,
       unit,
       unitEn: localizeUnit(unit, 'en'),
       currentStock: Number(currentStock) || 0,
@@ -662,19 +674,26 @@ export default function AddProductModal({
                 </div>
               </div>
 
-              {/* Section 3: 3-Figure Pricing Scheme & Stock Balances */}
+              {/* Section 3: Pricing Scheme (hidden when no price permission) & Stock Balances */}
               <div className="goods-form-section">
                 <div className="section-title-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <DollarSign size={15} className="text-amber" />
-                    <h4>{isAr ? 'نظام التسعير الثلاثي وحماية هامش الربح' : '3-Tier Pricing & Profit Shield'}</h4>
+                    <h4>
+                      {canViewPrices
+                        ? (isAr ? 'نظام التسعير الثلاثي وحماية هامش الربح' : '3-Tier Pricing & Profit Shield')
+                        : (isAr ? 'أرصدة المخزون والضمان' : 'Stock Balances & Warranty')}
+                    </h4>
                   </div>
-                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                    {isAr ? ' سعر التكلفة والحد الأدنى مشفّرين عن الكاشير' : ' Cost & floor price hidden from cashier'}
-                  </span>
+                  {canViewPrices && canViewCostPrice && (
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      {isAr ? ' سعر التكلفة والحد الأدنى مشفّرين عن الكاشير' : ' Cost & floor price hidden from cashier'}
+                    </span>
+                  )}
                 </div>
 
                 {/* Clean Theme-Adaptive 3-Tier Pricing Card */}
+                {canViewPrices && (
                 <div 
                   className="p-4 rounded-xl border border-border bg-card space-y-4"
                   style={{
@@ -688,7 +707,7 @@ export default function AddProductModal({
                 >
                   {/* 3-Column Equal Grid */}
                   <div 
-                    className="grid grid-cols-1 md:grid-cols-3 gap-4"
+                    className={`grid grid-cols-1 ${canViewCostPrice ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4`}
                     style={{
                       display: 'grid',
                       gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
@@ -696,6 +715,7 @@ export default function AddProductModal({
                     }}
                   >
                     {/* 1. Cost Price */}
+                    {canViewCostPrice && (
                     <div>
                       <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#dc2626', marginBottom: '6px' }}>
                         {isAr ? 'سعر التكلفة (شراء)' : 'Cost Price (Purchasing)'}
@@ -725,6 +745,7 @@ export default function AddProductModal({
                         {isAr ? 'مخفي عن الكاشير والمبيعات' : 'Hidden from cashier & sales'}
                       </span>
                     </div>
+                    )}
 
                     {/* 2. Official Selling Price */}
                     <div>
@@ -796,6 +817,7 @@ export default function AddProductModal({
                   </div>
 
                   {/* Independent Calm Green Expected Profit Margin Badge */}
+                  {canViewCostPrice && (
                   <div 
                     style={{
                       display: 'flex',
@@ -825,7 +847,9 @@ export default function AddProductModal({
                       {Number(profitMargin) >= 0 ? `+${profitMargin}%` : `${profitMargin}%`}
                     </span>
                   </div>
+                  )}
                 </div>
+                )}
 
                 {/* Initial Stock & Reorder Alert */}
                 <div className="form-grid-2">
@@ -915,6 +939,7 @@ export default function AddProductModal({
                 </div>
 
                 {/* Collapsible Quantity Pricing Tiers */}
+                {canViewPrices && (
                 <div className="rounded-xl border border-border bg-muted/25 overflow-hidden">
                   <button
                     type="button"
@@ -1024,6 +1049,7 @@ export default function AddProductModal({
                     </div>
                   )}
                 </div>
+                )}
               </div>
 
               {/* Form Action Buttons */}
@@ -1100,8 +1126,12 @@ export default function AddProductModal({
                         <span dir="auto">{isAr ? 'المستودع الحالي:' : 'Warehouse:'} {selectedRestockProduct.warehouseName}</span>
                         <span className="meta-bullet">•</span>
                         <span>{isAr ? 'التصنيف:' : 'Category:'} {selectedRestockProduct.category}</span>
-                        <span className="meta-bullet">•</span>
-                        <span>{isAr ? 'سعر الشراء:' : 'Cost:'} {currencySymbol} {selectedRestockProduct.costPrice}</span>
+                        {canViewCostPrice && (
+                          <>
+                            <span className="meta-bullet">•</span>
+                            <span>{isAr ? 'سعر الشراء:' : 'Cost:'} {currencySymbol} {selectedRestockProduct.costPrice}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="prev-stock-badge">

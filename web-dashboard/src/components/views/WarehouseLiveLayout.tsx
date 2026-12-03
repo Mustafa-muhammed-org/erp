@@ -607,35 +607,35 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
             setMutatingShelfError('');
             setIsQuickAssignOpen(true);
           }}
-          className={`rounded-xl px-3.5 py-3 text-start border transition-colors ${
+          className={`rounded-xl px-3.5 py-3 text-start border transition-colors flex flex-col justify-between gap-2 overflow-hidden min-w-0 ${
             summaryStats.unassigned > 0
               ? 'bg-amber-500/10 border-amber-500/30 hover:bg-amber-500/15'
               : 'bg-muted/70 border-border hover:bg-muted'
           }`}
         >
-          <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-start justify-between gap-2 min-w-0">
             <span
-              className={`text-[11px] font-semibold ${
+              className={`text-[11px] font-semibold leading-snug min-w-0 ${
                 summaryStats.unassigned > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'
               }`}
             >
               {tr('unassignedItemsKpi')}
             </span>
             {summaryStats.unassigned > 0 && (
-              <AlertTriangle size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <AlertTriangle size={13} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             )}
           </div>
-          <div className="flex items-baseline justify-between gap-2 mt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
             <span
               dir="ltr"
-              className={`text-lg font-extrabold tabular-nums ${
+              className={`text-lg font-extrabold tabular-nums shrink-0 ${
                 summaryStats.unassigned > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-foreground'
               }`}
             >
               {formatLatinNumber(summaryStats.unassigned)}
             </span>
             {summaryStats.unassigned > 0 && (
-              <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 underline">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 leading-tight max-w-full">
                 {tr('unassignedClickHint')}
               </span>
             )}

@@ -89,6 +89,8 @@ public class AppDbContext : DbContext
     public DbSet<BranchDailyPrepSequence> BranchDailyPrepSequences => Set<BranchDailyPrepSequence>();
     public DbSet<StockTransfer> StockTransfers => Set<StockTransfer>();
     public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
+    public DbSet<StockCount> StockCounts => Set<StockCount>();
+    public DbSet<StockCountItem> StockCountItems => Set<StockCountItem>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -949,6 +951,36 @@ public class AppDbContext : DbContext
             entity.HasOne(sti => sti.Product)
                 .WithMany()
                 .HasForeignKey(sti => sti.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockCount>(entity =>
+        {
+            entity.HasIndex(sc => new { sc.TenantId, sc.CountNumber }).IsUnique();
+            entity.HasIndex(sc => new { sc.TenantId, sc.WarehouseId, sc.Status });
+            entity.HasIndex(sc => new { sc.TenantId, sc.CreatedAtUtc });
+
+            entity.HasOne(sc => sc.Warehouse)
+                .WithMany()
+                .HasForeignKey(sc => sc.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<StockCountItem>(entity =>
+        {
+            entity.HasIndex(sci => new { sci.TenantId, sci.StockCountId });
+            entity.HasIndex(sci => sci.StockCountId);
+            entity.Property(sci => sci.UnitCost).HasColumnType("numeric(18, 4)");
+            entity.Property(sci => sci.VarianceValue).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(sci => sci.StockCount)
+                .WithMany(sc => sc.Items)
+                .HasForeignKey(sci => sci.StockCountId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(sci => sci.Product)
+                .WithMany()
+                .HasForeignKey(sci => sci.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

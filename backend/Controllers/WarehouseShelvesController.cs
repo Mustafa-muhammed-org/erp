@@ -9,7 +9,9 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
@@ -39,12 +41,17 @@ public class WarehouseShelvesController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILogger<WarehouseShelvesController> _logger;
+    private readonly IBranchContextService? _branchContext;
     private static volatile bool _schemaEnsured = false;
 
-    public WarehouseShelvesController(AppDbContext context, ILogger<WarehouseShelvesController> logger)
+    public WarehouseShelvesController(
+        AppDbContext context,
+        ILogger<WarehouseShelvesController> logger,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
+        _branchContext = branchContext;
     }
 
     private async Task EnsureShelvesSchemaAsync()
@@ -197,6 +204,31 @@ public class WarehouseShelvesController : ControllerBase
         return await query.FirstOrDefaultAsync(w => w.Code.ToUpper() == normalizedCode);
     }
 
+    private async Task<bool> CanAccessWarehouseAsync(ERP.Warehouse.Api.Models.Warehouse warehouse, Guid? tenantId)
+    {
+        if (_branchContext == null) return true;
+        var resolvedTenantId = tenantId ?? warehouse.TenantId ?? Guid.Empty;
+        if (resolvedTenantId == Guid.Empty) return true;
+
+        var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(resolvedTenantId);
+        if (explicitRestriction != null)
+        {
+            return explicitRestriction.Contains(warehouse.Id);
+        }
+
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!access.Success) return false;
+        if (access.AllBranchesAllowed) return true;
+
+        var isRestrictedStorekeeper = User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            resolvedTenantId,
+            access.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+        return scope.AccessibleWarehouseIds.Contains(warehouse.Id);
+    }
+
     private static string? NormalizeShelfStatus(string? rawStatus)
     {
         if (string.IsNullOrWhiteSpace(rawStatus)) return "Available";
@@ -225,6 +257,11 @@ public class WarehouseShelvesController : ControllerBase
         if (warehouse == null)
         {
             return NotFound(new { errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
+        }
+
+        if (!await CanAccessWarehouseAsync(warehouse, tenantId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { success = false, errorCode = "ERR_WAREHOUSE_ACCESS_DENIED", domain = "INVENTORY" });
         }
 
         var effectiveTenantId = tenantId ?? warehouse.TenantId;
@@ -285,6 +322,7 @@ public class WarehouseShelvesController : ControllerBase
     }
 
     [HttpPost]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult> CreateShelf(string warehouseIdOrCode, [FromBody] UpsertWarehouseShelfRequest? request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Name))
@@ -301,6 +339,11 @@ public class WarehouseShelvesController : ControllerBase
             if (warehouse == null)
             {
                 return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
+            }
+
+            if (!await CanAccessWarehouseAsync(warehouse, tenantId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse(false, "ERR_WAREHOUSE_ACCESS_DENIED"));
             }
 
             var normalizedCode = string.IsNullOrWhiteSpace(request.Code) ? null : request.Code.Trim();
@@ -412,6 +455,7 @@ public class WarehouseShelvesController : ControllerBase
     }
 
     [HttpPut("{shelfId:guid}")]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult> UpdateShelf(string warehouseIdOrCode, Guid shelfId, [FromBody] UpsertWarehouseShelfRequest? request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Name))
@@ -427,6 +471,11 @@ public class WarehouseShelvesController : ControllerBase
             if (warehouse == null)
             {
                 return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
+            }
+
+            if (!await CanAccessWarehouseAsync(warehouse, tenantId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse(false, "ERR_WAREHOUSE_ACCESS_DENIED"));
             }
 
             var effectiveTenantId = tenantId ?? warehouse.TenantId;
@@ -538,6 +587,7 @@ public class WarehouseShelvesController : ControllerBase
     }
 
     [HttpPost("{shelfId:guid}/assign-items")]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult> AssignItemsToShelf(string warehouseIdOrCode, Guid shelfId, [FromBody] AssignShelfItemsRequest? request)
     {
         var distinctProductIds = (request?.ProductIds ?? new List<Guid>())
@@ -556,6 +606,11 @@ public class WarehouseShelvesController : ControllerBase
         if (warehouse == null)
         {
             return NotFound(new { success = false, errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
+        }
+
+        if (!await CanAccessWarehouseAsync(warehouse, tenantId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse(false, "ERR_WAREHOUSE_ACCESS_DENIED"));
         }
 
         var effectiveTenantId = tenantId ?? warehouse.TenantId;
@@ -639,6 +694,7 @@ public class WarehouseShelvesController : ControllerBase
     }
 
     [HttpPost("{shelfId:guid}/unassign-items")]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult> UnassignItemsFromShelf(string warehouseIdOrCode, Guid shelfId, [FromBody] AssignShelfItemsRequest? request)
     {
         var distinctProductIds = (request?.ProductIds ?? new List<Guid>())
@@ -657,6 +713,11 @@ public class WarehouseShelvesController : ControllerBase
         if (warehouse == null)
         {
             return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
+        }
+
+        if (!await CanAccessWarehouseAsync(warehouse, tenantId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse(false, "ERR_WAREHOUSE_ACCESS_DENIED"));
         }
 
         var effectiveTenantId = tenantId ?? warehouse.TenantId;
@@ -713,6 +774,7 @@ public class WarehouseShelvesController : ControllerBase
     }
 
     [HttpDelete("{shelfId:guid}")]
+    [HasPermission(Permissions.Inventory.WarehousesManage)]
     public async Task<ActionResult> DeleteShelf(string warehouseIdOrCode, Guid shelfId)
     {
         await EnsureShelvesSchemaAsync();
@@ -721,6 +783,11 @@ public class WarehouseShelvesController : ControllerBase
         if (warehouse == null)
         {
             return NotFound(new ApiErrorResponse(false, "ERR_WAREHOUSE_NOT_FOUND"));
+        }
+
+        if (!await CanAccessWarehouseAsync(warehouse, tenantId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse(false, "ERR_WAREHOUSE_ACCESS_DENIED"));
         }
 
         var effectiveTenantId = tenantId ?? warehouse.TenantId;

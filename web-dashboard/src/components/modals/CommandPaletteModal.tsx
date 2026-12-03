@@ -240,54 +240,59 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    // 4. Matching Invoices (when typing)
+    // 4. Matching Invoices & Quotations (strictly hidden for Storekeepers or users lacking view permissions)
+    const isStorekeeper = currentUser.role === 'Storekeeper';
     if (q.length >= 2) {
-      const matchingInvoices = invoices
-        .filter(
-          inv =>
-            inv.invoiceNo.toLowerCase().includes(q) ||
-            inv.customerName.toLowerCase().includes(q) ||
-            (inv.customerPhone && inv.customerPhone.includes(q))
-        )
-        .slice(0, 5);
+      if (!isStorekeeper && canAct('sales.invoices.view')) {
+        const matchingInvoices = invoices
+          .filter(
+            inv =>
+              inv.invoiceNo.toLowerCase().includes(q) ||
+              inv.customerName.toLowerCase().includes(q) ||
+              (inv.customerPhone && inv.customerPhone.includes(q))
+          )
+          .slice(0, 5);
 
-      for (const inv of matchingInvoices) {
-        list.push({
-          id: `inv-${inv.id}`,
-          group: 'invoices',
-          title: inv.invoiceNo,
-          subtitle: inv.customerName,
-          badge: formatMoney(inv.total),
-          icon: <Receipt size={15} className="text-emerald-500" />,
-          onSelect: () => {
-            onSelectInvoice(inv);
-            onClose();
-          }
-        });
+        for (const inv of matchingInvoices) {
+          list.push({
+            id: `inv-${inv.id}`,
+            group: 'invoices',
+            title: inv.invoiceNo,
+            subtitle: inv.customerName,
+            badge: formatMoney(inv.total),
+            icon: <Receipt size={15} className="text-emerald-500" />,
+            onSelect: () => {
+              onSelectInvoice(inv);
+              onClose();
+            }
+          });
+        }
       }
 
       // 5. Matching Quotations
-      const matchingQuotes = storedQuotations
-        .filter(
-          qt =>
-            qt.quotationNo.toLowerCase().includes(q) ||
-            qt.customerName.toLowerCase().includes(q)
-        )
-        .slice(0, 4);
+      if (!isStorekeeper && canAct('sales.quotations.view')) {
+        const matchingQuotes = storedQuotations
+          .filter(
+            qt =>
+              qt.quotationNo.toLowerCase().includes(q) ||
+              qt.customerName.toLowerCase().includes(q)
+          )
+          .slice(0, 4);
 
-      for (const qt of matchingQuotes) {
-        list.push({
-          id: `qt-${qt.id}`,
-          group: 'quotations',
-          title: qt.quotationNo,
-          subtitle: qt.customerName,
-          badge: formatMoney(qt.total),
-          icon: <FileText size={15} className="text-indigo-500" />,
-          onSelect: () => {
-            onNavigate('Sales Quotations');
-            onClose();
-          }
-        });
+        for (const qt of matchingQuotes) {
+          list.push({
+            id: `qt-${qt.id}`,
+            group: 'quotations',
+            title: qt.quotationNo,
+            subtitle: qt.customerName,
+            badge: formatMoney(qt.total),
+            icon: <FileText size={15} className="text-indigo-500" />,
+            onSelect: () => {
+              onNavigate('Sales Quotations');
+              onClose();
+            }
+          });
+        }
       }
 
       // 6. Matching Inventory Products

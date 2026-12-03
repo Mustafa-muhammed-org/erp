@@ -806,6 +806,8 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("50_internal_store_stock_and_warehouse_links.sql");
                 RunScriptSafe("51_warehouse_location_type_and_legacy_cleanup.sql");
                 RunScriptSafe("52_categories_default_protection.sql");
+                RunScriptSafe("53_staff_warehouse_scope_and_prep_slip.sql");
+                RunScriptSafe("54_stock_count_drafts.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

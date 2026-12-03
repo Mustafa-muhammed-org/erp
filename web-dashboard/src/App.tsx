@@ -847,6 +847,13 @@ function DashboardApp() {
   useEffect(() => {
     const token = getStoredJwtToken();
     if (!currentUser || !token) return;
+    const canViewInvoices =
+      currentUser.role === 'SuperAdmin' ||
+      currentUser.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'sales.invoices.view');
+    if (!canViewInvoices) {
+      return;
+    }
     if (
       activeNav !== 'Sales Invoices' &&
       activeNav !== 'Invoices & Billing' &&
@@ -989,6 +996,15 @@ function DashboardApp() {
     status?: 'active' | 'maintenance';
     linkedBranchIds?: string[];
   }): Promise<boolean> => {
+    const canManageWhStructure =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'warehouses.manage');
+    if (!canManageWhStructure) {
+      toast.error(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+      return false;
+    }
+
     if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
       openUpgradeModal(
         'Enterprise',
@@ -1077,6 +1093,14 @@ function DashboardApp() {
   };
 
   const handleUpdateWarehouse = async (id: string, updates: Partial<Warehouse>) => {
+    const canManageWhStructure =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'warehouses.manage');
+    if (!canManageWhStructure) {
+      toast.error(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+      return;
+    }
     try {
       const previous = warehouses.find(w => w.id === id);
       const updated = updateWarehouse(id, updates);
@@ -1091,6 +1115,14 @@ function DashboardApp() {
   };
 
   const handleDeleteWarehouse = (id: string) => {
+    const canManageWhStructure =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'warehouses.manage');
+    if (!canManageWhStructure) {
+      toast.error(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+      return;
+    }
     try {
       const res = deleteWarehouse(id);
       if (res.success) {
@@ -2344,7 +2376,7 @@ function DashboardApp() {
         </div>
 
           <div className="topbar-center">
-            {/* Global Multi-Branch Switcher */}
+            {/* Global Multi-Branch Switcher (Static assigned warehouse badge for single-scope Storekeepers) */}
             <BranchSwitcher
               lang={lang}
               isOpen={activeMenu === 'branch'}
@@ -2358,6 +2390,14 @@ function DashboardApp() {
                 closeMenu();
                 setActiveNav('Branches Management');
               }}
+              assignedWarehouseLabel={
+                (warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0])
+                  ? (isAr
+                      ? (warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0]).nameAr
+                      : ((warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0]).nameEn ||
+                          (warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0]).nameAr))
+                  : currentUser.branchName
+              }
             />
 
             {/* Executive Cmd+K Command Bar Trigger */}

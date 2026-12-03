@@ -408,10 +408,10 @@ public class ProductsController : ControllerBase
             Barcode = resolvedBarcode,
             Name = dto.Name.Trim(),
             CategoryId = cleanCategoryId ?? Guid.Empty,
-            CostPrice = dto.CostPrice,
-            SellingPrice = dto.SellingPrice,
-            MinSellingPrice = dto.MinSellingPrice,
-            MinProfitMargin = dto.MinProfitMargin,
+            CostPrice = HasCostPricePermission(User) ? dto.CostPrice : 0m,
+            SellingPrice = HasPriceViewPermission(User) ? dto.SellingPrice : 0m,
+            MinSellingPrice = HasPriceViewPermission(User) ? dto.MinSellingPrice : 0m,
+            MinProfitMargin = HasCostPricePermission(User) ? dto.MinProfitMargin : 0m,
             MinStockLevel = Math.Max(0, dto.MinStockLevel),
             UnitOfMeasure = string.IsNullOrWhiteSpace(dto.Unit) ? "Piece" : dto.Unit.Trim(),
             RequiresSerialNumber = dto.RequiresSerialNumber,
@@ -530,7 +530,10 @@ public class ProductsController : ControllerBase
         {
             await _realtimePublisher.PublishTenantEventAsync(effectiveTenantId.Value, RealtimeEventTypes.InventoryUpdated, product.Id.ToString());
         }
-        return CreatedAtAction(nameof(GetProducts), new { id = product.Id }, product);
+        return CreatedAtAction(
+            nameof(GetProducts),
+            new { id = product.Id },
+            ToRedactedProductDto(product, HasCostPricePermission(User), HasPriceViewPermission(User)));
     }
 
     /// <summary>
@@ -562,15 +565,21 @@ public class ProductsController : ControllerBase
         var oldWarrantyMonths = product.WarrantyMonths;
         var oldIsActive = product.IsActive;
 
+        var canEditCost = HasCostPricePermission(User);
+        var canEditPrices = HasPriceViewPermission(User);
+
         product.Name = updatedProduct.Name;
         product.Sku = updatedProduct.Sku;
         product.Barcode = updatedProduct.Barcode;
-        if (updatedProduct.CostPrice > 0)
+        if (canEditCost && updatedProduct.CostPrice > 0)
         {
             product.CostPrice = updatedProduct.CostPrice;
         }
-        product.SellingPrice = updatedProduct.SellingPrice;
-        product.MinSellingPrice = updatedProduct.MinSellingPrice;
+        if (canEditPrices)
+        {
+            product.SellingPrice = updatedProduct.SellingPrice;
+            product.MinSellingPrice = updatedProduct.MinSellingPrice;
+        }
         product.UnitOfMeasure = updatedProduct.UnitOfMeasure;
         product.MinStockLevel = updatedProduct.MinStockLevel;
         product.MaxStockLevel = updatedProduct.MaxStockLevel;
@@ -657,10 +666,11 @@ public class ProductsController : ControllerBase
         {
             await _realtimePublisher.PublishTenantEventAsync(updTenantId.Value, RealtimeEventTypes.InventoryUpdated, product.Id.ToString());
         }
-        return Ok(product);
+        return Ok(ToRedactedProductDto(product, canEditCost, canEditPrices));
     }
 
     [HttpGet("import-template")]
+    [HasPermission(Permissions.Inventory.BulkImport)]
     public IActionResult DownloadImportTemplate([FromQuery] string format = "xlsx")
     {
         if (string.Equals(format, "csv", StringComparison.OrdinalIgnoreCase))
@@ -677,7 +687,7 @@ public class ProductsController : ControllerBase
     }
 
     [HttpPost("import")]
-    [HasPermission(Permissions.Inventory.ItemsCreate)]
+    [HasPermission(Permissions.Inventory.BulkImport)]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult<ApiResponse<BulkProductImportResultDto>>> ImportProducts(
         IFormFile? file,

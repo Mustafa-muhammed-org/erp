@@ -3958,3 +3958,111 @@ public class StockTransferItem : ITenantEntity
     [Column("unit_cost", TypeName = "numeric(18, 4)")]
     public decimal UnitCost { get; set; } = 0.0000m;
 }
+
+public static class StockCountStatuses
+{
+    public const string Draft = "DRAFT";
+    public const string PendingApproval = "PENDING_APPROVAL";
+    public const string Approved = "APPROVED";
+    public const string Rejected = "REJECTED";
+}
+
+[Table("stock_counts")]
+public class StockCount : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("count_number")]
+    public string CountNumber { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(30)]
+    [Column("status")]
+    public string Status { get; set; } = StockCountStatuses.PendingApproval;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("submitted_by_user_id")]
+    public Guid? SubmittedByUserId { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("submitted_by_name")]
+    public string SubmittedByName { get; set; } = "System";
+
+    [Column("submitted_at_utc")]
+    public DateTime SubmittedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("reviewed_by_user_id")]
+    public Guid? ReviewedByUserId { get; set; }
+
+    [MaxLength(150)]
+    [Column("reviewed_by_name")]
+    public string? ReviewedByName { get; set; }
+
+    [Column("reviewed_at_utc")]
+    public DateTime? ReviewedAtUtc { get; set; }
+
+    [Column("rejection_reason")]
+    public string? RejectionReason { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<StockCountItem> Items { get; set; } = new List<StockCountItem>();
+}
+
+[Table("stock_count_items")]
+public class StockCountItem : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("stock_count_id")]
+    public Guid StockCountId { get; set; }
+    public StockCount? StockCount { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("book_quantity")]
+    public int BookQuantity { get; set; }
+
+    [Column("counted_quantity")]
+    public int CountedQuantity { get; set; }
+
+    [Column("variance")]
+    public int Variance { get; set; }
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; } = 0.0000m;
+
+    [Column("variance_value", TypeName = "numeric(18, 4)")]
+    public decimal VarianceValue { get; set; } = 0.0000m;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+}

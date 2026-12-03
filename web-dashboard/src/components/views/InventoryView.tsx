@@ -63,6 +63,7 @@ export default function InventoryView({
     hasPermission,
     canViewPrices,
     canViewValuation,
+    canBulkImportCatalog,
     isSuperAdmin,
     role,
     currentUser
@@ -507,26 +508,30 @@ export default function InventoryView({
         </div>
 
         <div className="view-header-actions">
-          {!isReadOnly && hasPermission('inventory.items.create') && (
+          {!isReadOnly && (hasPermission('inventory.items.create') || canBulkImportCatalog) && (
             <>
-              <button 
-                type="button" 
-                className="btn-add-primary" 
-                onClick={() => onOpenAddModal(effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : undefined)}
-                title={activeWh ? (isAr ? `إضافة بضاعة مباشرة إلى ${activeWh.nameAr}` : `Add item directly to ${activeWh.nameAr}`) : undefined}
-              >
-                <Plus size={15} />
-                <span>{activeWh ? (isAr ? `إضافة بضاعة لـ ${activeWh.nameAr}` : `Add to ${activeWh.nameEn || activeWh.nameAr}`) : (isAr ? 'إضافة صنف جديد' : 'New Item')}</span>
-              </button>
-              <button
-                type="button"
-                className="btn-secondary-flat"
-                onClick={() => setIsBulkImportOpen(true)}
-                title={getTranslation(lang, 'bulkImport.buttonLabel')}
-              >
-                <Upload size={15} />
-                <span>{getTranslation(lang, 'bulkImport.buttonLabel')}</span>
-              </button>
+              {hasPermission('inventory.items.create') && (
+                <button
+                  type="button"
+                  className="btn-add-primary"
+                  onClick={() => onOpenAddModal(effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : undefined)}
+                  title={activeWh ? (isAr ? `إضافة بضاعة مباشرة إلى ${activeWh.nameAr}` : `Add item directly to ${activeWh.nameAr}`) : undefined}
+                >
+                  <Plus size={15} />
+                  <span>{activeWh ? (isAr ? `إضافة بضاعة لـ ${activeWh.nameAr}` : `Add to ${activeWh.nameEn || activeWh.nameAr}`) : (isAr ? 'إضافة صنف جديد' : 'New Item')}</span>
+                </button>
+              )}
+              {canBulkImportCatalog && (
+                <button
+                  type="button"
+                  className="btn-secondary-flat"
+                  onClick={() => setIsBulkImportOpen(true)}
+                  title={getTranslation(lang, 'bulkImport.buttonLabel')}
+                >
+                  <Upload size={15} />
+                  <span>{getTranslation(lang, 'bulkImport.buttonLabel')}</span>
+                </button>
+              )}
             </>
           )}
           <button type="button" className="btn-secondary-flat" onClick={handleExportPdf} title={isAr ? 'طباعة وحفظ كتقرير' : 'Print / Export PDF'}>
@@ -1687,18 +1692,20 @@ export default function InventoryView({
       )}
 
       {/* Bulk Excel / CSV Import Modal */}
-      <BulkImportProductsModal
-        isOpen={isBulkImportOpen}
-        onClose={() => setIsBulkImportOpen(false)}
-        lang={lang}
-        existingProducts={products}
-        warehouses={warehouses}
-        onImported={(nextProducts) => {
-          if (onUpdateProducts) {
-            onUpdateProducts(nextProducts);
-          }
-        }}
-      />
+      {canBulkImportCatalog && (
+        <BulkImportProductsModal
+          isOpen={isBulkImportOpen}
+          onClose={() => setIsBulkImportOpen(false)}
+          lang={lang}
+          existingProducts={products}
+          warehouses={warehouses}
+          onImported={(nextProducts) => {
+            if (onUpdateProducts) {
+              onUpdateProducts(nextProducts);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

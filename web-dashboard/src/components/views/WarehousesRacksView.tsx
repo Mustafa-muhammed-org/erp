@@ -32,6 +32,7 @@ import {
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
+import { usePermissions } from '../../hooks/usePermissions';
 
 export interface WarehousesRacksViewProps {
   lang: 'en' | 'ar';
@@ -135,6 +136,18 @@ export default function WarehousesRacksView({
   const isAr = lang === 'ar';
   const tr = useCallback((k: string) => getTranslation(lang, `ui.warehouses.${k}`), [lang]);
   const { formatMoney, settings } = useSettings();
+  const {
+    hasPermission,
+    canManageWarehousesStructure,
+    canViewValuation,
+    canViewPrices,
+    role,
+    currentUser
+  } = usePermissions();
+  const effectiveCanViewValuation = canViewValuation;
+  const canPurchasesManage = hasPermission('purchases.manage');
+  const canCreateItems = hasPermission('inventory.items.create');
+  const isStorekeeperSingleScope = (role === 'Storekeeper' && !currentUser?.allBranches) || warehouses.length <= 1;
 
   const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -279,146 +292,152 @@ export default function WarehousesRacksView({
 
         {/* Action Buttons Toolbar */}
         <div className="view-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              className="btn-add-primary"
-              onClick={() => {
-                if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
-                  openUpgradeModal(
-                    'Enterprise',
-                    'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
-                    { current: warehouses.length, max: planUsage.maxWarehouses }
-                  );
-                  return;
-                }
-                setIsAddModalOpen(true);
-              }}
-              title={tr('addWarehouseTitle')}
-            >
-              <Plus size={18} />
-              <span>{tr('addWarehouseBtn')}</span>
-            </button>
+          {canManageWarehousesStructure && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn-add-primary"
+                onClick={() => {
+                  if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
+                    openUpgradeModal(
+                      'Enterprise',
+                      'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
+                      { current: warehouses.length, max: planUsage.maxWarehouses }
+                    );
+                    return;
+                  }
+                  setIsAddModalOpen(true);
+                }}
+                title={tr('addWarehouseTitle')}
+              >
+                <Plus size={18} />
+                <span>{tr('addWarehouseBtn')}</span>
+              </button>
 
-            {activeWh && (
-              <>
-                <button
-                  type="button"
-                  className="btn-secondary-flat"
-                  onClick={() => setIsEditModalOpen(true)}
-                  title={tr('editHubTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr))}
-                  style={{
-                    borderColor: 'var(--primary-border)',
-                    color: 'var(--primary)',
-                    background: 'var(--primary-light)',
-                    fontWeight: 700
-                  }}
-                >
-                  <Edit3 size={15} />
-                  <span>{tr('editHubBtn')}</span>
-                </button>
-
-                {onDeleteWarehouse && !activeWh.isStoreInternal && activeWh.locationType !== 'StoreInternal' && (
+              {activeWh && (
+                <>
                   <button
                     type="button"
                     className="btn-secondary-flat"
-                    onClick={() => {
-                      if (!activeWh) return;
-                      const whDisplayName = isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr);
-
-                      if (isOnlyWarehouse) {
-                        alert(tr('deleteProtectedLast'));
-                        return;
-                      }
-
-                      if (activeWhTotalStock > 0) {
-                        alert(
-                          tr('deleteProtectedStock')
-                            .replace('{name}', whDisplayName)
-                            .replace('{items}', String(activeWhProducts.length))
-                            .replace('{stock}', activeWhTotalStock.toLocaleString())
-                        );
-                        return;
-                      }
-
-                      if (hasStockOrProducts) {
-                        alert(
-                          tr('deleteProtectedCatalog')
-                            .replace('{name}', whDisplayName)
-                            .replace('{items}', String(activeWhProducts.length))
-                        );
-                        return;
-                      }
-
-                      if (window.confirm(tr('deleteConfirm').replace('{name}', whDisplayName))) {
-                        onDeleteWarehouse(activeWh.id);
-                      }
-                    }}
-                    title={
-                      hasStockOrProducts
-                        ? tr('deleteProtectedStockTitle')
-                            .replace('{items}', String(activeWhProducts.length))
-                            .replace('{stock}', activeWhTotalStock.toLocaleString())
-                        : (isOnlyWarehouse
-                            ? tr('deleteProtectedSingleTitle')
-                            : tr('deleteTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr)))
-                    }
+                    onClick={() => setIsEditModalOpen(true)}
+                    title={tr('editHubTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr))}
                     style={{
-                      borderColor: hasStockOrProducts ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.3)',
-                      color: '#ef4444',
-                      background: hasStockOrProducts ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.05)',
-                      fontWeight: 700,
-                      gap: '6px'
+                      borderColor: 'var(--primary-border)',
+                      color: 'var(--primary)',
+                      background: 'var(--primary-light)',
+                      fontWeight: 700
                     }}
                   >
-                    <Trash2 size={15} />
-                    <span>{tr('deleteHubBtn')}</span>
-                    {hasStockOrProducts && (
-                      <span style={{
-                        fontSize: '11px',
-                        padding: '1px 6px',
-                        borderRadius: '4px',
-                        background: 'rgba(239, 68, 68, 0.15)',
-                        color: '#dc2626',
-                        fontWeight: 800
-                      }}>
-                        {tr('itemsCountBadge').replace('{count}', String(activeWhProducts.length))}
-                      </span>
-                    )}
+                    <Edit3 size={15} />
+                    <span>{tr('editHubBtn')}</span>
                   </button>
-                )}
-              </>
-            )}
-          </div>
 
-          {onOpenAddGoods && activeWh && (
+                  {onDeleteWarehouse && !activeWh.isStoreInternal && activeWh.locationType !== 'StoreInternal' && (
+                    <button
+                      type="button"
+                      className="btn-secondary-flat"
+                      onClick={() => {
+                        if (!activeWh) return;
+                        const whDisplayName = isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr);
+
+                        if (isOnlyWarehouse) {
+                          alert(tr('deleteProtectedLast'));
+                          return;
+                        }
+
+                        if (activeWhTotalStock > 0) {
+                          alert(
+                            tr('deleteProtectedStock')
+                              .replace('{name}', whDisplayName)
+                              .replace('{items}', String(activeWhProducts.length))
+                              .replace('{stock}', activeWhTotalStock.toLocaleString())
+                          );
+                          return;
+                        }
+
+                        if (hasStockOrProducts) {
+                          alert(
+                            tr('deleteProtectedCatalog')
+                              .replace('{name}', whDisplayName)
+                              .replace('{items}', String(activeWhProducts.length))
+                          );
+                          return;
+                        }
+
+                        if (window.confirm(tr('deleteConfirm').replace('{name}', whDisplayName))) {
+                          onDeleteWarehouse(activeWh.id);
+                        }
+                      }}
+                      title={
+                        hasStockOrProducts
+                          ? tr('deleteProtectedStockTitle')
+                              .replace('{items}', String(activeWhProducts.length))
+                              .replace('{stock}', activeWhTotalStock.toLocaleString())
+                          : (isOnlyWarehouse
+                              ? tr('deleteProtectedSingleTitle')
+                              : tr('deleteTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr)))
+                      }
+                      style={{
+                        borderColor: hasStockOrProducts ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.3)',
+                        color: '#ef4444',
+                        background: hasStockOrProducts ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.05)',
+                        fontWeight: 700,
+                        gap: '6px'
+                      }}
+                    >
+                      <Trash2 size={15} />
+                      <span>{tr('deleteHubBtn')}</span>
+                      {hasStockOrProducts && (
+                        <span style={{
+                          fontSize: '11px',
+                          padding: '1px 6px',
+                          borderRadius: '4px',
+                          background: 'rgba(239, 68, 68, 0.15)',
+                          color: '#dc2626',
+                          fontWeight: 800
+                        }}>
+                          {tr('itemsCountBadge').replace('{count}', String(activeWhProducts.length))}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {onOpenAddGoods && activeWh && (canPurchasesManage || canCreateItems) && (
             <div style={{
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              borderRight: isAr ? '1px solid var(--border)' : undefined,
-              borderLeft: !isAr ? '1px solid var(--border)' : undefined,
-              paddingRight: isAr ? '8px' : undefined,
-              paddingLeft: !isAr ? '8px' : undefined
+              borderRight: isAr && canManageWarehousesStructure ? '1px solid var(--border)' : undefined,
+              borderLeft: !isAr && canManageWarehousesStructure ? '1px solid var(--border)' : undefined,
+              paddingRight: isAr && canManageWarehousesStructure ? '8px' : undefined,
+              paddingLeft: !isAr && canManageWarehousesStructure ? '8px' : undefined
             }}>
-              <button
-                type="button"
-                className="btn-secondary-flat"
-                onClick={() => onOpenAddGoods('restock', activeWh.id)}
-                title={tr('inboundRestockTitle')}
-              >
-                <ArrowDownToLine size={15} />
-                <span>{tr('inboundRestockBtn')}</span>
-              </button>
-              <button
-                type="button"
-                className="btn-secondary-flat"
-                onClick={() => onOpenAddGoods('new_product', activeWh.id)}
-                title={tr('addItemSkuTitle')}
-              >
-                <Boxes size={15} />
-                <span>{tr('addItemSkuBtn')}</span>
-              </button>
+              {canPurchasesManage && (
+                <button
+                  type="button"
+                  className="btn-secondary-flat"
+                  onClick={() => onOpenAddGoods('restock', activeWh.id)}
+                  title={tr('inboundRestockTitle')}
+                >
+                  <ArrowDownToLine size={15} />
+                  <span>{tr('inboundRestockBtn')}</span>
+                </button>
+              )}
+              {canCreateItems && (
+                <button
+                  type="button"
+                  className="btn-secondary-flat"
+                  onClick={() => onOpenAddGoods('new_product', activeWh.id)}
+                  title={tr('addItemSkuTitle')}
+                >
+                  <Boxes size={15} />
+                  <span>{tr('addItemSkuBtn')}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -452,28 +471,31 @@ export default function WarehousesRacksView({
           <p style={{ color: '#64748b', fontSize: '0.9rem', maxWidth: '480px', margin: '0 auto 1.5rem auto', lineHeight: '1.6' }}>
             {tr('emptySubtitle')}
           </p>
-          <button
-            type="button"
-            onClick={() => setIsAddModalOpen(true)}
-            className="btn btn-primary"
-            style={{
-              padding: '10px 24px',
-              fontSize: '0.92rem',
-              fontWeight: 700,
-              borderRadius: '10px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px',
-              cursor: 'pointer'
-            }}
-          >
-            <Plus size={18} />
-            <span>{tr('addWarehouseTitle')}</span>
-          </button>
+          {canManageWarehousesStructure && (
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="btn btn-primary"
+              style={{
+                padding: '10px 24px',
+                fontSize: '0.92rem',
+                fontWeight: 700,
+                borderRadius: '10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                cursor: 'pointer'
+              }}
+            >
+              <Plus size={18} />
+              <span>{tr('addWarehouseTitle')}</span>
+            </button>
+          )}
         </div>
       ) : activeWh ? (
         <>
           {/* Global Filter Bar: Countries + Search */}
+          {!isStorekeeperSingleScope && (
           <div
             className="glass-panel"
             style={{
@@ -575,8 +597,10 @@ export default function WarehousesRacksView({
               />
             </div>
           </div>
+          )}
 
           {/* Hubs Selector Tabs Row */}
+          {!isStorekeeperSingleScope && (
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', margin: '0.5rem 0 1.25rem 0' }}>
             {filteredWarehouses.map(h => {
               const tabMetrics = computeWarehouseMetrics(h, products, liveRacksByWarehouse[h.id]);
@@ -658,6 +682,7 @@ export default function WarehousesRacksView({
               );
             })}
           </div>
+          )}
 
           {/* Selected Hub Details Summary Card (No duplicate edit button inside) */}
           <div
@@ -785,7 +810,7 @@ export default function WarehousesRacksView({
               </div>
 
               {/* Practical Warehouse Inventory KPIs */}
-              <div className={canViewCostPrice ? 'grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5' : 'grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5'}>
+              <div className={effectiveCanViewValuation ? 'grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5' : 'grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5'}>
                 <div className="bg-muted border border-border rounded-lg p-3">
                   <div className="text-xs font-semibold text-muted-foreground">{tr('totalStockUnitsLabel')}</div>
                   <div className="text-lg font-extrabold text-foreground mt-1 tabular-nums">
@@ -802,7 +827,7 @@ export default function WarehousesRacksView({
                   </div>
                 </div>
 
-                {canViewCostPrice && (
+                {effectiveCanViewValuation && (
                   <div className="bg-muted border border-border rounded-lg p-3">
                     <div className="text-xs font-semibold text-muted-foreground">{tr('stockValuationLabel')}</div>
                     <div className="text-lg font-extrabold mt-1 tabular-nums" style={{ color: 'var(--badge-emerald-fg)' }}>
@@ -932,7 +957,7 @@ export default function WarehousesRacksView({
                   </button>
                 )}
 
-                {onOpenAddGoods && (
+                {onOpenAddGoods && canCreateItems && (
                   <button
                     type="button"
                     onClick={() => onOpenAddGoods('new_product', activeWh.id)}
@@ -973,7 +998,7 @@ export default function WarehousesRacksView({
                 <p style={{ margin: '0 0 14px', fontSize: '0.82rem', color: 'var(--muted-foreground)' }}>
                   {tr('noGoodsSubtitle')}
                 </p>
-                {onOpenAddGoods && (
+                {onOpenAddGoods && canCreateItems && (
                   <button
                     type="button"
                     onClick={() => onOpenAddGoods('new_product', activeWh.id)}
@@ -1002,7 +1027,9 @@ export default function WarehousesRacksView({
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colCategory')}</th>
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colShelfBin')}</th>
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colCurrentStock')}</th>
-                      <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colSellingPrice')}</th>
+                      {canViewPrices && (
+                        <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colSellingPrice')}</th>
+                      )}
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colStatus')}</th>
                     </tr>
                   </thead>
@@ -1044,9 +1071,11 @@ export default function WarehousesRacksView({
                             </strong>{' '}
                             <span style={{ fontSize: '0.75rem', color: 'var(--muted-foreground)' }}>{p.unit}</span>
                           </td>
-                          <td style={{ padding: '12px 14px' }}>
-                            <strong dir="ltr" style={{ color: 'var(--foreground)', fontVariantNumeric: 'tabular-nums' }}>{formatMoney(p.sellingPrice)}</strong>
-                          </td>
+                          {canViewPrices && (
+                            <td style={{ padding: '12px 14px' }}>
+                              <strong dir="ltr" style={{ color: 'var(--foreground)', fontVariantNumeric: 'tabular-nums' }}>{formatMoney(p.sellingPrice)}</strong>
+                            </td>
+                          )}
                           <td style={{ padding: '12px 14px' }}>
                             <span style={{
                               background: isOut ? 'var(--badge-red-bg)' : isLow ? 'var(--badge-amber-bg)' : 'var(--badge-emerald-bg)',
@@ -1071,22 +1100,26 @@ export default function WarehousesRacksView({
         </>
       ) : null}
 
-      <AddWarehouseModal
-        isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        onAddWarehouse={onAddWarehouse}
-        lang={lang}
-        initialCountryCode={selectedCountryFilter !== 'ALL' ? selectedCountryFilter : tenantDefaultCountryCode}
-        totalWarehousesCount={warehouses.length}
-      />
+      {canManageWarehousesStructure && (
+        <>
+          <AddWarehouseModal
+            isOpen={isAddModalOpen}
+            onClose={() => setIsAddModalOpen(false)}
+            onAddWarehouse={onAddWarehouse}
+            lang={lang}
+            initialCountryCode={selectedCountryFilter !== 'ALL' ? selectedCountryFilter : tenantDefaultCountryCode}
+            totalWarehousesCount={warehouses.length}
+          />
 
-      <EditWarehouseModal
-        isOpen={isEditModalOpen}
-        onClose={() => setIsEditModalOpen(false)}
-        warehouse={activeWh}
-        lang={lang}
-        onUpdateWarehouse={onUpdateWarehouse}
-      />
+          <EditWarehouseModal
+            isOpen={isEditModalOpen}
+            onClose={() => setIsEditModalOpen(false)}
+            warehouse={activeWh}
+            lang={lang}
+            onUpdateWarehouse={onUpdateWarehouse}
+          />
+        </>
+      )}
     </div>
   );
 }

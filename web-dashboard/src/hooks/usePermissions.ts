@@ -114,6 +114,18 @@ export function usePermissions(userOverride?: UserProfile | null) {
     return userRole === 'BranchManager' || userRole === 'Accountant';
   }, [isSuperAdmin, hasPermission, canViewCostPrice, userRole]);
 
+  const canManageWarehousesStructure = useMemo(() => {
+    return isSuperAdmin || hasPermission('warehouses.manage');
+  }, [isSuperAdmin, hasPermission]);
+
+  const canBulkImportCatalog = useMemo(() => {
+    return isSuperAdmin || (userRole !== 'Storekeeper' && hasPermission('inventory.items.import'));
+  }, [isSuperAdmin, userRole, hasPermission]);
+
+  const canApproveStockAdjustments = useMemo(() => {
+    return isSuperAdmin || hasPermission('inventory.stock.approve_adjustment');
+  }, [isSuperAdmin, hasPermission]);
+
   return {
     hasPermission,
     hasAnyPermission,
@@ -123,6 +135,9 @@ export function usePermissions(userOverride?: UserProfile | null) {
     canViewCostPrice,
     canViewPrices,
     canViewValuation,
+    canManageWarehousesStructure,
+    canBulkImportCatalog,
+    canApproveStockAdjustments,
     role: userRole,
     permissions: activeSession?.permissions || [],
     currentUser: activeSession
@@ -205,6 +220,8 @@ function checkAliases(target: string, perms: Set<string>): boolean {
       return perms.has('inventory.items.edit') || perms.has('inventory.manage');
     case 'inventory.items.delete':
       return perms.has('inventory.items.delete') || perms.has('inventory.manage');
+    case 'inventory.items.import':
+      return perms.has('inventory.items.import') || perms.has('permissions.inventory.items.import');
 
     case 'inventory.cost_price.view':
     case 'inventory.cost.view':
@@ -236,6 +253,18 @@ function checkAliases(target: string, perms: Set<string>): boolean {
       return (
         perms.has('inventory.stock.adjust') ||
         perms.has('permissions.inventory.stockadjust')
+      );
+
+    case 'inventory.stock.approve_adjustment':
+      return (
+        perms.has('inventory.stock.approve_adjustment') ||
+        perms.has('permissions.inventory.approveadjustment')
+      );
+
+    case 'warehouses.manage':
+      return (
+        perms.has('warehouses.manage') ||
+        perms.has('permissions.warehouses.manage')
       );
 
     case 'inventory.categories.manage':

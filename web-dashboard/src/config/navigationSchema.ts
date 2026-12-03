@@ -469,6 +469,12 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
     case 'inventory.items.edit':
     case 'inventory.items.delete':
       return set.has('inventory.items.create') || set.has('inventory.items.edit') || set.has('inventory.items.delete') || set.has('inventory.warehouses.manage') || set.has('inventory.manage');
+    case 'inventory.items.import':
+      return set.has('inventory.items.import');
+    case 'inventory.stock.approve_adjustment':
+      return set.has('inventory.stock.approve_adjustment');
+    case 'warehouses.manage':
+      return set.has('warehouses.manage');
     case 'transfers.manage':
     case 'inventory.transfers.manage':
       return set.has('inventory.transfers.manage') || set.has('transfers.manage') || set.has('logistics.dispatch');

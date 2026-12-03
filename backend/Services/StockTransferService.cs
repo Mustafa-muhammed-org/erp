@@ -25,7 +25,7 @@ public sealed record StockTransferItemDto(
     string ProductName,
     string Sku,
     int Quantity,
-    decimal UnitCost);
+    decimal? UnitCost);
 
 public sealed record StockTransferDto(
     Guid Id,
@@ -727,8 +727,10 @@ public sealed class StockTransferService : IStockTransferService
         return row == null ? null : MapDto(row);
     }
 
-    private static StockTransferDto MapDto(StockTransfer t) =>
-        new(
+    private StockTransferDto MapDto(StockTransfer t)
+    {
+        var canViewCost = ERP.Warehouse.Api.Controllers.ProductsController.HasCostPricePermission(_httpContextAccessor.HttpContext?.User);
+        return new StockTransferDto(
             Id: t.Id,
             TransferNumber: t.TransferNumber,
             FromBranchId: t.FromBranchId,
@@ -757,7 +759,8 @@ public sealed class StockTransferService : IStockTransferService
                 ProductName: i.Product?.Name ?? string.Empty,
                 Sku: i.Product?.Sku ?? string.Empty,
                 Quantity: i.Quantity,
-                UnitCost: i.UnitCost)).ToList());
+                UnitCost: canViewCost ? i.UnitCost : null)).ToList());
+    }
 
     private string ResolveActorName()
     {

@@ -342,7 +342,12 @@ public class InventoryController : ControllerBase
             });
         }
 
-        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
         var accessibleWhIds = scope.AccessibleWarehouseIds;
 
         var query = _context.InventoryTransactions
@@ -415,7 +420,12 @@ public class InventoryController : ControllerBase
             });
         }
 
-        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
         var accessibleWhIds = scope.AccessibleWarehouseIds;
 
         var cappedLimit = Math.Clamp(limit, 1, 500);
@@ -554,7 +564,12 @@ public class InventoryController : ControllerBase
             });
         }
 
-        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
         var accessibleWhIds = scope.AccessibleWarehouseIds;
 
         var offset = TimeSpan.FromMinutes(Math.Clamp(tzOffsetMinutes, -720, 840));
@@ -643,7 +658,12 @@ public class InventoryController : ControllerBase
             });
         }
 
-        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
         if (!scope.AccessibleWarehouseIds.Contains(warehouseId))
         {
             return StatusCode(StatusCodes.Status403Forbidden, new

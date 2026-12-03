@@ -1192,7 +1192,29 @@
       "varianceSurplus": "Surplus",
       "varianceShortage": "Shortage",
       "badgeMatched": "Matched",
-      "badgeDiscrepancy": "Discrepancy"
+      "badgeDiscrepancy": "Discrepancy",
+      "submitDraftBtn": "Submit Stocktake Draft ({count})",
+      "submittingDraftBtn": "Submitting Draft...",
+      "submitDraftSuccessToast": "Submitted stocktake draft #{number} for Owner/Admin approval.",
+      "submitDraftReadyTitle": "Submit counted quantities as a stocktake draft for admin approval",
+      "submissionsTitle": "Stocktake Drafts & Approvals",
+      "emptySubmissions": "No submitted stocktake drafts for this warehouse yet",
+      "statusPendingApproval": "Pending Admin Approval",
+      "statusApproved": "Approved & Posted",
+      "statusRejected": "Rejected",
+      "approveAdjustmentBtn": "Approve Final Adjustment",
+      "approvingBtn": "Approving...",
+      "rejectAdjustmentBtn": "Reject Draft",
+      "approveSuccessToast": "Approved stocktake #{number} and posted final inventory adjustments!",
+      "rejectSuccessToast": "Rejected stocktake draft #{number} without altering stock.",
+      "submittedByLabel": "Counted by:",
+      "reviewedByLabel": "Reviewed:",
+      "storekeeperNotice": "Storekeepers record physical counts and submit a stocktake draft; final adjustment approval requires Owner/Admin permission.",
+      "matchedCountLabel": "Matched:",
+      "shortageCountLabel": "Shortage -:",
+      "surplusCountLabel": "Surplus +:",
+      "selectConcreteWarehouse": "Please select a specific warehouse to count and submit a stocktake draft.",
+      "approveDirectLabel": "Approve Final Adjustment ({count})"
     },
     "warehouses": {
       "title": "Warehouses & Storage Management",
@@ -2150,6 +2172,7 @@
   "editProduct": {
     "title": "Edit Item",
     "close": "Close",
+    "tabGeneral": "General Info",
     "tabGeneralPricing": "General & Pricing",
     "tabStockLocation": "Stock & Location",
     "tabVolumePricing": "Volume Pricing",
@@ -2538,7 +2561,8 @@
     "activeBranchTooltip": "Switch Active Branch",
     "branchSwitcherTitle": "Active Branch",
     "manageBranches": "Manage Branches",
-    "switchedBranchToast": "Switched branch to"
+    "switchedBranchToast": "Switched branch to",
+    "assignedWarehouseTooltip": "Assigned warehouse for this account"
   },
   "branches": {
     "tabTitle": "Branches",

@@ -45,14 +45,17 @@ export type StandardPermissionCode =
   | 'inventory.items.create'
   | 'inventory.items.edit'
   | 'inventory.items.delete'
+  | 'inventory.items.import'
   | 'inventory.prices.view'
   | 'inventory.valuation.view'
   | 'inventory.cost_price.view'
   | 'inventory.transfers.manage'
   | 'inventory.stock.adjust'
+  | 'inventory.stock.approve_adjustment'
   | 'inventory.categories.manage'
   | 'inventory.stock_counts.manage'
   | 'inventory.warehouses.manage'
+  | 'warehouses.manage'
   | 'inventory.serials.view'
   | 'inventory.serials.manage'
 
@@ -263,14 +266,17 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'inventory.items.create',
   'inventory.items.edit',
   'inventory.items.delete',
+  'inventory.items.import',
   'inventory.prices.view',
   'inventory.valuation.view',
   'inventory.cost_price.view',
   'inventory.transfers.manage',
   'inventory.stock.adjust',
+  'inventory.stock.approve_adjustment',
   'inventory.categories.manage',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
+  'warehouses.manage',
   'inventory.serials.view',
   'inventory.serials.manage',
 
@@ -612,6 +618,14 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         descriptionEn: 'Permanently remove or archive items from product database'
       },
       {
+        code: 'inventory.items.import',
+        group: 'inventory',
+        nameAr: 'استيراد الأصناف من Excel',
+        nameEn: 'Bulk Excel Import',
+        descriptionAr: 'رفع واستيراد قوائم الأصناف جماعياً عبر ملفات Excel/CSV',
+        descriptionEn: 'Bulk upload and import inventory catalog from Excel/CSV'
+      },
+      {
         code: 'inventory.prices.view',
         group: 'inventory',
         nameAr: 'الاطلاع على أسعار البيع المعتمدة',
@@ -652,6 +666,14 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         descriptionEn: 'Execute audited stock adjustment entries for surplus, deficit, or write-off'
       },
       {
+        code: 'inventory.stock.approve_adjustment',
+        group: 'inventory',
+        nameAr: 'اعتماد تسويات الجرد النهائية',
+        nameEn: 'Approve Final Stocktake Adjustments',
+        descriptionAr: 'اعتماد وترحيل مسودات الجرد المخزني وتأثيرها المالي النهائي',
+        descriptionEn: 'Approve submitted stocktake drafts and post final inventory adjustments'
+      },
+      {
         code: 'inventory.categories.manage',
         group: 'inventory',
         nameAr: 'إدارة وتعديل تصنيفات الأصناف',
@@ -664,16 +686,24 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         group: 'inventory',
         nameAr: 'الجرد المخزني وتسوية الفروقات',
         nameEn: 'Stock Audits & Reconciliation',
-        descriptionAr: 'تنفيذ جرد الأصناف الدوري وإقرار قيود التسوية المخزنية',
-        descriptionEn: 'Create physical inventory audit sessions and post adjustments'
+        descriptionAr: 'تنفيذ جرد الأصناف وإرسال مسودات الجرد للمراجعة',
+        descriptionEn: 'Create physical inventory audit sessions and submit drafts'
       },
       {
         code: 'inventory.warehouses.manage',
         group: 'inventory',
-        nameAr: 'تخطيط المستودعات والرفوف (WMS)',
-        nameEn: 'Warehouse Layout & WMS',
-        descriptionAr: 'إدارة المستودعات، الأقسام، والمواقع والرفوف التخزينية',
-        descriptionEn: 'Configure warehouse facilities, aisle sections, and rack bins'
+        nameAr: 'إدارة الرفوف وتسكين الأصناف (WMS)',
+        nameEn: 'Shelves & Bin Management (WMS)',
+        descriptionAr: 'إضافة وتعديل الرفوف وتسكين الأصناف داخل المستودع',
+        descriptionEn: 'Configure racks, shelves, and bin assignments within assigned warehouses'
+      },
+      {
+        code: 'warehouses.manage',
+        group: 'inventory',
+        nameAr: 'إنشاء وتعديل وحذف المستودعات',
+        nameEn: 'Warehouse Structural Management',
+        descriptionAr: 'صلاحية إنشاء المستودعات الجديدة وتعديل بياناتها أو حذفها (للإدارة العليا)',
+        descriptionEn: 'Create, edit, branch-link, or delete warehouses (Owner/Admin)'
       },
       {
         code: 'inventory.serials.view',

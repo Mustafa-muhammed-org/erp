@@ -1,6 +1,7 @@
 import React from 'react';
 import { Building2, Check, ChevronDown, Globe2, Settings } from 'lucide-react';
 import { useBranch } from '../../context/BranchContext';
+import { usePermissions } from '../../hooks/usePermissions';
 import { getTranslation } from '../../lib/i18n';
 
 interface BranchSwitcherProps {
@@ -10,6 +11,7 @@ interface BranchSwitcherProps {
   onSelectBranch: (branchId: string, label: string) => void;
   canManageBranches?: boolean;
   onOpenBranchesSettings?: () => void;
+  assignedWarehouseLabel?: string;
 }
 
 export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({
@@ -19,9 +21,35 @@ export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({
   onSelectBranch,
   canManageBranches = false,
   onOpenBranchesSettings,
+  assignedWarehouseLabel,
 }) => {
   const { branches, activeBranchId, activeBranch, allBranchesAllowed, isAllBranchesMode, switchBranch } =
     useBranch();
+  const { role, currentUser } = usePermissions();
+
+  const isSingleScopeStorekeeper = role === 'Storekeeper' && !currentUser?.allBranches;
+
+  if (isSingleScopeStorekeeper) {
+    const staticLabel =
+      assignedWarehouseLabel ||
+      currentUser?.branchName ||
+      (activeBranch ? activeBranch.name : branches[0]?.name) ||
+      '';
+    if (!staticLabel) return null;
+
+    return (
+      <div
+        className="dropdown-pill flex items-center gap-2 border border-border bg-card/80 text-foreground cursor-default select-none"
+        title={getTranslation(lang, 'header.assignedWarehouseTooltip')}
+        data-testid="assigned-warehouse-static-badge"
+      >
+        <Building2 size={14} className="text-primary shrink-0" />
+        <span className="truncate max-w-[200px] text-xs font-bold" dir="auto">
+          {staticLabel}
+        </span>
+      </div>
+    );
+  }
 
   if (branches.length === 0 && !allBranchesAllowed) {
     return null;

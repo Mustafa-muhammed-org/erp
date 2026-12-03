@@ -1192,7 +1192,29 @@
       "varianceSurplus": "فائض",
       "varianceShortage": "عجز",
       "badgeMatched": "مطابق تماماً",
-      "badgeDiscrepancy": "فارق جرد"
+      "badgeDiscrepancy": "فارق جرد",
+      "submitDraftBtn": "إرسال مسودة جرد ({count})",
+      "submittingDraftBtn": "جاري إرسال المسودة...",
+      "submitDraftSuccessToast": "تم إرسال مسودة الجرد #{number} للمراجعة والاعتماد النهائي بنجاح.",
+      "submitDraftReadyTitle": "حفظ وإرسال الجرد الفعلي كمسودة بانتظار موافقة الإدارة",
+      "submissionsTitle": "مسودات الجرد وطلبات الاعتماد",
+      "emptySubmissions": "لا توجد مسودات جرد مرسلة لهذا المستودع حالياً",
+      "statusPendingApproval": "بانتظار اعتماد الإدارة",
+      "statusApproved": "معتمد ومُرحّل",
+      "statusRejected": "مرفوض",
+      "approveAdjustmentBtn": "اعتماد التسوية النهائية",
+      "approvingBtn": "جاري الاعتماد...",
+      "rejectAdjustmentBtn": "رفض المسودة",
+      "approveSuccessToast": "تم اعتماد مسودة الجرد #{number} وتحديث أرصدة المستودع والقيود المحاسبية بنجاح!",
+      "rejectSuccessToast": "تم رفض مسودة الجرد #{number} دون تغيير الأرصدة.",
+      "submittedByLabel": "أُعدت بواسطة:",
+      "reviewedByLabel": "المراجعة:",
+      "storekeeperNotice": "أمين المخزن يسجل الجرد الفعلي ويرسل مسودة جرد؛ اعتماد التسوية النهائية وتعديل الأرصدة محصور بالمدير أو المالك.",
+      "matchedCountLabel": "مطابق:",
+      "shortageCountLabel": "نقص -:",
+      "surplusCountLabel": "زيادة +:",
+      "selectConcreteWarehouse": "يرجى اختيار مستودع محدد لتنفيذ الجرد وإرسال المسودة.",
+      "approveDirectLabel": "اعتماد التسوية النهائية ({count})"
     },
     "warehouses": {
       "title": "إدارة المستودعات والمخازن",
@@ -2150,6 +2172,7 @@
   "editProduct": {
     "title": "تعديل بيانات الصنف",
     "close": "إغلاق",
+    "tabGeneral": "البيانات الأساسية",
     "tabGeneralPricing": "البيانات والتسعير",
     "tabStockLocation": "المخزون والرفوف",
     "tabVolumePricing": "تسعير الكميات",
@@ -2538,7 +2561,8 @@
     "activeBranchTooltip": "تبديل الفرع النشط",
     "branchSwitcherTitle": "الفرع النشط",
     "manageBranches": "إدارة الفروع",
-    "switchedBranchToast": "تم التبديل إلى"
+    "switchedBranchToast": "تم التبديل إلى",
+    "assignedWarehouseTooltip": "المستودع المخصص لهذا الحساب"
   },
   "branches": {
     "tabTitle": "الفروع",

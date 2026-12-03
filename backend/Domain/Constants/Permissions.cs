@@ -67,19 +67,26 @@ public static class Permissions
         public const string ItemsCreate = "inventory.items.create";
         public const string ItemsEdit = "inventory.items.edit";
         public const string ItemsDelete = "inventory.items.delete";
-        public const string CostPriceView = "inventory.cost_price.view";
-        public const string ViewCost = CostPriceView;
+        public const string BulkImport = "inventory.items.import";
         public const string PricesView = "inventory.prices.view";
         public const string ViewPrices = PricesView;
         public const string ValuationView = "inventory.valuation.view";
         public const string ViewValuation = ValuationView;
+        public const string CostPriceView = "inventory.cost_price.view";
+        public const string ViewCost = CostPriceView;
         public const string TransfersManage = "inventory.transfers.manage";
         public const string StockAdjust = "inventory.stock.adjust";
+        public const string ApproveAdjustment = "inventory.stock.approve_adjustment";
         public const string CategoriesManage = "inventory.categories.manage";
         public const string StockCountsManage = "inventory.stock_counts.manage";
         public const string WarehousesManage = "inventory.warehouses.manage";
         public const string SerialsView = "inventory.serials.view";
         public const string SerialsManage = "inventory.serials.manage";
+    }
+
+    public static class Warehouses
+    {
+        public const string Manage = "warehouses.manage";
     }
 
     // =========================================================================
@@ -186,14 +193,17 @@ public static class Permissions
             Inventory.ItemsCreate,
             Inventory.ItemsEdit,
             Inventory.ItemsDelete,
+            Inventory.BulkImport,
             Inventory.PricesView,
             Inventory.ValuationView,
             Inventory.CostPriceView,
             Inventory.TransfersManage,
             Inventory.StockAdjust,
+            Inventory.ApproveAdjustment,
             Inventory.CategoriesManage,
             Inventory.StockCountsManage,
             Inventory.WarehousesManage,
+            Warehouses.Manage,
             Inventory.SerialsView,
             Inventory.SerialsManage,
 

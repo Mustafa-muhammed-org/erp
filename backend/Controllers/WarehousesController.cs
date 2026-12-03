@@ -195,6 +195,73 @@ public class WarehousesController : ControllerBase
             .GroupBy(x => x.WarehouseId)
             .ToDictionary(g => g.Key, g => g.Select(x => x.BranchId).Distinct().ToList());
 
+        var tenantStaff = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.TenantId == resolvedTenantId && u.IsActive && (u.Role == UserRole.Storekeeper || u.Role == UserRole.BranchManager))
+            .Select(u => new { u.Id, u.FullName, u.Role, u.BranchId, u.DefaultWarehouseId })
+            .ToListAsync();
+
+        var staffById = tenantStaff.ToDictionary(u => u.Id);
+        var userWarehouseLinks = warehouseIds.Count > 0
+            ? await _context.UserWarehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(uw => uw.TenantId == resolvedTenantId && warehouseIds.Contains(uw.WarehouseId))
+                .Select(uw => new { uw.WarehouseId, uw.UserId })
+                .ToListAsync()
+            : new();
+        var userBranchLinks = await _context.UserBranches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(ub => ub.TenantId == resolvedTenantId)
+            .Select(ub => new { ub.BranchId, ub.UserId })
+            .ToListAsync();
+
+        string? ResolveAssignedManagerName(ERP.Warehouse.Api.Models.Warehouse w)
+        {
+            if (!string.IsNullOrWhiteSpace(w.ManagerName)) return w.ManagerName;
+
+            var whStaff = userWarehouseLinks
+                .Where(uw => uw.WarehouseId == w.Id && staffById.ContainsKey(uw.UserId))
+                .Select(uw => staffById[uw.UserId])
+                .OrderByDescending(u => u.Role == UserRole.Storekeeper)
+                .ThenBy(u => u.FullName)
+                .ToList();
+            if (whStaff.Count > 0)
+            {
+                return string.Join("، ", whStaff.Select(u => u.FullName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct());
+            }
+
+            var directMatch = tenantStaff
+                .Where(u =>
+                    string.Equals(u.BranchId, w.Id.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(u.DefaultWarehouseId, w.Id.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(u.DefaultWarehouseId, w.Code, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(u => u.Role == UserRole.Storekeeper)
+                .FirstOrDefault();
+            if (directMatch != null && !string.IsNullOrWhiteSpace(directMatch.FullName))
+            {
+                return directMatch.FullName;
+            }
+
+            var ownerBranch = w.OwnerBranchId ?? w.BranchId;
+            if (ownerBranch.HasValue)
+            {
+                var brStaff = userBranchLinks
+                    .Where(ub => ub.BranchId == ownerBranch.Value && staffById.ContainsKey(ub.UserId))
+                    .Select(ub => staffById[ub.UserId])
+                    .OrderByDescending(u => u.Role == UserRole.Storekeeper)
+                    .FirstOrDefault();
+                if (brStaff != null && !string.IsNullOrWhiteSpace(brStaff.FullName))
+                {
+                    return brStaff.FullName;
+                }
+            }
+
+            return null;
+        }
+
         var warehouses = warehouseEntities.Select(w =>
         {
             stockStats.TryGetValue(w.Id, out var stats);
@@ -218,7 +285,7 @@ public class WarehousesController : ControllerBase
                 nameAr = w.Name,
                 nameEn = w.Name,
                 location = w.Location,
-                manager = w.ManagerName,
+                manager = ResolveAssignedManagerName(w),
                 phone = w.ContactPhone,
                 storageType = WarehouseStorageTypes.Normalize(w.StorageType),
                 totalCapacity = w.TotalCapacity,
@@ -318,7 +385,7 @@ public class WarehousesController : ControllerBase
     /// Creates a new warehouse strictly assigned to the caller's tenant.
     /// </summary>
     [HttpPost]
-    [HasPermission(Permissions.Inventory.WarehousesManage)]
+    [HasPermission(Permissions.Warehouses.Manage)]
     public async Task<ActionResult<object>> CreateWarehouse([FromBody] CreateWarehouseRequestDto input)
     {
         if (input == null || string.IsNullOrWhiteSpace(input.Name))
@@ -489,7 +556,7 @@ public class WarehousesController : ControllerBase
     }
 
     [HttpPut("{id:guid}/branches")]
-    [HasPermission(Permissions.Inventory.WarehousesManage)]
+    [HasPermission(Permissions.Warehouses.Manage)]
     public async Task<IActionResult> SetWarehouseBranches(
         Guid id,
         [FromBody] SetWarehouseBranchesRequestDto request,
@@ -594,7 +661,7 @@ public class WarehousesController : ControllerBase
     /// In accordance with ERP audit standards and accidental data loss prevention, prevents deleting active repositories.
     /// </summary>
     [HttpDelete("{id}")]
-    [HasPermission(Permissions.Inventory.WarehousesManage)]
+    [HasPermission(Permissions.Warehouses.Manage)]
     public async Task<IActionResult> DeleteWarehouse(string id)
     {
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
@@ -743,7 +810,7 @@ public class WarehousesController : ControllerBase
     /// under the caller's tenant (subject to the plan quota) instead of failing.
     /// </summary>
     [HttpPut("{idOrCode}")]
-    [HasPermission(Permissions.Inventory.WarehousesManage)]
+    [HasPermission(Permissions.Warehouses.Manage)]
     public async Task<ActionResult<object>> UpsertWarehouse(string idOrCode, [FromBody] UpsertWarehouseRequest? request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Name))
