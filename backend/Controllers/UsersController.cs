@@ -70,6 +70,7 @@ public class UsersController : ControllerBase
         UserRole.Accountant => "المحاسب المالي",
         UserRole.Storekeeper => "أمين المخزن",
         UserRole.Cashier => "كاشير مبيعات",
+        UserRole.Driver => "سائق توصيل",
         _ => role.ToString()
     };
 
@@ -283,6 +284,7 @@ public class UsersController : ControllerBase
         UserRole.Cashier => "/avatars/memoji-04.png",
         UserRole.Storekeeper => "/avatars/memoji-05.png",
         UserRole.Accountant => "/avatars/memoji-03.png",
+        UserRole.Driver => "/avatars/memoji-02.png",
         _ => "/avatars/memoji-01.png"
     };
 
@@ -543,7 +545,7 @@ public class UsersController : ControllerBase
             });
         }
 
-        if (!IsCallerSuperAdmin && dto.Role != UserRole.Cashier && dto.Role != UserRole.Storekeeper)
+        if (!IsCallerSuperAdmin && dto.Role != UserRole.Cashier && dto.Role != UserRole.Storekeeper && dto.Role != UserRole.Driver)
         {
             return StatusCode(StatusCodes.Status403Forbidden, new
             {
@@ -1033,6 +1035,7 @@ public class UsersController : ControllerBase
                 UserRole.Accountant => Permissions.GetAccountantDefaults().ToList(),
                 UserRole.Storekeeper => Permissions.GetStorekeeperDefaults().ToList(),
                 UserRole.Cashier => Permissions.GetCashierDefaults().ToList(),
+                UserRole.Driver => Permissions.GetDriverDefaults().ToList(),
                 _ => new List<string> { Permissions.System.DashboardView }
             };
         }
@@ -1302,6 +1305,23 @@ public class UsersController : ControllerBase
             },
             new()
             {
+                GroupName = "Delivery",
+                TitleAr = "الشحن والتوصيل والمندوبين",
+                TitleEn = "Delivery & Logistics",
+                Permissions = new List<PermissionDefinitionDto>
+                {
+                    new() { Code = Permissions.Delivery.OrdersViewAssigned, GroupName = "Delivery", NameAr = "عرض طلبات التوصيل المسندة", NameEn = "View Assigned Deliveries", DescriptionAr = "عرض شحنات السائق المسندة وبيانات العميل ومبلغ التحصيل فقط", DescriptionEn = "View deliveries assigned to current driver" },
+                    new() { Code = Permissions.Delivery.OrdersViewAll, GroupName = "Delivery", NameAr = "عرض كافة شحنات التوصيل", NameEn = "View All Deliveries", DescriptionAr = "استعراض كافة الشحنات الداخلية والخارجية وتقاريرها", DescriptionEn = "View all tenant delivery shipments" },
+                    new() { Code = Permissions.Delivery.OrdersAssign, GroupName = "Delivery", NameAr = "إنشاء وإسناد الشحنات", NameEn = "Assign Delivery Orders", DescriptionAr = "تعيين سائق داخلي أو إرسال الشحنة لشركة توصيل خارجية", DescriptionEn = "Create shipments and assign drivers or external couriers" },
+                    new() { Code = Permissions.Delivery.OrdersUpdateStatus, GroupName = "Delivery", NameAr = "تحديث حالة التوصيل", NameEn = "Update Delivery Status", DescriptionAr = "تغيير حالة الشحنة إلى قيد التوصيل أو مؤجل أو تم التسليم أو راجع", DescriptionEn = "Update shipment delivery lifecycle statuses" },
+                    new() { Code = Permissions.Delivery.CodCollect, GroupName = "Delivery", NameAr = "تحصيل مبالغ عند الاستلام (COD)", NameEn = "Collect COD Cash", DescriptionAr = "تسجيل تحصيل مبلغ COD في ذمة السائق", DescriptionEn = "Record COD payment collection in driver custody" },
+                    new() { Code = Permissions.Delivery.CodSettle, GroupName = "Delivery", NameAr = "تسوية وترحيل عهدة السائق للخزينة", NameEn = "Settle Driver COD", DescriptionAr = "استلام النقدية من السائق أو شركة التوصيل وإيداعها بالخزينة", DescriptionEn = "Settle driver/provider COD amounts into cash box" },
+                    new() { Code = Permissions.Delivery.StockReturn, GroupName = "Delivery", NameAr = "إرجاع بضاعة الشحنة الراجعة للمخزن", NameEn = "Return Undelivered Stock", DescriptionAr = "إعادة كميات الشحنة الراجعة إلى المستودع مع قيد مخزني", DescriptionEn = "Restock returned delivery shipments safely" },
+                    new() { Code = Permissions.Delivery.ProvidersManage, GroupName = "Delivery", NameAr = "إدارة شركات التوصيل والويب هوك", NameEn = "Manage Delivery Providers", DescriptionAr = "تكوين شركات التوصيل الخارجية مثل الوسيط وبرايم وربط المناطق", DescriptionEn = "Configure external courier providers and webhooks" }
+                }
+            },
+            new()
+            {
                 GroupName = "Treasury",
                 TitleAr = "الخزينة وإدارة النقدية",
                 TitleEn = "Treasury & Cash Management",
@@ -1403,7 +1423,7 @@ public class UsersController : ControllerBase
             });
         }
 
-        if (!IsCallerSuperAdmin && nextRole != UserRole.Cashier && nextRole != UserRole.Storekeeper)
+        if (!IsCallerSuperAdmin && nextRole != UserRole.Cashier && nextRole != UserRole.Storekeeper && nextRole != UserRole.Driver)
         {
             return StatusCode(StatusCodes.Status403Forbidden, new
             {

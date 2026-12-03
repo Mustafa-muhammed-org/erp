@@ -4,7 +4,8 @@ export type UserRole =
   | 'BranchManager' 
   | 'Accountant' 
   | 'Storekeeper' 
-  | 'Cashier';
+  | 'Cashier'
+  | 'Driver';
 
 export type PermissionKey =
   | 'saas.control_plane'
@@ -32,6 +33,14 @@ export type PermissionKey =
   | 'invoices.manage'
   | 'returns.manage'
   | 'logistics.dispatch'
+  | 'delivery.orders.view_assigned'
+  | 'delivery.orders.view_all'
+  | 'delivery.orders.assign'
+  | 'delivery.orders.update_status'
+  | 'delivery.cod.collect'
+  | 'delivery.cod.settle'
+  | 'delivery.stock.return'
+  | 'delivery.providers.manage'
   | 'purchases.manage'
   | 'customers.manage'
   | 'finance.ledger'
@@ -168,6 +177,26 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'stock_counts.manage',
       'logistics.dispatch',
       'serials.manage'
+    ]
+  },
+
+  Driver: {
+    id: 'USR-DRV-01',
+    username: 'driver',
+    fullName: 'سائق التوصيل',
+    email: 'driver@zilox-suite.com',
+    role: 'Driver',
+    roleNameAr: 'سائق توصيل',
+    roleNameEn: 'Delivery Driver',
+    branchId: 'WH-01',
+    branchName: 'قسم التوصيل',
+    defaultRoute: 'Delivery & Logistics',
+    canViewCostPrice: false,
+    isReadOnlyCatalog: true,
+    permissions: [
+      'delivery.orders.view_assigned',
+      'delivery.orders.update_status',
+      'delivery.cod.collect'
     ]
   },
 

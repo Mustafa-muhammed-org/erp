@@ -12,7 +12,8 @@ public enum UserRole
     BranchManager,
     Accountant,
     Storekeeper,
-    Cashier
+    Cashier,
+    Driver
 }
 
 public class UserProfileDto

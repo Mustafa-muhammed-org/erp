@@ -416,6 +416,35 @@
       "ERR_CUSTOMER_NAME_REQUIRED": "يرجى إدخال اسم العميل.",
       "ERR_INVALID_PRODUCT_DATA": "يرجى إدخال بيانات الصنف المطلوبة بشكل صحيح.",
       "ERR_INVALID_AMOUNT": "المبلغ المدخل غير صالح."
+    },
+    "DELIVERY": {
+      "ERR_DELIVERY_NOT_FOUND": "لم يتم العثور على شحنة التوصيل المطلوبة.",
+      "ERR_DELIVERY_NOT_ASSIGNED_TO_DRIVER": "هذه الشحنة غير مسندة إلى حسابك كسائق.",
+      "ERR_DELIVERY_CUSTOMER_REQUIRED": "اسم المستلم مطلوب لإصدار شحنة التوصيل.",
+      "ERR_DELIVERY_PHONE_REQUIRED": "رقم الهاتف الأساسي للمستلم مطلوب للتوصيل.",
+      "ERR_DELIVERY_GOVERNORATE_REQUIRED": "يرجى تحديد المحافظة أو المدينة لوجهة التوصيل.",
+      "ERR_DELIVERY_ADDRESS_REQUIRED": "عنوان التوصيل أو أقرب نقطة دالة مطلوب.",
+      "ERR_INVALID_DELIVERY_FEE": "أجور التوصيل لا يمكن أن تكون سالبة.",
+      "ERR_INVALID_FEE_BEARER": "جهة تحمل أجور التوصيل المحددة غير صالحة.",
+      "ERR_INVALID_DELIVERY_MODE": "نمط التوصيل المحدد غير صالح.",
+      "ERR_DELIVERY_DRIVER_REQUIRED": "يرجى اختيار سائق توصيل داخلي مسجل.",
+      "ERR_DELIVERY_DRIVER_NOT_FOUND": "سائق التوصيل المحدد غير موجود أو معطل.",
+      "ERR_DELIVERY_PROVIDER_REQUIRED": "يرجى اختيار شركة التوصيل الخارجية.",
+      "ERR_DELIVERY_PROVIDER_NOT_FOUND": "شركة التوصيل المحددة غير موجودة أو غير نشطة.",
+      "ERR_DELIVERY_PROVIDER_INVALID": "رمز واسم شركة التوصيل مطلوبان.",
+      "ERR_DELIVERY_ALREADY_EXISTS_FOR_INVOICE": "يوجد أمر توصيل مسجل مسبقاً لهذه الفاتورة.",
+      "ERR_DELIVERY_TERMINAL_STATE": "لا يمكن تعديل شحنة مكتملة التسليم أو راجعة للمخزن.",
+      "ERR_DELIVERY_ALREADY_DELIVERED": "تم تأكيد تسليم وتحصيل هذه الشحنة مسبقاً.",
+      "ERR_DELIVERY_ALREADY_RETURNED": "تم إرجاع هذه الشحنة للمخزن مسبقاً.",
+      "ERR_INVALID_STATUS_TRANSITION": "لا يمكن الانتقال إلى هذه الحالة من حالة الشحنة الحالية.",
+      "ERR_INVALID_COD_AMOUNT": "مبلغ الدفع عند الاستلام (COD) غير صالح.",
+      "ERR_NO_UNSETTLED_COD_SHIPMENTS": "لا توجد شحنات مسلّمة غير مسوّاة لتصفيتها.",
+      "ERR_SHIPMENT_NOT_ELIGIBLE_FOR_SETTLEMENT": "أحد الطرود المحددة غير مؤهل للتسوية المالية.",
+      "ERR_FEE_DEDUCTION_EXCEEDS_COD": "أجور التوصيل المخصومة تتجاوز إجمالي مبالغ التحصيل.",
+      "ERR_DELIVERY_CREATE_FAILED": "تعذر إنشاء شحنة التوصيل، يرجى المحاولة مجدداً.",
+      "ERR_DELIVERY_ASSIGN_FAILED": "تعذر إسناد شحنة التوصيل حالياً.",
+      "ERR_DELIVERY_STATUS_UPDATE_FAILED": "تعذر تحديث حالة شحنة التوصيل.",
+      "ERR_COD_SETTLEMENT_FAILED": "تعذر ترحيل تسوية مبالغ COD إلى الخزينة."
     }
   }
 }

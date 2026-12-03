@@ -17,6 +17,8 @@ export interface WarehouseStockBreakdown {
   shelfLocation?: string | null;
 }
 
+import type { CreateDeliveryInfoForInvoicePayload } from '../services/deliveryService';
+
 export interface Product {
   id: string;
   sku: string;
@@ -146,7 +148,12 @@ export interface SalesInvoice {
   tax: number;
   discount?: number;
   total: number;
-  paymentMethod?: 'cash' | 'card' | 'credit' | 'bank_transfer' | 'installment' | 'zain_cash' | 'qi_card';
+  paymentMethod?: 'cash' | 'card' | 'credit' | 'bank_transfer' | 'installment' | 'zain_cash' | 'qi_card' | 'cod';
+  delivery?: CreateDeliveryInfoForInvoicePayload;
+  deliveryShipmentId?: string;
+  deliveryShipmentNumber?: string;
+  deliveryTrackingNumber?: string;
+  deliveryStatus?: string;
   installmentContractId?: string;
   shiftId?: string | null;
   sourceModule?: 'POS' | 'STANDARD_INVOICE' | 'INVOICE';

@@ -650,6 +650,10 @@ public class SalesInvoice : ITenantEntity
     [Column("prep_notes")]
     public string? PrepNotes { get; set; }
 
+    [MaxLength(40)]
+    [Column("delivery_status")]
+    public string? DeliveryStatus { get; set; }
+
     public ICollection<SalesInvoiceItem> Items { get; set; } = new List<SalesInvoiceItem>();
 }
 
@@ -4429,4 +4433,532 @@ public class OpeningBalanceEquityEntry : ITenantEntity
 
     [Column("created_at_utc")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+public static class DeliveryStatuses
+{
+    public const string PendingPreparation = "pending_preparation";
+    public const string Dispatched = "dispatched";
+    public const string DeliveredCollected = "delivered_collected";
+    public const string Postponed = "postponed";
+    public const string Returned = "returned";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        PendingPreparation,
+        Dispatched,
+        DeliveredCollected,
+        Postponed,
+        Returned
+    };
+}
+
+public static class DeliveryModes
+{
+    public const string InternalDriver = "INTERNAL_DRIVER";
+    public const string ExternalProvider = "EXTERNAL_PROVIDER";
+}
+
+public static class DeliveryFeeBearers
+{
+    public const string Customer = "CUSTOMER";
+    public const string Free = "FREE";
+    public const string Merchant = "MERCHANT";
+}
+
+public static class DeliveryChannels
+{
+    public const string Pos = "POS";
+    public const string Invoice = "INVOICE";
+    public const string OnlineStore = "ONLINE_STORE";
+}
+
+public static class DeliveryStatusSources
+{
+    public const string System = "SYSTEM";
+    public const string Staff = "STAFF";
+    public const string Driver = "DRIVER";
+    public const string Webhook = "WEBHOOK";
+    public const string Polling = "POLLING";
+}
+
+public static class DeliveryOutboxStatuses
+{
+    public const string Pending = "PENDING";
+    public const string Processing = "PROCESSING";
+    public const string Succeeded = "SUCCEEDED";
+    public const string FailedPermanent = "FAILED_PERMANENT";
+}
+
+public static class DeliveryOutboxOperations
+{
+    public const string DispatchOrder = "DISPATCH_ORDER";
+    public const string CancelOrder = "CANCEL_ORDER";
+    public const string SyncStatus = "SYNC_STATUS";
+}
+
+[Table("delivery_providers")]
+public class DeliveryProvider : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("code")]
+    public string Code { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(150)]
+    [Column("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(40)]
+    [Column("provider_type")]
+    public string ProviderType { get; set; } = "EXTERNAL";
+
+    [MaxLength(500)]
+    [Column("api_base_url")]
+    public string? ApiBaseUrl { get; set; }
+
+    [Column("api_key_encrypted")]
+    public string? ApiKeyEncrypted { get; set; }
+
+    [MaxLength(120)]
+    [Column("merchant_id")]
+    public string? MerchantId { get; set; }
+
+    [MaxLength(128)]
+    [Column("webhook_secret_hash")]
+    public string? WebhookSecretHash { get; set; }
+
+    [Required]
+    [Column("region_mapping_json", TypeName = "jsonb")]
+    public string RegionMappingJson { get; set; } = "{}";
+
+    [Column("default_fee", TypeName = "numeric(18, 4)")]
+    public decimal DefaultFee { get; set; } = 0.0000m;
+
+    [Column("is_sandbox")]
+    public bool IsSandbox { get; set; } = true;
+
+    [Column("is_active")]
+    public bool IsActive { get; set; } = true;
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+[Table("driver_cod_settlements")]
+public class DriverCodSettlement : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("settlement_number")]
+    public string SettlementNumber { get; set; } = string.Empty;
+
+    [Column("driver_user_id")]
+    public Guid? DriverUserId { get; set; }
+    public User? DriverUser { get; set; }
+
+    [Column("provider_id")]
+    public Guid? ProviderId { get; set; }
+    public DeliveryProvider? Provider { get; set; }
+
+    [Column("cash_box_id")]
+    public Guid CashBoxId { get; set; }
+    public CashBox? CashBox { get; set; }
+
+    [Required]
+    [MaxLength(10)]
+    [Column("currency")]
+    public string Currency { get; set; } = "IQD";
+
+    [Column("shipments_count")]
+    public int ShipmentsCount { get; set; }
+
+    [Column("gross_cod_amount", TypeName = "numeric(18, 4)")]
+    public decimal GrossCodAmount { get; set; }
+
+    [Column("delivery_fee_deducted", TypeName = "numeric(18, 4)")]
+    public decimal DeliveryFeeDeducted { get; set; }
+
+    [Column("net_settled_amount", TypeName = "numeric(18, 4)")]
+    public decimal NetSettledAmount { get; set; }
+
+    [Column("treasury_transaction_id")]
+    public Guid? TreasuryTransactionId { get; set; }
+    public TreasuryTransaction? TreasuryTransaction { get; set; }
+
+    [Column("settled_by_user_id")]
+    public Guid? SettledByUserId { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("settled_by_name")]
+    public string SettledByName { get; set; } = "System";
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("settled_at_utc")]
+    public DateTime SettledAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<DeliveryShipment> Shipments { get; set; } = new List<DeliveryShipment>();
+}
+
+[Table("delivery_shipments")]
+public class DeliveryShipment : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("return_warehouse_id")]
+    public Guid? ReturnWarehouseId { get; set; }
+    public Warehouse? ReturnWarehouse { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("shipment_number")]
+    public string ShipmentNumber { get; set; } = string.Empty;
+
+    [Column("sales_invoice_id")]
+    public Guid? SalesInvoiceId { get; set; }
+    public SalesInvoice? SalesInvoice { get; set; }
+
+    [MaxLength(100)]
+    [Column("invoice_number")]
+    public string? InvoiceNumber { get; set; }
+
+    [Required]
+    [MaxLength(30)]
+    [Column("source_channel")]
+    public string SourceChannel { get; set; } = DeliveryChannels.Invoice;
+
+    [MaxLength(100)]
+    [Column("source_order_reference")]
+    public string? SourceOrderReference { get; set; }
+
+    [Required]
+    [MaxLength(30)]
+    [Column("delivery_mode")]
+    public string DeliveryMode { get; set; } = DeliveryModes.InternalDriver;
+
+    [Column("driver_user_id")]
+    public Guid? DriverUserId { get; set; }
+    public User? DriverUser { get; set; }
+
+    [MaxLength(150)]
+    [Column("driver_name")]
+    public string? DriverName { get; set; }
+
+    [Column("provider_id")]
+    public Guid? ProviderId { get; set; }
+    public DeliveryProvider? Provider { get; set; }
+
+    [MaxLength(50)]
+    [Column("provider_code")]
+    public string? ProviderCode { get; set; }
+
+    [MaxLength(120)]
+    [Column("external_tracking_number")]
+    public string? ExternalTrackingNumber { get; set; }
+
+    [MaxLength(120)]
+    [Column("external_order_id")]
+    public string? ExternalOrderId { get; set; }
+
+    [Column("customer_id")]
+    public Guid? CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+
+    [Required]
+    [MaxLength(200)]
+    [Column("customer_name")]
+    public string CustomerName { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(50)]
+    [Column("primary_phone")]
+    public string PrimaryPhone { get; set; } = string.Empty;
+
+    [MaxLength(50)]
+    [Column("secondary_phone")]
+    public string? SecondaryPhone { get; set; }
+
+    [Required]
+    [MaxLength(120)]
+    [Column("governorate")]
+    public string Governorate { get; set; } = string.Empty;
+
+    [MaxLength(120)]
+    [Column("district")]
+    public string? District { get; set; }
+
+    [Required]
+    [Column("address")]
+    public string Address { get; set; } = string.Empty;
+
+    [MaxLength(250)]
+    [Column("nearest_landmark")]
+    public string? NearestLandmark { get; set; }
+
+    [Column("delivery_notes")]
+    public string? DeliveryNotes { get; set; }
+
+    [Required]
+    [MaxLength(10)]
+    [Column("currency")]
+    public string Currency { get; set; } = "IQD";
+
+    [Column("items_subtotal", TypeName = "numeric(18, 4)")]
+    public decimal ItemsSubtotal { get; set; } = 0.0000m;
+
+    [Column("delivery_fee", TypeName = "numeric(18, 4)")]
+    public decimal DeliveryFee { get; set; } = 0.0000m;
+
+    [Required]
+    [MaxLength(20)]
+    [Column("fee_bearer")]
+    public string FeeBearer { get; set; } = DeliveryFeeBearers.Customer;
+
+    [Column("cod_amount", TypeName = "numeric(18, 4)")]
+    public decimal CodAmount { get; set; } = 0.0000m;
+
+    [Column("cod_collected_amount", TypeName = "numeric(18, 4)")]
+    public decimal CodCollectedAmount { get; set; } = 0.0000m;
+
+    [Required]
+    [MaxLength(40)]
+    [Column("status")]
+    public string Status { get; set; } = DeliveryStatuses.PendingPreparation;
+
+    [Column("postponed_reason")]
+    public string? PostponedReason { get; set; }
+
+    [Column("return_reason")]
+    public string? ReturnReason { get; set; }
+
+    [Column("stock_returned")]
+    public bool StockReturned { get; set; } = false;
+
+    [Column("return_stock_movement_id")]
+    public Guid? ReturnStockMovementId { get; set; }
+    public StockMovement? ReturnStockMovement { get; set; }
+
+    [Column("stock_returned_at_utc")]
+    public DateTime? StockReturnedAtUtc { get; set; }
+
+    [MaxLength(150)]
+    [Column("stock_returned_by")]
+    public string? StockReturnedBy { get; set; }
+
+    [Column("cod_collected_at_utc")]
+    public DateTime? CodCollectedAtUtc { get; set; }
+
+    [Column("cod_collected_by_user_id")]
+    public Guid? CodCollectedByUserId { get; set; }
+
+    [Column("cod_settled")]
+    public bool CodSettled { get; set; } = false;
+
+    [Column("cod_settlement_id")]
+    public Guid? CodSettlementId { get; set; }
+    public DriverCodSettlement? CodSettlement { get; set; }
+
+    [Column("cod_settled_at_utc")]
+    public DateTime? CodSettledAtUtc { get; set; }
+
+    [Column("dispatched_at_utc")]
+    public DateTime? DispatchedAtUtc { get; set; }
+
+    [Column("delivered_at_utc")]
+    public DateTime? DeliveredAtUtc { get; set; }
+
+    [Column("returned_at_utc")]
+    public DateTime? ReturnedAtUtc { get; set; }
+
+    [Column("created_by_user_id")]
+    public Guid? CreatedByUserId { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("created_by_name")]
+    public string CreatedByName { get; set; } = "System";
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<DeliveryShipmentItem> Items { get; set; } = new List<DeliveryShipmentItem>();
+    public ICollection<DeliveryStatusLog> StatusLogs { get; set; } = new List<DeliveryStatusLog>();
+}
+
+[Table("delivery_shipment_items")]
+public class DeliveryShipmentItem : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("shipment_id")]
+    public Guid ShipmentId { get; set; }
+    public DeliveryShipment? Shipment { get; set; }
+
+    [Column("product_id")]
+    public Guid? ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Required]
+    [MaxLength(250)]
+    [Column("product_name")]
+    public string ProductName { get; set; } = string.Empty;
+
+    [MaxLength(100)]
+    [Column("sku")]
+    public string? Sku { get; set; }
+
+    [Column("quantity")]
+    public int Quantity { get; set; } = 1;
+
+    [Column("unit_price", TypeName = "numeric(18, 4)")]
+    public decimal UnitPrice { get; set; } = 0.0000m;
+
+    [Column("line_total", TypeName = "numeric(18, 4)")]
+    public decimal LineTotal { get; set; } = 0.0000m;
+}
+
+[Table("delivery_status_logs")]
+public class DeliveryStatusLog : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("shipment_id")]
+    public Guid ShipmentId { get; set; }
+    public DeliveryShipment? Shipment { get; set; }
+
+    [MaxLength(40)]
+    [Column("previous_status")]
+    public string? PreviousStatus { get; set; }
+
+    [Required]
+    [MaxLength(40)]
+    [Column("new_status")]
+    public string NewStatus { get; set; } = DeliveryStatuses.PendingPreparation;
+
+    [Required]
+    [MaxLength(40)]
+    [Column("source")]
+    public string Source { get; set; } = DeliveryStatusSources.System;
+
+    [MaxLength(150)]
+    [Column("provider_event_id")]
+    public string? ProviderEventId { get; set; }
+
+    [Column("actor_user_id")]
+    public Guid? ActorUserId { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("actor_name")]
+    public string ActorName { get; set; } = "System";
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("raw_payload_json", TypeName = "jsonb")]
+    public string? RawPayloadJson { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+[Table("delivery_sync_outbox")]
+public class DeliverySyncOutbox : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("shipment_id")]
+    public Guid ShipmentId { get; set; }
+    public DeliveryShipment? Shipment { get; set; }
+
+    [Column("provider_id")]
+    public Guid ProviderId { get; set; }
+    public DeliveryProvider? Provider { get; set; }
+
+    [Required]
+    [MaxLength(40)]
+    [Column("operation_type")]
+    public string OperationType { get; set; } = DeliveryOutboxOperations.DispatchOrder;
+
+    [Required]
+    [MaxLength(30)]
+    [Column("status")]
+    public string Status { get; set; } = DeliveryOutboxStatuses.Pending;
+
+    [Column("attempt_count")]
+    public int AttemptCount { get; set; } = 0;
+
+    [Column("max_attempts")]
+    public int MaxAttempts { get; set; } = 5;
+
+    [Column("next_attempt_at_utc")]
+    public DateTime NextAttemptAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("last_error")]
+    public string? LastError { get; set; }
+
+    [Required]
+    [Column("payload_json", TypeName = "jsonb")]
+    public string PayloadJson { get; set; } = "{}";
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }

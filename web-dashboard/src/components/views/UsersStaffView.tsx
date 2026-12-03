@@ -228,7 +228,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
   // Filter users with strict Branch Manager isolation
   const visibleUsers = usersList.filter(u => {
     if (currentUser.role === 'BranchManager') {
-      return u.branchId === currentUser.branchId && (u.role === 'Cashier' || u.role === 'Storekeeper');
+      return u.branchId === currentUser.branchId && (u.role === 'Cashier' || u.role === 'Storekeeper' || u.role === 'Driver');
     }
     return true;
   });
@@ -260,6 +260,8 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
       case 'Storekeeper':
         return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
+      case 'Driver':
+        return 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
       default:
         return 'bg-muted text-muted-foreground border border-border px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
     }
@@ -286,6 +288,8 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         return isAr ? 'أمين المخزن' : 'Storekeeper';
       case 'Cashier':
         return isAr ? 'كاشير مبيعات' : 'Cashier';
+      case 'Driver':
+        return isAr ? 'سائق توصيل' : 'Delivery Driver';
       case 'PlatformSuperAdmin':
         return isAr ? 'مدير المنصة' : 'Platform Owner';
       default:
@@ -425,6 +429,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
             <option value="Accountant">{isAr ? 'المحاسب المالي' : 'Accountant'}</option>
             <option value="Storekeeper">{isAr ? 'أمين المخزن' : 'Storekeeper'}</option>
             <option value="Cashier">{isAr ? 'كاشير مبيعات' : 'Cashier'}</option>
+            <option value="Driver">{isAr ? 'سائق توصيل' : 'Delivery Driver'}</option>
           </select>
 
           {/* Branch Filter */}

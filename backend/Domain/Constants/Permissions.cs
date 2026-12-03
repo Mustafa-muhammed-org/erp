@@ -92,6 +92,21 @@ public static class Permissions
     }
 
     // =========================================================================
+    // 4b. Unified Delivery & Logistics
+    // =========================================================================
+    public static class Delivery
+    {
+        public const string OrdersViewAssigned = "delivery.orders.view_assigned";
+        public const string OrdersViewAll = "delivery.orders.view_all";
+        public const string OrdersAssign = "delivery.orders.assign";
+        public const string OrdersUpdateStatus = "delivery.orders.update_status";
+        public const string CodCollect = "delivery.cod.collect";
+        public const string CodSettle = "delivery.cod.settle";
+        public const string StockReturn = "delivery.stock.return";
+        public const string ProvidersManage = "delivery.providers.manage";
+    }
+
+    // =========================================================================
     // 5. Treasury & Cash Management
     // =========================================================================
     public static class Treasury
@@ -144,7 +159,7 @@ public static class Permissions
     public const string ShiftsManage = "pos.shifts.manage";
     public const string InvoicesManage = "sales.invoices.create";
     public const string ReturnsManage = "sales.returns.manage";
-    public const string LogisticsDispatch = "inventory.transfers.manage";
+    public const string LogisticsDispatch = Delivery.OrdersViewAssigned;
     public const string PurchasesManage = "purchases.bills.create";
     public const string CustomersManage = "sales.customers.manage";
     public const string FinanceLedger = "treasury.accounts.view";
@@ -211,6 +226,15 @@ public static class Permissions
             Inventory.SerialsView,
             Inventory.SerialsManage,
 
+            Delivery.OrdersViewAssigned,
+            Delivery.OrdersViewAll,
+            Delivery.OrdersAssign,
+            Delivery.OrdersUpdateStatus,
+            Delivery.CodCollect,
+            Delivery.CodSettle,
+            Delivery.StockReturn,
+            Delivery.ProvidersManage,
+
             Treasury.AccountsView,
             Treasury.VouchersManage,
             Treasury.CashBoxesManage,
@@ -242,8 +266,16 @@ public static class Permissions
             "branchmanager" => GetBranchManagerDefaults(),
             "accountant" => GetAccountantDefaults(),
             "storekeeper" => GetStorekeeperDefaults(),
+            "driver" => GetDriverDefaults(),
             _ => GetCashierDefaults()
         };
+
+    public static IReadOnlyList<string> GetDriverDefaults() => new List<string>
+    {
+        Delivery.OrdersViewAssigned,
+        Delivery.OrdersUpdateStatus,
+        Delivery.CodCollect
+    };
 
     /// <summary>
     /// Standard Default Presets for rapid role assignment.
@@ -257,7 +289,9 @@ public static class Permissions
         Sales.InvoicesCreate,
         Sales.CustomersManage,
         Inventory.ItemsView,
-        Inventory.PricesView
+        Inventory.PricesView,
+        Delivery.OrdersViewAll,
+        Delivery.OrdersAssign
     };
 
     public static IReadOnlyList<string> GetStorekeeperDefaults() => new List<string>
@@ -269,7 +303,9 @@ public static class Permissions
         Inventory.WarehousesManage,
         Inventory.ReceivingManage,
         Inventory.SerialsView,
-        Inventory.SerialsManage
+        Inventory.SerialsManage,
+        Delivery.OrdersViewAll,
+        Delivery.StockReturn
     };
 
     public static IReadOnlyList<string> GetAccountantDefaults() => new List<string>
@@ -299,6 +335,8 @@ public static class Permissions
         Treasury.ExpensesEdit,
         Treasury.ExpensesApprove,
         Treasury.PartnersManage,
+        Delivery.OrdersViewAll,
+        Delivery.CodSettle,
         Reports.ExecutiveView,
         Reports.SalesReports,
         Reports.InventoryReports,
@@ -348,6 +386,13 @@ public static class Permissions
         Inventory.ReceivingManage,
         Inventory.SerialsView,
         Inventory.SerialsManage,
+        Delivery.OrdersViewAssigned,
+        Delivery.OrdersViewAll,
+        Delivery.OrdersAssign,
+        Delivery.OrdersUpdateStatus,
+        Delivery.CodCollect,
+        Delivery.CodSettle,
+        Delivery.StockReturn,
         Treasury.AccountsView,
         Treasury.VouchersManage,
         Treasury.DebtsView,

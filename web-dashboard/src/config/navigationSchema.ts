@@ -129,6 +129,15 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         titleEn: 'Customers',
         path: '/customers',
         requiredPermission: 'customers.manage'
+      },
+      {
+        id: 'Delivery & Logistics',
+        titleAr: 'الشحن والتوصيل (COD)',
+        titleEn: 'Delivery & Logistics',
+        path: '/delivery',
+        requiredPermission: 'delivery.orders.view_assigned',
+        badge: 'COD',
+        badgeEn: 'COD'
       }
     ]
   },
@@ -357,6 +366,8 @@ const ROUTE_PATH_ALIASES: Record<string, string> = {
   '/pos/shifts': 'Shifts & Cash Drawer',
   '/invoices': 'Sales Invoices',
   '/sales/invoices': 'Sales Invoices',
+  '/delivery': 'Delivery & Logistics',
+  '/sales/delivery': 'Delivery & Logistics',
   '/purchases': 'Purchases & POs',
   '/purchases/bills': 'Purchases & POs',
   '/purchases/returns': 'Purchase Returns',
@@ -495,6 +506,17 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
     case 'transfers.manage':
     case 'inventory.transfers.manage':
       return set.has('inventory.transfers.manage') || set.has('transfers.manage') || set.has('logistics.dispatch');
+    case 'delivery.orders.view_assigned':
+      return set.has('delivery.orders.view_assigned') || set.has('delivery.orders.view_all') || set.has('logistics.dispatch');
+    case 'delivery.orders.view_all':
+      return set.has('delivery.orders.view_all') || set.has('logistics.dispatch');
+    case 'delivery.orders.assign':
+    case 'delivery.orders.update_status':
+    case 'delivery.cod.collect':
+    case 'delivery.cod.settle':
+    case 'delivery.stock.return':
+    case 'delivery.providers.manage':
+      return set.has(target);
     case 'stock_counts.manage':
     case 'inventory.stock_counts.manage':
       return set.has('inventory.stock_counts.manage') || set.has('stock_counts.manage');

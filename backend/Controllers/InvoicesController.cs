@@ -244,6 +244,10 @@ public class InvoicesController : ControllerBase
                 ? "ERR_INSUFFICIENT_STOCK"
                 : (ex.Message.Contains("INVALID_WAREHOUSE") || ex.Message.Contains("المستودع") || ex.Message.Contains("مستودع"))
                 ? "INVALID_WAREHOUSE"
+                : ex.Message.StartsWith("ERR_DELIVERY_", StringComparison.Ordinal) ||
+                  ex.Message.StartsWith("ERR_INVALID_DELIVERY", StringComparison.Ordinal) ||
+                  ex.Message.StartsWith("ERR_INVALID_FEE_BEARER", StringComparison.Ordinal)
+                ? ex.Message.Trim()
                 : "ERR_CREATE_STANDARD_INVOICE_FAILED";
 
             return BadRequest(new { errorCode, message = ex.Message });

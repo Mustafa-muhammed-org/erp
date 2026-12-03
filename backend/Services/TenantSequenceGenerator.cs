@@ -23,7 +23,9 @@ public enum SequenceEntityType
     StockTransfer = 9,
     StockCount = 10,
     GoodsReceipt = 11,
-    OpeningBalance = 12
+    OpeningBalance = 12,
+    DeliveryShipment = 13,
+    DriverSettlement = 14
 }
 
 public interface ITenantSequenceGenerator
@@ -57,7 +59,9 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
             [SequenceEntityType.StockTransfer] = new("StockTransfer", "TRF-", 1000, 4),
             [SequenceEntityType.StockCount] = new("StockCount", "CNT-", 1000, 4),
             [SequenceEntityType.GoodsReceipt] = new("GoodsReceipt", "GRN-", 1000, 4),
-            [SequenceEntityType.OpeningBalance] = new("OpeningBalance", "OB-", 1000, 4)
+            [SequenceEntityType.OpeningBalance] = new("OpeningBalance", "OB-", 1000, 4),
+            [SequenceEntityType.DeliveryShipment] = new("DeliveryShipment", "DLV-", 1000, 4),
+            [SequenceEntityType.DriverSettlement] = new("DriverSettlement", "STL-", 1000, 4)
         };
 
     private readonly AppDbContext _context;
@@ -389,6 +393,16 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
                 .IgnoreQueryFilters().AsNoTracking()
                 .Where(ob => ob.TenantId == tenantId && ob.ReferenceNumber.StartsWith(prefix))
                 .Select(ob => ob.ReferenceNumber)
+                .ToListAsync(ct),
+            SequenceEntityType.DeliveryShipment => await _context.DeliveryShipments
+                .IgnoreQueryFilters().AsNoTracking()
+                .Where(ds => ds.TenantId == tenantId && ds.ShipmentNumber.StartsWith(prefix))
+                .Select(ds => ds.ShipmentNumber)
+                .ToListAsync(ct),
+            SequenceEntityType.DriverSettlement => await _context.DriverCodSettlements
+                .IgnoreQueryFilters().AsNoTracking()
+                .Where(cs => cs.TenantId == tenantId && cs.SettlementNumber.StartsWith(prefix))
+                .Select(cs => cs.SettlementNumber)
                 .ToListAsync(ct),
             _ => new List<string>()
         };

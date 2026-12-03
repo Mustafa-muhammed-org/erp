@@ -5,6 +5,7 @@ import {
   ShoppingCart,
   ShoppingBag,
   Package,
+  Truck,
   Wallet,
   FileText,
   Search,
@@ -36,6 +37,7 @@ import {
   PERMISSIONS_MATRIX_GROUPS,
   CASHIER_DEFAULT_PERMISSIONS,
   STOREKEEPER_DEFAULT_PERMISSIONS,
+  DRIVER_DEFAULT_PERMISSIONS,
   ACCOUNTANT_DEFAULT_PERMISSIONS,
   BRANCH_MANAGER_DEFAULT_PERMISSIONS,
   ALL_SYSTEM_PERMISSIONS,
@@ -92,6 +94,8 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
         return ACCOUNTANT_DEFAULT_PERMISSIONS;
       case 'Storekeeper':
         return STOREKEEPER_DEFAULT_PERMISSIONS;
+      case 'Driver':
+        return DRIVER_DEFAULT_PERMISSIONS;
       case 'Cashier':
       default:
         return CASHIER_DEFAULT_PERMISSIONS;
@@ -214,6 +218,11 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
         return {
           label: isAr ? 'أمين المخزن' : 'Storekeeper',
           classes: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20'
+        };
+      case 'Driver':
+        return {
+          label: isAr ? 'سائق توصيل' : 'Delivery Driver',
+          classes: 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/20'
         };
       case 'Cashier':
       default:
@@ -665,6 +674,7 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
                           {group.key === 'sales' && <ShoppingCart size={14} />}
                           {group.key === 'purchases' && <ShoppingBag size={14} />}
                           {group.key === 'inventory' && <Package size={14} />}
+                          {group.key === 'delivery' && <Truck size={14} />}
                           {group.key === 'treasury' && <Wallet size={14} />}
                           {group.key === 'reports' && <FileText size={14} />}
                           {group.key === 'system' && <ShieldCheck size={14} />}

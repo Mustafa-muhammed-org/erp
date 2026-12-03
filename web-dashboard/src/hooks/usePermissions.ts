@@ -93,7 +93,7 @@ export function usePermissions(userOverride?: UserProfile | null) {
     ) {
       return true;
     }
-    if (userRole === 'Storekeeper') {
+    if (userRole === 'Storekeeper' || userRole === 'Driver') {
       return false;
     }
     return userRole === 'Cashier' || userRole === 'BranchManager' || userRole === 'Accountant';
@@ -101,6 +101,7 @@ export function usePermissions(userOverride?: UserProfile | null) {
 
   const canViewValuation = useMemo(() => {
     if (isSuperAdmin) return true;
+    if (userRole === 'Driver') return false;
     if (
       hasPermission('inventory.valuation.view') ||
       hasPermission('inventory.view_valuation') ||
@@ -119,7 +120,7 @@ export function usePermissions(userOverride?: UserProfile | null) {
   }, [isSuperAdmin, hasPermission]);
 
   const canBulkImportCatalog = useMemo(() => {
-    return isSuperAdmin || (userRole !== 'Storekeeper' && hasPermission('inventory.items.import'));
+    return isSuperAdmin || (userRole !== 'Storekeeper' && userRole !== 'Driver' && hasPermission('inventory.items.import'));
   }, [isSuperAdmin, userRole, hasPermission]);
 
   const canApproveStockAdjustments = useMemo(() => {
@@ -134,7 +135,7 @@ export function usePermissions(userOverride?: UserProfile | null) {
     if (userRole === 'SuperAdmin' || userRole === 'PlatformSuperAdmin' || isSuperAdmin) {
       return true;
     }
-    if (userRole === 'Storekeeper' || userRole === 'Cashier' || userRole === 'BranchManager') {
+    if (userRole === 'Storekeeper' || userRole === 'Cashier' || userRole === 'BranchManager' || userRole === 'Driver') {
       return false;
     }
     if (userRole === 'Accountant') {
@@ -377,6 +378,12 @@ function checkAliases(target: string, perms: Set<string>): boolean {
     case 'expenses.manage':
     case 'treasury.expenses.view':
       return perms.has('treasury.expenses.view') || perms.has('treasury.expenses.create') || perms.has('treasury.expenses.approve') || perms.has('expenses.manage') || perms.has('finance.ledger');
+
+    case 'delivery.orders.view_assigned':
+      return perms.has('delivery.orders.view_assigned') || perms.has('delivery.orders.view_all') || perms.has('logistics.dispatch');
+
+    case 'delivery.orders.view_all':
+      return perms.has('delivery.orders.view_all') || perms.has('logistics.dispatch');
 
     default:
       return false;

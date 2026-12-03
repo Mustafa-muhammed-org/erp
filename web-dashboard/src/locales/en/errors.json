@@ -416,6 +416,35 @@
       "ERR_CUSTOMER_NAME_REQUIRED": "Customer name is required.",
       "ERR_INVALID_PRODUCT_DATA": "Please provide valid product details.",
       "ERR_INVALID_AMOUNT": "Entered amount is invalid."
+    },
+    "DELIVERY": {
+      "ERR_DELIVERY_NOT_FOUND": "Requested delivery shipment was not found.",
+      "ERR_DELIVERY_NOT_ASSIGNED_TO_DRIVER": "This delivery is not assigned to your driver account.",
+      "ERR_DELIVERY_CUSTOMER_REQUIRED": "Recipient name is required for delivery.",
+      "ERR_DELIVERY_PHONE_REQUIRED": "Primary recipient phone number is required.",
+      "ERR_DELIVERY_GOVERNORATE_REQUIRED": "Governorate or city is required for delivery.",
+      "ERR_DELIVERY_ADDRESS_REQUIRED": "Delivery street address is required.",
+      "ERR_INVALID_DELIVERY_FEE": "Delivery fee cannot be negative.",
+      "ERR_INVALID_FEE_BEARER": "Selected delivery fee bearer is invalid.",
+      "ERR_INVALID_DELIVERY_MODE": "Selected delivery mode is invalid.",
+      "ERR_DELIVERY_DRIVER_REQUIRED": "Please select an active internal driver.",
+      "ERR_DELIVERY_DRIVER_NOT_FOUND": "Selected driver was not found or is inactive.",
+      "ERR_DELIVERY_PROVIDER_REQUIRED": "Please select an external delivery provider.",
+      "ERR_DELIVERY_PROVIDER_NOT_FOUND": "Selected delivery provider was not found or is inactive.",
+      "ERR_DELIVERY_PROVIDER_INVALID": "Delivery provider code and name are required.",
+      "ERR_DELIVERY_ALREADY_EXISTS_FOR_INVOICE": "A delivery shipment already exists for this invoice.",
+      "ERR_DELIVERY_TERMINAL_STATE": "Completed or returned shipments cannot be reassigned.",
+      "ERR_DELIVERY_ALREADY_DELIVERED": "This shipment has already been marked delivered and collected.",
+      "ERR_DELIVERY_ALREADY_RETURNED": "This shipment has already been returned to stock.",
+      "ERR_INVALID_STATUS_TRANSITION": "Cannot transition from the current shipment status to the requested status.",
+      "ERR_INVALID_COD_AMOUNT": "Cash-on-Delivery (COD) amount is invalid.",
+      "ERR_NO_UNSETTLED_COD_SHIPMENTS": "No unsettled delivered shipments found for settlement.",
+      "ERR_SHIPMENT_NOT_ELIGIBLE_FOR_SETTLEMENT": "One or more selected shipments are not eligible for settlement.",
+      "ERR_FEE_DEDUCTION_EXCEEDS_COD": "Deducted delivery fees exceed gross COD collected amount.",
+      "ERR_DELIVERY_CREATE_FAILED": "Failed to create delivery shipment.",
+      "ERR_DELIVERY_ASSIGN_FAILED": "Failed to assign delivery shipment.",
+      "ERR_DELIVERY_STATUS_UPDATE_FAILED": "Failed to update shipment delivery status.",
+      "ERR_COD_SETTLEMENT_FAILED": "Failed to settle driver COD custody into treasury."
     }
   }
 }

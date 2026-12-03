@@ -60,6 +60,16 @@ export type StandardPermissionCode =
   | 'inventory.serials.view'
   | 'inventory.serials.manage'
 
+  // 4b. Unified Delivery & Logistics
+  | 'delivery.orders.view_assigned'
+  | 'delivery.orders.view_all'
+  | 'delivery.orders.assign'
+  | 'delivery.orders.update_status'
+  | 'delivery.cod.collect'
+  | 'delivery.cod.settle'
+  | 'delivery.stock.return'
+  | 'delivery.providers.manage'
+
   // 5. Treasury & Cash Management (Treasury)
   | 'treasury.accounts.view'
   | 'treasury.vouchers.manage'
@@ -87,7 +97,7 @@ export type StandardPermissionCode =
 
 export interface PermissionDefinition {
   code: string;
-  group: 'pos' | 'sales' | 'purchases' | 'inventory' | 'treasury' | 'reports' | 'system';
+  group: 'pos' | 'sales' | 'purchases' | 'inventory' | 'delivery' | 'treasury' | 'reports' | 'system';
   nameAr: string;
   nameEn: string;
   descriptionAr: string;
@@ -95,10 +105,10 @@ export interface PermissionDefinition {
 }
 
 export interface PermissionGroupSection {
-  key: 'pos' | 'sales' | 'purchases' | 'inventory' | 'treasury' | 'reports' | 'system';
+  key: 'pos' | 'sales' | 'purchases' | 'inventory' | 'delivery' | 'treasury' | 'reports' | 'system';
   titleAr: string;
   titleEn: string;
-  iconName: 'Zap' | 'ShoppingCart' | 'ShoppingBag' | 'Package' | 'Wallet' | 'FileText' | 'ShieldCheck';
+  iconName: 'Zap' | 'ShoppingCart' | 'ShoppingBag' | 'Package' | 'Truck' | 'Wallet' | 'FileText' | 'ShieldCheck';
   permissions: PermissionDefinition[];
 }
 
@@ -126,7 +136,15 @@ export const CASHIER_DEFAULT_PERMISSIONS: string[] = [
   'sales.invoices.create',
   'sales.customers.manage',
   'inventory.items.view',
-  'inventory.prices.view'
+  'inventory.prices.view',
+  'delivery.orders.view_all',
+  'delivery.orders.assign'
+];
+
+export const DRIVER_DEFAULT_PERMISSIONS: string[] = [
+  'delivery.orders.view_assigned',
+  'delivery.orders.update_status',
+  'delivery.cod.collect'
 ];
 
 export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
@@ -137,7 +155,9 @@ export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.warehouses.manage',
   'inventory.receiving.manage',
   'inventory.serials.view',
-  'inventory.serials.manage'
+  'inventory.serials.manage',
+  'delivery.orders.view_all',
+  'delivery.stock.return'
 ];
 
 export const ACCOUNTANT_DEFAULT_PERMISSIONS: string[] = [
@@ -157,6 +177,8 @@ export const ACCOUNTANT_DEFAULT_PERMISSIONS: string[] = [
   'inventory.valuation.view',
   'inventory.cost_price.view',
   'inventory.serials.view',
+  'delivery.orders.view_all',
+  'delivery.cod.settle',
   'treasury.accounts.view',
   'treasury.vouchers.manage',
   'treasury.cashboxes.manage',
@@ -213,6 +235,13 @@ export const BRANCH_MANAGER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.warehouses.manage',
   'inventory.serials.view',
   'inventory.serials.manage',
+  'delivery.orders.view_assigned',
+  'delivery.orders.view_all',
+  'delivery.orders.assign',
+  'delivery.orders.update_status',
+  'delivery.cod.collect',
+  'delivery.cod.settle',
+  'delivery.stock.return',
   'treasury.accounts.view',
   'treasury.vouchers.manage',
   'treasury.debts.view',
@@ -279,6 +308,15 @@ export const ALL_SYSTEM_PERMISSIONS: string[] = [
   'warehouses.manage',
   'inventory.serials.view',
   'inventory.serials.manage',
+
+  'delivery.orders.view_assigned',
+  'delivery.orders.view_all',
+  'delivery.orders.assign',
+  'delivery.orders.update_status',
+  'delivery.cod.collect',
+  'delivery.cod.settle',
+  'delivery.stock.return',
+  'delivery.providers.manage',
 
   'treasury.accounts.view',
   'treasury.vouchers.manage',
@@ -720,6 +758,80 @@ export const PERMISSIONS_MATRIX_GROUPS: PermissionGroupSection[] = [
         nameEn: 'Manage Serials & Defective',
         descriptionAr: 'تسجيل وتعديل الأرقام التسلسلية وحالة الضمان والتالف',
         descriptionEn: 'Manage serial tracking, warranty, and defective items'
+      }
+    ]
+  },
+
+  // 4b. Unified Delivery & Logistics
+  {
+    key: 'delivery',
+    titleAr: 'الشحن والتوصيل والمندوبين',
+    titleEn: 'Delivery & Logistics',
+    iconName: 'Truck',
+    permissions: [
+      {
+        code: 'delivery.orders.view_assigned',
+        group: 'delivery',
+        nameAr: 'عرض طلبات التوصيل المسندة',
+        nameEn: 'View Assigned Deliveries',
+        descriptionAr: 'عرض شحنات السائق المسندة وبيانات العميل ومبلغ التحصيل فقط',
+        descriptionEn: 'View deliveries assigned to current driver with contact and COD amount only'
+      },
+      {
+        code: 'delivery.orders.view_all',
+        group: 'delivery',
+        nameAr: 'عرض كافة شحنات التوصيل',
+        nameEn: 'View All Deliveries',
+        descriptionAr: 'استعراض كافة الشحنات الداخلية والخارجية وحالات التوصيل',
+        descriptionEn: 'Browse all internal driver and external courier deliveries'
+      },
+      {
+        code: 'delivery.orders.assign',
+        group: 'delivery',
+        nameAr: 'إنشاء وإسناد الشحنات',
+        nameEn: 'Assign Delivery Orders',
+        descriptionAr: 'إنشاء شحنة وتعيين سائق داخلي أو إرسالها لشركة توصيل خارجية',
+        descriptionEn: 'Create shipments and assign drivers or external couriers'
+      },
+      {
+        code: 'delivery.orders.update_status',
+        group: 'delivery',
+        nameAr: 'تحديث حالة التوصيل',
+        nameEn: 'Update Delivery Status',
+        descriptionAr: 'تحديث حالة الشحنة إلى قيد التوصيل أو مؤجل أو تم التسليم أو راجع',
+        descriptionEn: 'Transition shipment lifecycle statuses'
+      },
+      {
+        code: 'delivery.cod.collect',
+        group: 'delivery',
+        nameAr: 'تحصيل مبالغ عند الاستلام (COD)',
+        nameEn: 'Collect COD Cash',
+        descriptionAr: 'تسجيل تحصيل مبلغ COD في عهدة السائق',
+        descriptionEn: 'Record COD cash collection into driver custody'
+      },
+      {
+        code: 'delivery.cod.settle',
+        group: 'delivery',
+        nameAr: 'تسوية وترحيل عهدة السائق للخزينة',
+        nameEn: 'Settle Driver COD',
+        descriptionAr: 'استلام النقدية من السائق أو شركة التوصيل وإيداعها بالخزينة',
+        descriptionEn: 'Settle collected COD cash into treasury cashbox'
+      },
+      {
+        code: 'delivery.stock.return',
+        group: 'delivery',
+        nameAr: 'إرجاع بضاعة الشحنة الراجعة للمخزن',
+        nameEn: 'Return Undelivered Stock',
+        descriptionAr: 'إعادة كميات الشحنة الراجعة إلى المستودع مع قيد مخزني',
+        descriptionEn: 'Restock returned delivery shipments safely'
+      },
+      {
+        code: 'delivery.providers.manage',
+        group: 'delivery',
+        nameAr: 'إدارة شركات التوصيل والويب هوك',
+        nameEn: 'Manage Delivery Providers',
+        descriptionAr: 'تكوين مزودي التوصيل الخارجيين مثل الوسيط وبرايم وربط المناطق',
+        descriptionEn: 'Configure external courier adapters (Al-Waseet, Prime) and webhooks'
       }
     ]
   },

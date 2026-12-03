@@ -4,6 +4,7 @@ import {
   Award,
   Zap,
   Package,
+  Truck,
   Calculator,
   Building2,
   ShieldCheck,
@@ -49,6 +50,7 @@ import {
 import {
   CASHIER_DEFAULT_PERMISSIONS,
   STOREKEEPER_DEFAULT_PERMISSIONS,
+  DRIVER_DEFAULT_PERMISSIONS,
   ACCOUNTANT_DEFAULT_PERMISSIONS,
   BRANCH_MANAGER_DEFAULT_PERMISSIONS
 } from '../../types/auth';
@@ -111,6 +113,21 @@ const AVAILABLE_ROLES: RoleOption[] = [
     borderColor: 'rgba(245, 158, 11, 0.4)',
     glowColor: 'rgba(245, 158, 11, 0.2)',
     defaultPermissions: STOREKEEPER_DEFAULT_PERMISSIONS
+  },
+  {
+    role: 'Driver',
+    titleAr: 'سائق ومندوب التوصيل (COD)',
+    titleEn: 'Delivery Driver & COD Courier',
+    badgeAr: 'سائق توصيل',
+    badgeEn: 'Delivery Driver',
+    descAr: 'عرض طلبات التوصيل المسندة إليه فقط مع بيانات العميل، تحديث حالة الشحنة، وتحصيل مبالغ الدفع عند الاستلام دون كشف الأسعار.',
+    descEn: 'View assigned delivery orders only, update shipment statuses, and record COD cash collection with zero cost visibility.',
+    icon: Truck,
+    accentColor: '#7c3aed',
+    bgGradient: 'linear-gradient(135deg, rgba(124, 58, 237, 0.14), rgba(109, 40, 217, 0.2))',
+    borderColor: 'rgba(124, 58, 237, 0.4)',
+    glowColor: 'rgba(124, 58, 237, 0.2)',
+    defaultPermissions: DRIVER_DEFAULT_PERMISSIONS
   },
   {
     role: 'Accountant',
@@ -591,7 +608,7 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
 
               {/* Roles Cards Grid */}
               <div className="grid grid-cols-1 gap-2.5">
-                {AVAILABLE_ROLES.filter((roleOpt) => isCallerSuperAdmin || roleOpt.role === 'Cashier' || roleOpt.role === 'Storekeeper').map((roleOpt) => {
+                {AVAILABLE_ROLES.filter((roleOpt) => isCallerSuperAdmin || roleOpt.role === 'Cashier' || roleOpt.role === 'Storekeeper' || roleOpt.role === 'Driver').map((roleOpt) => {
                   const isSelected = selectedRole === roleOpt.role;
                   const isCurrent = targetUser.role === roleOpt.role;
                   const IconComp = roleOpt.icon;

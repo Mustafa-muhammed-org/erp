@@ -18,6 +18,7 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IBranchContextService? _branchContextService;
+    private readonly IDeliveryService? _deliveryService;
 
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
@@ -32,7 +33,8 @@ public class DiscountEngineService : IDiscountEngineService
         IAuditLogService? auditLogService = null,
         IShiftAutomationService? shiftAutomationService = null,
         IRealtimeEventPublisher? realtimePublisher = null,
-        IBranchContextService? branchContextService = null)
+        IBranchContextService? branchContextService = null,
+        IDeliveryService? deliveryService = null)
     {
         _context = context;
         _logger = logger;
@@ -43,6 +45,7 @@ public class DiscountEngineService : IDiscountEngineService
         _shiftAutomationService = shiftAutomationService;
         _realtimePublisher = realtimePublisher;
         _branchContextService = branchContextService;
+        _deliveryService = deliveryService;
     }
 
     /// <summary>
@@ -595,7 +598,7 @@ public class DiscountEngineService : IDiscountEngineService
                 ShiftId = request.ShiftId.Trim(),
                 Source = isPosSource ? nameof(InvoiceSource.POS) : nameof(InvoiceSource.StandardInvoice),
                 PaymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "CASH" : request.PaymentMethod.Trim().ToUpperInvariant(),
-                PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
+                PaymentStatus = isCreditSale || methodNormUpper == "COD" ? "UNPAID" : "PAID",
                 DailyPrepNumber = dailyPrepNumber,
                 PrepNotes = string.IsNullOrWhiteSpace(request.PrepNotes) ? null : request.PrepNotes.Trim(),
                 CreatedBy = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : (string.IsNullOrWhiteSpace(request.CashierId) ? "System" : request.CashierId),
@@ -1101,7 +1104,30 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             await _context.SaveChangesAsync();
+
+            DeliveryShipment? createdShipment = null;
+            if (request.Delivery != null && _deliveryService != null)
+            {
+                Guid.TryParse(request.CashierId, out var actorGuid);
+                createdShipment = await _deliveryService.CreateShipmentForInvoiceInTransactionAsync(
+                    salesInvoice,
+                    invoiceItems,
+                    request.Delivery,
+                    salesInvoice.TenantId ?? sequenceTenantId,
+                    actorGuid,
+                    actorName,
+                    CancellationToken.None);
+                await _context.SaveChangesAsync();
+            }
+
             await transaction.CommitAsync();
+
+            if (createdShipment != null && _deliveryService != null &&
+                createdShipment.DeliveryMode == DeliveryModes.ExternalProvider &&
+                createdShipment.ProviderId.HasValue)
+            {
+                await _deliveryService.DispatchExternalShipmentPostCommitAsync(createdShipment.Id);
+            }
 
             if (_realtimePublisher != null)
             {
@@ -1153,6 +1179,10 @@ public class DiscountEngineService : IDiscountEngineService
                 TreasuryAccountId = salesInvoice.TreasuryAccountId,
                 LoyaltyPointsEarned = salesInvoice.LoyaltyPointsEarned,
                 LoyaltyPointsRedeemed = salesInvoice.LoyaltyPointsRedeemed,
+                DeliveryShipmentId = createdShipment?.Id,
+                DeliveryShipmentNumber = createdShipment?.ShipmentNumber,
+                DeliveryTrackingNumber = createdShipment?.ExternalTrackingNumber,
+                DeliveryStatus = createdShipment?.Status ?? salesInvoice.DeliveryStatus,
                 LoyaltyDiscountAmount = salesInvoice.LoyaltyDiscountAmount,
                 RealizedProfit = salesInvoice.RealizedProfit,
                 CustomerLoyaltyPointsBalanceAfter = resolvedCustomer.LoyaltyPointsBalance,

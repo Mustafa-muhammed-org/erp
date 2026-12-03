@@ -32,6 +32,11 @@ export function getRoleDefaultNav(role?: string): string {
     return 'Finance & Treasury';
   }
 
+  // Delivery Driver -> Assigned Deliveries & COD
+  if (normalized === 'driver' || normalized.includes('سائق') || normalized.includes('توصيل')) {
+    return 'Delivery & Logistics';
+  }
+
   // Platform SuperAdmin -> SaaS Control Plane
   if (normalized === 'platformsuperadmin') {
     return 'SuperAdminTenants';
@@ -53,6 +58,8 @@ export function getRoleLandingUrl(role?: string): string {
       return '/inventory';
     case 'Finance & Treasury':
       return '/finance';
+    case 'Delivery & Logistics':
+      return '/delivery';
     case 'SuperAdminTenants':
       return '/super-admin/tenants';
     case 'Dashboard':

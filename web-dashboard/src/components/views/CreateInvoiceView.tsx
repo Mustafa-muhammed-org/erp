@@ -23,9 +23,18 @@ import {
   Store,
   Wallet,
   Lock,
-  Unlock
+  Unlock,
+  Truck
 } from 'lucide-react';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
+import {
+  fetchDeliveryDrivers,
+  fetchDeliveryProviders,
+  type DeliveryFeeBearer,
+  type DeliveryMode,
+  type DeliveryProviderDto,
+  type DriverSummaryDto
+} from '../../services/deliveryService';
 import { UserProfile } from '../../types/rbac';
 import {
   ActiveShift,
@@ -238,7 +247,21 @@ export default function CreateInvoiceView({
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([]);
 
   // Financials & Payment (Strictly decoupled from POS shifts: routes to Safe / Bank Account)
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit' | 'card' | 'bank_transfer' | 'electronic' | 'installment'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit' | 'card' | 'bank_transfer' | 'electronic' | 'installment' | 'cod'>('cash');
+  const [includeDelivery, setIncludeDelivery] = useState<boolean>(false);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('INTERNAL_DRIVER');
+  const [selectedDriverId, setSelectedDriverId] = useState<string>('');
+  const [selectedProviderId, setSelectedProviderId] = useState<string>('');
+  const [deliverySecondaryPhone, setDeliverySecondaryPhone] = useState<string>('');
+  const [deliveryGovernorate, setDeliveryGovernorate] = useState<string>(isAr ? 'بغداد' : 'Baghdad');
+  const [deliveryDistrict, setDeliveryDistrict] = useState<string>('');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>('');
+  const [deliveryLandmark, setDeliveryLandmark] = useState<string>('');
+  const [deliveryNotes, setDeliveryNotes] = useState<string>('');
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>('5000');
+  const [deliveryFeeBearer, setDeliveryFeeBearer] = useState<DeliveryFeeBearer>('CUSTOMER');
+  const [driversOptions, setDriversOptions] = useState<DriverSummaryDto[]>([]);
+  const [providersOptions, setProvidersOptions] = useState<DeliveryProviderDto[]>([]);
   const [treasuryAccounts] = useState<any[]>(() => getStoredTreasuryAccounts());
   const [selectedTreasuryAccountId, setSelectedTreasuryAccountId] = useState<string>(() => {
     const accounts = getStoredTreasuryAccounts();
@@ -263,6 +286,25 @@ export default function CreateInvoiceView({
       setPaymentMethod('cash');
     }
   }, [isIraqTenant, paymentMethod]);
+
+  useEffect(() => {
+    if (!includeDelivery || !getStoredJwtToken()) return;
+    let active = true;
+    Promise.all([fetchDeliveryDrivers(lang), fetchDeliveryProviders(lang)])
+      .then(([driversList, providersList]) => {
+        if (!active) return;
+        setDriversOptions(driversList || []);
+        setProvidersOptions((providersList || []).filter((p) => p.isActive));
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : getTranslation(lang, 'errors.COMMON.ERR_NETWORK');
+        setFormError(msg);
+      });
+    return () => {
+      active = false;
+    };
+  }, [includeDelivery, lang]);
 
   // Auto-select sensible default Treasury account (Safe vs Bank) when payment method switches
   useEffect(() => {
@@ -514,6 +556,28 @@ export default function CreateInvoiceView({
       return;
     }
 
+    const parsedDeliveryFee = Math.max(0, Number(toLatinDigits(deliveryFeeInput || '0')) || 0);
+    if (includeDelivery || paymentMethod === 'cod') {
+      const effectivePhone = toLatinDigits(customerPhone.trim() || resolvedCustomer.customerPhone || '');
+      const effectiveAddr = deliveryAddress.trim() || customerAddress.trim();
+      if (!effectivePhone) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_PHONE_REQUIRED'));
+        return;
+      }
+      if (!deliveryGovernorate.trim()) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_GOVERNORATE_REQUIRED'));
+        return;
+      }
+      if (!effectiveAddr) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_ADDRESS_REQUIRED'));
+        return;
+      }
+      if (deliveryMode === 'EXTERNAL_PROVIDER' && !selectedProviderId) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_PROVIDER_REQUIRED'));
+        return;
+      }
+    }
+
     const isWarehouseDispatch = dispenseMode === 'WAREHOUSE_DISPATCH';
     const effectiveWarehouseId = (isWarehouseDispatch ? targetDispatchWarehouseId : selectedWarehouseId) || defaultInStoreId;
     const warehouseObj = activeWarehouses.find(w => w.id === effectiveWarehouseId) || activeWarehouses[0];
@@ -600,21 +664,26 @@ export default function CreateInvoiceView({
 
     const chosenTreasury = treasuryAccounts.find(a => a.id === selectedTreasuryAccountId);
     const liveShiftForStamp = getStoredActiveShift();
+    const shouldAttachDelivery = includeDelivery || paymentMethod === 'cod';
+    const computedDeliveryCod = shouldAttachDelivery
+      ? (paymentMethod === 'cod' ? grandTotal : 0) + (deliveryFeeBearer === 'CUSTOMER' ? parsedDeliveryFee : 0)
+      : 0;
+
     const newInvoice: SalesInvoice = {
       id: invoiceId,
       invoiceNo: nextInvoiceNumber,
       customerId: resolvedCustomer.customerId,
       customerName: resolvedCustomer.customerName,
       customerPhone: customerPhone.trim() || resolvedCustomer.customerPhone || '',
-      customerAddress: customerAddress.trim(),
+      customerAddress: deliveryAddress.trim() || customerAddress.trim(),
       branchId: activeBranchId && activeBranchId !== 'ALL' ? activeBranchId : undefined,
       warehouseId: effectiveWarehouseId,
       targetWarehouseId: isWarehouseDispatch ? effectiveWarehouseId : undefined,
       warehouseName: resolvedWarehouseName,
       shiftId: liveShiftForStamp?.id || activeShift?.id || null,
       sourceModule: 'STANDARD_INVOICE',
-      treasuryAccountId: paymentMethod !== 'credit' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
-      treasuryAccountName: paymentMethod !== 'credit' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
+      treasuryAccountId: paymentMethod !== 'credit' && paymentMethod !== 'cod' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
+      treasuryAccountName: paymentMethod !== 'credit' && paymentMethod !== 'cod' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
       dispenseMode,
       fulfillmentStatus: isWarehouseDispatch ? 'PENDING_DISPATCH' : 'FULFILLED',
       dispatchOrderId: dispatchOrder?.id,
@@ -631,8 +700,26 @@ export default function CreateInvoiceView({
       loyaltyPointsRedeemed: redeemPoints,
       loyaltyDiscountAmount,
       paymentMethod: paymentMethod === 'electronic' ? 'card' : paymentMethod,
+      delivery: shouldAttachDelivery
+        ? {
+            deliveryMode,
+            driverUserId: deliveryMode === 'INTERNAL_DRIVER' && selectedDriverId ? selectedDriverId : null,
+            providerId: deliveryMode === 'EXTERNAL_PROVIDER' && selectedProviderId ? selectedProviderId : null,
+            customerName: resolvedCustomer.customerName,
+            primaryPhone: toLatinDigits(customerPhone.trim() || resolvedCustomer.customerPhone || ''),
+            secondaryPhone: deliverySecondaryPhone ? toLatinDigits(deliverySecondaryPhone.trim()) : null,
+            governorate: deliveryGovernorate.trim(),
+            district: deliveryDistrict.trim() || null,
+            address: (deliveryAddress.trim() || customerAddress.trim()),
+            nearestLandmark: deliveryLandmark.trim() || null,
+            deliveryNotes: deliveryNotes.trim() || null,
+            deliveryFee: parsedDeliveryFee,
+            feeBearer: deliveryFeeBearer,
+            codAmountOverride: computedDeliveryCod
+          }
+        : undefined,
       installmentContractId,
-      status: paymentMethod === 'credit' ? 'credit' : 'paid',
+      status: paymentMethod === 'credit' ? 'credit' : (paymentMethod === 'cod' ? 'pending' : 'paid'),
       date: new Date().toISOString().split('T')[0],
       dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       operator: currentUser.fullName || (isAr ? 'أمين الصندوق' : 'Cashier'),
@@ -1154,7 +1241,13 @@ export default function CreateInvoiceView({
                 </Label>
                 <Select
                   value={paymentMethod}
-                  onValueChange={(val) => setPaymentMethod(val as any)}
+                  onValueChange={(val) => {
+                    const next = val as typeof paymentMethod;
+                    setPaymentMethod(next);
+                    if (next === 'cod') {
+                      setIncludeDelivery(true);
+                    }
+                  }}
                 >
                   <SelectTrigger id="paymentMethodSelect" className="h-9 rounded-lg border border-border/80 bg-background text-xs font-medium">
                     <SelectValue placeholder={isAr ? 'اختر طريقة الدفع' : 'Select Payment Method'} />
@@ -1175,6 +1268,9 @@ export default function CreateInvoiceView({
                     <SelectItem value="installment">
                       {isAr ? 'بيع بالتقسيط (Installment Plan)' : 'Installment Plan'}
                     </SelectItem>
+                    <SelectItem value="cod">
+                      {isAr ? 'الدفع عند الاستلام (توصيل COD)' : 'Cash on Delivery (COD)'}
+                    </SelectItem>
                     {isIraqTenant && (
                       <SelectItem value="electronic">
                         {isAr ? 'دفع إلكتروني (زين كاش / كي كارد)' : 'E-Wallet (ZainCash / Qi)'}
@@ -1185,7 +1281,7 @@ export default function CreateInvoiceView({
               </div>
 
               {/* Safe / Bank Account Selector for Paid Standard Sales Invoices */}
-              {paymentMethod !== 'credit' && (
+              {paymentMethod !== 'credit' && paymentMethod !== 'cod' && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <Label htmlFor="treasuryAccountSelect" className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5 m-0">
@@ -1366,6 +1462,170 @@ export default function CreateInvoiceView({
                 )}
               </div>
 
+              {/* Delivery & COD Dispatch Toggle + Fields */}
+              <div className="p-3 rounded-xl border border-border/80 bg-muted/20 space-y-2.5">
+                <label className="flex items-center justify-between cursor-pointer select-none">
+                  <span className="flex items-center gap-2 text-xs font-bold text-foreground">
+                    <Truck size={14} className="text-primary" />
+                    <span>{getTranslation(lang, 'deliveryModule.attachDelivery')}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={includeDelivery || paymentMethod === 'cod'}
+                    disabled={paymentMethod === 'cod'}
+                    onChange={(e) => setIncludeDelivery(e.target.checked)}
+                    className="h-4 w-4 accent-primary cursor-pointer"
+                  />
+                </label>
+
+                {(includeDelivery || paymentMethod === 'cod') && (
+                  <div className="space-y-2.5 pt-2 border-t border-border/60">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryMode('INTERNAL_DRIVER')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          deliveryMode === 'INTERNAL_DRIVER'
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-background text-muted-foreground border-border/80'
+                        }`}
+                      >
+                        {getTranslation(lang, 'deliveryModule.internalDriver')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryMode('EXTERNAL_PROVIDER')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          deliveryMode === 'EXTERNAL_PROVIDER'
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-background text-muted-foreground border-border/80'
+                        }`}
+                      >
+                        {getTranslation(lang, 'deliveryModule.externalProvider')}
+                      </button>
+                    </div>
+
+                    {deliveryMode === 'INTERNAL_DRIVER' ? (
+                      <Select value={selectedDriverId || 'UNASSIGNED'} onValueChange={(v) => setSelectedDriverId(v === 'UNASSIGNED' ? '' : v)}>
+                        <SelectTrigger className="h-8 rounded-lg border border-border/80 bg-background text-xs">
+                          <SelectValue placeholder={getTranslation(lang, 'deliveryModule.selectDriver')} />
+                        </SelectTrigger>
+                        <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                          <SelectItem value="UNASSIGNED">{getTranslation(lang, 'deliveryModule.statuses.pending_preparation')}</SelectItem>
+                          {driversOptions.map((drv) => (
+                            <SelectItem key={drv.userId} value={drv.userId}>
+                              {drv.fullName}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Select
+                        value={selectedProviderId}
+                        onValueChange={(v) => {
+                          setSelectedProviderId(v);
+                          const matched = providersOptions.find((p) => p.id === v);
+                          if (matched) setDeliveryFeeInput(String(matched.defaultFee ?? 0));
+                        }}
+                      >
+                        <SelectTrigger className="h-8 rounded-lg border border-border/80 bg-background text-xs">
+                          <SelectValue placeholder={getTranslation(lang, 'deliveryModule.selectProvider')} />
+                        </SelectTrigger>
+                        <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                          {providersOptions.map((prov) => (
+                            <SelectItem key={prov.id} value={prov.id}>
+                              {prov.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        value={deliveryGovernorate}
+                        onChange={(e) => setDeliveryGovernorate(e.target.value)}
+                        placeholder={getTranslation(lang, 'deliveryModule.governorate')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                      <Input
+                        value={deliveryDistrict}
+                        onChange={(e) => setDeliveryDistrict(e.target.value)}
+                        placeholder={getTranslation(lang, 'deliveryModule.district')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                    </div>
+
+                    <Input
+                      value={deliveryAddress}
+                      onChange={(e) => setDeliveryAddress(e.target.value)}
+                      placeholder={getTranslation(lang, 'deliveryModule.address')}
+                      className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                    />
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        value={deliverySecondaryPhone}
+                        dir={deliverySecondaryPhone ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
+                        onChange={(e) => setDeliverySecondaryPhone(toLatinDigits(e.target.value))}
+                        placeholder={getTranslation(lang, 'deliveryModule.secondaryPhone')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                      <Input
+                        value={deliveryLandmark}
+                        onChange={(e) => setDeliveryLandmark(e.target.value)}
+                        placeholder={getTranslation(lang, 'deliveryModule.nearestLandmark')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground">{getTranslation(lang, 'deliveryModule.deliveryFee')}</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          dir="ltr"
+                          value={deliveryFeeInput}
+                          onChange={(e) => setDeliveryFeeInput(toLatinDigits(e.target.value))}
+                          className="h-8 rounded-lg border-border/80 bg-background text-xs font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground">{getTranslation(lang, 'deliveryModule.feeBearer')}</Label>
+                        <Select value={deliveryFeeBearer} onValueChange={(v) => setDeliveryFeeBearer(v as DeliveryFeeBearer)}>
+                          <SelectTrigger className="h-8 rounded-lg border-border/80 bg-background text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                            <SelectItem value="CUSTOMER">{getTranslation(lang, 'deliveryModule.feeBearers.CUSTOMER')}</SelectItem>
+                            <SelectItem value="FREE">{getTranslation(lang, 'deliveryModule.feeBearers.FREE')}</SelectItem>
+                            <SelectItem value="MERCHANT">{getTranslation(lang, 'deliveryModule.feeBearers.MERCHANT')}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <Input
+                      value={deliveryNotes}
+                      onChange={(e) => setDeliveryNotes(e.target.value)}
+                      placeholder={getTranslation(lang, 'deliveryModule.deliveryNotes')}
+                      className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                    />
+
+                    <div className="flex items-center justify-between pt-1 text-[11px] font-bold">
+                      <span className="text-muted-foreground">{getTranslation(lang, 'deliveryModule.codAmount')}:</span>
+                      <span className="text-primary font-mono tabular-nums" dir="ltr">
+                        {formatMoney(
+                          (paymentMethod === 'cod' ? grandTotal : 0) +
+                            (deliveryFeeBearer === 'CUSTOMER' ? Math.max(0, Number(toLatinDigits(deliveryFeeInput || '0')) || 0) : 0)
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Grand Total Box - High Contrast, Clear & Focused */}
               <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-0.5">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
@@ -1375,12 +1635,16 @@ export default function CreateInvoiceView({
                       ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' 
                       : paymentMethod === 'installment'
                       ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                      : paymentMethod === 'cod'
+                      ? 'bg-purple-500/15 text-purple-600 dark:text-purple-400'
                       : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                   }`}>
                     {paymentMethod === 'credit' 
                       ? (isAr ? 'آجل' : 'Credit') 
                       : paymentMethod === 'installment'
                       ? (isAr ? 'أقساط مجدولة' : 'Installments')
+                      : paymentMethod === 'cod'
+                      ? 'COD'
                       : (isAr ? 'نقدي فوري' : 'Due Now')}
                   </span>
                 </div>

@@ -115,6 +115,8 @@ public class PermissionAuthorizationFilter : IAsyncAuthorizationFilter
             "purchases.bills.view" or "purchases.bills.create" => userPerms.Contains("purchases.manage") || userPerms.Contains("Permissions.Purchases.Manage"),
             "purchases.returns.view" or "purchases.returns.create" or "purchases.returns.edit" or "purchases.returns.approve" => userPerms.Contains("purchases.returns") || userPerms.Contains("purchases.manage"),
             "inventory.serials.view" or "inventory.serials.manage" => userPerms.Contains("serials.manage"),
+            "delivery.orders.view_assigned" => userPerms.Contains("delivery.orders.view_all") || userPerms.Contains("logistics.dispatch"),
+            "delivery.orders.view_all" => userPerms.Contains("logistics.dispatch"),
             "inventory.warehouses.manage" => userPerms.Contains("inventory.manage"),
             "inventory.receiving.manage" => userPerms.Contains("inventory.manage") || userPerms.Contains("Permissions.Inventory.ReceivingManage"),
             "treasury.accounts.view" => userPerms.Contains("finance.ledger") || userPerms.Contains("Permissions.Finance.Ledger"),

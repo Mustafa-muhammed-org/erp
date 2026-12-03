@@ -1463,7 +1463,8 @@ public class AuthController : ControllerBase
             new { Role = UserRole.BranchManager, NameAr = "مدير الفرع / المشرف", NameEn = "Branch Manager", DefaultRoute = "/dashboard" },
             new { Role = UserRole.Accountant, NameAr = "المحاسب المالي", NameEn = "Accountant", DefaultRoute = "/finance" },
             new { Role = UserRole.Storekeeper, NameAr = "أمين المخزن", NameEn = "Storekeeper", DefaultRoute = "/inventory" },
-            new { Role = UserRole.Cashier, NameAr = "الكاشير وموظف البيع", NameEn = "Cashier & Sales Rep", DefaultRoute = "/pos" }
+            new { Role = UserRole.Cashier, NameAr = "الكاشير وموظف البيع", NameEn = "Cashier & Sales Rep", DefaultRoute = "/pos" },
+            new { Role = UserRole.Driver, NameAr = "سائق التوصيل", NameEn = "Delivery Driver", DefaultRoute = "/delivery" }
         };
 
         return Ok(roles);
@@ -1476,6 +1477,7 @@ public class AuthController : ControllerBase
         UserRole.Accountant => "المحاسب المالي",
         UserRole.Storekeeper => "أمين المخزن",
         UserRole.Cashier => "الكاشير وموظف البيع",
+        UserRole.Driver => "سائق التوصيل",
         _ => role.ToString()
     };
 
@@ -1524,6 +1526,23 @@ public class AuthController : ControllerBase
                 DefaultRoute = "Inventory & Items",
                 CanViewCostPrice = false,
                 PermissionsList = Permissions.GetStorekeeperDefaults().ToList()
+            },
+
+            UserRole.Driver => new UserProfileDto
+            {
+                Id = matchedAccount?.Id ?? "USR-DRV-01",
+                Username = matchedAccount?.Username ?? "driver",
+                FullName = matchedAccount?.FullName ?? "سائق التوصيل",
+                Email = matchedAccount?.Email ?? "driver@zilox-suite.com",
+                Role = UserRole.Driver,
+                RoleNameAr = "سائق التوصيل",
+                RoleNameEn = "Delivery Driver",
+                BranchId = matchedAccount?.BranchId,
+                BranchName = matchedAccount?.BranchName,
+                DefaultWarehouseId = matchedAccount?.DefaultWarehouseId,
+                DefaultRoute = "Delivery & Logistics",
+                CanViewCostPrice = false,
+                PermissionsList = Permissions.GetDriverDefaults().ToList()
             },
 
             UserRole.Accountant => new UserProfileDto

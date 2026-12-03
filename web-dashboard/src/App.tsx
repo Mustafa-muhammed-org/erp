@@ -1490,6 +1490,7 @@ function DashboardApp() {
         invoiceDiscountAmount: Math.max(0, (Number(newInvoice.discount) || 0) - (Number(newInvoice.loyaltyDiscountAmount) || 0)),
         redeemPoints: Number(newInvoice.loyaltyPointsRedeemed) || 0,
         prepNotes: newInvoice.notes || null,
+        delivery: newInvoice.delivery || null,
         items: (newInvoice.items || [])
           .filter(it => uuidRegex.test(it.productId))
           .map(it => ({
@@ -3108,7 +3109,7 @@ function DashboardApp() {
 
         {/* View 9: Delivery & Logistics */}
         {activeNav === 'Delivery & Logistics' && (
-          <DeliveryLogisticsView lang={lang} />
+          <DeliveryLogisticsView lang={lang} currentUser={currentUser} showToast={showToast} />
         )}
 
         {/* View 10: Incoming Purchase Invoices (فواتير الشراء الواردة وتوريد المخزون) */}

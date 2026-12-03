@@ -327,6 +327,7 @@ public sealed class LoginCommandHandler
         UserRole.Accountant => "المحاسب المالي",
         UserRole.Storekeeper => "أمين المستودع",
         UserRole.Cashier => "الكاشير وموظف البيع",
+        UserRole.Driver => "سائق التوصيل",
         _ => "مستخدم النظام"
     };
 
@@ -335,6 +336,7 @@ public sealed class LoginCommandHandler
         UserRole.PlatformSuperAdmin => "/super-admin/tenants",
         UserRole.Cashier => "Cloud POS",
         UserRole.Storekeeper => "Inventory & Items",
+        UserRole.Driver => "Delivery & Logistics",
         UserRole.Accountant => "Finance & Treasury",
         UserRole.BranchManager => "Dashboard",
         UserRole.SuperAdmin => "Dashboard",
@@ -349,6 +351,7 @@ public sealed class LoginCommandHandler
         UserRole.Accountant => Permissions.GetAccountantDefaults().ToList(),
         UserRole.Storekeeper => Permissions.GetStorekeeperDefaults().ToList(),
         UserRole.Cashier => Permissions.GetCashierDefaults().ToList(),
+        UserRole.Driver => Permissions.GetDriverDefaults().ToList(),
         _ => new List<string> { Permissions.System.DashboardView }
     };
 }

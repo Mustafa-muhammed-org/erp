@@ -44,6 +44,11 @@ public class DashboardController : ControllerBase
         [FromQuery] DateTime? toDate = null,
         CancellationToken ct = default)
     {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<DashboardSummaryDto>.Fail("ERR_FORBIDDEN", "DELIVERY"));
+        }
+
         try
         {
             var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, ct, allowAllBranchesMode: true);
@@ -279,6 +284,11 @@ public class DashboardController : ControllerBase
         [FromQuery] DateTime? toDate = null,
         CancellationToken ct = default)
     {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<BranchesComparisonResponseDto>.Fail("ERR_FORBIDDEN", "DELIVERY"));
+        }
+
         try
         {
             var branchAccess = await _branchContext.ResolveBranchContextAsync(

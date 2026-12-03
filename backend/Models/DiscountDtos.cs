@@ -130,6 +130,7 @@ public class CreatePosInvoiceRequest
     public string? ApplyPointsPolicy { get; set; } // Default | FreezeUntilPaid | NoPoints
     public string? PrepNotes { get; set; }
     public PosInstallmentPlanRequest? InstallmentPlan { get; set; }
+    public CreateDeliveryInfoForInvoiceDto? Delivery { get; set; }
     public List<PosInvoiceItemRequest> Items { get; set; } = new();
 }
 
@@ -168,6 +169,10 @@ public class PosInvoiceResponse
     public string FulfillmentStatus { get; set; } = "FULFILLED"; // FULFILLED, PENDING_DISPATCH
     public Guid? DispatchOrderId { get; set; }
     public string? ReceiptDispenseNotice { get; set; }
+    public Guid? DeliveryShipmentId { get; set; }
+    public string? DeliveryShipmentNumber { get; set; }
+    public string? DeliveryTrackingNumber { get; set; }
+    public string? DeliveryStatus { get; set; }
     public decimal Subtotal { get; set; }
     public decimal TaxAmount { get; set; }
     public decimal DiscountAmount { get; set; }

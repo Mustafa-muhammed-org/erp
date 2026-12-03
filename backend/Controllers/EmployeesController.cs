@@ -35,6 +35,7 @@ public class EmployeesController : ControllerBase
     /// Calculates employee statement of account with opening balance, running balance, and period filters.
     /// </summary>
     [HttpGet("{employeeId}/statement")]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult<EmployeeStatementDto>> GetStatement(
         [FromRoute] Guid employeeId,
         [FromQuery] string? filterType,

@@ -175,6 +175,11 @@ public class ProductsController : ControllerBase
         [FromQuery] Guid? branchId = null,
         [FromQuery] Guid? warehouseId = null)
     {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return Forbid();
+        }
+
         var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: true);
         if (!branchAccess.Success)
         {
@@ -367,6 +372,11 @@ public class ProductsController : ControllerBase
     [HttpGet("barcode/{barcode}")]
     public async Task<ActionResult<object>> GetByBarcode(string barcode)
     {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return Forbid();
+        }
+
         var product = await _inventoryService.GetProductByBarcodeAsync(barcode);
         if (product == null) return NotFound(new { errorCode = "ERR_PRODUCT_NOT_FOUND" });
         return Ok(ToRedactedProductDto(product, HasCostPricePermission(User), HasPriceViewPermission(User)));
@@ -837,6 +847,11 @@ public class ProductsController : ControllerBase
     [HttpGet("low-stock")]
     public async Task<ActionResult> GetLowStock()
     {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return Forbid();
+        }
+
         var alerts = await _inventoryService.GetLowStockAlertsAsync();
         var canViewCost = HasCostPricePermission(User);
         var canViewPrices = HasPriceViewPermission(User);

@@ -96,6 +96,12 @@ public class AppDbContext : DbContext
     public DbSet<OpeningBalanceBatch> OpeningBalanceBatches => Set<OpeningBalanceBatch>();
     public DbSet<OpeningBalanceBatchItem> OpeningBalanceBatchItems => Set<OpeningBalanceBatchItem>();
     public DbSet<OpeningBalanceEquityEntry> OpeningBalanceEquityEntries => Set<OpeningBalanceEquityEntry>();
+    public DbSet<DeliveryProvider> DeliveryProviders => Set<DeliveryProvider>();
+    public DbSet<DriverCodSettlement> DriverCodSettlements => Set<DriverCodSettlement>();
+    public DbSet<DeliveryShipment> DeliveryShipments => Set<DeliveryShipment>();
+    public DbSet<DeliveryShipmentItem> DeliveryShipmentItems => Set<DeliveryShipmentItem>();
+    public DbSet<DeliveryStatusLog> DeliveryStatusLogs => Set<DeliveryStatusLog>();
+    public DbSet<DeliverySyncOutbox> DeliverySyncOutboxes => Set<DeliverySyncOutbox>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -1087,6 +1093,140 @@ public class AppDbContext : DbContext
             entity.HasOne(e => e.Warehouse)
                 .WithMany()
                 .HasForeignKey(e => e.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DeliveryProvider>(entity =>
+        {
+            entity.HasIndex(dp => new { dp.TenantId, dp.Code }).IsUnique();
+            entity.HasIndex(dp => new { dp.TenantId, dp.IsActive });
+            entity.Property(dp => dp.DefaultFee).HasColumnType("numeric(18, 4)");
+        });
+
+        modelBuilder.Entity<DriverCodSettlement>(entity =>
+        {
+            entity.HasIndex(cs => new { cs.TenantId, cs.SettlementNumber }).IsUnique();
+            entity.HasIndex(cs => new { cs.TenantId, cs.SettledAtUtc });
+            entity.HasIndex(cs => new { cs.TenantId, cs.DriverUserId });
+            entity.Property(cs => cs.GrossCodAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(cs => cs.DeliveryFeeDeducted).HasColumnType("numeric(18, 4)");
+            entity.Property(cs => cs.NetSettledAmount).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(cs => cs.DriverUser)
+                .WithMany()
+                .HasForeignKey(cs => cs.DriverUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(cs => cs.Provider)
+                .WithMany()
+                .HasForeignKey(cs => cs.ProviderId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(cs => cs.CashBox)
+                .WithMany()
+                .HasForeignKey(cs => cs.CashBoxId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(cs => cs.TreasuryTransaction)
+                .WithMany()
+                .HasForeignKey(cs => cs.TreasuryTransactionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DeliveryShipment>(entity =>
+        {
+            entity.HasIndex(ds => new { ds.TenantId, ds.ShipmentNumber }).IsUnique();
+            entity.HasIndex(ds => new { ds.TenantId, ds.Status, ds.CreatedAtUtc });
+            entity.HasIndex(ds => new { ds.TenantId, ds.DriverUserId, ds.Status });
+            entity.HasIndex(ds => new { ds.TenantId, ds.SalesInvoiceId });
+            entity.HasIndex(ds => new { ds.ProviderCode, ds.ExternalTrackingNumber });
+            entity.Property(ds => ds.ItemsSubtotal).HasColumnType("numeric(18, 4)");
+            entity.Property(ds => ds.DeliveryFee).HasColumnType("numeric(18, 4)");
+            entity.Property(ds => ds.CodAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(ds => ds.CodCollectedAmount).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(ds => ds.Warehouse)
+                .WithMany()
+                .HasForeignKey(ds => ds.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.ReturnWarehouse)
+                .WithMany()
+                .HasForeignKey(ds => ds.ReturnWarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.SalesInvoice)
+                .WithMany()
+                .HasForeignKey(ds => ds.SalesInvoiceId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.DriverUser)
+                .WithMany()
+                .HasForeignKey(ds => ds.DriverUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.Provider)
+                .WithMany()
+                .HasForeignKey(ds => ds.ProviderId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.Customer)
+                .WithMany()
+                .HasForeignKey(ds => ds.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.ReturnStockMovement)
+                .WithMany()
+                .HasForeignKey(ds => ds.ReturnStockMovementId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ds => ds.CodSettlement)
+                .WithMany(cs => cs.Shipments)
+                .HasForeignKey(ds => ds.CodSettlementId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DeliveryShipmentItem>(entity =>
+        {
+            entity.HasIndex(dsi => new { dsi.TenantId, dsi.ShipmentId });
+            entity.Property(dsi => dsi.UnitPrice).HasColumnType("numeric(18, 4)");
+            entity.Property(dsi => dsi.LineTotal).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(dsi => dsi.Shipment)
+                .WithMany(ds => ds.Items)
+                .HasForeignKey(dsi => dsi.ShipmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(dsi => dsi.Product)
+                .WithMany()
+                .HasForeignKey(dsi => dsi.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DeliveryStatusLog>(entity =>
+        {
+            entity.HasIndex(l => new { l.TenantId, l.ShipmentId, l.CreatedAtUtc });
+            entity.HasIndex(l => new { l.TenantId, l.ShipmentId, l.ProviderEventId }).IsUnique();
+
+            entity.HasOne(l => l.Shipment)
+                .WithMany(ds => ds.StatusLogs)
+                .HasForeignKey(l => l.ShipmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DeliverySyncOutbox>(entity =>
+        {
+            entity.HasIndex(o => new { o.Status, o.NextAttemptAtUtc });
+            entity.HasIndex(o => new { o.TenantId, o.ShipmentId });
+
+            entity.HasOne(o => o.Shipment)
+                .WithMany()
+                .HasForeignKey(o => o.ShipmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(o => o.Provider)
+                .WithMany()
+                .HasForeignKey(o => o.ProviderId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

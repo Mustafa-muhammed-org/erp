@@ -549,6 +549,9 @@ export default function CreateStaffModal({
                   <SelectItem value="Storekeeper">
                     {t('roleStorekeeper')}
                   </SelectItem>
+                  <SelectItem value="Driver">
+                    {t('roleDriver')}
+                  </SelectItem>
                   {currentUser.role === 'SuperAdmin' && (
                     <>
                       <SelectItem value="Accountant">
