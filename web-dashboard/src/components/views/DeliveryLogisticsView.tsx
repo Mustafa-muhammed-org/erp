@@ -113,7 +113,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
   const [newCustomerName, setNewCustomerName] = useState<string>('');
   const [newPhone1, setNewPhone1] = useState<string>('');
   const [newPhone2, setNewPhone2] = useState<string>('');
-  const [newGov, setNewGov] = useState<string>(isAr ? 'بغداد' : 'Baghdad');
+  const [newGov, setNewGov] = useState<string>(() => getTranslation(lang, 'deliveryModule.defaultGovernorate'));
   const [newDistrict, setNewDistrict] = useState<string>('');
   const [newAddress, setNewAddress] = useState<string>('');
   const [newLandmark, setNewLandmark] = useState<string>('');
@@ -244,6 +244,21 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    const hasOpenModal = showCreateModal || Boolean(assignTarget) || Boolean(reasonModal) || showSettleModal || showProvidersModal;
+    if (!hasOpenModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setShowCreateModal(false);
+      setAssignTarget(null);
+      setReasonModal(null);
+      setShowSettleModal(false);
+      setShowProvidersModal(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showCreateModal, assignTarget, reasonModal, showSettleModal, showProvidersModal]);
+
   const shipments = useMemo(() => overview?.shipments || [], [overview?.shipments]);
   const isDriverOnly = overview?.isDriverView || !canViewAll;
 
@@ -325,7 +340,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
         codAmount: cod,
         items: newItemName.trim()
           ? [{ productName: newItemName.trim(), quantity: qty, unitPrice: price }]
-          : [{ productName: isAr ? 'طلب توصيل' : 'Delivery Package', quantity: qty, unitPrice: price }]
+          : [{ productName: getTranslation(lang, 'deliveryModule.defaultPackageName'), quantity: qty, unitPrice: price }]
       });
 
       setShowCreateModal(false);
@@ -630,7 +645,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
       {isLoading && !overview ? (
         <div className="flex items-center justify-center py-16 bg-card border border-border rounded-2xl text-muted-foreground gap-2 text-xs">
           <Loader2 size={18} className="animate-spin text-primary" />
-          <span>{isAr ? 'جارٍ تحميل الشحنات...' : 'Loading shipments...'}</span>
+          <span>{getTranslation(lang, 'deliveryModule.loadingShipments')}</span>
         </div>
       ) : activeTab === 'settlements' ? (
         <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-xs">
@@ -644,7 +659,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
                   <th className="py-3 px-4 text-end">{getTranslation(lang, 'deliveryModule.codAmount')}</th>
                   <th className="py-3 px-4 text-end">{getTranslation(lang, 'deliveryModule.feeDeducted')}</th>
                   <th className="py-3 px-4 text-end">{getTranslation(lang, 'deliveryModule.netToCashBox')}</th>
-                  <th className="py-3 px-4 text-end">{isAr ? 'التاريخ' : 'Date'}</th>
+                  <th className="py-3 px-4 text-end">{getTranslation(lang, 'deliveryModule.dateLabel')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -876,18 +891,27 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
       {/* Create Standalone Delivery Modal */}
       {showCreateModal && (
-        <ModalBackdropPortal onClose={() => setShowCreateModal(false)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
-          <form onSubmit={handleCreateShipment} className="w-full max-w-xl rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
+        <ModalBackdropPortal
+          onClose={() => setShowCreateModal(false)}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="!bg-slate-950/50 dark:!bg-slate-950/70 backdrop-blur-sm !p-4 sm:!p-6"
+        >
+          <form onSubmit={handleCreateShipment} className="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-card border border-border shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-border px-5 py-3.5 bg-muted/30">
               <h3 className="text-sm font-extrabold text-foreground m-0">{getTranslation(lang, 'deliveryModule.newShipment')}</h3>
-              <button type="button" onClick={() => setShowCreateModal(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                aria-label={getTranslation(lang, 'deliveryModule.close')}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer transition-colors"
+              >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="overflow-y-auto flex-1 p-5 grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
               <div>
-                <Label className="text-xs mb-1 block">{isAr ? 'المستودع' : 'Warehouse'}</Label>
+                <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.warehouseLabel')}</Label>
                 <select value={newWarehouseId} onChange={(e) => setNewWarehouseId(e.target.value)} className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
                   {warehouses.map((w) => (
                     <option key={w.id} value={w.id}>{w.name}</option>
@@ -895,7 +919,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
                 </select>
               </div>
               <div>
-                <Label className="text-xs mb-1 block">{isAr ? 'مصدر الطلب' : 'Source Channel'}</Label>
+                <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.sourceChannelLabel')}</Label>
                 <select value={newChannel} onChange={(e) => setNewChannel(e.target.value as DeliverySourceChannel)} className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
                   <option value="ONLINE_STORE">{getTranslation(lang, 'deliveryModule.channels.ONLINE_STORE')}</option>
                   <option value="INVOICE">{getTranslation(lang, 'deliveryModule.channels.INVOICE')}</option>
@@ -908,7 +932,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </div>
               <div>
                 <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.primaryPhone')} *</Label>
-                <Input required dir="ltr" value={newPhone1} onChange={(e) => setNewPhone1(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+                <Input required dir="ltr" value={newPhone1} onChange={(e) => setNewPhone1(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
               </div>
               <div>
                 <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.governorate')} *</Label>
@@ -923,7 +947,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
                 <Input required value={newAddress} onChange={(e) => setNewAddress(e.target.value)} className="h-9 text-xs" />
               </div>
               <div>
-                <Label className="text-xs mb-1 block">{isAr ? 'نمط التوصيل' : 'Delivery Mode'}</Label>
+                <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.deliveryModeLabel')}</Label>
                 <select value={newMode} onChange={(e) => setNewMode(e.target.value as DeliveryMode)} className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
                   <option value="INTERNAL_DRIVER">{getTranslation(lang, 'deliveryModule.internalDriver')}</option>
                   <option value="EXTERNAL_PROVIDER">{getTranslation(lang, 'deliveryModule.externalProvider')}</option>
@@ -952,10 +976,10 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
                   </>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.deliveryFee')}</Label>
-                  <Input type="number" min={0} dir="ltr" value={newFee} onChange={(e) => setNewFee(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+                  <Input type="number" min={0} dir="ltr" value={newFee} onChange={(e) => setNewFee(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
                 </div>
                 <div>
                   <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.feeBearer')}</Label>
@@ -968,25 +992,26 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </div>
               <div>
                 <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.codAmount')}</Label>
-                <Input type="number" min={0} dir="ltr" value={newCod} onChange={(e) => setNewCod(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+                <Input type="number" min={0} dir="ltr" value={newCod} onChange={(e) => setNewCod(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
               </div>
-              <div>
-                <Label className="text-xs mb-1 block">{isAr ? 'وصف الطرد / المنتج' : 'Item Description'}</Label>
-                <Input value={newItemName} onChange={(e) => setNewItemName(e.target.value)} className="h-9 text-xs" />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label className="text-xs mb-1 block">{isAr ? 'الكمية' : 'Qty'}</Label>
-                  <Input type="number" min={1} dir="ltr" value={newItemQty} onChange={(e) => setNewItemQty(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end pt-1 border-t border-border/60">
+                <div className="sm:col-span-6">
+                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.itemDescription')}</Label>
+                  <Input value={newItemName} onChange={(e) => setNewItemName(e.target.value)} className="h-9 text-xs" />
                 </div>
-                <div>
-                  <Label className="text-xs mb-1 block">{isAr ? 'القيمة' : 'Value'}</Label>
-                  <Input type="number" min={0} dir="ltr" value={newItemPrice} onChange={(e) => setNewItemPrice(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+                <div className="sm:col-span-3">
+                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.itemQty')}</Label>
+                  <Input type="number" min={1} dir="ltr" value={newItemQty} onChange={(e) => setNewItemQty(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
+                </div>
+                <div className="sm:col-span-3">
+                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.itemValue')}</Label>
+                  <Input type="number" min={0} dir="ltr" value={newItemPrice} onChange={(e) => setNewItemPrice(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
                 </div>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <div className="shrink-0 flex justify-end gap-2 px-5 py-3.5 border-t border-border bg-muted/20">
               <Button type="button" variant="outline" size="sm" onClick={() => setShowCreateModal(false)}>
                 {getTranslation(lang, 'deliveryModule.cancel')}
               </Button>
@@ -1000,20 +1025,29 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
       {/* Assign Driver / External Provider Modal */}
       {assignTarget && (
-        <ModalBackdropPortal onClose={() => setAssignTarget(null)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
-          <form onSubmit={handleAssignSubmit} className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
+        <ModalBackdropPortal
+          onClose={() => setAssignTarget(null)}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="!bg-slate-950/50 dark:!bg-slate-950/70 backdrop-blur-sm !p-4 sm:!p-6"
+        >
+          <form onSubmit={handleAssignSubmit} className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-card border border-border shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-border px-5 py-3.5 bg-muted/30">
               <h3 className="text-sm font-extrabold text-foreground m-0">
                 {getTranslation(lang, 'deliveryModule.assignBtn')} — <span className="font-mono" dir="ltr">{assignTarget.shipmentNumber}</span>
               </h3>
-              <button type="button" onClick={() => setAssignTarget(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setAssignTarget(null)}
+                aria-label={getTranslation(lang, 'deliveryModule.close')}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer transition-colors"
+              >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="overflow-y-auto flex-1 p-5 space-y-3 text-xs">
               <div>
-                <Label className="text-xs mb-1 block">{isAr ? 'الجهة المنفذة' : 'Delivery Handler'}</Label>
+                <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.deliveryHandlerLabel')}</Label>
                 <select value={assignMode} onChange={(e) => setAssignMode(e.target.value as DeliveryMode)} className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
                   <option value="INTERNAL_DRIVER">{getTranslation(lang, 'deliveryModule.internalDriver')}</option>
                   <option value="EXTERNAL_PROVIDER">{getTranslation(lang, 'deliveryModule.externalProvider')}</option>
@@ -1048,7 +1082,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <div className="shrink-0 flex justify-end gap-2 px-5 py-3.5 border-t border-border bg-muted/20">
               <Button type="button" variant="outline" size="sm" onClick={() => setAssignTarget(null)}>
                 {getTranslation(lang, 'deliveryModule.cancel')}
               </Button>
@@ -1062,21 +1096,30 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
       {/* Postpone / Return Stock Reason Modal */}
       {reasonModal && (
-        <ModalBackdropPortal onClose={() => setReasonModal(null)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
+        <ModalBackdropPortal
+          onClose={() => setReasonModal(null)}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="!bg-slate-950/50 dark:!bg-slate-950/70 backdrop-blur-sm !p-4 sm:!p-6"
+        >
+          <div className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-card border border-border shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-border px-5 py-3.5 bg-muted/30">
               <h3 className="text-sm font-extrabold text-foreground m-0">
                 {getTranslation(lang, `deliveryModule.statuses.${reasonModal.targetStatus}`)}
               </h3>
-              <button type="button" onClick={() => setReasonModal(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setReasonModal(null)}
+                aria-label={getTranslation(lang, 'deliveryModule.close')}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer transition-colors"
+              >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="overflow-y-auto flex-1 p-5 space-y-3 text-xs">
               {reasonModal.targetStatus === 'returned' && warehouses.length > 0 && (
                 <div>
-                  <Label className="text-xs mb-1 block">{isAr ? 'المستودع المستلم للراجع' : 'Return Warehouse'}</Label>
+                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.returnWarehouseLabel')}</Label>
                   <select value={returnWhId} onChange={(e) => setReturnWhId(e.target.value)} className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
                     {warehouses.map((w) => (
                       <option key={w.id} value={w.id}>{w.name}</option>
@@ -1091,7 +1134,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <div className="shrink-0 flex justify-end gap-2 px-5 py-3.5 border-t border-border bg-muted/20">
               <Button type="button" variant="outline" size="sm" onClick={() => setReasonModal(null)}>
                 {getTranslation(lang, 'deliveryModule.cancel')}
               </Button>
@@ -1111,16 +1154,25 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
       {/* Settle Driver COD Modal */}
       {showSettleModal && (
-        <ModalBackdropPortal onClose={() => setShowSettleModal(false)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
-          <form onSubmit={handleSettleSubmit} className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
+        <ModalBackdropPortal
+          onClose={() => setShowSettleModal(false)}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="!bg-slate-950/50 dark:!bg-slate-950/70 backdrop-blur-sm !p-4 sm:!p-6"
+        >
+          <form onSubmit={handleSettleSubmit} className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-card border border-border shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-border px-5 py-3.5 bg-muted/30">
               <h3 className="text-sm font-extrabold text-foreground m-0">{getTranslation(lang, 'deliveryModule.settleCod')}</h3>
-              <button type="button" onClick={() => setShowSettleModal(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setShowSettleModal(false)}
+                aria-label={getTranslation(lang, 'deliveryModule.close')}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer transition-colors"
+              >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="overflow-y-auto flex-1 p-5 space-y-3 text-xs">
               <div>
                 <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.selectDriver')}</Label>
                 <select value={settleDriverId} onChange={(e) => setSettleDriverId(e.target.value)} className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs">
@@ -1144,28 +1196,28 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
               <div>
                 <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.feeDeducted')}</Label>
-                <Input type="number" min={0} dir="ltr" value={settleFeeDeducted} onChange={(e) => setSettleFeeDeducted(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+                <Input type="number" min={0} dir="ltr" value={settleFeeDeducted} onChange={(e) => setSettleFeeDeducted(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
               </div>
 
               <div className="rounded-xl bg-muted/50 border border-border p-3 space-y-1">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">{getTranslation(lang, 'deliveryModule.shipmentsTab')}:</span>
-                  <span className="font-mono font-bold" dir="ltr">{unsettledForSelectedDriver.length}</span>
+                  <span className="font-mono font-bold tabular-nums" dir="ltr">{unsettledForSelectedDriver.length}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">{getTranslation(lang, 'deliveryModule.codAmount')}:</span>
-                  <span className="font-mono font-bold" dir="ltr">{formatMoney(settleGrossTotal)}</span>
+                  <span className="font-mono font-bold tabular-nums" dir="ltr">{formatMoney(settleGrossTotal)}</span>
                 </div>
                 <div className="flex justify-between text-emerald-600 font-extrabold pt-1 border-t border-border/60">
                   <span>{getTranslation(lang, 'deliveryModule.netToCashBox')}:</span>
-                  <span className="font-mono" dir="ltr">{formatMoney(settleNetTotal)}</span>
+                  <span className="font-mono tabular-nums" dir="ltr">{formatMoney(settleNetTotal)}</span>
                 </div>
               </div>
 
               <Input value={settleNotes} onChange={(e) => setSettleNotes(e.target.value)} placeholder={getTranslation(lang, 'deliveryModule.deliveryNotes')} className="h-9 text-xs" />
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <div className="shrink-0 flex justify-end gap-2 px-5 py-3.5 border-t border-border bg-muted/20">
               <Button type="button" variant="outline" size="sm" onClick={() => setShowSettleModal(false)}>
                 {getTranslation(lang, 'deliveryModule.cancel')}
               </Button>
@@ -1179,9 +1231,13 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
       {/* External Providers Setup Modal — Manager-First Design */}
       {showProvidersModal && (
-        <ModalBackdropPortal onClose={() => setShowProvidersModal(false)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
+        <ModalBackdropPortal
+          onClose={() => setShowProvidersModal(false)}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="!bg-slate-950/50 dark:!bg-slate-950/70 backdrop-blur-sm !p-4 sm:!p-6"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-card border border-border shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-border px-5 py-3.5 bg-muted/30">
               <div className="flex items-center gap-2">
                 <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
                   <Truck size={16} />
@@ -1191,58 +1247,60 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               <button
                 type="button"
                 onClick={() => setShowProvidersModal(false)}
+                aria-label={getTranslation(lang, 'deliveryModule.close')}
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer transition-colors"
               >
                 <X size={16} />
               </button>
             </div>
 
-            {providers.length > 0 && (
-              <div className="space-y-1.5">
-                <Label className="text-[11px] font-semibold text-muted-foreground block">
-                  {getTranslation(lang, 'deliveryModule.savedProvidersList')}
-                </Label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {providers.map((p) => {
-                    const isSelected = provCode === p.code;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          setProvPreset(p.code === 'AL_WASEET' ? 'AL_WASEET' : p.code === 'PRIME' ? 'PRIME' : 'CUSTOM');
-                          setProvCode(p.code);
-                          setProvName(p.name);
-                          setProvBaseUrl(p.apiBaseUrl || '');
-                          setProvMerchantId(p.merchantId || '');
-                          setProvDefaultFee(String(p.defaultFee || 0));
-                          setProvSandbox(p.isSandbox);
-                          setProvActive(p.isActive);
-                          setProvHasExistingKey(Boolean(p.hasApiKey));
-                          setProvHasExistingWebhook(Boolean(p.hasWebhookSecret));
-                        }}
-                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs cursor-pointer text-start transition-colors ${
-                          isSelected
-                            ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
-                            : 'border-border bg-background hover:bg-muted/40'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <span className="font-bold text-foreground block truncate">{p.name}</span>
-                          <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">{p.code}</span>
-                        </div>
-                        <span className="font-mono font-bold text-primary shrink-0 ms-2 tabular-nums" dir="ltr">
-                          {formatMoney(p.defaultFee)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <form onSubmit={handleSaveProvider} className="flex flex-col flex-1 min-h-0 text-xs">
+              <div className="overflow-y-auto flex-1 p-5 space-y-3.5">
+                {providers.length > 0 && (
+                  <div className="space-y-1.5">
+                    <Label className="text-[11px] font-semibold text-muted-foreground block">
+                      {getTranslation(lang, 'deliveryModule.savedProvidersList')}
+                    </Label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {providers.map((p) => {
+                        const isSelected = provCode === p.code;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setProvPreset(p.code === 'AL_WASEET' ? 'AL_WASEET' : p.code === 'PRIME' ? 'PRIME' : 'CUSTOM');
+                              setProvCode(p.code);
+                              setProvName(p.name);
+                              setProvBaseUrl(p.apiBaseUrl || '');
+                              setProvMerchantId(p.merchantId || '');
+                              setProvDefaultFee(String(p.defaultFee || 0));
+                              setProvSandbox(p.isSandbox);
+                              setProvActive(p.isActive);
+                              setProvHasExistingKey(Boolean(p.hasApiKey));
+                              setProvHasExistingWebhook(Boolean(p.hasWebhookSecret));
+                            }}
+                            className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs cursor-pointer text-start transition-colors ${
+                              isSelected
+                                ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                                : 'border-border bg-background hover:bg-muted/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-foreground block truncate">{p.name}</span>
+                              <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">{p.code}</span>
+                            </div>
+                            <span className="font-mono font-bold text-primary shrink-0 ms-2 tabular-nums" dir="ltr">
+                              {formatMoney(p.defaultFee)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
-            <form onSubmit={handleSaveProvider} className="space-y-3.5 text-xs">
-              {/* Quick Provider Preset Selector */}
+                {/* Quick Provider Preset Selector */}
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold block">{getTranslation(lang, 'deliveryModule.providerPresetLabel')}</Label>
                 <div className="grid grid-cols-3 gap-2">
@@ -1417,8 +1475,9 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
                   </div>
                 )}
               </div>
+              </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+              <div className="shrink-0 flex justify-end gap-2 px-5 py-3.5 border-t border-border bg-muted/20">
                 <Button type="button" variant="outline" size="sm" onClick={() => setShowProvidersModal(false)}>
                   {getTranslation(lang, 'deliveryModule.cancel')}
                 </Button>

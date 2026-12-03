@@ -3090,6 +3090,19 @@
     "copyWebhookUrl": "نسخ الرابط",
     "webhookUrlCopied": "تم نسخ رابط الويب هوك",
     "savedProvidersList": "الشركات المضافة مسبقاً",
-    "keyConfiguredHint": "مضبوط مسبقاً — اتركه فارغاً للإبقاء على الحالي"
+    "keyConfiguredHint": "مضبوط مسبقاً — اتركه فارغاً للإبقاء على الحالي",
+    "warehouseLabel": "المستودع",
+    "sourceChannelLabel": "مصدر الطلب",
+    "deliveryModeLabel": "نمط التوصيل",
+    "itemDescription": "وصف الطرد / المنتج",
+    "itemQty": "الكمية",
+    "itemValue": "القيمة",
+    "deliveryHandlerLabel": "الجهة المنفذة",
+    "returnWarehouseLabel": "المستودع المستلم للراجع",
+    "loadingShipments": "جارٍ تحميل الشحنات...",
+    "dateLabel": "التاريخ",
+    "defaultGovernorate": "بغداد",
+    "defaultPackageName": "طلب توصيل",
+    "close": "إغلاق"
   }
 }

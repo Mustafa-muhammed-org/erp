@@ -3090,6 +3090,19 @@
     "copyWebhookUrl": "Copy URL",
     "webhookUrlCopied": "Webhook URL copied",
     "savedProvidersList": "Configured Providers",
-    "keyConfiguredHint": "Already configured — leave blank to keep existing"
+    "keyConfiguredHint": "Already configured — leave blank to keep existing",
+    "warehouseLabel": "Warehouse",
+    "sourceChannelLabel": "Source Channel",
+    "deliveryModeLabel": "Delivery Mode",
+    "itemDescription": "Parcel / Item Description",
+    "itemQty": "Qty",
+    "itemValue": "Value",
+    "deliveryHandlerLabel": "Delivery Handler",
+    "returnWarehouseLabel": "Return Warehouse",
+    "loadingShipments": "Loading shipments...",
+    "dateLabel": "Date",
+    "defaultGovernorate": "Baghdad",
+    "defaultPackageName": "Delivery Package",
+    "close": "Close"
   }
 }
