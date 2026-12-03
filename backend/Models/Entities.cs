@@ -1461,6 +1461,22 @@ public record TreasuryVoucherRequestDto(
     string? PartyType = null
 );
 
+public static class CustomerLedgerTransactionTypes
+{
+    public const string CreditSale = "CREDIT_SALE";
+    public const string ReceiptVoucher = "RECEIPT_VOUCHER";
+    public const string CreditNote = "CREDIT_NOTE";
+    public const string OpeningBalance = "OPENING_BALANCE";
+
+    public static readonly IReadOnlySet<string> Allowed = new HashSet<string>(StringComparer.Ordinal)
+    {
+        CreditSale,
+        ReceiptVoucher,
+        CreditNote,
+        OpeningBalance
+    };
+}
+
 [Table("customer_ledgers")]
 public class CustomerLedger : ITenantEntity
 {

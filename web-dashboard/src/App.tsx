@@ -1433,7 +1433,7 @@ function DashboardApp() {
 
   const handleCreateInvoice = async (newInvoice: SalesInvoice): Promise<boolean> => {
     if (!hasPermission('sales.invoices.create')) {
-      showToast(getTranslation(lang, 'ui.salesInvoiceForm.forbiddenCreate'));
+      toast.error(getTranslation(lang, 'ui.salesInvoiceForm.forbiddenCreate'));
       return false;
     }
 
@@ -1446,7 +1446,7 @@ function DashboardApp() {
     // Strictly bind Standard Sales Invoice to the current active open shift
     const liveShift = getStoredActiveShift();
     if (!liveShift || liveShift.status !== 'ACTIVE') {
-      showToast(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
+      toast.error(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
       return false;
     }
 
@@ -1522,7 +1522,7 @@ function DashboardApp() {
             (branchErr && branchErr !== `errors.ERR.BRANCH.${code}` ? branchErr : '') ||
             body?.message ||
             getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
-          showToast(errMsg);
+          toast.error(errMsg);
           return false;
         }
         serverInvoiceId = body?.invoiceId ? String(body.invoiceId) : null;
@@ -1530,7 +1530,7 @@ function DashboardApp() {
         serverWarehouseName = body?.warehouseName ? String(body.warehouseName) : null;
         serverFulfillmentStatus = body?.fulfillmentStatus === 'PENDING_DISPATCH' ? 'PENDING_DISPATCH' : 'FULFILLED';
       } catch {
-        showToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
         return false;
       }
     }

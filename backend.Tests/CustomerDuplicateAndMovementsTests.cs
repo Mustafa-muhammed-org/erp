@@ -2,6 +2,7 @@ using System.Reflection;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Controllers;
 using ERP.Warehouse.Api.Domain.Constants;
+using ERP.Warehouse.Api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Xunit;
@@ -88,5 +89,22 @@ public class CustomerDuplicateAndMovementsTests
         var inboundRoute = InventoryController.ResolveMovementRoute("Inbound_Purchase_Receipt", "Inbound", null, "مخزن بغداد");
         Assert.Equal("مورد معتمد", inboundRoute.FromLocation);
         Assert.Equal("مخزن بغداد", inboundRoute.ToLocation);
+    }
+
+    [Fact]
+    public void CustomerLedgerTransactionTypes_MatchPostgresCheckConstraint()
+    {
+        Assert.Equal("CREDIT_SALE", CustomerLedgerTransactionTypes.CreditSale);
+        Assert.Equal("RECEIPT_VOUCHER", CustomerLedgerTransactionTypes.ReceiptVoucher);
+        Assert.Equal("CREDIT_NOTE", CustomerLedgerTransactionTypes.CreditNote);
+        Assert.Equal("OPENING_BALANCE", CustomerLedgerTransactionTypes.OpeningBalance);
+
+        Assert.Contains(CustomerLedgerTransactionTypes.CreditSale, CustomerLedgerTransactionTypes.Allowed);
+        Assert.Contains(CustomerLedgerTransactionTypes.ReceiptVoucher, CustomerLedgerTransactionTypes.Allowed);
+        Assert.Contains(CustomerLedgerTransactionTypes.CreditNote, CustomerLedgerTransactionTypes.Allowed);
+        Assert.Contains(CustomerLedgerTransactionTypes.OpeningBalance, CustomerLedgerTransactionTypes.Allowed);
+        Assert.DoesNotContain("CREDIT_INVOICE", CustomerLedgerTransactionTypes.Allowed);
+        Assert.DoesNotContain("SALES_RETURN", CustomerLedgerTransactionTypes.Allowed);
+        Assert.DoesNotContain("INSTALLMENT_PAYMENT", CustomerLedgerTransactionTypes.Allowed);
     }
 }

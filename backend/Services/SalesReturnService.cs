@@ -650,7 +650,7 @@ public class SalesReturnService : ISalesReturnService
                 {
                     TenantId = tenantId,
                     CustomerId = customer.Id,
-                    TransactionType = "SALES_RETURN",
+                    TransactionType = CustomerLedgerTransactionTypes.CreditNote,
                     ReferenceId = rmaRecord.Id,
                     ReferenceNumber = rmaRecord.RmaNumber,
                     Debit = 0m,

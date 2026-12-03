@@ -1865,7 +1865,7 @@ public class DiscountEngineService : IDiscountEngineService
         Customer customer)
     {
         var methodNorm = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-        var tenantId = salesInvoice.TenantId;
+        var tenantId = salesInvoice.TenantId ?? customer.TenantId;
         var actor = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : request.CashierId;
         var finalTotal = Math.Round(salesInvoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
 
@@ -2000,7 +2000,7 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 TenantId = tenantId,
                 CustomerId = lockedCustomer.Id,
-                TransactionType = "CREDIT_INVOICE",
+                TransactionType = CustomerLedgerTransactionTypes.CreditSale,
                 ReferenceId = salesInvoice.Id,
                 ReferenceNumber = salesInvoice.InvoiceNumber,
                 Debit = finalTotal,

@@ -141,7 +141,7 @@ public sealed class PayInstallmentCommandHandler
                         {
                             TenantId = item.Contract.TenantId ?? _context.CurrentTenantId,
                             CustomerId = lockedCustomer.Id,
-                            TransactionType = "INSTALLMENT_PAYMENT",
+                            TransactionType = CustomerLedgerTransactionTypes.ReceiptVoucher,
                             ReferenceId = item.Id,
                             ReferenceNumber = item.ReceiptVoucherNumber,
                             Debit = 0m,

@@ -363,7 +363,7 @@ public class QuotationService : IQuotationService
                 {
                     TenantId = quotation.TenantId,
                     CustomerId = customer.Id,
-                    TransactionType = "CREDIT_INVOICE",
+                    TransactionType = CustomerLedgerTransactionTypes.CreditSale,
                     ReferenceId = invoice.Id,
                     ReferenceNumber = invoice.InvoiceNumber,
                     Debit = invoice.TotalAmount,
