@@ -438,8 +438,6 @@ export default function AddProductModal({
                 <span className="goods-tag-pill">
                   {isAr ? 'إدارة المستودعات والمخزون' : 'Warehouse & Stock Ops'}
                 </span>
-                <span className="meta-bullet">•</span>
-                <span className="goods-code-text">ERP-INV-2026</span>
               </div>
               <h2 className="goods-modal-title">
                 {isAr ? 'إضافة بضاعة أو أصناف جديدة للمستودع' : 'Add Goods or Register New SKU'}
@@ -468,12 +466,12 @@ export default function AddProductModal({
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="goods-modal-scroll-body">
+        <div className="goods-modal-scroll-body pb-6">
           {/* ============================================================== */}
           {/* TAB 1: NEW PRODUCT / CATALOG SKU                               */}
           {/* ============================================================== */}
           {activeTab === 'new_product' && (
-            <form onSubmit={handleSubmitNewProduct} className="goods-tab-form fade-in">
+            <form onSubmit={handleSubmitNewProduct} className="goods-tab-form fade-in pb-4">
               {newProdError && (
                 <div className="goods-alert-banner">
                   <AlertTriangle size={16} />
@@ -562,7 +560,7 @@ export default function AddProductModal({
                       }}
                     >
                       <Plus size={12} />
-                      <span>{isAddingNewCat ? (isAr ? 'إلغاء' : 'Cancel') : (isAr ? '+ إضافة تصنيف جديد' : '+ New Category')}</span>
+                      <span>{isAddingNewCat ? (isAr ? 'إلغاء' : 'Cancel') : (isAr ? 'إضافة تصنيف جديد' : 'New Category')}</span>
                     </button>
                   </div>
 
@@ -618,48 +616,55 @@ export default function AddProductModal({
                   <h4>{isAr ? 'موقع التخزين والمستودع' : 'Warehouse Location & Shelf'}</h4>
                 </div>
 
-                <div className="form-grid-3">
+                <div className="form-grid-3 gap-3.5">
                   <div className="goods-input-group">
                     <label>{isAr ? 'المستودع المستهدف' : 'Target Warehouse'}</label>
-                    <select 
-                      value={warehouseId}
-                      onChange={(e) => setWarehouseId(e.target.value)}
-                      className="goods-select-input"
-                    >
-                      {warehouses.map(w => (
-                        <option key={w.id} value={w.id}>
-                          {w.nameAr}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <select
+                        value={warehouseId}
+                        onChange={(e) => setWarehouseId(e.target.value)}
+                        className="goods-select-input appearance-none w-full pe-8"
+                      >
+                        {warehouses.map(w => (
+                          <option key={w.id} value={w.id}>
+                            {w.nameAr}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+                    </div>
                   </div>
 
                   <div className="goods-input-group">
                     <label>{isAr ? 'موقع الرف والقاطع' : 'Shelf / Rack Code'}</label>
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
+                      dir="ltr"
                       placeholder="e.g. A-02-04"
                       value={shelf}
                       onChange={(e) => setShelf(e.target.value)}
-                      className="goods-text-input font-mono"
+                      className="goods-text-input tabular-nums"
                     />
                   </div>
 
                   <div className="goods-input-group">
                     <label>{isAr ? 'وحدة القياس' : 'Unit of Measure'}</label>
-                    <select 
-                      value={unit}
-                      onChange={(e) => setUnit(e.target.value)}
-                      className="goods-select-input"
-                    >
-                      <option value="قطعة">{isAr ? 'قطعة' : 'Piece'}</option>
-                      <option value="صندوق">{isAr ? 'صندوق' : 'Box'}</option>
-                      <option value="طرد">{isAr ? 'طرد' : 'Package'}</option>
-                      <option value="جهاز">{isAr ? 'جهاز' : 'Unit / Device'}</option>
-                      <option value="بكرة">{isAr ? 'بكرة' : 'Roll'}</option>
-                      <option value="متر">{isAr ? 'متر' : 'Meter'}</option>
-                      <option value="كجم">{isAr ? 'كيلوغرام' : 'Kg'}</option>
-                    </select>
+                    <div className="relative">
+                      <select
+                        value={unit}
+                        onChange={(e) => setUnit(e.target.value)}
+                        className="goods-select-input appearance-none w-full pe-8"
+                      >
+                        <option value="قطعة">{isAr ? 'قطعة' : 'Piece'}</option>
+                        <option value="صندوق">{isAr ? 'صندوق' : 'Box'}</option>
+                        <option value="طرد">{isAr ? 'طرد' : 'Package'}</option>
+                        <option value="جهاز">{isAr ? 'جهاز' : 'Unit / Device'}</option>
+                        <option value="بكرة">{isAr ? 'بكرة' : 'Roll'}</option>
+                        <option value="متر">{isAr ? 'متر' : 'Meter'}</option>
+                        <option value="كجم">{isAr ? 'كيلوغرام' : 'Kg'}</option>
+                      </select>
+                      <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -826,12 +831,13 @@ export default function AddProductModal({
                         {isAr ? 'هامش الربح المتوقع:' : 'Expected Profit Margin:'}
                       </span>
                     </div>
-                    <span 
-                      style={{ 
-                        fontSize: '13px', 
-                        fontWeight: 800, 
-                        color: Number(profitMargin) >= 0 ? '#059669' : '#dc2626',
-                        fontFamily: 'monospace'
+                    <span
+                      dir="ltr"
+                      className="inline-block tabular-nums"
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 800,
+                        color: Number(profitMargin) >= 0 ? '#059669' : '#dc2626'
                       }}
                     >
                       {Number(profitMargin) >= 0 ? `+${profitMargin}%` : `${profitMargin}%`}
