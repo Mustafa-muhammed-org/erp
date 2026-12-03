@@ -3075,6 +3075,21 @@
     "merchantId": "معرّف التاجر (Merchant ID)",
     "webhookSecret": "مفتاح أمان الويب هوك (Webhook Secret)",
     "sandboxMode": "وضع المحاكاة التجريبي (Sandbox)",
-    "defaultFee": "أجور التوصيل الافتراضية"
+    "defaultFee": "أجور التوصيل الافتراضية",
+    "providerPresetLabel": "اختر شركة التوصيل",
+    "presets": {
+      "alWaseet": "شركة الوسيط للتوصيل",
+      "prime": "شركة برايم للتوصيل",
+      "custom": "شركة توصيل مخصصة"
+    },
+    "activeStatus": "شركة مفعلة",
+    "providerActiveHint": "إتاحة هذه الشركة لاختيارها عند إصدار الفواتير والشحنات",
+    "sandboxModeHint": "تجربة التتبع محلياً بدون إرسال فعلي للشبكة",
+    "advancedSettings": "إعدادات متقدمة",
+    "webhookUrlLabel": "رابط استقبال التحديثات (Webhook URL)",
+    "copyWebhookUrl": "نسخ الرابط",
+    "webhookUrlCopied": "تم نسخ رابط الويب هوك",
+    "savedProvidersList": "الشركات المضافة مسبقاً",
+    "keyConfiguredHint": "مضبوط مسبقاً — اتركه فارغاً للإبقاء على الحالي"
   }
 }

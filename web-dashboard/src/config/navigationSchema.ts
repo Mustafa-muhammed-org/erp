@@ -132,7 +132,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
       },
       {
         id: 'Delivery & Logistics',
-        titleAr: 'الشحن والتوصيل (COD)',
+        titleAr: 'الشحن والتوصيل',
         titleEn: 'Delivery & Logistics',
         path: '/delivery',
         requiredPermission: 'delivery.orders.view_assigned',

@@ -390,7 +390,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                             <span>{planPillLabel}</span>
                           </span>
                         ) : badgeContent ? (
-                          <span className={`nav-sub-badge ${item.badgeClass || ''}`}>
+                          <span className={`nav-sub-badge shrink-0 ${item.badgeClass || ''}`}>
                             {badgeContent}
                           </span>
                         ) : null}
@@ -463,7 +463,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                                 <span>{planPillLabel}</span>
                               </span>
                             ) : badgeContent ? (
-                              <span className={`nav-sub-badge ${item.badgeClass || ''}`}>
+                              <span className={`nav-sub-badge shrink-0 ${item.badgeClass || ''}`}>
                                 {badgeContent}
                               </span>
                             ) : null}

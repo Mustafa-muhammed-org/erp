@@ -3075,6 +3075,21 @@
     "merchantId": "Merchant ID",
     "webhookSecret": "Webhook Secret",
     "sandboxMode": "Sandbox Mode",
-    "defaultFee": "Default Fee"
+    "defaultFee": "Default Delivery Fee",
+    "providerPresetLabel": "Select Delivery Company",
+    "presets": {
+      "alWaseet": "Al-Waseet Delivery",
+      "prime": "Prime Delivery",
+      "custom": "Custom Provider"
+    },
+    "activeStatus": "Active Provider",
+    "providerActiveHint": "Allow selecting this courier when issuing invoices & shipments",
+    "sandboxModeHint": "Simulate waybills locally without live API requests",
+    "advancedSettings": "Advanced Settings",
+    "webhookUrlLabel": "Webhook Callback URL",
+    "copyWebhookUrl": "Copy URL",
+    "webhookUrlCopied": "Webhook URL copied",
+    "savedProvidersList": "Configured Providers",
+    "keyConfiguredHint": "Already configured — leave blank to keep existing"
   }
 }

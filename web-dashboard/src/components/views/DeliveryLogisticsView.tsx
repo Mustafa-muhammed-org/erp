@@ -15,8 +15,11 @@ import {
   PauseCircle,
   Loader2,
   X,
-  Package
+  Package,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
+import { ModalBackdropPortal } from '../ui/dialog';
 import { useSettings } from '../../context/settings-context';
 import { usePermissions } from '../../hooks/usePermissions';
 import { UserProfile } from '../../types/rbac';
@@ -139,14 +142,19 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
   const [settleNotes, setSettleNotes] = useState<string>('');
 
   // Provider config form state
+  const [provPreset, setProvPreset] = useState<'AL_WASEET' | 'PRIME' | 'CUSTOM'>('AL_WASEET');
   const [provCode, setProvCode] = useState<string>('AL_WASEET');
-  const [provName, setProvName] = useState<string>('شركة الوسيط للتوصيل');
+  const [provName, setProvName] = useState<string>(() => getTranslation(lang, 'deliveryModule.presets.alWaseet'));
   const [provBaseUrl, setProvBaseUrl] = useState<string>('');
   const [provApiKey, setProvApiKey] = useState<string>('');
   const [provMerchantId, setProvMerchantId] = useState<string>('');
   const [provWebhookSecret, setProvWebhookSecret] = useState<string>('');
   const [provDefaultFee, setProvDefaultFee] = useState<string>('5000');
   const [provSandbox, setProvSandbox] = useState<boolean>(true);
+  const [provActive, setProvActive] = useState<boolean>(true);
+  const [provHasExistingKey, setProvHasExistingKey] = useState<boolean>(false);
+  const [provHasExistingWebhook, setProvHasExistingWebhook] = useState<boolean>(false);
+  const [showAdvancedProviderSettings, setShowAdvancedProviderSettings] = useState<boolean>(false);
 
   const notify = useCallback((msg: string) => {
     if (showToast) {
@@ -403,10 +411,11 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
         webhookSecret: provWebhookSecret.trim() || null,
         defaultFee: Math.max(0, Number(toLatinDigits(provDefaultFee || '0')) || 0),
         isSandbox: provSandbox,
-        isActive: true
+        isActive: provActive
       });
       setProvApiKey('');
       setProvWebhookSecret('');
+      setShowProvidersModal(false);
       notify(getTranslation(lang, 'deliveryModule.save'));
       await loadData();
     } catch (err: any) {
@@ -468,7 +477,29 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
           </Button>
 
           {canManageProviders && (
-            <Button type="button" variant="outline" size="sm" onClick={() => setShowProvidersModal(true)} className="h-9 gap-1.5 text-xs">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const defaultProv = providers.find((p) => p.code === 'AL_WASEET') || providers[0];
+                if (defaultProv) {
+                  setProvPreset(defaultProv.code === 'AL_WASEET' ? 'AL_WASEET' : defaultProv.code === 'PRIME' ? 'PRIME' : 'CUSTOM');
+                  setProvCode(defaultProv.code);
+                  setProvName(defaultProv.name);
+                  setProvBaseUrl(defaultProv.apiBaseUrl || '');
+                  setProvMerchantId(defaultProv.merchantId || '');
+                  setProvDefaultFee(String(defaultProv.defaultFee || 0));
+                  setProvSandbox(defaultProv.isSandbox);
+                  setProvActive(defaultProv.isActive);
+                  setProvHasExistingKey(Boolean(defaultProv.hasApiKey));
+                  setProvHasExistingWebhook(Boolean(defaultProv.hasWebhookSecret));
+                }
+                setShowAdvancedProviderSettings(false);
+                setShowProvidersModal(true);
+              }}
+              className="h-9 gap-1.5 text-xs"
+            >
               <Settings size={14} />
               <span>{getTranslation(lang, 'deliveryModule.providersSettings')}</span>
             </Button>
@@ -845,8 +876,8 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
 
       {/* Create Standalone Delivery Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
-          <form onSubmit={handleCreateShipment} className="w-full max-w-xl rounded-2xl bg-card border border-border p-5 shadow-xl space-y-3">
+        <ModalBackdropPortal onClose={() => setShowCreateModal(false)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
+          <form onSubmit={handleCreateShipment} className="w-full max-w-xl rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
               <h3 className="text-sm font-extrabold text-foreground m-0">{getTranslation(lang, 'deliveryModule.newShipment')}</h3>
               <button type="button" onClick={() => setShowCreateModal(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
@@ -964,13 +995,13 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </Button>
             </div>
           </form>
-        </div>
+        </ModalBackdropPortal>
       )}
 
       {/* Assign Driver / External Provider Modal */}
       {assignTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form onSubmit={handleAssignSubmit} className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-xl space-y-3">
+        <ModalBackdropPortal onClose={() => setAssignTarget(null)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
+          <form onSubmit={handleAssignSubmit} className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
               <h3 className="text-sm font-extrabold text-foreground m-0">
                 {getTranslation(lang, 'deliveryModule.assignBtn')} — <span className="font-mono" dir="ltr">{assignTarget.shipmentNumber}</span>
@@ -1026,13 +1057,13 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </Button>
             </div>
           </form>
-        </div>
+        </ModalBackdropPortal>
       )}
 
       {/* Postpone / Return Stock Reason Modal */}
       {reasonModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-xl space-y-3">
+        <ModalBackdropPortal onClose={() => setReasonModal(null)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
               <h3 className="text-sm font-extrabold text-foreground m-0">
                 {getTranslation(lang, `deliveryModule.statuses.${reasonModal.targetStatus}`)}
@@ -1075,13 +1106,13 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </Button>
             </div>
           </div>
-        </div>
+        </ModalBackdropPortal>
       )}
 
       {/* Settle Driver COD Modal */}
       {showSettleModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form onSubmit={handleSettleSubmit} className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-xl space-y-3">
+        <ModalBackdropPortal onClose={() => setShowSettleModal(false)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
+          <form onSubmit={handleSettleSubmit} className="w-full max-w-md rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-3">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
               <h3 className="text-sm font-extrabold text-foreground m-0">{getTranslation(lang, 'deliveryModule.settleCod')}</h3>
               <button type="button" onClick={() => setShowSettleModal(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
@@ -1143,87 +1174,251 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </Button>
             </div>
           </form>
-        </div>
+        </ModalBackdropPortal>
       )}
 
-      {/* External Providers Setup Modal */}
+      {/* External Providers Setup Modal — Manager-First Design */}
       {showProvidersModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-2xl bg-card border border-border p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
-              <h3 className="text-sm font-extrabold text-foreground m-0">{getTranslation(lang, 'deliveryModule.providersSettings')}</h3>
-              <button type="button" onClick={() => setShowProvidersModal(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+        <ModalBackdropPortal onClose={() => setShowProvidersModal(false)} dir={isAr ? 'rtl' : 'ltr'} className="bg-black/60 dark:bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl bg-card border border-border p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <Truck size={16} />
+                </span>
+                <h3 className="text-sm font-extrabold text-foreground m-0">{getTranslation(lang, 'deliveryModule.providersSettings')}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProvidersModal(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer transition-colors"
+              >
                 <X size={16} />
               </button>
             </div>
 
             {providers.length > 0 && (
               <div className="space-y-1.5">
-                {providers.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      setProvCode(p.code);
-                      setProvName(p.name);
-                      setProvBaseUrl(p.apiBaseUrl || '');
-                      setProvMerchantId(p.merchantId || '');
-                      setProvDefaultFee(String(p.defaultFee || 0));
-                      setProvSandbox(p.isSandbox);
-                    }}
-                    className="w-full flex items-center justify-between rounded-xl border border-border px-3 py-2 text-xs hover:bg-muted/40 cursor-pointer text-start"
-                  >
-                    <div>
-                      <span className="font-bold text-foreground">{p.name}</span>
-                      <span className="font-mono text-muted-foreground ms-2" dir="ltr">({p.code})</span>
-                    </div>
-                    <span className="font-mono text-primary" dir="ltr">{formatMoney(p.defaultFee)}</span>
-                  </button>
-                ))}
+                <Label className="text-[11px] font-semibold text-muted-foreground block">
+                  {getTranslation(lang, 'deliveryModule.savedProvidersList')}
+                </Label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {providers.map((p) => {
+                    const isSelected = provCode === p.code;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setProvPreset(p.code === 'AL_WASEET' ? 'AL_WASEET' : p.code === 'PRIME' ? 'PRIME' : 'CUSTOM');
+                          setProvCode(p.code);
+                          setProvName(p.name);
+                          setProvBaseUrl(p.apiBaseUrl || '');
+                          setProvMerchantId(p.merchantId || '');
+                          setProvDefaultFee(String(p.defaultFee || 0));
+                          setProvSandbox(p.isSandbox);
+                          setProvActive(p.isActive);
+                          setProvHasExistingKey(Boolean(p.hasApiKey));
+                          setProvHasExistingWebhook(Boolean(p.hasWebhookSecret));
+                        }}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs cursor-pointer text-start transition-colors ${
+                          isSelected
+                            ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                            : 'border-border bg-background hover:bg-muted/40'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-foreground block truncate">{p.name}</span>
+                          <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">{p.code}</span>
+                        </div>
+                        <span className="font-mono font-bold text-primary shrink-0 ms-2 tabular-nums" dir="ltr">
+                          {formatMoney(p.defaultFee)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
-            <form onSubmit={handleSaveProvider} className="space-y-2.5 text-xs pt-2 border-t border-border">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.providerCode')} *</Label>
-                  <Input required dir="ltr" value={provCode} onChange={(e) => setProvCode(e.target.value.toUpperCase())} className="h-9 text-xs font-mono" />
-                </div>
-                <div>
-                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.providerName')} *</Label>
-                  <Input required value={provName} onChange={(e) => setProvName(e.target.value)} className="h-9 text-xs" />
+            <form onSubmit={handleSaveProvider} className="space-y-3.5 text-xs">
+              {/* Quick Provider Preset Selector */}
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold block">{getTranslation(lang, 'deliveryModule.providerPresetLabel')}</Label>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { key: 'AL_WASEET', labelKey: 'deliveryModule.presets.alWaseet' },
+                    { key: 'PRIME', labelKey: 'deliveryModule.presets.prime' },
+                    { key: 'CUSTOM', labelKey: 'deliveryModule.presets.custom' }
+                  ] as const).map((preset) => {
+                    const active = provPreset === preset.key;
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => {
+                          setProvPreset(preset.key);
+                          if (preset.key !== 'CUSTOM') {
+                            const existing = providers.find((p) => p.code === preset.key);
+                            if (existing) {
+                              setProvCode(existing.code);
+                              setProvName(existing.name);
+                              setProvBaseUrl(existing.apiBaseUrl || '');
+                              setProvMerchantId(existing.merchantId || '');
+                              setProvDefaultFee(String(existing.defaultFee || 0));
+                              setProvSandbox(existing.isSandbox);
+                              setProvActive(existing.isActive);
+                              setProvHasExistingKey(Boolean(existing.hasApiKey));
+                              setProvHasExistingWebhook(Boolean(existing.hasWebhookSecret));
+                            } else {
+                              setProvCode(preset.key);
+                              setProvName(getTranslation(lang, preset.labelKey));
+                              setProvBaseUrl('');
+                              setProvMerchantId('');
+                              setProvDefaultFee('5000');
+                              setProvSandbox(true);
+                              setProvActive(true);
+                              setProvHasExistingKey(false);
+                              setProvHasExistingWebhook(false);
+                            }
+                          } else {
+                            setProvCode('');
+                            setProvName('');
+                            setProvBaseUrl('');
+                            setProvMerchantId('');
+                            setProvDefaultFee('5000');
+                            setProvSandbox(true);
+                            setProvActive(true);
+                            setProvHasExistingKey(false);
+                            setProvHasExistingWebhook(false);
+                            setShowAdvancedProviderSettings(true);
+                          }
+                        }}
+                        className={`px-2.5 py-2 rounded-xl border font-bold text-center cursor-pointer transition-all ${
+                          active
+                            ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                            : 'bg-background text-muted-foreground border-border hover:text-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        {getTranslation(lang, preset.labelKey)}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <div>
-                <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.apiBaseUrl')}</Label>
-                <Input dir="ltr" value={provBaseUrl} onChange={(e) => setProvBaseUrl(e.target.value)} placeholder="https://api.alwaseet-iq.net" className="h-9 text-xs font-mono" />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+
+              {provPreset === 'CUSTOM' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.providerCode')} *</Label>
+                    <Input required dir="ltr" value={provCode} onChange={(e) => setProvCode(e.target.value.toUpperCase())} className="h-9 text-xs font-mono" />
+                  </div>
+                  <div>
+                    <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.providerName')} *</Label>
+                    <Input required value={provName} onChange={(e) => setProvName(e.target.value)} className="h-9 text-xs" />
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Manager Fields */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.merchantId')}</Label>
-                  <Input dir="ltr" value={provMerchantId} onChange={(e) => setProvMerchantId(e.target.value)} className="h-9 text-xs font-mono" />
+                  <Input dir="ltr" value={provMerchantId} onChange={(e) => setProvMerchantId(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
                 </div>
                 <div>
                   <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.defaultFee')}</Label>
-                  <Input type="number" min={0} dir="ltr" value={provDefaultFee} onChange={(e) => setProvDefaultFee(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono" />
+                  <Input type="number" min={0} dir="ltr" value={provDefaultFee} onChange={(e) => setProvDefaultFee(toLatinDigits(e.target.value))} className="h-9 text-xs font-mono tabular-nums" />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.apiKey')}</Label>
-                  <Input type="password" dir="ltr" value={provApiKey} onChange={(e) => setProvApiKey(e.target.value)} className="h-9 text-xs font-mono" />
-                </div>
-                <div>
-                  <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.webhookSecret')}</Label>
-                  <Input type="password" dir="ltr" value={provWebhookSecret} onChange={(e) => setProvWebhookSecret(e.target.value)} className="h-9 text-xs font-mono" />
-                </div>
-              </div>
-              <label className="flex items-center gap-2 pt-1 cursor-pointer">
-                <input type="checkbox" checked={provSandbox} onChange={(e) => setProvSandbox(e.target.checked)} className="h-4 w-4 accent-primary" />
-                <span>{getTranslation(lang, 'deliveryModule.sandboxMode')}</span>
-              </label>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div>
+                <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.apiKey')}</Label>
+                <Input
+                  type="password"
+                  dir="ltr"
+                  value={provApiKey}
+                  onChange={(e) => setProvApiKey(e.target.value)}
+                  placeholder={provHasExistingKey ? getTranslation(lang, 'deliveryModule.keyConfiguredHint') : ''}
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
+
+              {/* Status Toggles */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <label className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/25 p-2.5 cursor-pointer">
+                  <input type="checkbox" checked={provActive} onChange={(e) => setProvActive(e.target.checked)} className="h-4 w-4 mt-0.5 accent-primary shrink-0" />
+                  <span className="space-y-0.5">
+                    <span className="font-bold text-foreground block">{getTranslation(lang, 'deliveryModule.activeStatus')}</span>
+                    <span className="text-[11px] text-muted-foreground block leading-snug">{getTranslation(lang, 'deliveryModule.providerActiveHint')}</span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/25 p-2.5 cursor-pointer">
+                  <input type="checkbox" checked={provSandbox} onChange={(e) => setProvSandbox(e.target.checked)} className="h-4 w-4 mt-0.5 accent-primary shrink-0" />
+                  <span className="space-y-0.5">
+                    <span className="font-bold text-foreground block">{getTranslation(lang, 'deliveryModule.sandboxMode')}</span>
+                    <span className="text-[11px] text-muted-foreground block leading-snug">{getTranslation(lang, 'deliveryModule.sandboxModeHint')}</span>
+                  </span>
+                </label>
+              </div>
+
+              {/* Collapsible Technical Advanced Settings */}
+              <div className="rounded-xl border border-border/80 bg-muted/15 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedProviderSettings((prev) => !prev)}
+                  className="w-full flex items-center justify-between px-3 py-2 text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                >
+                  <span>{getTranslation(lang, 'deliveryModule.advancedSettings')}</span>
+                  {showAdvancedProviderSettings ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                </button>
+
+                {showAdvancedProviderSettings && (
+                  <div className="px-3 pb-3 pt-1.5 border-t border-border/60 space-y-2.5">
+                    <div>
+                      <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.apiBaseUrl')}</Label>
+                      <Input dir="ltr" value={provBaseUrl} onChange={(e) => setProvBaseUrl(e.target.value)} placeholder="https://api.alwaseet-iq.net" className="h-9 text-xs font-mono" />
+                    </div>
+                    <div>
+                      <Label className="text-xs mb-1 block">{getTranslation(lang, 'deliveryModule.webhookSecret')}</Label>
+                      <Input
+                        type="password"
+                        dir="ltr"
+                        value={provWebhookSecret}
+                        onChange={(e) => setProvWebhookSecret(e.target.value)}
+                        placeholder={provHasExistingWebhook ? getTranslation(lang, 'deliveryModule.keyConfiguredHint') : ''}
+                        className="h-9 text-xs font-mono"
+                      />
+                    </div>
+                    {provCode.trim() && (
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground block">{getTranslation(lang, 'deliveryModule.webhookUrlLabel')}</Label>
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
+                          <code className="text-[11px] font-mono text-foreground truncate" dir="ltr">
+                            {`/api/v1/delivery/webhooks/${provCode.trim().toUpperCase()}`}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const url = `${window.location.origin}/api/v1/delivery/webhooks/${provCode.trim().toUpperCase()}`;
+                              void navigator.clipboard.writeText(url).then(() => {
+                                notify(getTranslation(lang, 'deliveryModule.webhookUrlCopied'));
+                              });
+                            }}
+                            title={getTranslation(lang, 'deliveryModule.copyWebhookUrl')}
+                            className="text-primary hover:opacity-80 cursor-pointer shrink-0"
+                          >
+                            <Copy size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
                 <Button type="button" variant="outline" size="sm" onClick={() => setShowProvidersModal(false)}>
                   {getTranslation(lang, 'deliveryModule.cancel')}
                 </Button>
@@ -1233,7 +1428,7 @@ export default function DeliveryLogisticsView({ lang, currentUser, showToast }: 
               </div>
             </form>
           </div>
-        </div>
+        </ModalBackdropPortal>
       )}
     </div>
   );

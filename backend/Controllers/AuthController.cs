@@ -58,7 +58,7 @@ public class AuthController : ControllerBase
         new() { Id = "Returns & Warranty", TitleAr = "المرتجعات وإدارة الضمان", TitleEn = "Returns & Warranty RMA", Path = "/returns", RequiredPermission = Permissions.ReturnsManage, Group = "sales" },
 
         // Logistics & Supply
-        new() { Id = "Delivery & Logistics", TitleAr = "الشحن والمندوبين (COD)", TitleEn = "Delivery & Logistics", Path = "/delivery", RequiredPermission = Permissions.LogisticsDispatch, Group = "logistics", Badge = "COD" },
+        new() { Id = "Delivery & Logistics", TitleAr = "الشحن والتوصيل", TitleEn = "Delivery & Logistics", Path = "/delivery", RequiredPermission = Permissions.LogisticsDispatch, Group = "logistics", Badge = "COD" },
         new() { Id = "Purchases & POs", TitleAr = "المشتريات وأوامر الشراء", TitleEn = "Purchases & POs", Path = "/purchases", RequiredPermission = Permissions.PurchasesManage, Group = "logistics" },
 
         // Finance & Customers
