@@ -80,6 +80,7 @@ public static class Permissions
         public const string CategoriesManage = "inventory.categories.manage";
         public const string StockCountsManage = "inventory.stock_counts.manage";
         public const string WarehousesManage = "inventory.warehouses.manage";
+        public const string ReceivingManage = "inventory.receiving.manage";
         public const string SerialsView = "inventory.serials.view";
         public const string SerialsManage = "inventory.serials.manage";
     }
@@ -203,6 +204,7 @@ public static class Permissions
             Inventory.CategoriesManage,
             Inventory.StockCountsManage,
             Inventory.WarehousesManage,
+            Inventory.ReceivingManage,
             Warehouses.Manage,
             Inventory.SerialsView,
             Inventory.SerialsManage,
@@ -265,6 +267,7 @@ public static class Permissions
         Inventory.StockAdjust,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
+        Inventory.ReceivingManage,
         Inventory.SerialsView,
         Inventory.SerialsManage
     };
@@ -342,6 +345,7 @@ public static class Permissions
         Inventory.CategoriesManage,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
+        Inventory.ReceivingManage,
         Inventory.SerialsView,
         Inventory.SerialsManage,
         Treasury.AccountsView,

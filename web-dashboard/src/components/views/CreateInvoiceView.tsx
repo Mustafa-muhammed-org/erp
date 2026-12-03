@@ -484,7 +484,7 @@ export default function CreateInvoiceView({
     const invoiceId = `INV-${Date.now()}`;
 
     let dispatchOrder: WarehouseDispatchOrder | undefined;
-    if (isWarehouseDispatch) {
+    if (isWarehouseDispatch && !getStoredJwtToken()) {
       const expandedDispatchItems: WarehouseDispatchOrder['items'] = [];
       for (const it of lineItems) {
         const prod = products.find(p => p.id === it.productId);
@@ -498,8 +498,8 @@ export default function CreateInvoiceView({
               productName: `${compProd?.nameAr || bc.childProductName} (${it.productName || it.nameAr || it.nameEn})`,
               sku: compProd?.sku || bc.childProductSku,
               quantity: reqQty,
-              unitPrice: compProd?.sellingPrice ?? bc.componentSellingPrice ?? 0,
-              totalPrice: (compProd?.sellingPrice ?? bc.componentSellingPrice ?? 0) * reqQty,
+              unitPrice: 0,
+              totalPrice: 0,
               shelfLocation: compProd?.shelf || 'A-01'
             });
           }
@@ -509,8 +509,8 @@ export default function CreateInvoiceView({
             productName: it.productName || it.nameAr || it.nameEn,
             sku: prod?.sku || 'SKU',
             quantity: it.quantity,
-            unitPrice: it.unitPrice,
-            totalPrice: it.total,
+            unitPrice: 0,
+            totalPrice: 0,
             shelfLocation: prod?.shelf || 'A-01'
           });
         }
@@ -575,9 +575,9 @@ export default function CreateInvoiceView({
       treasuryAccountId: paymentMethod !== 'credit' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
       treasuryAccountName: paymentMethod !== 'credit' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
       dispenseMode,
-      fulfillmentStatus: isWarehouseDispatch && !getStoredJwtToken() ? 'PENDING_DISPATCH' : 'FULFILLED',
+      fulfillmentStatus: isWarehouseDispatch ? 'PENDING_DISPATCH' : 'FULFILLED',
       dispatchOrderId: dispatchOrder?.id,
-      receiptDispenseNotice: isWarehouseDispatch && !getStoredJwtToken()
+      receiptDispenseNotice: isWarehouseDispatch
         ? (isAr ? 'قيد التجهيز من المخزن - يرجى مراجعة أمين المخزن للاستلام' : 'Pending warehouse dispatch - please collect from warehouse')
         : (isAr ? 'مستلمة ومصروفة مباشرة' : 'Direct in-store fulfillment'),
       items: lineItems,

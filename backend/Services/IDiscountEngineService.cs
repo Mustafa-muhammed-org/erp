@@ -37,9 +37,9 @@ public interface IDiscountEngineService
     Task<IEnumerable<PosCategoryDto>> GetPosCategoriesAsync();
 
     /// <summary>
-    /// Retrieves pending dispatch orders queue for warehouse keepers.
+    /// Retrieves dispatch orders queue for warehouse keepers (supports PENDING, FULFILLED, or ALL).
     /// </summary>
-    Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId);
+    Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId, string? status = null);
 
     /// <summary>
     /// Approves dispatch order, converts reserved quantity to actual deduction, and fulfills invoice.

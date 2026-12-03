@@ -91,6 +91,8 @@ public class AppDbContext : DbContext
     public DbSet<StockTransferItem> StockTransferItems => Set<StockTransferItem>();
     public DbSet<StockCount> StockCounts => Set<StockCount>();
     public DbSet<StockCountItem> StockCountItems => Set<StockCountItem>();
+    public DbSet<GoodsReceiptOrder> GoodsReceiptOrders => Set<GoodsReceiptOrder>();
+    public DbSet<GoodsReceiptOrderItem> GoodsReceiptOrderItems => Set<GoodsReceiptOrderItem>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -981,6 +983,44 @@ public class AppDbContext : DbContext
             entity.HasOne(sci => sci.Product)
                 .WithMany()
                 .HasForeignKey(sci => sci.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<GoodsReceiptOrder>(entity =>
+        {
+            entity.HasIndex(gr => new { gr.TenantId, gr.ReceiptNumber }).IsUnique();
+            entity.HasIndex(gr => new { gr.TenantId, gr.WarehouseId, gr.Status });
+            entity.HasIndex(gr => new { gr.TenantId, gr.PurchaseBillId });
+            entity.HasIndex(gr => new { gr.TenantId, gr.CreatedAtUtc });
+
+            entity.HasOne(gr => gr.Warehouse)
+                .WithMany()
+                .HasForeignKey(gr => gr.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(gr => gr.PurchaseBill)
+                .WithMany()
+                .HasForeignKey(gr => gr.PurchaseBillId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<GoodsReceiptOrderItem>(entity =>
+        {
+            entity.HasIndex(gri => new { gri.TenantId, gri.GoodsReceiptOrderId });
+            entity.HasIndex(gri => gri.GoodsReceiptOrderId);
+            entity.Property(gri => gri.OrderedQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(gri => gri.ReceivedQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(gri => gri.DiscrepancyQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(gri => gri.UnitCost).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(gri => gri.GoodsReceiptOrder)
+                .WithMany(gr => gr.Items)
+                .HasForeignKey(gri => gri.GoodsReceiptOrderId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(gri => gri.Product)
+                .WithMany()
+                .HasForeignKey(gri => gri.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

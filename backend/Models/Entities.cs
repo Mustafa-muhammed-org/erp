@@ -963,6 +963,16 @@ public class PurchaseBill : ITenantEntity
     [Column("bill_status")]
     public string BillStatus { get; set; } = "POSTED";
 
+    [MaxLength(40)]
+    [Column("receiving_status")]
+    public string ReceivingStatus { get; set; } = "RECEIVED"; // PENDING_RECEIPT, RECEIVED, RECEIVED_WITH_DISCREPANCY, CANCELLED
+
+    [Column("goods_receipt_id")]
+    public Guid? GoodsReceiptId { get; set; }
+
+    [Column("has_receiving_discrepancy")]
+    public bool HasReceivingDiscrepancy { get; set; }
+
     [Column("cancelled_at")]
     public DateTimeOffset? CancelledAt { get; set; }
 
@@ -1710,6 +1720,9 @@ public class WarehouseDispatchOrder : ITenantEntity
 
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
 
     [Column("invoice_id")]
     public Guid InvoiceId { get; set; }
@@ -4062,6 +4075,146 @@ public class StockCountItem : ITenantEntity
 
     [Column("variance_value", TypeName = "numeric(18, 4)")]
     public decimal VarianceValue { get; set; } = 0.0000m;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+}
+
+public static class GoodsReceiptStatuses
+{
+    public const string PendingReceipt = "PENDING_RECEIPT";
+    public const string Received = "RECEIVED";
+    public const string Cancelled = "CANCELLED";
+}
+
+public static class PurchaseReceivingStatuses
+{
+    public const string PendingReceipt = "PENDING_RECEIPT";
+    public const string Received = "RECEIVED";
+    public const string ReceivedWithDiscrepancy = "RECEIVED_WITH_DISCREPANCY";
+    public const string Cancelled = "CANCELLED";
+}
+
+[Table("goods_receipt_orders")]
+public class GoodsReceiptOrder : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("purchase_bill_id")]
+    public Guid? PurchaseBillId { get; set; }
+    public PurchaseBill? PurchaseBill { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("receipt_number")]
+    public string ReceiptNumber { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(40)]
+    [Column("source_type")]
+    public string SourceType { get; set; } = "PURCHASE_BILL";
+
+    [Required]
+    [MaxLength(100)]
+    [Column("source_reference")]
+    public string SourceReference { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(200)]
+    [Column("supplier_name")]
+    public string SupplierName { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(35)]
+    [Column("status")]
+    public string Status { get; set; } = GoodsReceiptStatuses.PendingReceipt;
+
+    [Column("has_discrepancy")]
+    public bool HasDiscrepancy { get; set; }
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [MaxLength(150)]
+    [Column("created_by_name")]
+    public string CreatedByName { get; set; } = "System";
+
+    [Column("received_by_user_id")]
+    public Guid? ReceivedByUserId { get; set; }
+
+    [MaxLength(150)]
+    [Column("received_by_name")]
+    public string? ReceivedByName { get; set; }
+
+    [Column("received_at_utc")]
+    public DateTime? ReceivedAtUtc { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<GoodsReceiptOrderItem> Items { get; set; } = new List<GoodsReceiptOrderItem>();
+}
+
+[Table("goods_receipt_order_items")]
+public class GoodsReceiptOrderItem : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("goods_receipt_order_id")]
+    public Guid GoodsReceiptOrderId { get; set; }
+    public GoodsReceiptOrder? GoodsReceiptOrder { get; set; }
+
+    [Column("purchase_bill_item_id")]
+    public Guid? PurchaseBillItemId { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("ordered_quantity", TypeName = "numeric(18, 4)")]
+    public decimal OrderedQuantity { get; set; }
+
+    [Column("received_quantity", TypeName = "numeric(18, 4)")]
+    public decimal? ReceivedQuantity { get; set; }
+
+    [Column("discrepancy_quantity", TypeName = "numeric(18, 4)")]
+    public decimal DiscrepancyQuantity { get; set; }
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; }
+
+    [MaxLength(80)]
+    [Column("shelf_location")]
+    public string? ShelfLocation { get; set; }
+
+    [Column("serial_numbers_json", TypeName = "jsonb")]
+    public string? SerialNumbersJson { get; set; }
+
+    [Column("requires_serial_number")]
+    public bool RequiresSerialNumber { get; set; }
+
+    [Column("warranty_months")]
+    public int WarrantyMonths { get; set; }
 
     [Column("notes")]
     public string? Notes { get; set; }

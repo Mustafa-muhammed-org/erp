@@ -55,6 +55,7 @@ export type StandardPermissionCode =
   | 'inventory.categories.manage'
   | 'inventory.stock_counts.manage'
   | 'inventory.warehouses.manage'
+  | 'inventory.receiving.manage'
   | 'warehouses.manage'
   | 'inventory.serials.view'
   | 'inventory.serials.manage'

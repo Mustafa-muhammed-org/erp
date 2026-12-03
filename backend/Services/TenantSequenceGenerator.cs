@@ -21,7 +21,8 @@ public enum SequenceEntityType
     Warehouse = 7,
     Branch = 8,
     StockTransfer = 9,
-    StockCount = 10
+    StockCount = 10,
+    GoodsReceipt = 11
 }
 
 public interface ITenantSequenceGenerator
@@ -53,7 +54,8 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
             [SequenceEntityType.Warehouse] = new("Warehouse", "WH-", 0, 2),
             [SequenceEntityType.Branch] = new("Branch", "BR-", 0, 2),
             [SequenceEntityType.StockTransfer] = new("StockTransfer", "TRF-", 1000, 4),
-            [SequenceEntityType.StockCount] = new("StockCount", "CNT-", 1000, 4)
+            [SequenceEntityType.StockCount] = new("StockCount", "CNT-", 1000, 4),
+            [SequenceEntityType.GoodsReceipt] = new("GoodsReceipt", "GRN-", 1000, 4)
         };
 
     private readonly AppDbContext _context;
@@ -375,6 +377,11 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
                 .IgnoreQueryFilters().AsNoTracking()
                 .Where(sc => sc.TenantId == tenantId && sc.CountNumber.StartsWith(prefix))
                 .Select(sc => sc.CountNumber)
+                .ToListAsync(ct),
+            SequenceEntityType.GoodsReceipt => await _context.GoodsReceiptOrders
+                .IgnoreQueryFilters().AsNoTracking()
+                .Where(gr => gr.TenantId == tenantId && gr.ReceiptNumber.StartsWith(prefix))
+                .Select(gr => gr.ReceiptNumber)
                 .ToListAsync(ct),
             _ => new List<string>()
         };

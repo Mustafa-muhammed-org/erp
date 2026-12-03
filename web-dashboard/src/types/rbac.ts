@@ -22,6 +22,7 @@ export type PermissionKey =
   | 'inventory.stock.adjust'
   | 'inventory.stock.approve_adjustment'
   | 'inventory.categories.manage'
+  | 'inventory.receiving.manage'
   | 'warehouses.manage'
   | 'transfers.manage'
   | 'stock_counts.manage'

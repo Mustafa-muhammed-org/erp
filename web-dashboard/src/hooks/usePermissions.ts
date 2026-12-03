@@ -126,6 +126,10 @@ export function usePermissions(userOverride?: UserProfile | null) {
     return isSuperAdmin || hasPermission('inventory.stock.approve_adjustment');
   }, [isSuperAdmin, hasPermission]);
 
+  const canReceiveGoods = useMemo(() => {
+    return isSuperAdmin || hasPermission('inventory.receiving.manage');
+  }, [isSuperAdmin, hasPermission]);
+
   return {
     hasPermission,
     hasAnyPermission,
@@ -138,6 +142,7 @@ export function usePermissions(userOverride?: UserProfile | null) {
     canManageWarehousesStructure,
     canBulkImportCatalog,
     canApproveStockAdjustments,
+    canReceiveGoods,
     role: userRole,
     permissions: activeSession?.permissions || [],
     currentUser: activeSession
@@ -293,6 +298,12 @@ function checkAliases(target: string, perms: Set<string>): boolean {
       return (
         perms.has('inventory.warehouses.manage') ||
         perms.has('inventory.manage')
+      );
+
+    case 'inventory.receiving.manage':
+      return (
+        perms.has('inventory.receiving.manage') ||
+        perms.has('permissions.inventory.receivingmanage')
       );
 
     // Treasury

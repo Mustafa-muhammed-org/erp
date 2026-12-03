@@ -1124,7 +1124,7 @@ export interface PurchaseInvoiceTransactionResult {
 
 export function executePurchaseInvoiceTransaction(
   invoice: PurchaseInvoice,
-  options?: { skipTreasuryDeduction?: boolean }
+  options?: { skipTreasuryDeduction?: boolean; skipStockIncrement?: boolean }
 ): PurchaseInvoiceTransactionResult {
   // 0. Validate Treasury Balance & Deduct Cash Outflow if amountPaid > 0 (unless already deducted atomically on backend)
   const paidAmt = Number(invoice.amountPaid) || 0;
@@ -1170,11 +1170,68 @@ export function executePurchaseInvoiceTransaction(
   const updatedInvoices = [normalizedInvoice, ...currentInvoices];
   saveStoredPurchaseInvoices(updatedInvoices);
 
-  // 2. Update or create products
+  // 2. Update or create products (when skipStockIncrement is true, inventory quantities wait for Storekeeper receipt)
   const products = getStoredProducts();
   const nowStr = new Date().toISOString().split('T')[0];
   const updatedProducts = [...products];
   const newTransactions: TransactionDetail[] = [];
+
+  if (options?.skipStockIncrement) {
+    invoice.items.forEach((item, idx) => {
+      const existingIndex = updatedProducts.findIndex(
+        p => (item.productId && p.id === item.productId) ||
+             (item.sku && p.sku.toLowerCase() === item.sku.toLowerCase()) ||
+             (item.barcode && p.barcode === item.barcode)
+      );
+
+      if (existingIndex >= 0) {
+        const existing = updatedProducts[existingIndex];
+        const newSelling = (item.newSellingPrice && item.newSellingPrice > 0)
+          ? Number(item.newSellingPrice)
+          : existing.sellingPrice;
+        updatedProducts[existingIndex] = {
+          ...existing,
+          costPrice: Number(item.unitCost) || existing.costPrice,
+          sellingPrice: newSelling,
+          updatedAt: nowStr
+        };
+      } else {
+        let newProductId = item.productId || `PRD-${Date.now()}-${idx}-${Math.floor(1000 + Math.random() * 9000)}`;
+        while (updatedProducts.some(p => p.id === newProductId)) {
+          newProductId = `PRD-${Date.now()}-${idx}-${Math.floor(1000 + Math.random() * 9000)}`;
+        }
+        const unitCost = Number(item.unitCost) || 0;
+        updatedProducts.unshift({
+          id: newProductId,
+          sku: item.sku || `SKU-${Date.now().toString().slice(-4)}`,
+          barcode: item.barcode || `${Math.floor(1000000000000 + Math.random() * 9000000000000)}`,
+          nameAr: item.nameAr,
+          nameEn: item.nameEn || item.nameAr,
+          category: 'مشتريات وتوريدات',
+          categoryEn: 'Purchases & Supplies',
+          costPrice: unitCost,
+          sellingPrice: item.newSellingPrice && item.newSellingPrice > 0 ? Number(item.newSellingPrice) : Number((unitCost * 1.25).toFixed(2)),
+          unit: item.uom || 'قطعة',
+          currentStock: 0,
+          minStockAlert: 5,
+          warehouseId: invoice.warehouseId,
+          warehouseName: invoice.warehouseName,
+          requiresSerialNumber: Boolean(item.requiresSerialNumber),
+          warrantyMonths: Math.max(0, Number(item.warrantyMonths) || 0),
+          status: 'out_of_stock',
+          shelf: 'A-01',
+          updatedAt: nowStr
+        });
+      }
+    });
+
+    saveStoredProducts(updatedProducts);
+    return {
+      invoice: normalizedInvoice,
+      updatedProducts,
+      createdTransactions: []
+    };
+  }
 
   invoice.items.forEach((item, idx) => {
     const existingIndex = updatedProducts.findIndex(

@@ -112,6 +112,7 @@ public class CreatePosInvoiceRequest
     public Guid WarehouseId { get; set; }
     public Guid? BranchId { get; set; }
     public string DispenseMode { get; set; } = "IN_STORE"; // IN_STORE, WAREHOUSE_DISPATCH
+    public string? FulfillmentMode { get; set; } // Optional alias e.g. WarehouseDispatch
     public Guid? TargetWarehouseId { get; set; }
     public Guid? CustomerId { get; set; }
     public string? CustomerName { get; set; }

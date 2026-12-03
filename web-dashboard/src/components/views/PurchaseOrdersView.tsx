@@ -15,6 +15,7 @@ import CreatePurchaseOrderForm from '../purchases/CreatePurchaseOrderForm';
 import { formatIQD } from '../purchases/PurchaseInvoiceItemsGrid';
 import { useSettings } from '../../context/settings-context';
 import { ModalBackdropPortal } from '../ui/dialog';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 
 const isLegacyDemoPO = (po: any): boolean => {
   if (!po) return true;
@@ -123,11 +124,46 @@ export default function PurchaseOrdersView({
     showToast(isAr ? `تم إصدار أمر الشراء ${po.poNumber} بنجاح!` : `Purchase Order ${po.poNumber} issued!`);
   };
 
-  const handleSubmitDraft = (po: PurchaseOrder) => {
+  const handleSubmitDraft = async (po: PurchaseOrder) => {
+    const token = getStoredJwtToken();
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (
+      token &&
+      uuidRegex.test(po.targetWarehouseId || '') &&
+      po.items.length > 0 &&
+      po.items.every(it => uuidRegex.test(it.productId || ''))
+    ) {
+      try {
+        const res = await fetch('/api/goods-receipts', {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({
+            warehouseId: po.targetWarehouseId,
+            sourceType: 'PURCHASE_ORDER',
+            sourceReference: po.poNumber,
+            supplierName: po.supplierName,
+            notes: po.notes || undefined,
+            items: po.items.map(it => ({
+              productId: it.productId,
+              orderedQuantity: it.quantity
+            }))
+          })
+        });
+        if (!res.ok) {
+          showToast(isAr ? 'تعذر إرسال مهمة الاستلام المخزني للخادم' : 'Failed to create server warehouse receiving task');
+          return;
+        }
+        window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
+      } catch {
+        showToast(isAr ? 'تعذر الاتصال بالخادم لتسجيل مهمة الاستلام' : 'Network error creating warehouse receiving task');
+        return;
+      }
+    }
+
     const updated = orders.map(o => o.id === po.id ? { ...o, status: 'SUBMITTED' as const } : o);
     setOrders(updated);
     saveStoredPurchaseOrders(updated);
-    showToast(isAr ? `تم إرسال واعتماد أمر الشراء ${po.poNumber} بنجاح!` : `PO ${po.poNumber} submitted!`);
+    showToast(isAr ? `تم إرسال واعتماد أمر الشراء ${po.poNumber} وتوجيهه للاستلام المخزني!` : `PO ${po.poNumber} submitted & queued for warehouse receipt!`);
   };
 
   const handleReceiveAndTransfer = (po: PurchaseOrder) => {

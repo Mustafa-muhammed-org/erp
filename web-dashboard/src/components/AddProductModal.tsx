@@ -52,13 +52,13 @@ export default function AddProductModal({
   const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
   const { currencySymbol } = useSettings();
   const { isFeatureEnabled } = useTenantFeatures();
-  const { canViewCostPrice, canViewPrices } = usePermissions();
+  const { canViewCostPrice, canViewPrices, canApproveStockAdjustments } = usePermissions();
   const isSerialModuleEnabled = isFeatureEnabled('enableSerialNumbers');
-  const [activeTab, setActiveTab] = useState<'new_product' | 'restock'>(initialMode);
+  const [activeTab, setActiveTab] = useState<'new_product' | 'restock'>('new_product');
 
-  // Sync mode if initialMode changes
+  // Sync mode: direct restock tab is disabled outside purchases / approved stocktakes
   useEffect(() => {
-    setActiveTab(initialMode);
+    setActiveTab('new_product');
   }, [initialMode, isOpen]);
 
   // Dynamic Categories: Loaded from user storage + active products
@@ -125,7 +125,7 @@ export default function AddProductModal({
   const [sellingPrice, setSellingPrice] = useState(() => (canViewPrices ? 175 : 0));
   const [minSellingPrice, setMinSellingPrice] = useState(() => (canViewPrices ? 150 : 0));
   const [unit, setUnit] = useState('قطعة');
-  const [currentStock, setCurrentStock] = useState(30);
+  const [currentStock, setCurrentStock] = useState(0);
   const [minStockAlert, setMinStockAlert] = useState(10);
   const [requiresSerialNumber, setRequiresSerialNumber] = useState(false);
   const [warrantyMonths, setWarrantyMonths] = useState(0);
@@ -283,7 +283,7 @@ export default function AddProductModal({
           unit: unit || 'Piece',
           requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
           warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
-          initialStock: Number(currentStock) || 0,
+          initialStock: canApproveStockAdjustments ? (Number(currentStock) || 0) : 0,
           warehouseId: validWarehouseId,
           shelfLocation: shelf.trim() || 'A-01-01',
         }),
@@ -326,12 +326,14 @@ export default function AddProductModal({
       minSellingPrice: effectiveMinSellingPrice,
       unit,
       unitEn: localizeUnit(unit, 'en'),
-      currentStock: Number(currentStock) || 0,
+      currentStock: canApproveStockAdjustments ? (Number(currentStock) || 0) : 0,
       minStockAlert: Number(minStockAlert) || 5,
       warehouseId,
       warehouseName: resolvedWhName,
       warehouseNameEn: resolvedWhNameEn,
-      status: Number(currentStock) > Number(minStockAlert) ? 'available' : Number(currentStock) > 0 ? 'low' : 'out_of_stock',
+      status: canApproveStockAdjustments && Number(currentStock) > 0
+        ? (Number(currentStock) > Number(minStockAlert) ? 'available' : 'low')
+        : 'out_of_stock',
       shelf: shelf.trim() || 'A-01-01',
       requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
       warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
@@ -450,31 +452,19 @@ export default function AddProductModal({
           </button>
         </div>
 
-        {/* Big Dual-Mode Navigation Tabs */}
+        {/* Single-Mode Catalog Registration Header Notice */}
         <div className="goods-mode-tabs-container">
-          <button
-            type="button"
-            className={`goods-mode-tab-btn ${activeTab === 'new_product' ? 'active emerald-active' : ''}`}
-            onClick={() => setActiveTab('new_product')}
-          >
+          <div className="goods-mode-tab-btn active emerald-active" style={{ cursor: 'default' }}>
             <Package size={17} />
             <div className="tab-btn-text">
-              <strong>{isAr ? '1. تعريف صنف جديد كلياً بالدليل' : '1. Register New SKU / Catalog Item'}</strong>
-              <small>{isAr ? 'إنشاء كود SKU، باركود، تسعير، ورصيد افتتاحي' : 'Create new SKU code, barcode, pricing & initial stock'}</small>
+              <strong>{isAr ? 'تعريف صنف جديد بالدليل (SKU)' : 'Register New SKU / Catalog Item'}</strong>
+              <small>
+                {canApproveStockAdjustments
+                  ? (isAr ? 'إنشاء كود SKU والباركود، مع إمكانية إدخال رصيد افتتاحي للمالك/المدير فقط' : 'Create SKU & barcode (Opening balance restricted to Owner/Admin)')
+                  : (isAr ? 'تُضاف الكميات للمستودع حصراً عبر فواتير المشتريات واستلام البضائع الواردة' : 'Quantities enter stock exclusively through Purchase Receiving or approved stocktakes')}
+              </small>
             </div>
-          </button>
-
-          <button
-            type="button"
-            className={`goods-mode-tab-btn ${activeTab === 'restock' ? 'active cyan-active' : ''}`}
-            onClick={() => setActiveTab('restock')}
-          >
-            <ArrowDownToLine size={17} />
-            <div className="tab-btn-text">
-              <strong>{isAr ? '2. استلام وتوريد بضاعة للمستودع (وارد)' : '2. Inbound Restock & Goods Receipt'}</strong>
-              <small>{isAr ? 'زيادة رصيد مادة موجودة عبر أمر شراء أو شحنة مورد' : 'Increase stock of existing item via PO or supplier shipment'}</small>
-            </div>
-          </button>
+          </div>
         </div>
 
         {/* Modal Scrollable Body */}
@@ -851,19 +841,28 @@ export default function AddProductModal({
                 </div>
                 )}
 
-                {/* Initial Stock & Reorder Alert */}
+                {/* Opening Stock (Owner/Admin only) & Reorder Alert */}
                 <div className="form-grid-2">
-                  <div className="goods-input-group">
-                    <label>{isAr ? 'الكمية الافتتاحية الحالية' : 'Initial Stock'}</label>
-                    <input 
-                      type="number" 
-                      inputMode="numeric"
-                      min="0"
-                      value={currentStock}
-                      onChange={(e) => setCurrentStock(Number(e.target.value))}
-                      className="goods-text-input font-bold"
-                    />
-                  </div>
+                  {canApproveStockAdjustments ? (
+                    <div className="goods-input-group">
+                      <label>{isAr ? 'الكمية الافتتاحية (رصيد افتتاحي)' : 'Opening Balance (Owner/Admin)'}</label>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        value={currentStock}
+                        onChange={(e) => setCurrentStock(Math.max(0, Number(e.target.value) || 0))}
+                        className="goods-text-input font-bold"
+                      />
+                    </div>
+                  ) : (
+                    <div className="goods-input-group">
+                      <label>{isAr ? 'الكمية الافتتاحية' : 'Opening Balance'}</label>
+                      <div className="h-10 px-3 rounded-lg border border-border bg-muted/40 text-xs text-muted-foreground flex items-center">
+                        {isAr ? 'يبدأ برصيد 0 — يتم التوريد عبر استلام المشتريات' : 'Starts at 0 — stock increases via Purchase Receiving'}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="goods-input-group">
                     <label>{isAr ? 'حد التنبيه وإعادة الطلب' : 'Safety Reorder Alert'}</label>

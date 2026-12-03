@@ -224,6 +224,13 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         requiredFeature: 'multiWarehouse',
       },
       {
+        id: 'Inbound (Goods In)',
+        titleAr: 'استلام البضائع الواردة',
+        titleEn: 'Inbound Goods Receipt',
+        path: '/warehouse/inbound',
+        requiredPermission: 'inventory.receiving.manage'
+      },
+      {
         id: 'Dispatch Queue',
         titleAr: 'أوامر التجهيز والصرف',
         titleEn: 'Dispatch Orders',
@@ -557,7 +564,11 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
     return checkUserHasPermission(userPerms, 'invoices.manage');
   }
 
-  if (routeId === 'Warehouses & Racks' || routeId === 'Inbound (Goods In)' || routeId === 'Outbound (Goods Out)' || routeId === 'Dispatch Queue') {
+  if (routeId === 'Inbound (Goods In)') {
+    return checkUserHasPermission(userPerms, 'inventory.receiving.manage');
+  }
+
+  if (routeId === 'Warehouses & Racks' || routeId === 'Outbound (Goods Out)' || routeId === 'Dispatch Queue') {
     return checkUserHasPermission(userPerms, 'inventory.view') || checkUserHasPermission(userPerms, 'inventory.manage') || checkUserHasPermission(userPerms, 'transfers.manage');
   }
 

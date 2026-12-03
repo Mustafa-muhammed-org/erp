@@ -1419,6 +1419,7 @@ export default function PosTerminalView({
             branchId: activeBranchId,
             warehouseId: resolvedWarehouse.id,
             dispenseMode,
+            fulfillmentMode: isWarehouseDispatch ? 'WarehouseDispatch' : 'InStore',
             targetWarehouseId: uuidRegex.test(targetWh?.id || '') ? targetWh.id : null,
             customerId: uuidRegex.test(selectedCustomerId || '') ? selectedCustomerId : null,
             customerName: resolvedInputCustomerName || null,

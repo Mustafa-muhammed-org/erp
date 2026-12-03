@@ -596,7 +596,7 @@ export default function CreatePurchaseInvoiceForm({
             className="px-5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold transition-all shadow-sm cursor-pointer disabled:opacity-50 flex items-center gap-2 h-9"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>{isSubmitting ? (isAr ? 'جاري التوريد...' : 'Posting...') : (isAr ? 'اعتماد وتوريد المخزون فوراً' : 'Post & Receive Goods')}</span>
+            <span>{isSubmitting ? (isAr ? 'جاري التوريد...' : 'Posting...') : (isAr ? 'حفظ الفاتورة وإرسالها للاستلام المخزني' : 'Post Bill & Queue Warehouse Receipt')}</span>
           </button>
         </div>
       </div>

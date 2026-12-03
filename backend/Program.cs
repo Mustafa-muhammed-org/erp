@@ -142,6 +142,7 @@ builder.Services.AddScoped<IEmailSender, SmtpEmailSender>();
 builder.Services.AddScoped<IOtpVerificationService, OtpVerificationService>();
 builder.Services.AddScoped<IWarehouseFloorPlanService, WarehouseFloorPlanService>();
 builder.Services.AddScoped<IDefectiveItemsService, DefectiveItemsService>();
+builder.Services.AddScoped<IGoodsReceiptService, GoodsReceiptService>();
 
 // JWT Authentication Configuration
 var signingKey = JwtKeyHelper.CreateSymmetricKey(builder.Configuration);
@@ -808,6 +809,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("52_categories_default_protection.sql");
                 RunScriptSafe("53_staff_warehouse_scope_and_prep_slip.sql");
                 RunScriptSafe("54_stock_count_drafts.sql");
+                RunScriptSafe("55_dispatch_and_goods_receipt.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

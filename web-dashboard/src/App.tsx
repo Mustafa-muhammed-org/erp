@@ -239,7 +239,7 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
   'Settings': { ar: 'إعدادات المنظومة', en: 'System Settings' },
   'My Settings': { ar: 'إعدادات حسابي', en: 'My Account Settings' },
   'Delivery & Logistics': { ar: 'الشحن والتوصيل', en: 'Delivery & Logistics' },
-  'Inbound (Goods In)': { ar: 'الوارد ومذكرات الاستلام', en: 'Inbound Shipments' },
+  'Inbound (Goods In)': { ar: 'استلام البضائع الواردة', en: 'Inbound Goods Receipt' },
   'Outbound (Goods Out)': { ar: 'المنصرف وأذونات الصرف', en: 'Outbound Dispatch' },
   'Dispatch Queue': { ar: 'أوامر التجهيز والصرف', en: 'Dispatch Orders' }
 };
@@ -1464,6 +1464,7 @@ function DashboardApp() {
         warehouseId: requestWarehouseId,
         targetWarehouseId: requestTargetWarehouseId,
         dispenseMode: newInvoice.dispenseMode || 'IN_STORE',
+        fulfillmentMode: isWarehouseDispatch ? 'WarehouseDispatch' : 'InStore',
         customerId: uuidRegex.test(newInvoice.customerId || '') ? newInvoice.customerId : null,
         customerName: newInvoice.customerName || null,
         shiftId: newInvoice.shiftId || liveShift.id,
@@ -3195,11 +3196,12 @@ function DashboardApp() {
           />
         )}
 
-        {/* View: Inbound Goods In */}
+        {/* View: Inbound Goods In (استلام البضائع الواردة - 4-Stage Blind Receiving) */}
         {activeNav === 'Inbound (Goods In)' && (
-          <InboundView 
-            lang={lang} 
-            onReceiveShipment={(id) => showToast(isAr ? `تم فحص واستلام الشحنة ${id} وترحيلها للأرصدة بنجاح!` : `Shipment ${id} inspected & received into inventory!`)} 
+          <InboundView
+            lang={lang}
+            warehouses={warehouses}
+            onReceiveShipment={(receiptNo) => showToast(getTranslation(lang, 'ui.inboundGoods.successToast').replace('{number}', receiptNo))}
             onOpenNewInbound={() => {
               setActiveNav('Purchases & POs');
             }}

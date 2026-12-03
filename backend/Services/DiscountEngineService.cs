@@ -385,8 +385,8 @@ public class DiscountEngineService : IDiscountEngineService
         var methodNormUpper = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
         bool isCreditSale = methodNormUpper is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT";
 
-        bool isWarehouseDispatch = string.Equals(request.DispenseMode, "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase);
-        bool deferStockForDispatchQueue = isWarehouseDispatch && isPosSource;
+        bool isWarehouseDispatch = IsWarehouseDispatchRequest(request);
+        bool deferStockForDispatchQueue = isWarehouseDispatch;
         var fulfillmentWarehouseId = (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty)
             ? request.TargetWarehouseId.Value
             : request.WarehouseId;
@@ -709,8 +709,6 @@ public class DiscountEngineService : IDiscountEngineService
                                 productName = $"{comp.ComponentProduct?.Name ?? ""} ({product.Name})",
                                 sku = comp.ComponentProduct?.Sku ?? "",
                                 quantity = requiredCompQty,
-                                unitPrice = comp.ComponentProduct?.SellingPrice ?? 0m,
-                                totalPrice = (comp.ComponentProduct?.SellingPrice ?? 0m) * requiredCompQty,
                                 shelfLocation = compStock.ShelfLocation ?? "A-01"
                             });
                         }
@@ -901,9 +899,7 @@ public class DiscountEngineService : IDiscountEngineService
                         productName = product.Name,
                         sku = product.Sku,
                         quantity = itemReq.Quantity,
-                        unitPrice = finalUnitPrice,
-                        totalPrice = lineTotal,
-                        shelfLocation = primaryShelfLocation
+                        shelfLocation = primaryShelfLocation ?? "A-01"
                     });
                 }
             }
@@ -1003,15 +999,19 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 dispatchOrder = new WarehouseDispatchOrder
                 {
+                    TenantId = sequenceTenantId,
+                    BranchId = resolvedBranchId ?? fulfillmentWarehouse.OwnerBranchId ?? fulfillmentWarehouse.BranchId,
                     InvoiceId = salesInvoice.Id,
                     InvoiceNumber = salesInvoice.InvoiceNumber,
                     WarehouseId = fulfillmentWarehouseId,
                     CustomerName = salesInvoice.CustomerName ?? "عميل نقدي",
-                    CashierName = request.CashierName ?? request.CashierId,
+                    CashierName = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName : request.CashierId,
                     ItemsSnapshot = System.Text.Json.JsonSerializer.Serialize(dispatchItemsSnapshot),
                     TotalQuantity = invoiceItems.Sum(i => i.Quantity),
                     Status = "PENDING",
-                    Notes = "أمر تجهيز وتسليم مستودعي صادر من كاشير نقطة البيع",
+                    Notes = !string.IsNullOrWhiteSpace(request.PrepNotes)
+                        ? request.PrepNotes.Trim()
+                        : (isPosSource ? "أمر تجهيز وتسليم مستودعي صادر من نقطة البيع" : "أمر تجهيز وتسليم مستودعي صادر من فاتورة مبيعات"),
                     CreatedAt = DateTime.UtcNow
                 };
                 _context.WarehouseDispatchOrders.Add(dispatchOrder);
@@ -1407,10 +1407,19 @@ public class DiscountEngineService : IDiscountEngineService
             .ToListAsync();
     }
 
+    public static bool IsWarehouseDispatchRequest(CreatePosInvoiceRequest? request)
+    {
+        if (request == null) return false;
+        return string.Equals(request.DispenseMode?.Trim(), "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.FulfillmentMode?.Trim(), "WarehouseDispatch", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.FulfillmentMode?.Trim(), "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
-    /// Retrieves active pending dispatch orders queue for warehouse keepers.
+    /// Retrieves dispatch orders queue for warehouse keepers (PENDING, FULFILLED, or ALL).
+    /// Also safely backfills any orphaned PENDING_DISPATCH sales invoices that lack a dispatch record.
     /// </summary>
-    public async Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId)
+    public async Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId, string? status = null)
     {
         HashSet<Guid>? accessibleWhIds = null;
         if (_branchContextService != null)
@@ -1420,20 +1429,90 @@ public class DiscountEngineService : IDiscountEngineService
             {
                 return Array.Empty<WarehouseDispatchOrderDto>();
             }
-            if (!branchAccess.AllBranchesAllowed || branchAccess.EffectiveBranchId.HasValue)
+            var explicitWh = await _branchContextService.GetExplicitUserWarehouseRestrictionAsync(branchAccess.TenantId);
+            if (explicitWh != null)
+            {
+                accessibleWhIds = explicitWh.ToHashSet();
+            }
+            else if (!branchAccess.AllBranchesAllowed || branchAccess.EffectiveBranchId.HasValue)
             {
                 var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
                 accessibleWhIds = scope.AccessibleWarehouseIds;
-                if (warehouseId.HasValue && warehouseId.Value != Guid.Empty && !accessibleWhIds.Contains(warehouseId.Value))
+            }
+
+            if (accessibleWhIds != null && warehouseId.HasValue && warehouseId.Value != Guid.Empty && !accessibleWhIds.Contains(warehouseId.Value))
+            {
+                throw new ApplicationException("ERR_WAREHOUSE_ACCESS_DENIED: غير مصرح لك بالوصول إلى طلبات تجهيز هذا المستودع.");
+            }
+
+            // Repair any pending-dispatch sales invoices missing a corresponding WarehouseDispatchOrder row
+            var orphanedInvoices = await _context.SalesInvoices
+                .Include(si => si.Items)
+                    .ThenInclude(it => it.Product)
+                .Where(si => si.TenantId == branchAccess.TenantId
+                    && si.DispenseMode == "WAREHOUSE_DISPATCH"
+                    && si.FulfillmentStatus == "PENDING_DISPATCH"
+                    && !_context.WarehouseDispatchOrders.Any(o => o.InvoiceId == si.Id))
+                .OrderByDescending(si => si.CreatedAt)
+                .Take(25)
+                .ToListAsync();
+
+            if (orphanedInvoices.Count > 0)
+            {
+                foreach (var orphan in orphanedInvoices)
                 {
-                    throw new ApplicationException("ERR_WAREHOUSE_ACCESS_DENIED: غير مصرح لك بالوصول إلى طلبات تجهيز هذا المستودع.");
+                    var snapshot = orphan.Items.Select(it => new
+                    {
+                        productId = it.ProductId,
+                        productName = it.Product?.Name ?? string.Empty,
+                        sku = it.Product?.Sku ?? string.Empty,
+                        quantity = it.Quantity,
+                        shelfLocation = "A-01"
+                    }).ToList();
+
+                    _context.WarehouseDispatchOrders.Add(new WarehouseDispatchOrder
+                    {
+                        TenantId = orphan.TenantId,
+                        BranchId = orphan.BranchId,
+                        InvoiceId = orphan.Id,
+                        InvoiceNumber = orphan.InvoiceNumber,
+                        WarehouseId = orphan.WarehouseId,
+                        CustomerName = orphan.CustomerName ?? "عميل نقدي",
+                        CashierName = orphan.CashierName ?? orphan.CashierId,
+                        ItemsSnapshot = System.Text.Json.JsonSerializer.Serialize(snapshot),
+                        TotalQuantity = orphan.Items.Sum(i => i.Quantity),
+                        Status = "PENDING",
+                        Notes = orphan.PrepNotes ?? "أمر تجهيز مستودع",
+                        CreatedAt = orphan.CreatedAt
+                    });
                 }
+
+                await _context.SaveChangesAsync();
             }
         }
 
+        var statusNorm = (status ?? "PENDING").Trim().ToUpperInvariant();
         var query = _context.WarehouseDispatchOrders
+            .AsNoTracking()
             .Include(o => o.Warehouse)
-            .Where(o => o.Status == "PENDING");
+            .AsQueryable();
+
+        if (statusNorm == "PENDING")
+        {
+            query = query.Where(o => o.Status == "PENDING");
+        }
+        else if (statusNorm == "FULFILLED")
+        {
+            query = query.Where(o => o.Status == "FULFILLED");
+        }
+        else if (statusNorm == "ALL")
+        {
+            query = query.Where(o => o.Status == "PENDING" || o.Status == "FULFILLED");
+        }
+        else
+        {
+            query = query.Where(o => o.Status == "PENDING");
+        }
 
         if (accessibleWhIds != null)
         {
@@ -1447,6 +1526,7 @@ public class DiscountEngineService : IDiscountEngineService
 
         return await query
             .OrderByDescending(o => o.CreatedAt)
+            .Take(200)
             .Select(o => new WarehouseDispatchOrderDto
             {
                 Id = o.Id,
@@ -1515,12 +1595,16 @@ public class DiscountEngineService : IDiscountEngineService
 
             // Parse items snapshot to deduct stock
             var itemsDoc = System.Text.Json.JsonDocument.Parse(order.ItemsSnapshot);
+            var orderTenantId = order.TenantId ?? _context.CurrentTenantId;
             var movement = new StockMovement
             {
                 MovementNumber = $"MOV-DISP-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
+                TenantId = orderTenantId,
+                BranchId = order.BranchId ?? order.Warehouse.OwnerBranchId ?? order.Warehouse.BranchId,
                 MovementType = "Warehouse Dispatch Release",
                 FromWarehouseId = order.WarehouseId,
                 ToWarehouseId = null,
+                ReferenceType = "DISPATCH_ORDER",
                 ReferenceNumber = order.InvoiceNumber,
                 Notes = $"صرف وتسليم بضاعة من المخزن - فاتورة {order.InvoiceNumber}",
                 CreatedBy = request.FulfilledBy ?? "أمين المستودع",

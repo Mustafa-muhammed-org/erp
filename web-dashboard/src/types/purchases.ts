@@ -65,6 +65,9 @@ export interface PurchaseInvoice {
   cashAccountCode?: string | null;
   paidFromAccount?: string; // الخزينة / الصندوق الذي تم الدفع منه
   status: 'POSTED' | 'DRAFT' | 'CANCELLED';
+  receivingStatus?: 'PENDING_RECEIPT' | 'RECEIVED' | 'RECEIVED_WITH_DISCREPANCY' | 'CANCELLED';
+  goodsReceiptId?: string | null;
+  hasReceivingDiscrepancy?: boolean;
   cancelledAt?: string | null;
   cancelReason?: string | null;
   createdAt: string;

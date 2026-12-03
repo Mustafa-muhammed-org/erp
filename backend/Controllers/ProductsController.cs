@@ -108,6 +108,27 @@ public class ProductsController : ControllerBase
                string.Equals(role, nameof(UserRole.Accountant), StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool HasApproveAdjustmentPermission(ClaimsPrincipal? user)
+    {
+        if (user == null) return false;
+
+        var role = user.FindFirst(ClaimTypes.Role)?.Value ?? user.FindFirst("role")?.Value;
+        if (string.Equals(role, nameof(UserRole.SuperAdmin), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(role, nameof(UserRole.PlatformSuperAdmin), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var perms = user.FindAll("permissions")
+            .Select(c => c.Value)
+            .Concat(user.FindAll("permission").Select(c => c.Value))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return perms.Contains(Permissions.Inventory.ApproveAdjustment) ||
+               perms.Contains("*") ||
+               perms.Contains("all");
+    }
+
     internal static object ToRedactedProductDto(Product p, bool canViewCost, bool canViewPrices = true)
     {
         decimal? costPrice = canViewCost ? p.CostPrice : null;
@@ -429,6 +450,17 @@ public class ProductsController : ControllerBase
             var openingQty = initialStock ?? dto.InitialStock ?? 0;
             if (openingQty > 0)
             {
+                if (!HasApproveAdjustmentPermission(User))
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        errorCode = "ERR_OPENING_BALANCE_REQUIRES_ADMIN",
+                        domain = "INVENTORY"
+                    });
+                }
+
                 var openBranchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
                 if (!openBranchAccess.Success || !openBranchAccess.EffectiveBranchId.HasValue)
                 {

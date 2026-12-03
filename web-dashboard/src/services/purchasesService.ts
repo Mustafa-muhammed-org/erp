@@ -394,6 +394,9 @@ export async function fetchPurchaseBills(): Promise<PurchaseInvoice[]> {
         cashAccountCode: b.cashAccountCode ?? null,
         paidFromAccount: b.cashAccountName || b.treasuryAccountId || undefined,
         status: String(b.billStatus || 'POSTED').toUpperCase() === 'CANCELLED' ? 'CANCELLED' : 'POSTED',
+        receivingStatus: (b.receivingStatus || 'RECEIVED') as PurchaseInvoice['receivingStatus'],
+        goodsReceiptId: b.goodsReceiptId ? String(b.goodsReceiptId) : null,
+        hasReceivingDiscrepancy: Boolean(b.hasReceivingDiscrepancy),
         cancelledAt: b.cancelledAt ?? null,
         cancelReason: b.cancelReason ?? null,
         createdAt: String(b.createdAt || new Date().toISOString()),
@@ -473,10 +476,17 @@ export async function createPurchaseBill(
       remainingAmount: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),
       cashAccountId: json?.cashAccountId ? String(json.cashAccountId) : (input.cashAccountId || null),
       cashAccountName: json?.cashAccountName ?? input.cashAccountName ?? null,
-      status: 'POSTED'
+      status: 'POSTED',
+      receivingStatus: (json?.receivingStatus || 'PENDING_RECEIPT') as PurchaseInvoice['receivingStatus'],
+      goodsReceiptId: json?.goodsReceiptId ? String(json.goodsReceiptId) : null,
+      hasReceivingDiscrepancy: false
     };
 
-    const result = executePurchaseInvoiceTransaction(syncedInvoice, { skipTreasuryDeduction: true });
+    const isPendingReceipt = syncedInvoice.receivingStatus === 'PENDING_RECEIPT';
+    const result = executePurchaseInvoiceTransaction(syncedInvoice, {
+      skipTreasuryDeduction: true,
+      skipStockIncrement: isPendingReceipt
+    });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
       window.dispatchEvent(new CustomEvent('erp_treasury_updated'));

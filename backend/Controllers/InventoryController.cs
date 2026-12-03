@@ -82,6 +82,16 @@ public class InventoryController : ControllerBase
             return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD", message = "بيانات الطلب غير صالحة" });
         }
 
+        if (!ProductsController.HasApproveAdjustmentPermission(User))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_STOCK_ADJUSTMENT_REQUIRES_APPROVAL",
+                domain = "INVENTORY"
+            });
+        }
+
         if (request.Quantity <= 0)
         {
             return BadRequest(new { success = false, errorCode = "ERR_INVALID_QUANTITY", message = "يجب أن تكون كمية التسوية رقماً موجباً أكبر من صفر" });
