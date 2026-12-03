@@ -23,8 +23,9 @@ import {
   CustomerLedgerResponse
 } from '../../services/treasuryService';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDateTime, formatLatinNumber, toLatinDigits } from '../../lib/formatters';
+import { formatLatinDateTime, formatLatinNumber, formatStatementDateTime, toLatinDigits } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { Switch } from '../ui/switch';
 import { toast } from 'sonner';
@@ -48,6 +49,7 @@ import {
   Gift,
   QrCode,
   FileText,
+  Printer,
   AlertCircle
 } from 'lucide-react';
 
@@ -75,6 +77,7 @@ interface CustomersLoyaltyViewProps {
 export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps) {
   const isAr = lang === 'ar';
   const { formatMoney, settings, updateSetting } = useSettings();
+  const { activeBranch } = useBranch();
   const lTr = (key: string, fallback?: string) => getTranslation(lang, `ui.loyalty.${key}`, fallback);
   const [isTogglingLoyalty, setIsTogglingLoyalty] = useState(false);
 
@@ -116,6 +119,7 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
   const [statementTab, setStatementTab] = useState<'ledger' | 'invoices'>('ledger');
   const [statementLoading, setStatementLoading] = useState(false);
   const [statementError, setStatementError] = useState('');
+  const [statementPrintedAt, setStatementPrintedAt] = useState('');
 
   useEffect(() => {
     setLoyaltySettings(settings.loyaltySettings || getStoredLoyaltySettings());
@@ -371,6 +375,7 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
     setStatementTab('ledger');
     setStatementData(null);
     setStatementError('');
+    setStatementPrintedAt(formatStatementDateTime(new Date()));
     setStatementLoading(true);
     try {
       const data = await fetchCustomerLedgerApi(cust.id);
@@ -1381,17 +1386,174 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
       {/* Customer Statement & Ledger Modal */}
       {statementTarget && (
         <ModalBackdropPortal onClose={() => setStatementTarget(null)} dir={isAr ? 'rtl' : 'ltr'}>
-          <div className="bg-card border border-border rounded-2xl w-full max-w-2xl p-5 shadow-2xl space-y-4 text-foreground" onClick={e => e.stopPropagation()}>
-            <div className="flex justify-between items-center border-b border-border pb-3">
+          <div
+            className="customer-statement-printable bg-card border border-border rounded-2xl w-full max-w-4xl p-5 shadow-2xl space-y-4 text-foreground"
+            onClick={e => e.stopPropagation()}
+          >
+            <style>{`
+              @media print {
+                @page {
+                  size: A4 portrait;
+                  margin: 12mm;
+                }
+                body * {
+                  visibility: hidden !important;
+                }
+                .customer-statement-printable,
+                .customer-statement-printable * {
+                  visibility: visible !important;
+                }
+                .modal-backdrop {
+                  position: static !important;
+                  width: 100% !important;
+                  height: auto !important;
+                  overflow: visible !important;
+                  background: transparent !important;
+                  backdrop-filter: none !important;
+                  -webkit-backdrop-filter: none !important;
+                  padding: 0 !important;
+                }
+                .customer-statement-printable {
+                  position: absolute !important;
+                  left: 0 !important;
+                  top: 0 !important;
+                  width: 100% !important;
+                  max-width: 100% !important;
+                  max-height: none !important;
+                  height: auto !important;
+                  overflow: visible !important;
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                  border: none !important;
+                  box-shadow: none !important;
+                  border-radius: 0 !important;
+                  padding: 0 !important;
+                  margin: 0 !important;
+                }
+                .customer-statement-printable .no-print {
+                  display: none !important;
+                }
+                .customer-statement-printable .print-only {
+                  display: block !important;
+                }
+                .customer-statement-printable .statement-scroll-body {
+                  max-height: none !important;
+                  overflow: visible !important;
+                  border: 1px solid #cbd5e1 !important;
+                }
+                .customer-statement-printable table {
+                  width: 100% !important;
+                  border-collapse: collapse !important;
+                }
+                .customer-statement-printable th,
+                .customer-statement-printable td {
+                  border-bottom: 1px solid #cbd5e1 !important;
+                }
+              }
+            `}</style>
+
+            {/* PRINT ONLY: Store & Customer Statement Header */}
+            <div className="hidden print-only pb-3 mb-3 border-b-2 border-slate-900 text-slate-900">
+              <div className="flex items-start justify-between gap-4 mb-3">
+                <div className="flex items-center gap-3">
+                  {settings.logoUrl && (
+                    <img
+                      src={settings.logoUrl}
+                      alt={settings.organizationName || 'Store'}
+                      className="w-12 h-12 object-contain rounded-lg border border-slate-200"
+                    />
+                  )}
+                  <div>
+                    <div className="text-lg font-extrabold text-slate-900">
+                      {settings.organizationName || (isAr ? 'كشف الحساب التجاري' : 'Commercial Store')}
+                    </div>
+                    {activeBranch?.name && (
+                      <div className="text-xs text-slate-600 font-semibold">
+                        {getTranslation(lang, 'finance.statementBranchLabel')}: {activeBranch.name}
+                      </div>
+                    )}
+                    <div className="text-sm font-bold text-slate-800 mt-0.5">
+                      {getTranslation(lang, 'finance.customerStatementTitle')}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-xs text-slate-700 space-y-0.5 text-end">
+                  <div>
+                    <span className="font-semibold">{getTranslation(lang, 'finance.statementPrintedAtLabel')}: </span>
+                    <span dir="ltr" className="inline-block tabular-nums font-bold">
+                      {statementPrintedAt || formatStatementDateTime(statementData?.ledgerEntries[0]?.createdAt)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2.5 rounded-lg bg-slate-100 border border-slate-300 text-xs">
+                <div>
+                  <span className="text-slate-500 block text-[10px]">{isAr ? 'اسم العميل' : 'Customer'}</span>
+                  <strong className="text-slate-900">{statementData?.customer.name || statementTarget.name}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">{getTranslation(lang, 'finance.statementCustomerCodeLabel')}</span>
+                  <strong dir="ltr" className="inline-block tabular-nums text-slate-900">
+                    {toLatinDigits(statementData?.customer.code || statementTarget.code)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">{getTranslation(lang, 'finance.statementCustomerPhoneLabel')}</span>
+                  <strong dir="ltr" className="inline-block tabular-nums text-slate-900">
+                    {toLatinDigits(statementData?.customer.phone || statementTarget.phone || '—')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">{isAr ? 'الحد الائتماني' : 'Credit Limit'}</span>
+                  <strong dir="ltr" className="inline-block tabular-nums text-slate-900">
+                    {formatMoney(statementData?.customer.creditLimit ?? statementTarget.creditLimit)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">{getTranslation(lang, 'finance.currentDebtLabel')}</span>
+                  <strong dir="ltr" className="inline-block tabular-nums text-slate-900">
+                    {formatMoney(Math.abs(statementData?.customer.currentBalance ?? statementTarget.currentBalance))}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Header */}
+            <div className="no-print flex justify-between items-center gap-3 border-b border-border pb-3">
               <div>
                 <h3 className="font-extrabold text-sm m-0">{getTranslation(lang, 'finance.customerStatementTitle')}</h3>
-                <p className="text-xs text-muted-foreground m-0 mt-0.5">
-                  {statementTarget.name} ({statementTarget.code})
+                <p className="text-xs text-muted-foreground m-0 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                  <span className="font-semibold text-foreground">{statementTarget.name}</span>
+                  <span dir="ltr" className="inline-block tabular-nums text-muted-foreground">
+                    ({toLatinDigits(statementTarget.code)})
+                  </span>
                 </p>
               </div>
-              <button type="button" onClick={() => setStatementTarget(null)} className="p-1 hover:bg-muted rounded-lg">
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {statementData && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatementPrintedAt(formatStatementDateTime(new Date()));
+                      setTimeout(() => window.print(), 50);
+                    }}
+                    className="btn-clean-secondary whitespace-nowrap shrink-0"
+                    style={{ padding: '6px 12px', fontSize: '12px' }}
+                  >
+                    <Printer size={14} />
+                    <span>{getTranslation(lang, 'finance.printStatementBtn')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStatementTarget(null)}
+                  className="p-1.5 hover:bg-muted rounded-lg text-muted-foreground hover:text-foreground"
+                  aria-label={isAr ? 'إغلاق' : 'Close'}
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
 
             {statementError && (
@@ -1401,115 +1563,213 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
               </div>
             )}
 
-            {statementData && (
-              <>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3 rounded-xl bg-muted/40 border border-border">
-                    <div className="text-[11px] text-muted-foreground font-semibold">
-                      {statementData.customer.currentBalance >= 0
-                        ? getTranslation(lang, 'finance.currentDebtLabel')
-                        : getTranslation(lang, 'finance.advanceCreditLabel')}
+            {statementData && (() => {
+              const totalDebits = statementData.ledgerEntries.reduce((sum, item) => sum + (Number(item.debit) || 0), 0);
+              const totalCredits = statementData.ledgerEntries.reduce((sum, item) => sum + (Number(item.credit) || 0), 0);
+              const netBalance = statementData.customer.currentBalance;
+              const resolveLedgerDescription = (txType: string) =>
+                getTranslation(lang, `finance.statementTxTypes.${txType}`, txType);
+
+              return (
+                <>
+                  {/* Screen Summary KPI Cards - Consistent RTL Start Alignment */}
+                  <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-xl bg-muted/40 border border-border text-start">
+                      <div className="text-xs text-muted-foreground font-semibold">
+                        {netBalance >= 0
+                          ? getTranslation(lang, 'finance.currentDebtLabel')
+                          : getTranslation(lang, 'finance.advanceCreditLabel')}
+                      </div>
+                      <div className={`text-lg font-extrabold mt-1 text-start ${netBalance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                        <span dir="ltr" className="inline-block tabular-nums">
+                          {formatMoney(Math.abs(netBalance))}
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-base font-extrabold font-mono tabular-nums mt-1" dir="ltr">
-                      {formatMoney(Math.abs(statementData.customer.currentBalance))}
+                    <div className="p-3.5 rounded-xl bg-muted/40 border border-border text-start">
+                      <div className="text-xs text-muted-foreground font-semibold">
+                        {isAr ? 'الحد الائتماني' : 'Credit Limit'}
+                      </div>
+                      <div className="text-lg font-extrabold mt-1 text-start text-foreground">
+                        <span dir="ltr" className="inline-block tabular-nums">
+                          {formatMoney(statementData.customer.creditLimit)}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                  <div className="p-3 rounded-xl bg-muted/40 border border-border">
-                    <div className="text-[11px] text-muted-foreground font-semibold">
-                      {isAr ? 'الحد الائتماني' : 'Credit Limit'}
-                    </div>
-                    <div className="text-base font-extrabold font-mono tabular-nums mt-1" dir="ltr">
-                      {formatMoney(statementData.customer.creditLimit)}
-                    </div>
+
+                  {/* Statement Tabs */}
+                  <div className="no-print flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStatementTab('ledger')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                        statementTab === 'ledger' ? 'bg-primary text-white border-primary' : 'bg-background text-foreground border-border'
+                      }`}
+                    >
+                      {getTranslation(lang, 'finance.statementLedgerTab')} ({formatLatinNumber(statementData.ledgerEntries.length)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatementTab('invoices')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                        statementTab === 'invoices' ? 'bg-primary text-white border-primary' : 'bg-background text-foreground border-border'
+                      }`}
+                    >
+                      {getTranslation(lang, 'finance.statementCreditInvoicesTab')} ({formatLatinNumber(statementData.creditInvoices.length)})
+                    </button>
                   </div>
-                </div>
 
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setStatementTab('ledger')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                      statementTab === 'ledger' ? 'bg-primary text-white border-primary' : 'bg-background text-foreground border-border'
-                    }`}
-                  >
-                    {getTranslation(lang, 'finance.statementLedgerTab')} ({formatLatinNumber(statementData.ledgerEntries.length)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStatementTab('invoices')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                      statementTab === 'invoices' ? 'bg-primary text-white border-primary' : 'bg-background text-foreground border-border'
-                    }`}
-                  >
-                    {getTranslation(lang, 'finance.statementCreditInvoicesTab')} ({formatLatinNumber(statementData.creditInvoices.length)})
-                  </button>
-                </div>
-
-                <div className="max-h-72 overflow-y-auto border border-border rounded-xl">
-                  {statementTab === 'ledger' ? (
-                    statementData.ledgerEntries.length === 0 ? (
+                  {/* Statement Ledger / Invoices Table */}
+                  <div className="statement-scroll-body max-h-80 overflow-y-auto overflow-x-auto border border-border rounded-xl">
+                    {statementTab === 'ledger' ? (
+                      statementData.ledgerEntries.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-muted-foreground">
+                          {getTranslation(lang, 'finance.statementEmptyLedger')}
+                        </div>
+                      ) : (
+                        <table className="w-full text-xs border-collapse">
+                          <thead className="bg-muted/50 border-b border-border">
+                            <tr>
+                              <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colVoucherNo')}</th>
+                              <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colStatementDescription')}</th>
+                              <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colDebitAdded')}</th>
+                              <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colCreditPaid')}</th>
+                              <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colRunningBalance')}</th>
+                              <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colTimestamp')}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border">
+                            {statementData.ledgerEntries.map(entry => {
+                              const hasDebit = (Number(entry.debit) || 0) > 0;
+                              const hasCredit = (Number(entry.credit) || 0) > 0;
+                              return (
+                                <tr key={entry.id} className="hover:bg-muted/30">
+                                  <td className="p-2.5 font-bold text-primary whitespace-nowrap">
+                                    <span dir="ltr" className="inline-block tabular-nums">
+                                      {toLatinDigits(entry.referenceNumber)}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5">
+                                    <div className="font-semibold text-foreground whitespace-nowrap">
+                                      {resolveLedgerDescription(entry.transactionType)}
+                                    </div>
+                                    {entry.notes && (
+                                      <div className="text-[11px] text-muted-foreground truncate max-w-[200px]" title={entry.notes}>
+                                        {entry.notes}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    <span
+                                      dir="ltr"
+                                      className={`inline-block font-bold tabular-nums ${
+                                        hasDebit ? 'text-rose-600 dark:text-rose-400' : 'text-muted-foreground font-medium'
+                                      }`}
+                                    >
+                                      {formatMoney(entry.debit)}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    <span
+                                      dir="ltr"
+                                      className={`inline-block font-bold tabular-nums ${
+                                        hasCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground font-medium'
+                                      }`}
+                                    >
+                                      {formatMoney(entry.credit)}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 font-bold text-foreground whitespace-nowrap">
+                                    <span dir="ltr" className="inline-block tabular-nums">
+                                      {entry.runningBalance < 0
+                                        ? `${formatMoney(Math.abs(entry.runningBalance))} (+)`
+                                        : formatMoney(entry.runningBalance)}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 text-muted-foreground whitespace-nowrap">
+                                    <span dir="ltr" className="inline-block tabular-nums whitespace-nowrap">
+                                      {formatStatementDateTime(entry.createdAt)}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )
+                    ) : statementData.creditInvoices.length === 0 ? (
                       <div className="p-6 text-center text-xs text-muted-foreground">
-                        {getTranslation(lang, 'finance.statementEmptyLedger')}
+                        {getTranslation(lang, 'finance.statementEmptyInvoices')}
                       </div>
                     ) : (
-                      <table className="w-full text-xs">
+                      <table className="w-full text-xs border-collapse">
                         <thead className="bg-muted/50 border-b border-border">
                           <tr>
-                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colVoucherNo')}</th>
-                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colCreditPaid')}</th>
-                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colRunningBalance')}</th>
-                            <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colTimestamp')}</th>
+                            <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.referenceLabel')}</th>
+                            <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.amountLabel')}</th>
+                            <th className="p-2.5 text-start whitespace-nowrap">{getTranslation(lang, 'finance.colTimestamp')}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border">
-                          {statementData.ledgerEntries.map(entry => (
-                            <tr key={entry.id}>
-                              <td className="p-2.5 font-mono font-bold text-primary">{entry.referenceNumber}</td>
-                              <td className="p-2.5 font-mono font-bold text-emerald-600 tabular-nums" dir="ltr">
-                                {formatMoney(entry.credit)}
+                          {statementData.creditInvoices.map(inv => (
+                            <tr key={inv.id} className="hover:bg-muted/30">
+                              <td className="p-2.5 font-bold whitespace-nowrap">
+                                <span dir="ltr" className="inline-block tabular-nums">
+                                  {toLatinDigits(inv.invoiceNumber)}
+                                </span>
                               </td>
-                              <td className="p-2.5 font-mono tabular-nums" dir="ltr">
-                                {entry.runningBalance < 0
-                                  ? `${formatMoney(Math.abs(entry.runningBalance))} (+)`
-                                  : formatMoney(entry.runningBalance)}
+                              <td className="p-2.5 font-bold whitespace-nowrap">
+                                <span dir="ltr" className="inline-block tabular-nums">
+                                  {formatMoney(inv.totalAmount)}
+                                </span>
                               </td>
-                              <td className="p-2.5 font-mono text-muted-foreground tabular-nums" dir="ltr">
-                                {formatLatinDateTime(entry.createdAt, lang)}
+                              <td className="p-2.5 text-muted-foreground whitespace-nowrap">
+                                <span dir="ltr" className="inline-block tabular-nums whitespace-nowrap">
+                                  {formatStatementDateTime(inv.createdAt)}
+                                </span>
                               </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
-                    )
-                  ) : statementData.creditInvoices.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-muted-foreground">
-                      {getTranslation(lang, 'finance.statementEmptyInvoices')}
+                    )}
+                  </div>
+
+                  {/* Statement Totals Summary Footer (Visible on Screen & Print) */}
+                  {statementTab === 'ledger' && statementData.ledgerEntries.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-muted/40 border border-border text-xs">
+                      <div className="text-start">
+                        <span className="text-muted-foreground font-semibold block text-[11px]">
+                          {getTranslation(lang, 'finance.totalDebitsLabel')}
+                        </span>
+                        <span dir="ltr" className="inline-block font-extrabold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
+                          {formatMoney(totalDebits)}
+                        </span>
+                      </div>
+                      <div className="text-start">
+                        <span className="text-muted-foreground font-semibold block text-[11px]">
+                          {getTranslation(lang, 'finance.totalCreditsPaidLabel')}
+                        </span>
+                        <span dir="ltr" className="inline-block font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                          {formatMoney(totalCredits)}
+                        </span>
+                      </div>
+                      <div className="text-start">
+                        <span className="text-muted-foreground font-semibold block text-[11px]">
+                          {getTranslation(lang, 'finance.netRemainingBalanceLabel')}
+                        </span>
+                        <span dir="ltr" className="inline-block font-extrabold tabular-nums text-foreground mt-0.5">
+                          {netBalance < 0
+                            ? `${formatMoney(Math.abs(netBalance))} (+)`
+                            : formatMoney(netBalance)}
+                        </span>
+                      </div>
                     </div>
-                  ) : (
-                    <table className="w-full text-xs">
-                      <thead className="bg-muted/50 border-b border-border">
-                        <tr>
-                          <th className="p-2.5 text-start">{getTranslation(lang, 'finance.referenceLabel')}</th>
-                          <th className="p-2.5 text-start">{getTranslation(lang, 'finance.amountLabel')}</th>
-                          <th className="p-2.5 text-start">{getTranslation(lang, 'finance.colTimestamp')}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {statementData.creditInvoices.map(inv => (
-                          <tr key={inv.id}>
-                            <td className="p-2.5 font-mono font-bold">{inv.invoiceNumber}</td>
-                            <td className="p-2.5 font-mono font-bold tabular-nums" dir="ltr">{formatMoney(inv.totalAmount)}</td>
-                            <td className="p-2.5 font-mono text-muted-foreground tabular-nums" dir="ltr">
-                              {formatLatinDateTime(inv.createdAt, lang)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
                   )}
-                </div>
-              </>
-            )}
+                </>
+              );
+            })()}
 
             {statementLoading && (
               <div className="p-6 text-center text-xs text-muted-foreground">...</div>

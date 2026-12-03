@@ -148,3 +148,35 @@ export function formatLatinTime(
     }).format(date)
   );
 }
+
+/**
+ * Formats a date & time strictly in chronological LTR ASCII order (`YYYY/MM/DD HH:MM`)
+ * with Western digits (0-9) and no Arabic AM/PM markers that scramble bidi inside RTL tables.
+ */
+export function formatStatementDateTime(
+  value: Date | string | number | null | undefined,
+  timeZone: string = 'Asia/Baghdad'
+): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const date = toSafeDate(value);
+  if (!date) return '—';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timeZone || 'Asia/Baghdad',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      numberingSystem: 'latn',
+    }).formatToParts(date);
+    const get = (t: string) => parts.find(p => p.type === t)?.value || '00';
+    const hourRaw = get('hour');
+    const hour = hourRaw === '24' ? '00' : hourRaw;
+    return toLatinDigits(`${get('year')}/${get('month')}/${get('day')} ${hour}:${get('minute')}`);
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+}
