@@ -199,6 +199,80 @@ public class CustomersController : ControllerBase
         return Ok(summary);
     }
 
+    internal static string NormalizeCustomerName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+        var parts = name.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(' ', parts).ToLowerInvariant();
+    }
+
+    internal static async Task<(string? ErrorCode, Customer? Duplicate)> FindDuplicateCustomerAsync(
+        AppDbContext context,
+        Guid tenantId,
+        string trimmedName,
+        string? normalizedPhone,
+        Guid? excludeCustomerId,
+        CancellationToken ct)
+    {
+        var candidates = await context.Customers
+            .AsNoTracking()
+            .Where(c => c.TenantId == tenantId && c.IsActive && !c.IsDefaultCashCustomer)
+            .Where(c => !excludeCustomerId.HasValue || c.Id != excludeCustomerId.Value)
+            .ToListAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(normalizedPhone))
+        {
+            var phoneMatch = candidates.FirstOrDefault(c =>
+            {
+                var existingNorm = !string.IsNullOrWhiteSpace(c.NormalizedPhone)
+                    ? c.NormalizedPhone
+                    : LoyaltyTokenHelper.NormalizePhone(c.Phone);
+                return string.Equals(existingNorm, normalizedPhone, StringComparison.Ordinal);
+            });
+            if (phoneMatch != null)
+            {
+                return ("ERR_CUSTOMER_PHONE_EXISTS", phoneMatch);
+            }
+            return (null, null);
+        }
+
+        var normInputName = NormalizeCustomerName(trimmedName);
+        if (!string.IsNullOrEmpty(normInputName))
+        {
+            var phonelessNameMatch = candidates.FirstOrDefault(c =>
+            {
+                var existingNormPhone = !string.IsNullOrWhiteSpace(c.NormalizedPhone)
+                    ? c.NormalizedPhone
+                    : LoyaltyTokenHelper.NormalizePhone(c.Phone);
+                return string.IsNullOrWhiteSpace(existingNormPhone)
+                    && string.IsNullOrWhiteSpace(c.Phone)
+                    && string.Equals(NormalizeCustomerName(c.Name), normInputName, StringComparison.Ordinal);
+            });
+            if (phonelessNameMatch != null)
+            {
+                return ("ERR_CUSTOMER_NAME_EXISTS", phonelessNameMatch);
+            }
+        }
+
+        return (null, null);
+    }
+
+    private static object ToExistingCustomerPayload(Customer duplicate) => new
+    {
+        duplicate.Id,
+        duplicate.Code,
+        duplicate.Name,
+        duplicate.Phone,
+        duplicate.CreditLimit,
+        duplicate.CurrentBalance,
+        duplicate.LoyaltyPointsBalance,
+        duplicate.LoyaltyMemberCode,
+        duplicate.LoyaltyCardToken,
+        duplicate.NormalizedPhone,
+        duplicate.IsDefaultCashCustomer,
+        duplicate.CreatedAt
+    };
+
     [HttpPost]
     [HasPermission(Permissions.Sales.CustomersManage)]
     public async Task<ActionResult<object>> CreateCustomer([FromBody] QuickCreateCustomerDto dto, CancellationToken ct)
@@ -206,7 +280,7 @@ public class CustomersController : ControllerBase
         var trimmedName = dto.Name?.Trim();
         if (string.IsNullOrWhiteSpace(trimmedName))
         {
-            return BadRequest(new { errorCode = "ERR_CUSTOMER_NAME_REQUIRED" });
+            return BadRequest(new { success = false, errorCode = "ERR_CUSTOMER_NAME_REQUIRED", domain = "COMMON" });
         }
 
         var rawTenant = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
@@ -216,11 +290,31 @@ public class CustomersController : ControllerBase
 
         if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
         {
-            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+            return Unauthorized(new { success = false, errorCode = "ERR_TENANT_REQUIRED", domain = "COMMON" });
         }
 
         var now = DateTime.UtcNow;
-        var trimmedPhone = dto.Phone?.Trim();
+        var trimmedPhone = string.IsNullOrWhiteSpace(dto.Phone) ? null : dto.Phone.Trim();
+        var normalizedPhone = LoyaltyTokenHelper.NormalizePhone(trimmedPhone);
+
+        var (dupError, dupCustomer) = await FindDuplicateCustomerAsync(
+            _context,
+            tenantId.Value,
+            trimmedName,
+            normalizedPhone,
+            excludeCustomerId: null,
+            ct);
+
+        if (dupError != null && dupCustomer != null)
+        {
+            return Conflict(new
+            {
+                success = false,
+                errorCode = dupError,
+                domain = "CUSTOMER",
+                existingCustomer = ToExistingCustomerPayload(dupCustomer)
+            });
+        }
 
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
 
@@ -243,7 +337,7 @@ public class CustomersController : ControllerBase
             Code = customerCode,
             Name = trimmedName,
             Phone = trimmedPhone,
-            NormalizedPhone = LoyaltyTokenHelper.NormalizePhone(trimmedPhone),
+            NormalizedPhone = normalizedPhone,
             Email = dto.Email?.Trim(),
             CreditLimit = dto.CreditLimit ?? 0m,
             LoyaltyPointsBalance = dto.LoyaltyPointsBalance ?? 0.0000m,
@@ -296,6 +390,108 @@ public class CustomersController : ControllerBase
         });
     }
 
+    [HttpPut("{id:guid}")]
+    [HasPermission(Permissions.Sales.CustomersManage)]
+    public async Task<ActionResult<object>> UpdateCustomer(
+        [FromRoute] Guid id,
+        [FromBody] QuickCreateCustomerDto dto,
+        CancellationToken ct)
+    {
+        var trimmedName = dto.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedName))
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_CUSTOMER_NAME_REQUIRED", domain = "COMMON" });
+        }
+
+        var rawTenant = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        Guid? tenantId = Guid.TryParse(rawTenant, out var parsedTenant) && parsedTenant != Guid.Empty
+            ? parsedTenant
+            : _context.CurrentTenantId;
+
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return Unauthorized(new { success = false, errorCode = "ERR_TENANT_REQUIRED", domain = "COMMON" });
+        }
+
+        var customer = await _context.Customers
+            .FirstOrDefaultAsync(c => c.Id == id && c.TenantId == tenantId.Value && c.IsActive, ct);
+
+        if (customer == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_CUSTOMER_NOT_FOUND", domain = "CUSTOMER" });
+        }
+
+        var trimmedPhone = string.IsNullOrWhiteSpace(dto.Phone) ? null : dto.Phone.Trim();
+        var normalizedPhone = LoyaltyTokenHelper.NormalizePhone(trimmedPhone);
+
+        var (dupError, dupCustomer) = await FindDuplicateCustomerAsync(
+            _context,
+            tenantId.Value,
+            trimmedName,
+            normalizedPhone,
+            excludeCustomerId: id,
+            ct);
+
+        if (dupError != null && dupCustomer != null)
+        {
+            return Conflict(new
+            {
+                success = false,
+                errorCode = dupError,
+                domain = "CUSTOMER",
+                existingCustomer = ToExistingCustomerPayload(dupCustomer)
+            });
+        }
+
+        var now = DateTime.UtcNow;
+        var oldSnapshot = new
+        {
+            customer.Name,
+            customer.Phone,
+            customer.Email,
+            customer.CreditLimit
+        };
+
+        customer.Name = trimmedName;
+        customer.Phone = trimmedPhone;
+        customer.NormalizedPhone = normalizedPhone;
+        if (dto.Email != null) customer.Email = string.IsNullOrWhiteSpace(dto.Email) ? null : dto.Email.Trim();
+        if (dto.CreditLimit.HasValue) customer.CreditLimit = Math.Max(0m, dto.CreditLimit.Value);
+        customer.UpdatedAt = now;
+
+        _auditLogService.QueueLog(
+            action: "CUSTOMER_UPDATE",
+            entityName: "customers",
+            entityId: customer.Code,
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                customer.Name,
+                customer.Phone,
+                customer.Email,
+                customer.CreditLimit
+            },
+            tenantIdOverride: tenantId.Value);
+
+        await _context.SaveChangesAsync(ct);
+
+        return Ok(new
+        {
+            customer.Id,
+            customer.Code,
+            customer.Name,
+            customer.Phone,
+            customer.CreditLimit,
+            customer.CurrentBalance,
+            customer.LoyaltyPointsBalance,
+            customer.LoyaltyMemberCode,
+            customer.LoyaltyCardToken,
+            customer.NormalizedPhone,
+            customer.IsDefaultCashCustomer,
+            customer.CreatedAt
+        });
+    }
+
     [HttpPost("sync-loyalty-cards")]
     [HasPermission(Permissions.Sales.CustomersManage)]
     public async Task<ActionResult<ApiResponse<List<PosCustomerLookupDto>>>> SyncLoyaltyCards(
@@ -318,7 +514,7 @@ public class CustomersController : ControllerBase
         }
 
         var existing = await _context.Customers
-            .Where(c => c.IsActive && !c.IsDefaultCashCustomer)
+            .Where(c => c.TenantId == tenantId.Value && c.IsActive && !c.IsDefaultCashCustomer)
             .ToListAsync(ct);
 
         var now = DateTime.UtcNow;
@@ -330,14 +526,16 @@ public class CustomersController : ControllerBase
         {
             var trimmedName = item.Name?.Trim();
             if (string.IsNullOrWhiteSpace(trimmedName)) continue;
-            var trimmedPhone = item.Phone?.Trim();
+            var trimmedPhone = string.IsNullOrWhiteSpace(item.Phone) ? null : item.Phone.Trim();
             var normPhone = LoyaltyTokenHelper.NormalizePhone(trimmedPhone);
+            var normName = NormalizeCustomerName(trimmedName);
 
             var matched = existing.FirstOrDefault(c =>
                 (item.Id.HasValue && c.Id == item.Id.Value) ||
                 (!string.IsNullOrWhiteSpace(item.LoyaltyCardToken) && c.LoyaltyCardToken == item.LoyaltyCardToken.Trim()) ||
                 (!string.IsNullOrWhiteSpace(item.LoyaltyMemberCode) && string.Equals(c.LoyaltyMemberCode, item.LoyaltyMemberCode.Trim(), StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrWhiteSpace(normPhone) && c.NormalizedPhone == normPhone && string.Equals(c.Name.Trim(), trimmedName, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(normPhone) && string.Equals(c.NormalizedPhone ?? LoyaltyTokenHelper.NormalizePhone(c.Phone), normPhone, StringComparison.Ordinal)) ||
+                (string.IsNullOrWhiteSpace(normPhone) && string.IsNullOrWhiteSpace(c.Phone) && string.IsNullOrWhiteSpace(c.NormalizedPhone) && string.Equals(NormalizeCustomerName(c.Name), normName, StringComparison.Ordinal)) ||
                 (!string.IsNullOrWhiteSpace(item.Code) && string.Equals(c.Code, item.Code.Trim(), StringComparison.OrdinalIgnoreCase)));
 
             if (matched != null)

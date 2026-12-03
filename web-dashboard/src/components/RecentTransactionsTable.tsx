@@ -1,7 +1,16 @@
 import React, { useState, useMemo } from 'react';
 import { Copy, Check, FileText, ChevronRight, Box } from 'lucide-react';
 import { TransactionDetail } from './TransactionModal';
-import { localizeTxType, localizeTxStatus, localizeUnit, localizeWarehouse } from '../lib/localeHelpers';
+import {
+  localizeTxType,
+  localizeTxStatus,
+  localizeUnit,
+  formatMovementOperatorDisplay,
+  isOutboundMovement,
+  resolveMovementDisplayRoute
+} from '../lib/localeHelpers';
+import { getTranslation } from '../lib/i18n';
+import { formatLatinNumber, toLatinDigits } from '../lib/formatters';
 import { formatMovementDate, extractMovementDate, parseDateSafely } from '../utils/dateFormatter';
 import { Product } from '../types/warehouse';
 import { getStoredProducts } from '../services/storageService';
@@ -63,71 +72,36 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
     return `SKU-${num.slice(-4) || '4647'}`;
   };
 
-  const getTypeStyle = (type: string) => {
+  const getTypeStyle = (type: string, rawType?: string, qty?: number) => {
     const t = (type || '').toLowerCase();
-    if (t === 'inbound' || t === 'in' || t === 'receipt') {
-      return {
-        background: 'rgba(16, 185, 129, 0.12)',
-        color: '#10b981',
-        border: '1px solid rgba(16, 185, 129, 0.3)'
-      };
+    const out = isOutboundMovement(type, rawType, qty);
+    if (out) {
+      return 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20';
     }
-    if (t === 'outbound' || t === 'out' || t === 'dispatch') {
-      return {
-        background: 'rgba(100, 116, 139, 0.12)',
-        color: 'var(--foreground)',
-        border: '1px solid var(--border)'
-      };
+    if (t === 'inbound' || t === 'in' || t === 'receipt') {
+      return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20';
     }
     if (t === 'transfer') {
-      return {
-        background: 'rgba(59, 130, 246, 0.12)',
-        color: '#3b82f6',
-        border: '1px solid rgba(59, 130, 246, 0.3)'
-      };
+      return 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20';
     }
-    return {
-      background: 'rgba(245, 158, 11, 0.12)',
-      color: '#f59e0b',
-      border: '1px solid rgba(245, 158, 11, 0.3)'
-    };
+    return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20';
   };
 
-  const getStatusStyle = (status: string) => {
+  const getStatusClass = (status: string) => {
     const s = (status || '').toLowerCase();
-    if (s === 'received' || s === 'completed') {
-      return {
-        background: 'rgba(16, 185, 129, 0.12)',
-        color: '#10b981',
-        border: '1px solid rgba(16, 185, 129, 0.3)'
-      };
+    if (s === 'received' || s === 'completed' || s === 'openingbalance') {
+      return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20';
     }
     if (s === 'dispatched' || s === 'shipped') {
-      return {
-        background: 'rgba(100, 116, 139, 0.12)',
-        color: 'var(--foreground)',
-        border: '1px solid var(--border)'
-      };
+      return 'bg-primary/10 text-primary border border-primary/20';
     }
     if (s === 'pending') {
-      return {
-        background: 'rgba(245, 158, 11, 0.12)',
-        color: '#f59e0b',
-        border: '1px solid rgba(245, 158, 11, 0.3)'
-      };
+      return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20';
     }
     if (s === 'cancelled') {
-      return {
-        background: 'rgba(239, 68, 68, 0.12)',
-        color: '#ef4444',
-        border: '1px solid rgba(239, 68, 68, 0.3)'
-      };
+      return 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20';
     }
-    return {
-      background: 'var(--muted)',
-      color: 'var(--muted-foreground)',
-      border: '1px solid var(--border)'
-    };
+    return 'bg-muted text-muted-foreground border border-border';
   };
 
   const sortedTransactions = useMemo(() => {
@@ -144,101 +118,54 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
   const paginatedTransactions = sortedTransactions.slice(startIdx, startIdx + pageSize);
 
   return (
-    <div 
-      className="transactions-table-card" 
-      style={{
-        background: 'var(--card)',
-        border: '1px solid var(--border)',
-        borderRadius: '12px',
-        padding: '16px 16px 20px 16px',
-        marginTop: '1.25rem',
-        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)'
-      }}
+    <div
+      className="transactions-table-card rounded-2xl bg-card border border-border p-4 mt-5 shadow-2xs"
     >
       {/* Table Header */}
-      <div 
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: '14px',
-          flexWrap: 'wrap',
-          gap: '10px'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <div 
-            style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '8px',
-              background: 'rgba(37, 99, 235, 0.08)',
-              color: 'var(--primary)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0
-            }}
-          >
+      <div className="flex items-center justify-between mb-3.5 flex-wrap gap-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
             <FileText size={18} />
           </div>
           <div>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--foreground)', margin: 0, lineHeight: 1.2 }}>
-              {isAr ? 'أحدث حركات المخزون والعمليات التشغيلية' : 'Recent Stock Transactions & Audit Ledger'}
+            <h3 className="text-sm font-bold text-foreground m-0 leading-snug">
+              {getTranslation(lang, 'inventoryMovements.title')}
             </h3>
-            <span style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}>
-              {isAr ? 'سجل رقابي موثق لحركات الإدخال، الصرف، والمناقلة الفورية' : 'Live operational audit trail for inbound, outbound and warehouse transfers'}
+            <span className="text-[11px] text-muted-foreground">
+              {getTranslation(lang, 'inventoryMovements.subtitle')}
             </span>
           </div>
         </div>
 
-        <span 
-          style={{
-            fontSize: '11px',
-            fontWeight: 600,
-            color: 'var(--muted-foreground)',
-            background: 'var(--muted)',
-            border: '1px solid var(--border)',
-            padding: '4px 10px',
-            borderRadius: '6px'
-          }}
-        >
-          {transactions.length} {isAr ? 'حركة مسجلة' : 'records logged'}
+        <span className="text-[11px] font-semibold text-muted-foreground bg-muted border border-border px-2.5 py-1 rounded-lg tabular-nums">
+          {formatLatinNumber(transactions.length)} {getTranslation(lang, 'inventoryMovements.recordsLogged')}
         </span>
       </div>
 
-      {/* Table Container - No fixed height constraints */}
-      <div className="table-wrapper" style={{ width: '100%', overflowX: 'auto', minHeight: 'auto' }}>
-        <table 
-          className="logistock-table table-clean" 
-          style={{
-            width: '100%',
-            borderCollapse: 'separate',
-            borderSpacing: 0,
-            textAlign: 'start'
-          }}
-        >
+      {/* Table Container - Fits 100% standard desktop width */}
+      <div className="w-full overflow-x-auto lg:overflow-x-visible">
+        <table className="w-full border-collapse text-start text-xs">
           <thead>
-            <tr>
-              <th>{isAr ? 'رقم الإذن' : 'Transaction ID'}</th>
-              <th>{isAr ? 'التوقيت' : 'Date & Time'}</th>
-              <th>{isAr ? 'رمز الصنف' : 'Item Code'}</th>
-              <th style={{ minWidth: '180px' }}>{isAr ? 'اسم المنتج' : 'Product Name'}</th>
-              <th>{isAr ? 'نوع الحركة' : 'Type'}</th>
-              <th>{isAr ? 'المسار (من إلى)' : 'Route (From / To)'}</th>
-              <th>{isAr ? 'الكمية' : 'Quantity'}</th>
-              <th>{isAr ? 'الحالة' : 'Status'}</th>
-              <th>{isAr ? 'المنفّذ' : 'Handled By'}</th>
-              <th style={{ width: '28px' }}></th>
+            <tr className="bg-muted/60 border-b border-border text-[11px] font-bold text-muted-foreground">
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'رقم الإذن' : 'Ref ID'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'التوقيت' : 'Date'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'رمز الصنف' : 'SKU'}</th>
+              <th className="px-2.5 py-2.5 text-start">{isAr ? 'اسم المنتج' : 'Product Name'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'نوع الحركة' : 'Type'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'المسار (من إلى)' : 'Route (From / To)'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'الكمية' : 'Qty'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'الحالة' : 'Status'}</th>
+              <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'المنفّذ' : 'By'}</th>
+              <th className="px-1.5 py-2.5 w-6"></th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-border/70">
             {transactions.length === 0 ? (
               <tr>
-                <td colSpan={10} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--muted-foreground)' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                    <Box size={28} style={{ color: 'var(--muted-foreground)', strokeWidth: 1.5 }} />
-                    <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--muted-foreground)' }}>
+                <td colSpan={10} className="text-center py-12 px-4 text-muted-foreground">
+                  <div className="flex flex-col items-center justify-center gap-2">
+                    <Box size={28} className="text-muted-foreground/70" strokeWidth={1.5} />
+                    <span className="text-xs font-medium text-muted-foreground">
                       {isAr ? 'لا توجد حركات مخزنية مسجلة لهذا اليوم' : 'No warehouse transactions recorded for today'}
                     </span>
                   </div>
@@ -246,23 +173,32 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
               </tr>
             ) : (
               paginatedTransactions.map((tx) => {
-                const formattedId = formatTxId(tx.id, (tx as any).movementNumber);
+                const formattedId = formatTxId(tx.id, tx.movementNumber);
                 const isCopied = copiedId === formattedId;
-                const typeStyle = getTypeStyle(tx.type);
-                const statusStyle = getStatusStyle(tx.status);
+                const typeClass = getTypeStyle(tx.type, tx.rawType, tx.qty);
+                const statusClass = getStatusClass(tx.status);
                 const skuCode = getResolvedSku(tx);
-                const prodName = tx.productName || (productsList.find(p => p.sku === skuCode)?.nameAr) || 'صنف مخزني';
+                const prodName = tx.productName || (productsList.find(p => p.sku === skuCode)?.nameAr) || (isAr ? 'صنف مخزني' : 'Inventory Item');
+                const outbound = isOutboundMovement(tx.type, tx.rawType, tx.qty);
+                const inbound = !outbound && ((tx.type || '').toLowerCase().includes('inbound') || tx.type === 'استلام' || tx.type === 'توريد' || (tx.qty || 0) > 0);
+                const absQty = Math.abs(Number(tx.qty) || 0);
+                const signedQtyText = outbound
+                  ? `-${formatLatinNumber(absQty)}`
+                  : inbound
+                    ? `+${formatLatinNumber(absQty)}`
+                    : formatLatinNumber(absQty);
+                const { fromLabel, toLabel } = resolveMovementDisplayRoute(tx, lang);
+                const operatorLabel = formatMovementOperatorDisplay(tx.operator, lang);
 
                 return (
                   <tr
                     key={tx.id}
                     onClick={() => onSelectTx(tx)}
-                    className="clickable-row"
-                    style={{ cursor: 'pointer', borderBottom: '1px solid var(--border)' }}
+                    className="clickable-row hover:bg-muted/40 transition-colors cursor-pointer"
                     title={isAr ? 'انقر لعرض تفاصيل الإيصال والمطابقة' : 'Click to view voucher receipt'}
                   >
-                    {/* 1. رقم الإذن (Transaction ID) with dir="ltr" to fix leading # symbol */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap' }} dir="ltr">
+                    {/* 1. Reference Badge (Compact with Copy) */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap" dir="ltr">
                       <button
                         type="button"
                         dir="ltr"
@@ -270,162 +206,94 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
                           e.stopPropagation();
                           handleCopyId(formattedId);
                         }}
-                        style={{
-                          fontFamily: 'monospace',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          color: 'var(--primary)',
-                          background: 'rgba(37, 99, 235, 0.08)',
-                          border: '1px solid rgba(37, 99, 235, 0.25)',
-                          borderRadius: '6px',
-                          padding: '3px 8px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease',
-                          direction: 'ltr'
-                        }}
-                        title={isAr ? 'انقر لنسخ رقم الإذن' : 'Click to copy Transaction ID'}
+                        className="inline-flex items-center gap-1 max-w-[150px] px-2 py-1 rounded-md bg-primary/10 border border-primary/20 text-primary text-[10.5px] font-bold tracking-wide cursor-pointer hover:bg-primary/15 transition-colors tabular-nums"
+                        title={`${formattedId} — ${getTranslation(lang, 'inventoryMovements.copyRefTooltip')}`}
                       >
-                        <span style={{ direction: 'ltr', unicodeBidi: 'embed' }}>{formattedId}</span>
+                        <span className="truncate" style={{ direction: 'ltr', unicodeBidi: 'embed' }}>
+                          {toLatinDigits(formattedId)}
+                        </span>
                         {isCopied ? (
-                          <Check size={12} color="#10b981" />
+                          <Check size={11} className="text-emerald-500 shrink-0" />
                         ) : (
-                          <Copy size={12} color="var(--muted-foreground)" />
+                          <Copy size={11} className="text-muted-foreground shrink-0" />
                         )}
                       </button>
                     </td>
 
-                    {/* 2. التوقيت (Date & Time) */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap', fontSize: '11.5px', color: 'var(--muted-foreground)', fontWeight: 500 }}>
+                    {/* 2. Date & Time */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap text-[11px] text-muted-foreground font-medium tabular-nums">
                       {formatMovementDate(tx.movementDate || tx.createdAt || tx.date || tx.timestamp, lang)}
                     </td>
 
-                    {/* 3. كود الصنف (SKU) - Bound to actual SKU */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap' }} dir="ltr">
-                      <span 
-                        style={{
-                          fontFamily: 'monospace',
-                          fontSize: '11.5px',
-                          fontWeight: 700,
-                          padding: '2px 8px',
-                          background: 'var(--muted)',
-                          borderRadius: '5px',
-                          color: 'var(--foreground)',
-                          border: '1px solid var(--border)',
-                          display: 'inline-block',
-                          userSelect: 'all'
-                        }}
-                      >
-                        {skuCode}
+                    {/* 3. SKU */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap" dir="ltr">
+                      <span className="inline-block px-2 py-0.5 rounded bg-muted border border-border text-foreground text-[11px] font-bold tracking-wide tabular-nums select-all">
+                        {toLatinDigits(skuCode)}
                       </span>
                     </td>
 
-                    {/* 4. اسم المنتج (Product Name) with adequate width, truncate & title Tooltip */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', minWidth: '180px', maxWidth: '300px' }}>
-                      <span 
-                        dir="auto" 
+                    {/* 4. Product Name */}
+                    <td className="px-2.5 py-2.5 align-middle max-w-[175px]">
+                      <span
+                        dir="auto"
                         title={prodName}
-                        style={{
-                          fontWeight: 600,
-                          fontSize: '13px',
-                          color: 'var(--foreground)',
-                          display: 'block',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis'
-                        }}
+                        className="block truncate font-semibold text-xs text-foreground"
                       >
                         {prodName}
                       </span>
                     </td>
 
-                    {/* 5. نوع الحركة (Type) */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                      <span 
-                        style={{
-                          padding: '2px 9px',
-                          borderRadius: '9999px',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          ...typeStyle
-                        }}
-                      >
-                        {localizeTxType(tx.type, lang)}
+                    {/* 5. Movement Type (Localized i18n) */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap">
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold whitespace-nowrap ${typeClass}`}>
+                        {localizeTxType(tx.type, lang, tx.rawType)}
                       </span>
                     </td>
 
-                    {/* 6. المسار (From / To) with Arabic warehouse name */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                      <div 
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          fontSize: '11.5px',
-                          color: 'var(--muted-foreground)'
-                        }}
-                        dir="auto"
-                      >
-                        <span style={{ fontWeight: 500, color: 'var(--foreground)' }}>
-                          {localizeWarehouse(tx.fromLocation || (isAr ? 'مورد معتمد' : 'Supplier'), lang)}
-                        </span>
-                        <span style={{ color: 'var(--muted-foreground)' }}>→</span>
-                        <span style={{ fontWeight: 500, color: 'var(--foreground)' }}>
-                          {localizeWarehouse(tx.toLocation || tx.location, lang)}
-                        </span>
+                    {/* 6. Directional Route (From -> To) */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" dir="auto">
+                        <span className="font-semibold text-foreground">{fromLabel}</span>
+                        <span className="text-muted-foreground">→</span>
+                        <span className="font-semibold text-foreground">{toLabel}</span>
                       </div>
                     </td>
 
-                    {/* 7. الكمية (Quantity) */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                      {(() => {
-                        const isOut = (tx.type || '').toLowerCase().includes('outbound') || tx.type === 'صرف';
-                        const isIn = (tx.type || '').toLowerCase().includes('inbound') || tx.type === 'استلام' || tx.type === 'توريد';
-                        const abs = Math.abs(Number(tx.qty) || 0);
-                        const displayQty = isOut ? `-${abs.toLocaleString()}` : isIn ? `+${abs.toLocaleString()}` : abs.toLocaleString();
-                        const color = isOut ? '#f43f5e' : isIn ? '#10b981' : 'var(--foreground)';
-                        return (
-                          <>
-                            <span style={{ fontWeight: 700, fontSize: '13px', color, fontVariantNumeric: 'tabular-nums' }}>
-                              {displayQty}
-                            </span>{' '}
-                            <span style={{ fontSize: '11px', color: 'var(--muted-foreground)', fontWeight: 600 }}>
-                              {localizeUnit(tx.unit, lang)}
-                            </span>
-                          </>
-                        );
-                      })()}
+                    {/* 7. Signed Quantity Badge (+Green / -Red) */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${
+                          outbound
+                            ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                            : inbound
+                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                              : 'bg-muted text-foreground border border-border'
+                        }`}
+                      >
+                        <span dir="ltr" className="tabular-nums font-extrabold">
+                          {signedQtyText}
+                        </span>
+                        <span className="text-[10.5px] font-semibold">
+                          {localizeUnit(tx.unit, lang)}
+                        </span>
+                      </span>
                     </td>
 
-                    {/* 8. الحالة (Status) */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                      <span 
-                        style={{
-                          padding: '2px 9px',
-                          borderRadius: '9999px',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          ...statusStyle
-                        }}
-                      >
+                    {/* 8. Status */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap">
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold whitespace-nowrap ${statusClass}`}>
                         {localizeTxStatus(tx.status, lang)}
                       </span>
                     </td>
 
-                    {/* 9. المنفّذ (Handled By) */}
-                    <td style={{ padding: '10px 12px', verticalAlign: 'middle', whiteSpace: 'nowrap', fontSize: '12px', fontWeight: 600, color: 'var(--foreground)' }}>
-                      {tx.operator || (isAr ? 'أمين المخزن' : 'Storekeeper')}
+                    {/* 9. Handled By (Resolved Full Name, never UUID/Email) */}
+                    <td className="px-2.5 py-2.5 align-middle whitespace-nowrap text-xs font-semibold text-foreground">
+                      <span dir="auto">{operatorLabel}</span>
                     </td>
 
-                    {/* Arrow Indicator */}
-                    <td style={{ padding: '10px 6px', verticalAlign: 'middle', textAlign: 'center', color: 'var(--muted-foreground)' }}>
-                      <ChevronRight size={14} className="rtl:rotate-180" />
+                    {/* 10. Expand Chevron */}
+                    <td className="px-1.5 py-2.5 align-middle text-center text-muted-foreground">
+                      <ChevronRight size={14} className="rtl:rotate-180 inline-block" />
                     </td>
                   </tr>
                 );

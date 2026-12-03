@@ -1752,6 +1752,17 @@ public class DiscountEngineService : IDiscountEngineService
         {
             var tenantId = _context.CurrentTenantId
                 ?? throw new ApplicationException("ERR_TENANT_REQUIRED");
+            var normInputName = Controllers.CustomersController.NormalizeCustomerName(trimmedName);
+            var existingPhoneless = await _context.Customers
+                .Where(c => c.TenantId == tenantId && c.IsActive && !c.IsDefaultCashCustomer && (c.Phone == null || c.Phone == ""))
+                .ToListAsync();
+            var matchedExisting = existingPhoneless.FirstOrDefault(c =>
+                string.Equals(Controllers.CustomersController.NormalizeCustomerName(c.Name), normInputName, StringComparison.Ordinal));
+            if (matchedExisting != null)
+            {
+                return matchedExisting;
+            }
+
             var customerCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.Customer);
             var loyaltyMemberCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard);
             var newCustomer = new Customer

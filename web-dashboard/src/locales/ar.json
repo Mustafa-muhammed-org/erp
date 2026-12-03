@@ -2921,5 +2921,52 @@
     "sentSuccess": "تم إرسال وصل التجهيز #{num} إلى طابعة المخزن.",
     "printWarning": "تم تسجيل الفاتورة بنجاح، لكن تعذر طباعة وصل التجهيز تلقائياً.",
     "saveFailed": "تعذر حفظ إعدادات وصل التجهيز على الخادم."
+  },
+  "customers": {
+    "openExistingProfileBtn": "فتح ملف العميل الموجود",
+    "digitalPassLabel": "بطاقة الولاء",
+    "phoneOptionalHint": "(اختياري)",
+    "duplicateBannerHint": "يمكنك فتح ملف العميل المسجل مسبقاً لمراجعة كشف الحساب أو تحديث بياناته:"
+  },
+  "inventoryMovements": {
+    "types": {
+      "inboundPurchaseReceipt": "استلام بضاعة واردة (شراء)",
+      "warehouseDispatchRelease": "صرف وتجهيز مخزني",
+      "salesInvoice": "فاتورة مبيعات",
+      "posSale": "مبيعات كاشير (POS)",
+      "openingBalance": "رصيد افتتاحي",
+      "salesReturn": "مرتجع مبيعات",
+      "purchaseCancellation": "إلغاء فاتورة شراء",
+      "transfer": "مناقلة مخزنية",
+      "transferOut": "إرسال مناقلة مخزنية",
+      "transferIn": "استلام مناقلة مخزنية",
+      "adjustmentSurplus": "تسوية مخزنية (زيادة)",
+      "adjustmentDeficit": "تسوية مخزنية (عجز)",
+      "inbound": "وارد",
+      "outbound": "صادر",
+      "adjustment": "تسوية",
+      "pending": "قيد التدقيق"
+    },
+    "routes": {
+      "salesCustomer": "عميل (مبيعات)",
+      "warehouseDispatch": "صرف وتجهيز",
+      "supplier": "مورد معتمد",
+      "salesReturnCustomer": "عميل (مرتجع)",
+      "openingBalance": "رصيد افتتاحي",
+      "purchaseCancelSupplier": "مورد (إلغاء شراء)"
+    },
+    "statuses": {
+      "received": "مكتمل",
+      "dispatched": "تم الصرف",
+      "openingBalance": "رصيد افتتاحي",
+      "pending": "قيد التدقيق",
+      "cancelled": "ملغي",
+      "inTransit": "في الطريق"
+    },
+    "systemOperator": "النظام",
+    "title": "أحدث حركات المخزون والعمليات التشغيلية",
+    "subtitle": "سجل رقابي موثق لحركات الإدخال، الصرف، والمناقلة الفورية",
+    "recordsLogged": "حركة مسجلة",
+    "copyRefTooltip": "انقر لنسخ رقم الإذن"
   }
 }

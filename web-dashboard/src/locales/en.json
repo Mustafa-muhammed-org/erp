@@ -2921,5 +2921,52 @@
     "sentSuccess": "Warehouse Prep Slip #{num} sent to printer.",
     "printWarning": "Sale recorded successfully, but automatic prep slip printing failed.",
     "saveFailed": "Could not save warehouse prep slip settings on the server."
+  },
+  "customers": {
+    "openExistingProfileBtn": "Open Existing Customer Profile",
+    "digitalPassLabel": "Loyalty Pass",
+    "phoneOptionalHint": "(Optional)",
+    "duplicateBannerHint": "You can open the existing customer's profile to view their statement or update details:"
+  },
+  "inventoryMovements": {
+    "types": {
+      "inboundPurchaseReceipt": "Inbound Purchase Receipt",
+      "warehouseDispatchRelease": "Warehouse Dispatch Release",
+      "salesInvoice": "Sales Invoice",
+      "posSale": "POS Sale",
+      "openingBalance": "Opening Balance",
+      "salesReturn": "Sales Return",
+      "purchaseCancellation": "Purchase Cancellation",
+      "transfer": "Transfer",
+      "transferOut": "Transfer Out",
+      "transferIn": "Transfer In",
+      "adjustmentSurplus": "Stock Adjustment (Surplus)",
+      "adjustmentDeficit": "Stock Adjustment (Deficit)",
+      "inbound": "Inbound",
+      "outbound": "Outbound",
+      "adjustment": "Adjustment",
+      "pending": "Pending"
+    },
+    "routes": {
+      "salesCustomer": "Customer (Sales)",
+      "warehouseDispatch": "Warehouse Dispatch",
+      "supplier": "Supplier",
+      "salesReturnCustomer": "Customer (Return)",
+      "openingBalance": "Opening Balance",
+      "purchaseCancelSupplier": "Supplier (Cancel)"
+    },
+    "statuses": {
+      "received": "Completed",
+      "dispatched": "Dispatched",
+      "openingBalance": "Opening Balance",
+      "pending": "Pending",
+      "cancelled": "Cancelled",
+      "inTransit": "In Transit"
+    },
+    "systemOperator": "System",
+    "title": "Recent Stock Transactions & Audit Ledger",
+    "subtitle": "Live operational audit trail for inbound, outbound and warehouse transfers",
+    "recordsLogged": "records logged",
+    "copyRefTooltip": "Click to copy reference ID"
   }
 }

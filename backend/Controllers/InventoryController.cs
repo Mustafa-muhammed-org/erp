@@ -476,8 +476,30 @@ public class InventoryController : ControllerBase
 
         var canViewCost = ProductsController.HasCostPricePermission(User);
         var warehouseNames = await _context.Warehouses
+            .IgnoreQueryFilters()
             .AsNoTracking()
+            .Where(w => w.TenantId == branchAccess.TenantId)
             .ToDictionaryAsync(w => w.Id, w => w.Name);
+
+        var tenantUsers = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.TenantId == branchAccess.TenantId)
+            .Select(u => new { u.Id, u.Username, u.Email, u.FullName })
+            .ToListAsync();
+
+        var userFullNameLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in tenantUsers)
+        {
+            var displayName = !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName.Trim() : null;
+            if (string.IsNullOrWhiteSpace(displayName)) continue;
+
+            userFullNameLookup[u.Id.ToString()] = displayName;
+            if (!string.IsNullOrWhiteSpace(u.Username))
+                userFullNameLookup[u.Username.Trim()] = displayName;
+            if (!string.IsNullOrWhiteSpace(u.Email))
+                userFullNameLookup[u.Email.Trim()] = displayName;
+        }
 
         var rows = new List<object>();
 
@@ -494,6 +516,8 @@ public class InventoryController : ControllerBase
             var normalizedType = NormalizeDashboardMovementType(m.MovementType);
             var isOpeningBalance = string.Equals(m.MovementType, "OpeningBalance", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(m.MovementType, "OPENING_BALANCE", StringComparison.OrdinalIgnoreCase);
+            var (resolvedFrom, resolvedTo) = ResolveMovementRoute(m.MovementType, normalizedType, fromName, toName);
+            var resolvedOperator = ResolveMovementOperatorDisplayName(m.CreatedBy, userFullNameLookup);
 
             if (m.Items.Count == 0)
             {
@@ -510,13 +534,13 @@ public class InventoryController : ControllerBase
                     unit = "قطعة",
                     unitCost = canViewCost ? (decimal?)0m : null,
                     location = toName ?? fromName ?? string.Empty,
-                    fromLocation = fromName ?? (normalizedType == "Inbound" ? (isOpeningBalance ? "رصيد افتتاحي / بضاعة أول المدة" : "مورد / إرجاع") : string.Empty),
-                    toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
+                    fromLocation = resolvedFrom,
+                    toLocation = resolvedTo,
                     status = isOpeningBalance ? "OpeningBalance" : (normalizedType == "Outbound" ? "Dispatched" : "Received"),
                     movementDate = utcDate,
                     createdAt = utcDate,
                     timestamp = utcDate,
-                    operatorName = m.CreatedBy ?? "System",
+                    operatorName = resolvedOperator,
                     referenceNo = m.ReferenceNumber,
                     notes = m.Notes
                 });
@@ -541,13 +565,13 @@ public class InventoryController : ControllerBase
                     unit = item.Product?.UnitOfMeasure ?? "قطعة",
                     unitCost = canViewCost ? (decimal?)item.UnitCost : null,
                     location = toName ?? fromName ?? string.Empty,
-                    fromLocation = fromName ?? (normalizedType == "Inbound" ? (isOpeningBalance ? "رصيد افتتاحي / بضاعة أول المدة" : "مورد / إرجاع") : string.Empty),
-                    toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
+                    fromLocation = resolvedFrom,
+                    toLocation = resolvedTo,
                     status = isOpeningBalance ? "OpeningBalance" : (normalizedType == "Outbound" ? "Dispatched" : "Received"),
                     movementDate = utcDate,
                     createdAt = utcDate,
                     timestamp = utcDate,
-                    operatorName = m.CreatedBy ?? "System",
+                    operatorName = resolvedOperator,
                     referenceNo = m.ReferenceNumber,
                     notes = m.Notes
                 });
@@ -1065,13 +1089,87 @@ public class InventoryController : ControllerBase
     public static string NormalizeDashboardMovementType(string? rawType)
     {
         var t = (rawType ?? string.Empty).Trim().ToUpperInvariant();
-        if (t is "INBOUND" or "IN" or "RECEIPT" or "INBOUND_PURCHASE" or "SALESRETURN" or "SALES_RETURN" or "ADJUSTMENT_IN" or "TRANSFERIN" or "TRANSFER_IN" or "OPENINGBALANCE" or "OPENING_BALANCE" or "OPENING_STOCK")
+        if (t is "INBOUND" or "IN" or "RECEIPT" or "INBOUND_PURCHASE" or "INBOUND_PURCHASE_RECEIPT" or "SALESRETURN" or "SALES_RETURN" or "ADJUSTMENT_IN" or "TRANSFERIN" or "TRANSFER_IN" or "OPENINGBALANCE" or "OPENING_BALANCE" or "OPENING_STOCK" or "STOCK ADJUSTMENT (SURPLUS)")
             return "Inbound";
-        if (t is "OUTBOUND" or "OUT" or "POS SALE" or "DISPATCH" or "SALE" or "ADJUSTMENT_OUT" or "TRANSFEROUT" or "TRANSFER_OUT")
+        if (t is "OUTBOUND" or "OUT" or "POS SALE" or "SALES INVOICE" or "WAREHOUSE DISPATCH RELEASE" or "DISPATCH" or "SALE" or "PURCHASE_CANCELLATION" or "ADJUSTMENT_OUT" or "TRANSFEROUT" or "TRANSFER_OUT" or "STOCK ADJUSTMENT (DEFICIT)")
             return "Outbound";
         if (t is "TRANSFER")
             return "Transfer";
+        if (t is "ADJUSTMENT")
+            return "Adjustment";
         return rawType ?? "Adjustment";
+    }
+
+    internal static (string FromLocation, string ToLocation) ResolveMovementRoute(
+        string? rawType,
+        string normalizedType,
+        string? fromWarehouseName,
+        string? toWarehouseName)
+    {
+        var rawUpper = (rawType ?? string.Empty).Trim().ToUpperInvariant();
+        var isOpeningBalance = rawUpper is "OPENINGBALANCE" or "OPENING_BALANCE" or "OPENING_STOCK";
+        var isDispatch = rawUpper is "WAREHOUSE DISPATCH RELEASE" or "DISPATCH";
+        var isSales = rawUpper is "SALES INVOICE" or "POS SALE" or "SALE";
+        var isSalesReturn = rawUpper is "SALESRETURN" or "SALES_RETURN";
+        var isPurchaseCancel = rawUpper is "PURCHASE_CANCELLATION";
+
+        if (string.Equals(normalizedType, "Outbound", StringComparison.OrdinalIgnoreCase))
+        {
+            var fromLoc = fromWarehouseName ?? toWarehouseName ?? string.Empty;
+            var toLoc = !string.IsNullOrWhiteSpace(toWarehouseName) && !string.Equals(toWarehouseName, fromLoc, StringComparison.OrdinalIgnoreCase)
+                ? toWarehouseName
+                : isDispatch
+                    ? "صرف وتجهيز"
+                    : isSales
+                        ? "عميل (مبيعات)"
+                        : isPurchaseCancel
+                            ? "مورد (إلغاء شراء)"
+                            : "عميل / صرف";
+            return (fromLoc, toLoc);
+        }
+
+        if (string.Equals(normalizedType, "Transfer", StringComparison.OrdinalIgnoreCase))
+        {
+            return (fromWarehouseName ?? string.Empty, toWarehouseName ?? string.Empty);
+        }
+
+        var inFrom = !string.IsNullOrWhiteSpace(fromWarehouseName) && !string.Equals(fromWarehouseName, toWarehouseName, StringComparison.OrdinalIgnoreCase)
+            ? fromWarehouseName
+            : isOpeningBalance
+                ? "رصيد افتتاحي / بضاعة أول المدة"
+                : isSalesReturn
+                    ? "عميل (مرتجع)"
+                    : "مورد معتمد";
+        var inTo = toWarehouseName ?? fromWarehouseName ?? string.Empty;
+        return (inFrom, inTo);
+    }
+
+    internal static string ResolveMovementOperatorDisplayName(
+        string? rawCreatedBy,
+        IReadOnlyDictionary<string, string> userLookup)
+    {
+        if (string.IsNullOrWhiteSpace(rawCreatedBy))
+        {
+            return "النظام";
+        }
+
+        var trimmed = rawCreatedBy.Trim();
+        if (string.Equals(trimmed, "System", StringComparison.OrdinalIgnoreCase))
+        {
+            return "النظام";
+        }
+
+        if (userLookup.TryGetValue(trimmed, out var matchedFullName) && !string.IsNullOrWhiteSpace(matchedFullName))
+        {
+            return matchedFullName;
+        }
+
+        if (Guid.TryParse(trimmed, out _) || trimmed.Contains('@'))
+        {
+            return "النظام";
+        }
+
+        return trimmed;
     }
 }
 

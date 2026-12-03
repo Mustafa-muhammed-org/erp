@@ -46,13 +46,15 @@ interface NewCustomerModalProps {
   onClose: () => void;
   lang?: 'en' | 'ar';
   onSubmit: (customer: CustomerData) => void;
+  onOpenExistingCustomer?: (customer: CustomerData) => void;
 }
 
 export default function NewCustomerModal({
   isOpen,
   onClose,
   lang = 'ar',
-  onSubmit
+  onSubmit,
+  onOpenExistingCustomer
 }: NewCustomerModalProps) {
   const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
   const isAr = localeKey === 'ar';
@@ -69,12 +71,14 @@ export default function NewCustomerModal({
   const [loyaltyTier, setLoyaltyTier] = useState<'BRONZE' | 'SILVER' | 'GOLD' | 'PLATINUM'>('BRONZE');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
+  const [duplicateCustomer, setDuplicateCustomer] = useState<CustomerData | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
     setFormError('');
+    setDuplicateCustomer(null);
     fetchNextSequencePreviews()
       .then((previews) => {
         if (cancelled) return;
@@ -89,17 +93,32 @@ export default function NewCustomerModal({
 
   if (!isOpen) return null;
 
+  const mapServerCustomer = (raw: any): CustomerData => {
+    const pts = Number(raw?.loyaltyPointsBalance ?? 0) || 0;
+    return {
+      id: String(raw?.id || ''),
+      code: toLatinDigits(String(raw?.code || '')),
+      name: String(raw?.name || ''),
+      phone: String(raw?.phone || ''),
+      normalizedPhone: String(raw?.normalizedPhone || ''),
+      city: city.trim(),
+      creditLimit: Number(raw?.creditLimit ?? 0) || 0,
+      currentBalance: Number(raw?.currentBalance ?? 0) || 0,
+      loyaltyTier: pts >= 5000 ? 'PLATINUM' : pts >= 2000 ? 'GOLD' : pts >= 500 ? 'SILVER' : 'BRONZE',
+      loyaltyPoints: pts,
+      loyaltyMemberCode: toLatinDigits(String(raw?.loyaltyMemberCode || '')),
+      loyaltyCardToken: String(raw?.loyaltyCardToken || '')
+    };
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setFormError('');
+    setDuplicateCustomer(null);
 
     if (!name.trim()) {
       setFormError(getTranslation(localeKey, 'errors.ERR.COMMON.ERR_CUSTOMER_NAME_REQUIRED'));
-      return;
-    }
-    if (!phone.trim()) {
-      setFormError(getTranslation(localeKey, 'errors.ERR_INVALID_PHONE_NUMBER'));
       return;
     }
 
@@ -116,7 +135,7 @@ export default function NewCustomerModal({
         },
         body: JSON.stringify({
           name: name.trim(),
-          phone: trimmedPhone,
+          phone: trimmedPhone || null,
           creditLimit: Math.max(0, Number(creditLimit) || 0),
           loyaltyPointsBalance: 0
         })
@@ -131,6 +150,9 @@ export default function NewCustomerModal({
           `errors.ERR.${domain}.${code}`,
           getTranslation(localeKey, `errors.${code}`, getTranslation(localeKey, 'errors.ERR.COMMON.ERR_UNKNOWN'))
         );
+        if (body?.existingCustomer?.id) {
+          setDuplicateCustomer(mapServerCustomer(body.existingCustomer));
+        }
         setFormError(msg);
         toast.error(msg);
         return;
@@ -141,7 +163,7 @@ export default function NewCustomerModal({
         code: toLatinDigits(String(body.code || autoCustomerCode)),
         name: String(body.name || name.trim()),
         phone: String(body.phone || trimmedPhone),
-        normalizedPhone: String(body.normalizedPhone || normalizeLoyaltyPhone(trimmedPhone)),
+        normalizedPhone: String(body.normalizedPhone || (trimmedPhone ? normalizeLoyaltyPhone(trimmedPhone) : '')),
         city: city.trim(),
         creditLimit: Number(body.creditLimit ?? creditLimit) || 0,
         currentBalance: Number(body.currentBalance ?? currentBalance) || 0,
@@ -218,11 +240,41 @@ export default function NewCustomerModal({
           {/* Hidden decoy to absorb browser autofill */}
           <input type="text" style={{ position: 'absolute', opacity: 0, height: 0, width: 0, pointerEvents: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="new-password" />
           <div className="p-5 overflow-y-auto max-h-[calc(92vh-125px)] space-y-3.5">
-            {/* Error Banner */}
+            {/* Error Banner with Duplicate Customer Quick Action */}
             {formError && (
-              <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-medium">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{formError}</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-medium">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold">{formError}</div>
+                    {duplicateCustomer && (
+                      <div className="text-[11px] text-foreground/80 flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold">{duplicateCustomer.name}</span>
+                        {duplicateCustomer.code && (
+                          <span dir="ltr" className="px-1.5 py-0.5 rounded bg-muted text-foreground font-mono text-[10px]">
+                            {duplicateCustomer.code}
+                          </span>
+                        )}
+                        {duplicateCustomer.phone && (
+                          <span dir="ltr" className="text-muted-foreground font-mono">
+                            {duplicateCustomer.phone}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {duplicateCustomer && onOpenExistingCustomer && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onOpenExistingCustomer(duplicateCustomer)}
+                    className="h-8 px-3 text-xs font-bold border-primary/40 text-primary bg-background hover:bg-primary/10 shrink-0"
+                  >
+                    {getTranslation(localeKey, 'customers.openExistingProfileBtn')}
+                  </Button>
+                )}
               </div>
             )}
 
@@ -262,15 +314,17 @@ export default function NewCustomerModal({
 
                     {/* Phone Number */}
                     <div className="space-y-1">
-                      <span className="text-[11px] font-semibold text-foreground/80 block">
-                        {isAr ? 'رقم الهاتف' : 'Phone Number'} *
+                      <span className="text-[11px] font-semibold text-foreground/80 flex items-center justify-between">
+                        <span>{isAr ? 'رقم الهاتف' : 'Phone Number'}</span>
+                        <span className="text-[10px] font-normal text-muted-foreground">
+                          {getTranslation(localeKey, 'customers.phoneOptionalHint')}
+                        </span>
                       </span>
                       <div className="relative">
                         <Input
                           name="crm_dispatch_contact_seq"
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
-                          required
                           readOnly
                           onFocus={(e) => e.target.removeAttribute('readonly')}
                           autoComplete="one-time-code"

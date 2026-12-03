@@ -1,7 +1,14 @@
 import React from 'react';
 import { X, CheckCircle, Clock, MapPin, Package, ArrowRight, Printer, Barcode } from 'lucide-react';
 import BarcodeSvg from './BarcodeSvg';
-import { localizeTxType, localizeTxStatus, localizeUnit, localizeWarehouse } from '../lib/localeHelpers';
+import {
+  localizeTxType,
+  localizeTxStatus,
+  localizeUnit,
+  formatMovementOperatorDisplay,
+  isOutboundMovement,
+  resolveMovementDisplayRoute
+} from '../lib/localeHelpers';
 import { formatMovementDate } from '../utils/dateFormatter';
 import { ModalBackdropPortal } from './ui/dialog';
 
@@ -63,7 +70,7 @@ export default function TransactionModal({ transaction, onClose, lang }: Transac
               <div className="tx-sub-meta">
                 <span>SKU: <strong dir="ltr" style={{ fontFamily: 'monospace' }}>{transaction.sku}</strong></span>
                 <span className="meta-bullet">•</span>
-                <span>{localizeTxType(transaction.type, lang)}</span>
+                <span>{localizeTxType(transaction.type, lang, transaction.rawType)}</span>
               </div>
             </div>
             <div className="tx-barcode-preview">
@@ -74,17 +81,18 @@ export default function TransactionModal({ transaction, onClose, lang }: Transac
           <div className="tx-details-grid">
             <div className="detail-field">
               <label>{isAr ? 'الكمية المنفذة' : 'Executed Quantity'}</label>
-              <strong className="qty-highlight">
-                {(transaction.type === 'Outbound' ? '-' : transaction.type === 'Inbound' ? '+' : '') + Math.abs(transaction.qty).toLocaleString()} {localizeUnit(transaction.unit, lang)}
+              <strong className="qty-highlight" dir="ltr">
+                {(isOutboundMovement(transaction.type, transaction.rawType, transaction.qty) ? '-' : '+') + Math.abs(transaction.qty).toLocaleString('en-US')} {localizeUnit(transaction.unit, lang)}
               </strong>
             </div>
 
             <div className="detail-field">
               <label>{isAr ? 'مسار الحركة (المصدر -> الوجهة)' : 'Route (From -> To)'}</label>
-              <strong>
-                {transaction.fromLocation && transaction.toLocation
-                  ? `${localizeWarehouse(transaction.fromLocation, lang)} -> ${localizeWarehouse(transaction.toLocation, lang)}`
-                  : localizeWarehouse(transaction.location, lang)}
+              <strong dir="auto">
+                {(() => {
+                  const route = resolveMovementDisplayRoute(transaction, lang);
+                  return `${route.fromLabel} → ${route.toLabel}`;
+                })()}
               </strong>
             </div>
 
@@ -95,12 +103,12 @@ export default function TransactionModal({ transaction, onClose, lang }: Transac
 
             <div className="detail-field">
               <label>{isAr ? 'المسؤول الميداني' : 'Operator'}</label>
-              <span>{transaction.operator || (isAr ? 'أمين المخزن المناوب' : 'Duty Storekeeper')}</span>
+              <span>{formatMovementOperatorDisplay(transaction.operator, lang)}</span>
             </div>
 
             <div className="detail-field">
               <label>{isAr ? 'رقم الإذن / المرجع' : 'Reference Voucher'}</label>
-              <span className="barcode-mono">VCH-2026-9041</span>
+              <span className="barcode-mono">{transaction.referenceNo || transaction.id}</span>
             </div>
 
             <div className="detail-field">

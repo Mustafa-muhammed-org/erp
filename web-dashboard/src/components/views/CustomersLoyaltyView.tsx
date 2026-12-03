@@ -24,7 +24,7 @@ import {
 } from '../../services/treasuryService';
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
+import { formatLatinDateTime, formatLatinNumber, toLatinDigits } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { Switch } from '../ui/switch';
 import { toast } from 'sonner';
@@ -886,15 +886,15 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
             <table className="custom-data-table">
               <thead>
                 <tr>
-                  <th>{isAr ? 'كود العميل' : 'Customer Code'}</th>
-                  <th>{isAr ? 'اسم العميل' : 'Customer Name'}</th>
-                  <th>{isAr ? 'الهاتف والمدينة' : 'Phone & Location'}</th>
-                  <th>{isAr ? 'فئة الولاء' : 'Loyalty Tier'}</th>
-                  <th>{lTr('pointsBalanceCol')}</th>
-                  <th>{lTr('currencyEquivalentCol')}</th>
-                  <th>{isAr ? 'الحد الائتماني' : 'Credit Limit'}</th>
-                  <th>{isAr ? 'الرصيد المستحق (الدين)' : 'Outstanding Debt'}</th>
-                  <th>{getTranslation(lang, 'ui.common.actions')}</th>
+                  <th className="whitespace-nowrap min-w-[115px]">{isAr ? 'كود العميل' : 'Customer Code'}</th>
+                  <th className="whitespace-nowrap min-w-[140px]">{isAr ? 'اسم العميل' : 'Customer Name'}</th>
+                  <th className="whitespace-nowrap">{isAr ? 'الهاتف والمدينة' : 'Phone & Location'}</th>
+                  <th className="whitespace-nowrap">{isAr ? 'فئة الولاء' : 'Loyalty Tier'}</th>
+                  <th className="whitespace-nowrap">{lTr('pointsBalanceCol')}</th>
+                  <th className="whitespace-nowrap">{lTr('currencyEquivalentCol')}</th>
+                  <th className="whitespace-nowrap">{isAr ? 'الحد الائتماني' : 'Credit Limit'}</th>
+                  <th className="whitespace-nowrap">{isAr ? 'الرصيد المستحق (الدين)' : 'Outstanding Debt'}</th>
+                  <th className="whitespace-nowrap min-w-[260px]">{getTranslation(lang, 'ui.common.actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -910,21 +910,25 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                     const eqVal = calculateLoyaltyCurrencyEquivalent(pts, loyaltySettings);
                     return (
                       <tr key={c.id}>
-                        <td className="font-mono font-bold text-primary" dir="ltr">
-                          <div>{c.code}</div>
+                        <td className="font-bold text-primary whitespace-nowrap min-w-[115px]" dir="ltr">
+                          <div className="whitespace-nowrap tabular-nums">{toLatinDigits(c.code)}</div>
                           {!c.isDefaultCashCustomer && c.loyaltyMemberCode && (
-                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-bold">
-                              {c.loyaltyMemberCode}
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-bold whitespace-nowrap tabular-nums">
+                              {toLatinDigits(c.loyaltyMemberCode)}
                             </span>
                           )}
                         </td>
-                        <td className="font-bold text-foreground text-sm"><span dir="auto">{c.name}</span></td>
-                        <td>
-                          <span className="block text-xs text-foreground font-semibold font-mono tabular-nums" dir="ltr">{c.phone}</span>
-                          <span dir="auto" className="text-xs text-muted-foreground">{c.city}</span>
+                        <td className="font-bold text-foreground text-sm min-w-[140px] whitespace-nowrap">
+                          <span dir="auto" className="whitespace-nowrap">{c.name}</span>
                         </td>
-                        <td>
-                          <span className={`status-pill ${
+                        <td className="whitespace-nowrap">
+                          <span className="block text-xs text-foreground font-semibold tabular-nums whitespace-nowrap" dir="ltr">
+                            {c.phone && c.phone !== '—' ? toLatinDigits(c.phone) : '—'}
+                          </span>
+                          <span dir="auto" className="text-xs text-muted-foreground whitespace-nowrap">{c.city}</span>
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <span className={`status-pill whitespace-nowrap ${
                             c.loyaltyTier === 'PLATINUM' ? 'indigo' :
                             c.loyaltyTier === 'GOLD' ? 'amber' :
                             c.loyaltyTier === 'SILVER' ? 'slate' : 'purple'
@@ -933,19 +937,22 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                             <span>{c.loyaltyTier}</span>
                           </span>
                         </td>
-                        <td className="font-extrabold text-amber-600 dark:text-amber-400 font-mono tabular-nums" dir="ltr">
-                          {pts.toLocaleString('en-US')} {lTr('pointsUnit')}
+                        <td className="font-extrabold text-amber-600 dark:text-amber-400 tabular-nums whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                            <span dir="ltr">{formatLatinNumber(pts)}</span>
+                            <span>{lTr('pointsUnit')}</span>
+                          </span>
                         </td>
-                        <td className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums" dir="ltr">
+                        <td className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap" dir="ltr">
                           {formatMoney(eqVal)}
                         </td>
-                        <td className="text-xs text-muted-foreground font-semibold font-mono tabular-nums" dir="ltr">
+                        <td className="text-xs text-muted-foreground font-semibold tabular-nums whitespace-nowrap" dir="ltr">
                           {formatMoney(c.creditLimit)}
                         </td>
-                        <td>
+                        <td className="whitespace-nowrap">
                           {c.currentBalance < 0 ? (
-                            <div className="flex flex-col items-start gap-0.5">
-                              <strong className="text-sm font-mono tabular-nums text-emerald-600 dark:text-emerald-400" dir="ltr">
+                            <div className="flex flex-col items-start gap-0.5 whitespace-nowrap">
+                              <strong className="text-sm tabular-nums text-emerald-600 dark:text-emerald-400" dir="ltr">
                                 {formatMoney(Math.abs(c.currentBalance))}
                               </strong>
                               <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
@@ -953,83 +960,103 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
                               </span>
                             </div>
                           ) : (
-                            <strong className={`text-sm font-mono tabular-nums ${c.currentBalance > 0 ? 'text-destructive' : 'text-emerald-500'}`} dir="ltr">
+                            <strong className={`text-sm tabular-nums whitespace-nowrap ${c.currentBalance > 0 ? 'text-destructive' : 'text-emerald-500'}`} dir="ltr">
                               {formatMoney(c.currentBalance)}
                             </strong>
                           )}
                         </td>
                         <td>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {!c.isDefaultCashCustomer && (
+                          <div className="flex flex-col gap-1.5">
+                            {/* Top Row: Receipt, Statement, Points Log, QR */}
+                            <div className="flex items-center gap-1.5 flex-nowrap">
+                              {!c.isDefaultCashCustomer && (
+                                <button
+                                  type="button"
+                                  data-testid={`customer-receipt-btn-${c.id}`}
+                                  className="btn-clean-primary whitespace-nowrap shrink-0"
+                                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                                  onClick={() => openReceiptForCustomer(c)}
+                                >
+                                  <ArrowDownLeft size={13} />
+                                  <span>{getTranslation(lang, 'finance.customerReceiptActionBtn')}</span>
+                                </button>
+                              )}
+                              {!c.isDefaultCashCustomer && (
+                                <button
+                                  type="button"
+                                  data-testid={`customer-statement-btn-${c.id}`}
+                                  className="btn-clean-secondary whitespace-nowrap shrink-0"
+                                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                                  onClick={() => openCustomerStatement(c)}
+                                >
+                                  <FileText size={13} />
+                                  <span>{getTranslation(lang, 'finance.customerStatementBtn')}</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                data-testid={`customer-receipt-btn-${c.id}`}
-                                className="btn-clean-primary"
+                                className="btn-clean-secondary whitespace-nowrap shrink-0"
                                 style={{ padding: '4px 10px', fontSize: '11px' }}
-                                onClick={() => openReceiptForCustomer(c)}
+                                onClick={() => handleOpenCustomerHistory(c.id)}
                               >
-                                <ArrowDownLeft size={13} />
-                                <span>{getTranslation(lang, 'finance.customerReceiptActionBtn')}</span>
+                                <History size={13} />
+                                <span>{lTr('viewHistoryBtn')}</span>
                               </button>
-                            )}
+                              {!c.isDefaultCashCustomer && c.loyaltyCardToken && (
+                                <button
+                                  type="button"
+                                  className="btn-clean-secondary whitespace-nowrap shrink-0"
+                                  style={{ padding: '4px 8px', fontSize: '11px' }}
+                                  title={getTranslation(lang, 'ui.digitalWallet.cardModalBtn')}
+                                  onClick={() => setDigitalCardTarget(c)}
+                                >
+                                  <QrCode size={13} />
+                                  <span>QR</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Bottom Row: Reset PIN, Digital Loyalty Pass, Adjust Points */}
                             {!c.isDefaultCashCustomer && (
-                              <button
-                                type="button"
-                                data-testid={`customer-statement-btn-${c.id}`}
-                                className="btn-clean-secondary"
-                                style={{ padding: '4px 10px', fontSize: '11px' }}
-                                onClick={() => openCustomerStatement(c)}
-                              >
-                                <FileText size={13} />
-                                <span>{getTranslation(lang, 'finance.customerStatementBtn')}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn-clean-secondary"
-                              style={{ padding: '4px 10px', fontSize: '11px' }}
-                              onClick={() => handleOpenCustomerHistory(c.id)}
-                            >
-                              <History size={13} />
-                              <span>{lTr('viewHistoryBtn')}</span>
-                            </button>
-                            {!c.isDefaultCashCustomer && c.loyaltyCardToken && (
-                              <button
-                                type="button"
-                                className="btn-clean-secondary"
-                                style={{ padding: '4px 8px', fontSize: '11px' }}
-                                title={getTranslation(lang, 'ui.digitalWallet.cardModalBtn')}
-                                onClick={() => setDigitalCardTarget(c)}
-                              >
-                                <QrCode size={13} />
-                              </button>
-                            )}
-                            {!c.isDefaultCashCustomer && (
-                              <button
-                                type="button"
-                                disabled={resettingPinId === c.id}
-                                className="btn-clean-secondary"
-                                style={{ padding: '4px 10px', fontSize: '11px' }}
-                                onClick={() => handleResetCustomerPin(c)}
-                              >
-                                <KeyRound size={13} />
-                                <span>{lTr('resetPinBtn')}</span>
-                              </button>
-                            )}
-                            {!c.isDefaultCashCustomer && (
-                              <button
-                                type="button"
-                                className="btn-clean-secondary"
-                                style={{ padding: '4px 8px', fontSize: '11px' }}
-                                title={lTr('adjustPointsBtn')}
-                                onClick={() => {
-                                  setAdjustTarget(c);
-                                  setAdjustPointsInput('');
-                                  setAdjustNotes('');
-                                }}
-                              >
-                                <SlidersHorizontal size={13} />
-                              </button>
+                              <div className="flex items-center gap-1.5 flex-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={resettingPinId === c.id}
+                                  className="btn-clean-secondary whitespace-nowrap shrink-0"
+                                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                                  onClick={() => handleResetCustomerPin(c)}
+                                >
+                                  <KeyRound size={13} />
+                                  <span>{lTr('resetPinBtn')}</span>
+                                </button>
+                                {c.loyaltyCardToken && (
+                                  <button
+                                    type="button"
+                                    className="btn-clean-secondary whitespace-nowrap shrink-0"
+                                    style={{ padding: '4px 9px', fontSize: '11px' }}
+                                    title={getTranslation(lang, 'ui.digitalWallet.cardModalBtn')}
+                                    aria-label={getTranslation(lang, 'ui.digitalWallet.cardModalBtn')}
+                                    onClick={() => setDigitalCardTarget(c)}
+                                  >
+                                    <CreditCard size={13} />
+                                    <span>{getTranslation(lang, 'customers.digitalPassLabel')}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn-clean-secondary whitespace-nowrap shrink-0"
+                                  style={{ padding: '4px 8px', fontSize: '11px' }}
+                                  title={lTr('adjustPointsBtn')}
+                                  aria-label={lTr('adjustPointsBtn')}
+                                  onClick={() => {
+                                    setAdjustTarget(c);
+                                    setAdjustPointsInput('');
+                                    setAdjustNotes('');
+                                  }}
+                                >
+                                  <SlidersHorizontal size={13} />
+                                </button>
+                              </div>
                             )}
                           </div>
                         </td>
@@ -1181,6 +1208,19 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
         isOpen={isNewCustomerModalOpen}
         onClose={() => setIsNewCustomerModalOpen(false)}
         lang={lang}
+        onOpenExistingCustomer={(existing) => {
+          const matchedRecord = customers.find(c => c.id === existing.id) || {
+            ...existing,
+            loyaltyPointsBalance: existing.loyaltyPoints
+          };
+          setCustomers(prev => {
+            const exists = prev.some(c => c.id === matchedRecord.id);
+            return exists ? prev : [matchedRecord, ...prev];
+          });
+          setSearchQuery(matchedRecord.code || matchedRecord.name);
+          setIsNewCustomerModalOpen(false);
+          openCustomerStatement(matchedRecord);
+        }}
         onSubmit={(newCustomer) => {
           const next = [newCustomer, ...customers.filter(c => c.id !== newCustomer.id)];
           setCustomers(next);

@@ -152,7 +152,10 @@
       }
     },
     "CUSTOMER": {
-      "CREDIT_LIMIT_EXCEEDED": "This invoice exceeds the customer credit limit"
+      "CREDIT_LIMIT_EXCEEDED": "This invoice exceeds the customer credit limit",
+      "ERR_CUSTOMER_PHONE_EXISTS": "This phone number is already registered to another customer",
+      "ERR_CUSTOMER_NAME_EXISTS": "A customer with the same name already exists; please enter a phone number to distinguish or open the existing customer profile",
+      "ERR_CUSTOMER_NOT_FOUND": "The requested customer record was not found."
     },
     "SALES": {
       "QUOTATION_NOT_FOUND": "Requested quotation was not found",
