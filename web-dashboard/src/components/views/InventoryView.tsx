@@ -40,6 +40,7 @@ interface InventoryViewProps {
   selectedWarehouseId?: string;
   onSelectWarehouse?: (warehouseId: string) => void;
   onEditWarehouse?: (warehouseId: string) => void;
+  onOpenOpeningBalance?: () => void;
   warehouses?: Warehouse[];
 }
 
@@ -57,6 +58,7 @@ export default function InventoryView({
   selectedWarehouseId = 'ALL',
   onSelectWarehouse,
   onEditWarehouse,
+  onOpenOpeningBalance,
   warehouses = []
 }: InventoryViewProps) {
   const isAr = lang === 'ar';
@@ -66,6 +68,7 @@ export default function InventoryView({
     canViewPrices,
     canViewValuation,
     canBulkImportCatalog,
+    canManageOpeningBalance,
     isSuperAdmin,
     role,
     currentUser
@@ -638,6 +641,17 @@ export default function InventoryView({
                 >
                   <Upload size={15} />
                   <span>{getTranslation(lang, 'bulkImport.buttonLabel')}</span>
+                </button>
+              )}
+              {canManageOpeningBalance && onOpenOpeningBalance && (
+                <button
+                  type="button"
+                  className="btn-secondary-flat"
+                  onClick={onOpenOpeningBalance}
+                  title={getTranslation(lang, 'openingBalance.buttonLabel')}
+                >
+                  <Layers size={15} />
+                  <span>{getTranslation(lang, 'openingBalance.buttonLabel')}</span>
                 </button>
               )}
             </>

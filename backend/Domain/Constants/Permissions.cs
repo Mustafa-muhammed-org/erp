@@ -81,6 +81,7 @@ public static class Permissions
         public const string StockCountsManage = "inventory.stock_counts.manage";
         public const string WarehousesManage = "inventory.warehouses.manage";
         public const string ReceivingManage = "inventory.receiving.manage";
+        public const string OpeningBalanceManage = "inventory.opening_balance.manage";
         public const string SerialsView = "inventory.serials.view";
         public const string SerialsManage = "inventory.serials.manage";
     }
@@ -205,6 +206,7 @@ public static class Permissions
             Inventory.StockCountsManage,
             Inventory.WarehousesManage,
             Inventory.ReceivingManage,
+            Inventory.OpeningBalanceManage,
             Warehouses.Manage,
             Inventory.SerialsView,
             Inventory.SerialsManage,

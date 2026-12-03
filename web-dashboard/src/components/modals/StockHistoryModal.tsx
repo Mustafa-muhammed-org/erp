@@ -107,7 +107,8 @@ export default function StockHistoryModal({
                       <td style={{ fontFamily: 'monospace', color: '#64748b' }}>{tx.id.startsWith('#') ? tx.id : `#${tx.id}`}</td>
                       <td>
                         <span className={`tx-type-badge tx-type-${(tx.type || 'inbound').toLowerCase()}`}>
-                          {tx.type === 'Inbound' ? (isAr ? 'وارد' : 'Inbound') :
+                          {tx.rawType?.toLowerCase() === 'openingbalance' ? (isAr ? 'رصيد افتتاحي' : 'Opening Balance') :
+                           tx.type === 'Inbound' ? (isAr ? 'وارد' : 'Inbound') :
                            tx.type === 'Outbound' ? (isAr ? 'صادر' : 'Outbound') :
                            tx.type === 'Transfer' ? (isAr ? 'تحويل' : 'Transfer') :
                            tx.type === 'Adjustment' ? (isAr ? 'تسوية' : 'Adjustment') : tx.type}

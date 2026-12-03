@@ -94,6 +94,7 @@ import EditWarehouseModal from './components/modals/EditWarehouseModal';
 import QuickExpenseModal from './components/modals/QuickExpenseModal';
 import { QuickOperationsBar } from './components/QuickOperationsBar';
 import InventoryView from './components/views/InventoryView';
+import OpeningBalanceView from './components/views/OpeningBalanceView';
 import ForbiddenView from './components/views/ForbiddenView';
 import InvoicesView from './components/views/InvoicesView';
 import SalesInvoicesView from './components/views/SalesInvoicesView';
@@ -227,6 +228,7 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
   'Serial & Warranty Tracking': { ar: 'الأرقام التسلسلية والضمان', en: 'Serial & Warranty Tracking' },
   'Transfers & In-Transit': { ar: 'المناقلات المخزنية', en: 'Stock Transfers' },
   'Stock Counts': { ar: 'الجرد والتسويات', en: 'Audits & Adjustments' },
+  'Opening Balance': { ar: 'الرصيد الافتتاحي', en: 'Opening Balance' },
   'Warehouses & Racks': { ar: 'المستودعات والرفوف', en: 'Warehouses & Racks' },
   'Finance & Treasury': { ar: 'الصناديق والبنوك', en: 'Cash & Banks' },
   'Operational Expenses': { ar: 'المصروفات التشغيلية', en: 'Operational Expenses' },
@@ -749,7 +751,7 @@ function DashboardApp() {
       setExpandedGroups(prev => ({ ...prev, sales: true }));
     } else if (['Purchases & POs', 'Purchase Orders', 'Suppliers', 'Purchase Returns'].includes(activeNav)) {
       setExpandedGroups(prev => ({ ...prev, purchases: true }));
-    } else if (['Inventory & Items', 'Transfers & In-Transit', 'Stock Counts', 'Warehouses & Racks', 'Dispatch Queue', 'Serial & Warranty Tracking'].includes(activeNav)) {
+    } else if (['Inventory & Items', 'Transfers & In-Transit', 'Stock Counts', 'Opening Balance', 'Warehouses & Racks', 'Dispatch Queue', 'Serial & Warranty Tracking'].includes(activeNav)) {
       setExpandedGroups(prev => ({ ...prev, warehouse: true }));
     } else if (['Finance & Treasury', 'Finance Vouchers', 'Operational Expenses', 'Partners & Profit Sharing'].includes(activeNav)) {
       setExpandedGroups(prev => ({ ...prev, finance: true }));
@@ -1188,6 +1190,7 @@ function DashboardApp() {
           sku: String(r.sku || ''),
           productName: String(r.productName || ''),
           type: (r.type as TransactionDetail['type']) || 'Inbound',
+          rawType: r.rawType ? String(r.rawType) : undefined,
           qty: Number(r.qty) || 0,
           unit: String(r.unit || 'قطعة'),
           unitCost: Number(r.unitCost) || 0,
@@ -2925,6 +2928,7 @@ function DashboardApp() {
             selectedWarehouseId={selectedWarehouseId}
             onSelectWarehouse={(whId) => setSelectedWarehouseId(whId)}
             onEditWarehouse={(whId) => setEditingWarehouseId(whId)}
+            onOpenOpeningBalance={() => setActiveNav('Opening Balance')}
             warehouses={warehouses}
             onOpenAddModal={(preselectedWhId) => {
               setAddProductModalMode('new_product');
@@ -3170,6 +3174,17 @@ function DashboardApp() {
         {/* View: Serial & Warranty Tracking */}
         {activeNav === 'Serial & Warranty Tracking' && (
           <SerialTrackingView lang={lang} initialSerialLookup={serialLookupQuery} />
+        )}
+
+        {/* View: Opening Balance (Owner/Admin only) */}
+        {activeNav === 'Opening Balance' && (
+          <OpeningBalanceView
+            lang={lang}
+            warehouses={warehouses}
+            products={products}
+            selectedWarehouseId={selectedWarehouseId}
+            onCommitted={() => setLocalInventoryNonce(n => n + 1)}
+          />
         )}
 
         {/* View: Warehouses & Racks */}

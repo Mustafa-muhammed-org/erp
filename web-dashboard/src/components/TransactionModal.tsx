@@ -11,6 +11,7 @@ export interface TransactionDetail {
   sku: string;
   productName: string;
   type: 'Inbound' | 'Outbound' | 'Transfer' | 'Adjustment' | string;
+  rawType?: string;
   qty: number;
   unit?: string;
   location: string;

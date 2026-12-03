@@ -473,6 +473,35 @@ public sealed class TenantResetService : ITenantResetService
                         .ExecuteDeleteAsync(ct);
                 }
 
+                if (await TableExistsAsync("opening_balance_equity_entries", ct))
+                {
+                    step = "delete_opening_balance_equity_entries";
+                    deletedCounts["openingBalanceEquityEntries"] = await _context.OpeningBalanceEquityEntries
+                        .IgnoreQueryFilters()
+                        .Where(e => e.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("opening_balance_batch_items", ct))
+                {
+                    step = "delete_opening_balance_batch_items";
+                    deletedCounts["openingBalanceBatchItems"] = await _context.OpeningBalanceBatchItems
+                        .IgnoreQueryFilters()
+                        .Where(i => i.TenantId == tenantId ||
+                                    _context.OpeningBalanceBatches.IgnoreQueryFilters()
+                                        .Any(b => b.Id == i.BatchId && b.TenantId == tenantId))
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("opening_balance_batches", ct))
+                {
+                    step = "delete_opening_balance_batches";
+                    deletedCounts["openingBalanceBatches"] = await _context.OpeningBalanceBatches
+                        .IgnoreQueryFilters()
+                        .Where(b => b.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
                 if (await TableExistsAsync("stock_movement_items", ct))
                 {
                     step = "delete_stock_movement_items";

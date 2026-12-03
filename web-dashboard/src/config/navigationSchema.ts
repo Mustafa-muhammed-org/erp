@@ -216,6 +216,13 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         requiredPermission: 'stock_counts.manage'
       },
       {
+        id: 'Opening Balance',
+        titleAr: 'الرصيد الافتتاحي',
+        titleEn: 'Opening Balance',
+        path: '/inventory/opening-balance',
+        requiredPermission: 'inventory.opening_balance.manage'
+      },
+      {
         id: 'Warehouses & Racks',
         titleAr: 'المستودعات والرفوف',
         titleEn: 'Warehouses & Racks',
@@ -366,6 +373,7 @@ const ROUTE_PATH_ALIASES: Record<string, string> = {
   '/inventory/adjustments': 'Stock Counts',
   '/warehouses': 'Warehouses & Racks',
   '/inventory/warehouses': 'Warehouses & Racks',
+  '/inventory/opening-balance': 'Opening Balance',
   '/warehouse/dispatch-queue': 'Dispatch Queue',
   '/inventory/dispatch': 'Dispatch Queue',
   '/finance': 'Finance & Treasury',
@@ -480,6 +488,8 @@ export function checkUserHasPermission(permissions: string[] | undefined | null,
       return set.has('inventory.items.import');
     case 'inventory.stock.approve_adjustment':
       return set.has('inventory.stock.approve_adjustment');
+    case 'inventory.opening_balance.manage':
+      return set.has('inventory.opening_balance.manage');
     case 'warehouses.manage':
       return set.has('warehouses.manage');
     case 'transfers.manage':
@@ -568,6 +578,13 @@ export function isRouteAllowed(user: UserProfile, routeId: string): boolean {
     return checkUserHasPermission(userPerms, 'inventory.receiving.manage');
   }
 
+  if (routeId === 'Opening Balance' || routeId === '/inventory/opening-balance') {
+    if (user.role === 'Storekeeper' || user.role === 'Cashier' || user.role === 'BranchManager') {
+      return false;
+    }
+    return user.role === 'Accountant' && checkUserHasPermission(userPerms, 'inventory.opening_balance.manage');
+  }
+
   if (routeId === 'Warehouses & Racks' || routeId === 'Outbound (Goods Out)' || routeId === 'Dispatch Queue') {
     return checkUserHasPermission(userPerms, 'inventory.view') || checkUserHasPermission(userPerms, 'inventory.manage') || checkUserHasPermission(userPerms, 'transfers.manage');
   }
@@ -599,6 +616,11 @@ export function getPermittedNavigation(user: UserProfile) {
       const permittedItems = group.items.filter(item => {
         const featureOk = isPlatformSuper || isFeatureAllowed(user.features, item.requiredFeature);
         if (!featureOk) return false;
+        if (item.id === 'Opening Balance') {
+          if (isSuper) return true;
+          if (user.role !== 'Accountant') return false;
+          return checkUserHasPermission(userPerms, 'inventory.opening_balance.manage');
+        }
         return isSuper || checkUserHasPermission(userPerms, item.requiredPermission);
       });
       return {

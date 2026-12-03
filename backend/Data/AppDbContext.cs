@@ -93,6 +93,9 @@ public class AppDbContext : DbContext
     public DbSet<StockCountItem> StockCountItems => Set<StockCountItem>();
     public DbSet<GoodsReceiptOrder> GoodsReceiptOrders => Set<GoodsReceiptOrder>();
     public DbSet<GoodsReceiptOrderItem> GoodsReceiptOrderItems => Set<GoodsReceiptOrderItem>();
+    public DbSet<OpeningBalanceBatch> OpeningBalanceBatches => Set<OpeningBalanceBatch>();
+    public DbSet<OpeningBalanceBatchItem> OpeningBalanceBatchItems => Set<OpeningBalanceBatchItem>();
+    public DbSet<OpeningBalanceEquityEntry> OpeningBalanceEquityEntries => Set<OpeningBalanceEquityEntry>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -1021,6 +1024,69 @@ public class AppDbContext : DbContext
             entity.HasOne(gri => gri.Product)
                 .WithMany()
                 .HasForeignKey(gri => gri.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OpeningBalanceBatch>(entity =>
+        {
+            entity.HasIndex(ob => new { ob.TenantId, ob.ReferenceNumber }).IsUnique();
+            entity.HasIndex(ob => new { ob.TenantId, ob.WarehouseId, ob.EffectiveDate });
+            entity.HasIndex(ob => new { ob.TenantId, ob.CreatedAtUtc });
+            entity.Property(ob => ob.TotalValuation).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(ob => ob.Warehouse)
+                .WithMany()
+                .HasForeignKey(ob => ob.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OpeningBalanceBatchItem>(entity =>
+        {
+            entity.HasIndex(obi => new { obi.TenantId, obi.BatchId });
+            entity.HasIndex(obi => obi.BatchId);
+            entity.HasIndex(obi => obi.ProductId);
+            entity.Property(obi => obi.PreviousUnitCost).HasColumnType("numeric(18, 4)");
+            entity.Property(obi => obi.UnitCost).HasColumnType("numeric(18, 4)");
+            entity.Property(obi => obi.ResultingWeightedCost).HasColumnType("numeric(18, 4)");
+            entity.Property(obi => obi.SellingPrice).HasColumnType("numeric(18, 4)");
+            entity.Property(obi => obi.LineTotal).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(obi => obi.Batch)
+                .WithMany(ob => ob.Items)
+                .HasForeignKey(obi => obi.BatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(obi => obi.Product)
+                .WithMany()
+                .HasForeignKey(obi => obi.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(obi => obi.Warehouse)
+                .WithMany()
+                .HasForeignKey(obi => obi.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(obi => obi.Shelf)
+                .WithMany()
+                .HasForeignKey(obi => obi.ShelfId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<OpeningBalanceEquityEntry>(entity =>
+        {
+            entity.HasIndex(e => new { e.TenantId, e.BatchId });
+            entity.HasIndex(e => new { e.TenantId, e.EntryDate });
+            entity.Property(e => e.DebitAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(e => e.CreditAmount).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(e => e.Batch)
+                .WithMany(ob => ob.EquityEntries)
+                .HasForeignKey(e => e.BatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(e => e.Warehouse)
+                .WithMany()
+                .HasForeignKey(e => e.WarehouseId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

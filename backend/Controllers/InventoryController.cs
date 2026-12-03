@@ -492,6 +492,8 @@ public class InventoryController : ControllerBase
                 : null;
 
             var normalizedType = NormalizeDashboardMovementType(m.MovementType);
+            var isOpeningBalance = string.Equals(m.MovementType, "OpeningBalance", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(m.MovementType, "OPENING_BALANCE", StringComparison.OrdinalIgnoreCase);
 
             if (m.Items.Count == 0)
             {
@@ -508,9 +510,9 @@ public class InventoryController : ControllerBase
                     unit = "قطعة",
                     unitCost = canViewCost ? (decimal?)0m : null,
                     location = toName ?? fromName ?? string.Empty,
-                    fromLocation = fromName ?? (normalizedType == "Inbound" ? "مورد / إرجاع" : string.Empty),
+                    fromLocation = fromName ?? (normalizedType == "Inbound" ? (isOpeningBalance ? "رصيد افتتاحي / بضاعة أول المدة" : "مورد / إرجاع") : string.Empty),
                     toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
-                    status = normalizedType == "Outbound" ? "Dispatched" : "Received",
+                    status = isOpeningBalance ? "OpeningBalance" : (normalizedType == "Outbound" ? "Dispatched" : "Received"),
                     movementDate = utcDate,
                     createdAt = utcDate,
                     timestamp = utcDate,
@@ -539,9 +541,9 @@ public class InventoryController : ControllerBase
                     unit = item.Product?.UnitOfMeasure ?? "قطعة",
                     unitCost = canViewCost ? (decimal?)item.UnitCost : null,
                     location = toName ?? fromName ?? string.Empty,
-                    fromLocation = fromName ?? (normalizedType == "Inbound" ? "مورد / إرجاع" : string.Empty),
+                    fromLocation = fromName ?? (normalizedType == "Inbound" ? (isOpeningBalance ? "رصيد افتتاحي / بضاعة أول المدة" : "مورد / إرجاع") : string.Empty),
                     toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
-                    status = normalizedType == "Outbound" ? "Dispatched" : "Received",
+                    status = isOpeningBalance ? "OpeningBalance" : (normalizedType == "Outbound" ? "Dispatched" : "Received"),
                     movementDate = utcDate,
                     createdAt = utcDate,
                     timestamp = utcDate,
@@ -1033,10 +1035,10 @@ public class InventoryController : ControllerBase
         }
     }
 
-    private static string NormalizeDashboardMovementType(string? rawType)
+    public static string NormalizeDashboardMovementType(string? rawType)
     {
         var t = (rawType ?? string.Empty).Trim().ToUpperInvariant();
-        if (t is "INBOUND" or "IN" or "RECEIPT" or "INBOUND_PURCHASE" or "SALESRETURN" or "SALES_RETURN" or "ADJUSTMENT_IN" or "TRANSFERIN" or "TRANSFER_IN")
+        if (t is "INBOUND" or "IN" or "RECEIPT" or "INBOUND_PURCHASE" or "SALESRETURN" or "SALES_RETURN" or "ADJUSTMENT_IN" or "TRANSFERIN" or "TRANSFER_IN" or "OPENINGBALANCE" or "OPENING_BALANCE" or "OPENING_STOCK")
             return "Inbound";
         if (t is "OUTBOUND" or "OUT" or "POS SALE" or "DISPATCH" or "SALE" or "ADJUSTMENT_OUT" or "TRANSFEROUT" or "TRANSFER_OUT")
             return "Outbound";

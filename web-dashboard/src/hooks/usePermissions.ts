@@ -130,6 +130,19 @@ export function usePermissions(userOverride?: UserProfile | null) {
     return isSuperAdmin || hasPermission('inventory.receiving.manage');
   }, [isSuperAdmin, hasPermission]);
 
+  const canManageOpeningBalance = useMemo(() => {
+    if (userRole === 'SuperAdmin' || userRole === 'PlatformSuperAdmin' || isSuperAdmin) {
+      return true;
+    }
+    if (userRole === 'Storekeeper' || userRole === 'Cashier' || userRole === 'BranchManager') {
+      return false;
+    }
+    if (userRole === 'Accountant') {
+      return hasPermission('inventory.opening_balance.manage');
+    }
+    return false;
+  }, [isSuperAdmin, userRole, hasPermission]);
+
   return {
     hasPermission,
     hasAnyPermission,
@@ -143,6 +156,7 @@ export function usePermissions(userOverride?: UserProfile | null) {
     canBulkImportCatalog,
     canApproveStockAdjustments,
     canReceiveGoods,
+    canManageOpeningBalance,
     role: userRole,
     permissions: activeSession?.permissions || [],
     currentUser: activeSession
@@ -305,6 +319,9 @@ function checkAliases(target: string, perms: Set<string>): boolean {
         perms.has('inventory.receiving.manage') ||
         perms.has('permissions.inventory.receivingmanage')
       );
+
+    case 'inventory.opening_balance.manage':
+      return perms.has('inventory.opening_balance.manage');
 
     // Treasury
     case 'finance.ledger':

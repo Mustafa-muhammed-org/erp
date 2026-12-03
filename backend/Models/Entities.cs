@@ -4219,3 +4219,198 @@ public class GoodsReceiptOrderItem : ITenantEntity
     [Column("notes")]
     public string? Notes { get; set; }
 }
+
+public static class OpeningBalanceBatchStatuses
+{
+    public const string Posted = "POSTED";
+    public const string Voided = "VOIDED";
+}
+
+public static class OpeningBalanceSourceModes
+{
+    public const string Manual = "MANUAL";
+    public const string ExcelImport = "EXCEL_IMPORT";
+}
+
+[Table("opening_balance_batches")]
+public class OpeningBalanceBatch : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("reference_number")]
+    public string ReferenceNumber { get; set; } = string.Empty;
+
+    [Column("effective_date")]
+    public DateTime EffectiveDate { get; set; } = DateTime.UtcNow;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Required]
+    [MaxLength(30)]
+    [Column("status")]
+    public string Status { get; set; } = OpeningBalanceBatchStatuses.Posted;
+
+    [Required]
+    [MaxLength(30)]
+    [Column("source_mode")]
+    public string SourceMode { get; set; } = OpeningBalanceSourceModes.Manual;
+
+    [Column("total_items_count")]
+    public int TotalItemsCount { get; set; }
+
+    [Column("total_units_count")]
+    public int TotalUnitsCount { get; set; }
+
+    [Column("total_valuation", TypeName = "numeric(18, 4)")]
+    public decimal TotalValuation { get; set; }
+
+    [Required]
+    [MaxLength(80)]
+    [Column("equity_account_code")]
+    public string EquityAccountCode { get; set; } = "OPENING_BALANCE_EQUITY";
+
+    [Column("created_by_user_id")]
+    public Guid? CreatedByUserId { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("created_by_name")]
+    public string CreatedByName { get; set; } = "System";
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<OpeningBalanceBatchItem> Items { get; set; } = new List<OpeningBalanceBatchItem>();
+    public ICollection<OpeningBalanceEquityEntry> EquityEntries { get; set; } = new List<OpeningBalanceEquityEntry>();
+}
+
+[Table("opening_balance_batch_items")]
+public class OpeningBalanceBatchItem : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("batch_id")]
+    public Guid BatchId { get; set; }
+    public OpeningBalanceBatch? Batch { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("shelf_id")]
+    public Guid? ShelfId { get; set; }
+    public WarehouseShelf? Shelf { get; set; }
+
+    [MaxLength(80)]
+    [Column("shelf_code")]
+    public string? ShelfCode { get; set; }
+
+    [Column("is_new_product")]
+    public bool IsNewProduct { get; set; }
+
+    [Column("quantity")]
+    public int Quantity { get; set; }
+
+    [Column("previous_quantity")]
+    public int PreviousQuantity { get; set; }
+
+    [Column("previous_unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal PreviousUnitCost { get; set; }
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; }
+
+    [Column("resulting_weighted_cost", TypeName = "numeric(18, 4)")]
+    public decimal ResultingWeightedCost { get; set; }
+
+    [Column("selling_price", TypeName = "numeric(18, 4)")]
+    public decimal SellingPrice { get; set; }
+
+    [Column("line_total", TypeName = "numeric(18, 4)")]
+    public decimal LineTotal { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+[Table("opening_balance_equity_entries")]
+public class OpeningBalanceEquityEntry : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("batch_id")]
+    public Guid BatchId { get; set; }
+    public OpeningBalanceBatch? Batch { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("reference_number")]
+    public string ReferenceNumber { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(80)]
+    [Column("account_code")]
+    public string AccountCode { get; set; } = "OPENING_BALANCE_EQUITY";
+
+    [Required]
+    [MaxLength(150)]
+    [Column("account_name")]
+    public string AccountName { get; set; } = "Opening Balance Equity";
+
+    [Column("debit_amount", TypeName = "numeric(18, 4)")]
+    public decimal DebitAmount { get; set; }
+
+    [Column("credit_amount", TypeName = "numeric(18, 4)")]
+    public decimal CreditAmount { get; set; }
+
+    [Column("entry_date")]
+    public DateTime EntryDate { get; set; } = DateTime.UtcNow;
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("created_by_user_id")]
+    public Guid? CreatedByUserId { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
