@@ -33,7 +33,7 @@ export default function ProductDetailsModal({
   const isAr = lang === 'ar';
   const uiLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
   const { formatMoney } = useSettings();
-  const { hasPermission, canViewPrices } = usePermissions();
+  const { hasPermission, canViewPrices, role } = usePermissions();
   const [copied, setCopied] = useState(false);
   const [adjustAmount, setAdjustAmount] = useState<number>(1);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -41,7 +41,7 @@ export default function ProductDetailsModal({
   if (!isOpen || !product) return null;
 
   const canViewCost = hasPermission('inventory.cost_price.view');
-  const canAdjustStock = hasPermission('inventory.stock.adjust');
+  const canAdjustStock = role !== 'Storekeeper' && hasPermission('inventory.stock.adjust') && hasPermission('inventory.stock.approve_adjustment');
 
   const rawCostPrice = Number(product.costPrice ?? 0);
   const rawSellingPrice = Number(product.sellingPrice ?? 0);

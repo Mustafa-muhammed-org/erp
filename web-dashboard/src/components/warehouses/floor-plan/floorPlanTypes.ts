@@ -50,6 +50,17 @@ export interface FloorPlanElement {
   occupancyPercent: number;
   hasLowStock: boolean;
   items: FloorPlanBinItem[];
+  maxCapacity?: number | null;
+}
+
+export interface UnplacedWarehouseShelf {
+  shelfId: string;
+  code: string | null;
+  name: string;
+  zone: string | null;
+  maxCapacity: number | null;
+  itemCount: number;
+  totalPieces: number;
 }
 
 export interface FloorPlanUnassignedProduct {
@@ -70,6 +81,7 @@ export interface WarehouseFloorPlanData {
   elements: FloorPlanElement[];
   unassignedItemsCount: number;
   unassignedItems: FloorPlanUnassignedProduct[];
+  unplacedShelves?: UnplacedWarehouseShelf[];
 }
 
 export interface ElementLevelBreakdown {
@@ -88,6 +100,7 @@ export interface ElementLevelsDetail {
   zoneName: string | null;
   levelsCount: number;
   levels: ElementLevelBreakdown[];
+  maxCapacity?: number | null;
 }
 
 export interface ApiEnvelope<T> {

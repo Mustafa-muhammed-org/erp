@@ -2936,6 +2936,10 @@ function DashboardApp() {
               setIsAddProductOpen(true);
             }}
             onOpenProductDetails={(prod) => setSelectedProductForModal(prod)}
+            onOpenSerialTracking={(prod) => {
+              setSerialLookupQuery(prod.sku);
+              setActiveNav('Serial & Warranty Tracking');
+            }}
             onOpenQuickTransfer={(prod) => {
               setTransferInitialProductId(prod.id);
               setIsTransferModalOpen(true);

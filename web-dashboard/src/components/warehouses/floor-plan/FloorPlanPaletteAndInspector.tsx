@@ -13,15 +13,23 @@ import {
 import { toast } from 'sonner';
 import { getTranslation } from '../../../lib/i18n';
 import { formatLatinNumber } from '../../../lib/formatters';
-import { FloorElementType, FloorPlanElement, isStorageElementType, resolveFloorPlanError } from './floorPlanTypes';
+import {
+  FloorElementType,
+  FloorPlanElement,
+  isStorageElementType,
+  resolveFloorPlanError,
+  UnplacedWarehouseShelf
+} from './floorPlanTypes';
 import { NumericDraftInput } from './NumericDraftInput';
 
 interface FloorPlanPaletteAndInspectorProps {
   lang: 'ar' | 'en';
   selectedElement: FloorPlanElement | null;
+  unplacedShelves?: UnplacedWarehouseShelf[];
   gridCols: number;
   gridRows: number;
   onAddElement: (type: FloorElementType) => void;
+  onPlaceShelf?: (shelf: UnplacedWarehouseShelf) => void;
   onUpdateElement: (elementId: string, patch: Partial<FloorPlanElement>) => void;
   onRotateElement: (elementId: string) => void;
   onDuplicateElement: (elementId: string) => void;
@@ -75,9 +83,11 @@ const PALETTE_ITEMS: {
 export const FloorPlanPaletteAndInspector: React.FC<FloorPlanPaletteAndInspectorProps> = ({
   lang,
   selectedElement,
+  unplacedShelves = [],
   gridCols,
   gridRows,
   onAddElement,
+  onPlaceShelf,
   onUpdateElement,
   onRotateElement,
   onDuplicateElement,
@@ -87,6 +97,54 @@ export const FloorPlanPaletteAndInspector: React.FC<FloorPlanPaletteAndInspector
 
   return (
     <div className="w-full lg:w-72 shrink-0 space-y-4">
+      {/* Unplaced Real Warehouse Shelves Synced from بطاقات الرفوف */}
+      {unplacedShelves.length > 0 && (
+        <div className="rounded-2xl bg-card border border-primary/30 p-4 shadow-xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h5 className="text-xs font-extrabold text-primary m-0">{tr('unplacedShelvesTitle')}</h5>
+            <span dir="ltr" className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-extrabold tabular-nums">
+              {formatLatinNumber(unplacedShelves.length)}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground m-0">{tr('unplacedShelvesHint')}</p>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+            {unplacedShelves.map(shelf => (
+              <button
+                key={shelf.shelfId}
+                type="button"
+                draggable
+                onDragStart={e => {
+                  e.dataTransfer.setData('application/x-floor-shelf-id', shelf.shelfId);
+                }}
+                onClick={() => onPlaceShelf?.(shelf)}
+                className="w-full p-2.5 rounded-xl border border-primary/20 bg-primary/5 hover:bg-primary/10 text-start flex items-center justify-between gap-2 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    {shelf.code && (
+                      <span dir="ltr" className="px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-extrabold tabular-nums">
+                        {shelf.code}
+                      </span>
+                    )}
+                    <span className="text-xs font-bold text-foreground truncate">
+                      <bdi dir="auto">{shelf.name}</bdi>
+                    </span>
+                  </div>
+                  {shelf.zone && (
+                    <div className="text-[10px] text-muted-foreground truncate mt-0.5">
+                      <bdi dir="auto">{shelf.zone}</bdi>
+                    </div>
+                  )}
+                </div>
+                <span dir="ltr" className="text-[10px] font-bold text-muted-foreground tabular-nums shrink-0">
+                  {tr('unplacedShelfItems').replace('{count}', formatLatinNumber(shelf.itemCount))}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Shape Palette */}
       <div className="rounded-2xl bg-card border border-border p-4 shadow-xs">
         <h5 className="text-xs font-extrabold text-foreground m-0">{tr('paletteTitle')}</h5>

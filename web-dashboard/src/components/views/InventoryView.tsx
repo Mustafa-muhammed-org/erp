@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Search, Plus, Eye, EyeOff, X, Package, Layers, AlertTriangle, 
   AlertOctagon, DollarSign, CheckCircle2, LayoutGrid, List, MapPin, 
@@ -31,6 +31,7 @@ interface InventoryViewProps {
   lang: 'en' | 'ar';
   onOpenAddModal: (preselectedWarehouseId?: string) => void;
   onOpenProductDetails: (product: Product) => void;
+  onOpenSerialTracking?: (product: Product) => void;
   onOpenQuickTransfer?: (product: Product) => void;
   onUpdateProducts?: (products: Product[]) => void;
   transactions?: TransactionDetail[];
@@ -47,6 +48,7 @@ export default function InventoryView({
   lang, 
   onOpenAddModal, 
   onOpenProductDetails,
+  onOpenSerialTracking,
   onOpenQuickTransfer,
   onUpdateProducts,
   transactions = [],
@@ -103,19 +105,20 @@ export default function InventoryView({
   };
 
   // 1. Critical Financial Security: Hide Cost & Margin by default; permanently locked if not permitted
+  const isStorekeeperRole = role === 'Storekeeper';
   const effectiveCanViewCostPrice = canViewCostPrice && hasPermission('inventory.cost_price.view');
   const effectiveCanViewPrices = canViewPrices;
   const effectiveCanViewValuation = canViewValuation;
   const [showCostMargin, setShowCostMargin] = useState<boolean>(false);
   const effectiveShowCostMargin = effectiveCanViewCostPrice ? showCostMargin : false;
-  const canAdjustStock = !isReadOnly && hasPermission('inventory.stock.adjust');
-  const canManageCategories = !isReadOnly && hasPermission('inventory.categories.manage');
+  const canAdjustStock = !isReadOnly && !isStorekeeperRole && hasPermission('inventory.stock.adjust') && hasPermission('inventory.stock.approve_adjustment');
+  const canManageCategories = !isReadOnly && !isStorekeeperRole && hasPermission('inventory.categories.manage');
   const canExportCatalog =
     !isReadOnly &&
-    role !== 'Storekeeper' &&
+    !isStorekeeperRole &&
     (isSuperAdmin || hasPermission('reports.inventory.view') || hasPermission('system.settings.manage'));
   const showAllWarehousesPill =
-    warehouses.length > 1 && !(role === 'Storekeeper' && !currentUser?.allBranches);
+    warehouses.length > 1 && !(isStorekeeperRole && !currentUser?.allBranches);
 
 
   // 2. Search & Category Filter
@@ -144,10 +147,17 @@ export default function InventoryView({
 
   // 6. Row Action Modals State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [assignShelfProduct, setAssignShelfProduct] = useState<Product | null>(null);
+  const [assignShelfOptions, setAssignShelfOptions] = useState<Array<{ id: string; name: string; code?: string | null; zone?: string | null }>>([]);
+  const [selectedAssignShelfId, setSelectedAssignShelfId] = useState<string>('');
+  const [isLoadingShelves, setIsLoadingShelves] = useState<boolean>(false);
+  const [isSavingShelfAssign, setIsSavingShelfAssign] = useState<boolean>(false);
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<string>('');
+
+  const catTr = (key: string) => getTranslation(lang, `ui.inventoryCatalog.${key}`);
 
   // Active warehouse object for isolation banner and specs
   const effectiveSelectedWarehouseId = useMemo(() => {
@@ -160,6 +170,102 @@ export default function InventoryView({
     if (!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') return null;
     return warehouses.find(w => w.id === effectiveSelectedWarehouseId) || null;
   }, [warehouses, effectiveSelectedWarehouseId]);
+
+  useEffect(() => {
+    if (!assignShelfProduct) return;
+    let cancelled = false;
+    const targetWhId = assignShelfProduct.warehouseId || (effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : warehouses[0]?.id);
+    if (!targetWhId) {
+      setAssignShelfOptions([]);
+      setSelectedAssignShelfId('');
+      return;
+    }
+
+    const loadShelves = async () => {
+      setIsLoadingShelves(true);
+      try {
+        const res = await fetch(`/api/warehouses/${encodeURIComponent(targetWhId)}/shelves`, {
+          headers: getTenantAuthHeaders()
+        });
+        const body = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (!res.ok) {
+          toast.error(getTranslation(lang, `errors.ERR.INVENTORY.${body?.errorCode || 'ERR_UNKNOWN'}`, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')));
+          setAssignShelfOptions([]);
+          return;
+        }
+        const list = Array.isArray(body) ? body : (Array.isArray(body?.data) ? body.data : []);
+        const mapped = list
+          .filter((s: { id?: string; name?: string; code?: string | null; zone?: string | null }) => s && (s.name || s.code))
+          .map((s: { id: string; name: string; code?: string | null; zone?: string | null }) => ({
+            id: String(s.id),
+            name: String(s.name || s.code || ''),
+            code: s.code ? String(s.code) : null,
+            zone: s.zone ? String(s.zone) : null
+          }));
+        setAssignShelfOptions(mapped);
+        const curShelf = (assignShelfProduct.shelf || '').trim().toLowerCase();
+        const currentMatch = mapped.find((s: { id: string; name: string; code?: string | null }) =>
+          (s.code && s.code.trim().toLowerCase() === curShelf) || s.name.trim().toLowerCase() === curShelf
+        );
+        setSelectedAssignShelfId(currentMatch?.id || mapped[0]?.id || '');
+      } catch {
+        if (!cancelled) {
+          toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+          setAssignShelfOptions([]);
+        }
+      } finally {
+        if (!cancelled) setIsLoadingShelves(false);
+      }
+    };
+
+    void loadShelves();
+    return () => {
+      cancelled = true;
+    };
+  }, [assignShelfProduct, effectiveSelectedWarehouseId, warehouses, lang]);
+
+  const handleConfirmAssignShelf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignShelfProduct || !selectedAssignShelfId || isSavingShelfAssign) return;
+    const targetWhId = assignShelfProduct.warehouseId || (effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : warehouses[0]?.id);
+    if (!targetWhId) return;
+
+    setIsSavingShelfAssign(true);
+    try {
+      const res = await fetch(
+        `/api/warehouses/${encodeURIComponent(targetWhId)}/shelves/${encodeURIComponent(selectedAssignShelfId)}/assign-items`,
+        {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({ productIds: [assignShelfProduct.id] })
+        }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(getTranslation(lang, `errors.ERR.INVENTORY.${body?.errorCode || 'ERR_SHELF_ASSIGN_FAILED'}`, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')));
+        return;
+      }
+
+      const chosen = assignShelfOptions.find(s => s.id === selectedAssignShelfId);
+      const nextShelfCode = (chosen?.code || chosen?.name || assignShelfProduct.shelf || '').trim();
+      if (onUpdateProducts && nextShelfCode) {
+        const updatedList = products.map(item =>
+          item.id === assignShelfProduct.id ? { ...item, shelf: nextShelfCode } : item
+        );
+        saveStoredProducts(updatedList);
+        onUpdateProducts(updatedList);
+      }
+      toast.success(catTr('assignShelfSuccess').replace('{shelf}', nextShelfCode || '—'));
+      setAssignShelfProduct(null);
+      window.dispatchEvent(new CustomEvent('zilox_shelves_updated'));
+      window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+    } finally {
+      setIsSavingShelfAssign(false);
+    }
+  };
 
   // Products strictly isolated to physical items (exclude virtual Bundles so users never adjust physical shelf stock for a bundle)
   const physicalProducts = useMemo(() => products.filter(p => !p.isBundle), [products]);
@@ -502,13 +608,15 @@ export default function InventoryView({
               {isAr ? 'دليل البضائع والمخزون' : 'Inventory & Items Catalog'}
             </h2>
             <p className="view-subtitle">
-              {isAr ? 'كتالوج الأصناف والأسعار، تتبع الأرصدة، وعزل المخزون حسب كل مستودع وفرع' : 'Central catalog for SKUs, pricing, safety stock, and strict per-warehouse inventory isolation'}
+              {(isStorekeeperRole || !effectiveCanViewPrices)
+                ? catTr('storekeeperSubtitle')
+                : (isAr ? 'كتالوج الأصناف والأسعار، تتبع الأرصدة، وعزل المخزون حسب كل مستودع وفرع' : 'Central catalog for SKUs, pricing, safety stock, and strict per-warehouse inventory isolation')}
             </p>
           </div>
         </div>
 
         <div className="view-header-actions">
-          {!isReadOnly && (hasPermission('inventory.items.create') || canBulkImportCatalog) && (
+          {!isReadOnly && !isStorekeeperRole && (hasPermission('inventory.items.create') || canBulkImportCatalog) && (
             <>
               {hasPermission('inventory.items.create') && (
                 <button
@@ -586,7 +694,7 @@ export default function InventoryView({
                 <CheckCircle2 size={12} />
                 <span dir="auto">{isAr ? `مستودع نشط: [${activeWh.nameAr}]` : `Active: [${activeWh.nameAr}]`}</span>
               </span>
-              {onEditWarehouse && hasPermission('inventory.warehouses.manage') && (
+              {onEditWarehouse && !isStorekeeperRole && hasPermission('warehouses.manage') && (
                 <button
                   type="button"
                   onClick={() => onEditWarehouse(activeWh.id)}
@@ -1260,73 +1368,118 @@ export default function InventoryView({
                           {/* 4 Operational Row Actions */}
                           <td className="td-actions text-center" onClick={e => e.stopPropagation()}>
                             <div className="row-actions-flex">
-                              {/* 1. Print Thermal Label */}
-                              <button 
-                                type="button" 
-                                className="row-action-icon-btn emerald"
-                                onClick={(e) => handlePrintSingleLabel(p, e)}
-                                title={isAr ? 'طباعة ليبل الباركود فوراً' : 'Print Barcode Label'}
-                              >
-                                <BarcodeIcon size={14} />
-                              </button>
+                              {isStorekeeperRole ? (
+                                <>
+                                  {/* 1. Assign / Change Shelf */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn"
+                                    onClick={() => setAssignShelfProduct(p)}
+                                    title={catTr('assignShelfAction')}
+                                  >
+                                    <MapPin size={14} />
+                                  </button>
 
-                              {/* 2. Edit Item (Guarded by inventory.items.edit) */}
-                              {!isReadOnly && hasPermission('inventory.items.edit') && (
-                                <button 
-                                  type="button" 
-                                  className="row-action-icon-btn"
-                                  onClick={() => setEditingProduct(p)}
-                                  title={isAr ? 'تعديل بيانات الصنف' : 'Edit Item'}
-                                >
-                                  <Edit3 size={14} />
-                                </button>
+                                  {/* 2. Serial & Warranty Tracking */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn cyan"
+                                    onClick={() => onOpenSerialTracking ? onOpenSerialTracking(p) : onOpenProductDetails(p)}
+                                    title={catTr('serialTrackingAction')}
+                                  >
+                                    <Shield size={14} />
+                                  </button>
+
+                                  {/* 3. Stock History Ledger */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn purple"
+                                    onClick={() => setHistoryProduct(p)}
+                                    title={catTr('stockHistoryAction')}
+                                  >
+                                    <History size={14} />
+                                  </button>
+
+                                  {/* 4. Print Thermal Label */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn emerald"
+                                    onClick={(e) => handlePrintSingleLabel(p, e)}
+                                    title={catTr('printBarcodeAction')}
+                                  >
+                                    <BarcodeIcon size={14} />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  {/* 1. Print Thermal Label */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn emerald"
+                                    onClick={(e) => handlePrintSingleLabel(p, e)}
+                                    title={isAr ? 'طباعة ليبل الباركود فوراً' : 'Print Barcode Label'}
+                                  >
+                                    <BarcodeIcon size={14} />
+                                  </button>
+
+                                  {/* 2. Edit Item (Guarded by inventory.items.edit) */}
+                                  {!isReadOnly && hasPermission('inventory.items.edit') && (
+                                    <button
+                                      type="button"
+                                      className="row-action-icon-btn"
+                                      onClick={() => setEditingProduct(p)}
+                                      title={isAr ? 'تعديل بيانات الصنف' : 'Edit Item'}
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                  )}
+
+                                  {/* 2.2 Stock Adjustment Action (Strict Audit Control) */}
+                                  {canAdjustStock && (
+                                    <button
+                                      type="button"
+                                      className="row-action-icon-btn cyan"
+                                      onClick={() => setAdjustingProduct(p)}
+                                      title={isAr ? 'تسوية مخزنية (Stock Adjustment)' : 'Stock Adjustment'}
+                                    >
+                                      <Scale size={14} />
+                                    </button>
+                                  )}
+
+                                  {/* 2.5 Delete Item (Guarded by inventory.items.delete) */}
+                                  {hasPermission('inventory.items.delete') && (
+                                    <button
+                                      type="button"
+                                      className="row-action-icon-btn red"
+                                      onClick={() => handleDeleteProduct(p)}
+                                      title={isAr ? 'حذف الصنف نهائياً' : 'Delete Product'}
+                                      style={{ color: '#f87171' }}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+
+                                  {/* 3. Stock History Ledger */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn purple"
+                                    onClick={() => setHistoryProduct(p)}
+                                    title={isAr ? 'كارت حركة وسجل الصنف' : 'Stock Movement Ledger'}
+                                  >
+                                    <History size={14} />
+                                  </button>
+
+                                  {/* 4. Quick Inter-Warehouse Transfer */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn"
+                                    onClick={() => onOpenQuickTransfer ? onOpenQuickTransfer(p) : onOpenProductDetails(p)}
+                                    title={isAr ? 'تحويل لمستودع آخر' : 'Inter-Warehouse Transfer'}
+                                  >
+                                    <ArrowLeftRight size={14} />
+                                  </button>
+                                </>
                               )}
-
-                              {/* 2.2 Stock Adjustment Action (Strict Audit Control) */}
-                              {canAdjustStock && (
-                                <button
-                                  type="button"
-                                  className="row-action-icon-btn cyan"
-                                  onClick={() => setAdjustingProduct(p)}
-                                  title={isAr ? 'تسوية مخزنية (Stock Adjustment)' : 'Stock Adjustment'}
-                                >
-                                  <Scale size={14} />
-                                </button>
-                              )}
-
-                              {/* 2.5 Delete Item (Guarded by inventory.items.delete) */}
-                              {hasPermission('inventory.items.delete') && (
-                                <button 
-                                  type="button" 
-                                  className="row-action-icon-btn red"
-                                  onClick={() => handleDeleteProduct(p)}
-                                  title={isAr ? 'حذف الصنف نهائياً' : 'Delete Product'}
-                                  style={{ color: '#f87171' }}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              )}
-
-                              {/* 3. Stock History Ledger */}
-                              <button 
-                                type="button" 
-                                className="row-action-icon-btn purple"
-                                onClick={() => setHistoryProduct(p)}
-                                title={isAr ? 'كارت حركة وسجل الصنف' : 'Stock Movement Ledger'}
-                              >
-                                <History size={14} />
-                              </button>
-
-                              {/* 4. Quick Inter-Warehouse Transfer */}
-                              <button 
-                                type="button" 
-                                className="row-action-icon-btn"
-                                onClick={() => onOpenQuickTransfer ? onOpenQuickTransfer(p) : onOpenProductDetails(p)}
-                                title={isAr ? 'تحويل لمستودع آخر' : 'Inter-Warehouse Transfer'}
-                              >
-                                <ArrowLeftRight size={14} />
-                              </button>
-
                             </div>
                           </td>
                         </tr>
@@ -1585,7 +1738,7 @@ export default function InventoryView({
       )}
 
       {/* Row Action Modals (Mounted only when active item is selected to maintain strict hook lifecycle) */}
-      {editingProduct && (
+      {!isStorekeeperRole && editingProduct && (
         <EditProductModal
           product={editingProduct}
           isOpen={true}
@@ -1597,6 +1750,92 @@ export default function InventoryView({
             setAdjustingProduct(prod);
           } : undefined}
         />
+      )}
+
+      {assignShelfProduct && (
+        <ModalBackdropPortal onClose={() => setAssignShelfProduct(null)} dir={isAr ? 'rtl' : 'ltr'}>
+          <div className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b border-border bg-muted/40 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <MapPin size={16} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-foreground m-0 truncate">
+                    {catTr('assignShelfTitle')}
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground m-0 truncate">
+                    <bdi dir="auto">{assignShelfProduct.nameAr}</bdi> • <span dir="ltr">{assignShelfProduct.sku}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignShelfProduct(null)}
+                className="w-8 h-8 rounded-lg border border-border bg-card hover:bg-muted text-muted-foreground inline-flex items-center justify-center cursor-pointer"
+                aria-label={catTr('cancelBtn')}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmAssignShelf} className="p-5 space-y-4">
+              <div className="text-xs text-muted-foreground flex items-center justify-between px-3 py-2 rounded-xl bg-muted/40 border border-border">
+                <span>{catTr('currentShelfLabel')}</span>
+                <strong dir="ltr" className="text-foreground tabular-nums">{assignShelfProduct.shelf || '—'}</strong>
+              </div>
+
+              {isLoadingShelves ? (
+                <div className="h-10 rounded-xl bg-muted animate-pulse" />
+              ) : assignShelfOptions.length === 0 ? (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  {catTr('noShelvesFound')}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-foreground">
+                    {catTr('selectShelfLabel')}
+                  </label>
+                  <select
+                    value={selectedAssignShelfId}
+                    onChange={(e) => setSelectedAssignShelfId(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary"
+                    required
+                  >
+                    {assignShelfOptions.map(s => {
+                      const labelText = s.code && s.name && s.code !== s.name
+                        ? `${s.code} — ${s.name}`
+                        : (s.code || s.name);
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {labelText}{s.zone ? ` (${s.zone})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setAssignShelfProduct(null)}
+                  className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer"
+                >
+                  {catTr('cancelBtn')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoadingShelves || isSavingShelfAssign || !selectedAssignShelfId}
+                  className="btn-add-primary h-9 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 size={14} />
+                  <span>{isSavingShelfAssign ? catTr('assignShelfSavingBtn') : catTr('assignShelfSaveBtn')}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalBackdropPortal>
       )}
 
       {canAdjustStock && adjustingProduct && (

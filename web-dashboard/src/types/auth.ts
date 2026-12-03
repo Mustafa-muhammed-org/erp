@@ -131,12 +131,11 @@ export const CASHIER_DEFAULT_PERMISSIONS: string[] = [
 
 export const STOREKEEPER_DEFAULT_PERMISSIONS: string[] = [
   'inventory.items.view',
-  'inventory.items.create',
-  'inventory.items.edit',
   'inventory.transfers.manage',
   'inventory.stock.adjust',
   'inventory.stock_counts.manage',
   'inventory.warehouses.manage',
+  'inventory.receiving.manage',
   'inventory.serials.view',
   'inventory.serials.manage'
 ];

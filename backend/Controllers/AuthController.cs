@@ -1607,6 +1607,7 @@ public class AuthController : ControllerBase
         {
             new(ClaimTypes.NameIdentifier, user.Id),
             new(ClaimTypes.Name, user.Username),
+            new("full_name", user.FullName ?? string.Empty),
             new(ClaimTypes.Role, user.Role.ToString()),
             new("BranchId", user.BranchId ?? string.Empty),
             new("branch_id", user.BranchId ?? string.Empty),

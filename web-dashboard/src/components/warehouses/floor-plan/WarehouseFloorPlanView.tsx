@@ -48,6 +48,7 @@ import {
   MIN_GRID_CELLS,
   ResizeHandleDirection,
   resolveFloorPlanError,
+  UnplacedWarehouseShelf,
   WarehouseFloorPlanData
 } from './floorPlanTypes';
 
@@ -227,6 +228,15 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
 
   useEffect(() => {
     void fetchFloorPlan();
+    const onShelvesChanged = () => {
+      void fetchFloorPlan();
+    };
+    window.addEventListener('zilox_shelves_updated', onShelvesChanged);
+    window.addEventListener('zilox_realtime_inventory', onShelvesChanged);
+    return () => {
+      window.removeEventListener('zilox_shelves_updated', onShelvesChanged);
+      window.removeEventListener('zilox_realtime_inventory', onShelvesChanged);
+    };
   }, [fetchFloorPlan]);
 
   useEffect(() => {
@@ -475,6 +485,22 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
     [draftElements]
   );
 
+  const availableUnplacedShelves = useMemo(() => {
+    const raw = floorData?.unplacedShelves || [];
+    if (raw.length === 0) return [];
+    return raw.filter(shelf => {
+      const shCode = shelf.code?.trim().toLowerCase();
+      const shName = shelf.name.trim().toLowerCase();
+      return !storageElements.some(el => {
+        const elCode = el.code?.trim().toLowerCase();
+        const elLabel = el.label.trim().toLowerCase();
+        return (Boolean(shCode) && (elCode === shCode || elLabel === shCode)) ||
+          elCode === shName ||
+          elLabel === shName;
+      });
+    });
+  }, [floorData?.unplacedShelves, storageElements]);
+
   const radarMatchesByElement = useMemo(() => {
     const q = radarQuery.trim().toLowerCase();
     const map = new Map<string, FloorPlanBinItem[]>();
@@ -516,6 +542,113 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
       hasLowStock: false,
       items: []
     };
+  };
+
+  const handlePlaceUnplacedShelf = (
+    shelf: UnplacedWarehouseShelf,
+    preferredX?: number,
+    preferredY?: number
+  ) => {
+    const spec = DEFAULT_DIMENSIONS.RACK;
+    const effW = Math.min(spec.w, draftLayout.gridCols);
+    const effH = Math.min(spec.h, draftLayout.gridRows);
+    let pos: { posX: number; posY: number } | null = null;
+
+    if (typeof preferredX === 'number' && typeof preferredY === 'number') {
+      const x = Math.max(0, Math.min(draftLayout.gridCols - effW, preferredX));
+      const y = Math.max(0, Math.min(draftLayout.gridRows - effH, preferredY));
+      const candidate = { posX: x, posY: y, widthCells: effW, heightCells: effH };
+      if (!draftElements.some(o => boxesOverlap(candidate, o))) {
+        pos = { posX: x, posY: y };
+      }
+    }
+
+    if (!pos) {
+      pos = findFreeGridPosition(effW, effH, draftLayout.gridCols, draftLayout.gridRows, draftElements);
+    }
+
+    if (!pos) {
+      toast.error(resolveFloorPlanError(lang, 'ERR_LAYOUT_COLLISION'));
+      return;
+    }
+
+    const placedElement: FloorPlanElement = clampElementToGrid(
+      {
+        id: createClientUuid(),
+        elementType: 'RACK',
+        code: (shelf.code || shelf.name).trim().toUpperCase(),
+        label: shelf.name,
+        zoneName: shelf.zone,
+        posX: pos.posX,
+        posY: pos.posY,
+        widthCells: effW,
+        heightCells: effH,
+        rotation: 0,
+        levelsCount: spec.levels,
+        totalItems: shelf.itemCount,
+        totalPieces: shelf.totalPieces,
+        occupancyPercent: shelf.itemCount > 0 ? 25 : 0,
+        hasLowStock: false,
+        items: [],
+        maxCapacity: shelf.maxCapacity
+      },
+      draftLayout.gridCols,
+      draftLayout.gridRows
+    );
+
+    setDraftElements(prev => [...prev, placedElement]);
+    setSelectedElementId(placedElement.id);
+    setHasUnsavedChanges(true);
+    setIsDesignMode(true);
+  };
+
+  const handlePlaceAllUnplacedShelves = () => {
+    if (availableUnplacedShelves.length === 0) return;
+    const spec = DEFAULT_DIMENSIONS.RACK;
+    const effW = Math.min(spec.w, draftLayout.gridCols);
+    const effH = Math.min(spec.h, draftLayout.gridRows);
+    const nextElements = [...draftElements];
+    let placedCount = 0;
+
+    for (const shelf of availableUnplacedShelves) {
+      const pos = findFreeGridPosition(effW, effH, draftLayout.gridCols, draftLayout.gridRows, nextElements);
+      if (!pos) break;
+      nextElements.push(
+        clampElementToGrid(
+          {
+            id: createClientUuid(),
+            elementType: 'RACK',
+            code: (shelf.code || shelf.name).trim().toUpperCase(),
+            label: shelf.name,
+            zoneName: shelf.zone,
+            posX: pos.posX,
+            posY: pos.posY,
+            widthCells: effW,
+            heightCells: effH,
+            rotation: 0,
+            levelsCount: spec.levels,
+            totalItems: shelf.itemCount,
+            totalPieces: shelf.totalPieces,
+            occupancyPercent: shelf.itemCount > 0 ? 25 : 0,
+            hasLowStock: false,
+            items: [],
+            maxCapacity: shelf.maxCapacity
+          },
+          draftLayout.gridCols,
+          draftLayout.gridRows
+        )
+      );
+      placedCount++;
+    }
+
+    if (placedCount === 0) {
+      toast.error(resolveFloorPlanError(lang, 'ERR_LAYOUT_COLLISION'));
+      return;
+    }
+
+    setDraftElements(nextElements);
+    setHasUnsavedChanges(true);
+    setIsDesignMode(true);
   };
 
   const handleAddElementAt = (type: FloorElementType, preferredX?: number, preferredY?: number) => {
@@ -748,6 +881,7 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
       setDraftLayout(normalizedLayout);
       setDraftElements(body.data.elements);
       setHasUnsavedChanges(false);
+      window.dispatchEvent(new CustomEvent('zilox_shelves_updated'));
       toast.success(tr('layoutSavedSuccess'));
     } catch {
       toast.error(resolveFloorPlanError(lang, 'ERR_NETWORK'));
@@ -1162,6 +1296,25 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
         </div>
       )}
 
+      {!isDesignMode && availableUnplacedShelves.length > 0 && (
+        <div className="p-3 rounded-xl bg-primary/5 border border-primary/25 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="text-xs font-bold text-foreground">
+            {tr('unplacedBannerText').replace('{count}', formatLatinNumber(availableUnplacedShelves.length))}
+            <span className="ms-2 text-muted-foreground font-semibold">
+              ({availableUnplacedShelves.map(s => s.code || s.name).join(' • ')})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handlePlaceAllUnplacedShelves}
+            className="btn-add-primary h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus size={13} />
+            <span>{tr('placeAllShelvesBtn')}</span>
+          </button>
+        </div>
+      )}
+
       {/* Main Canvas + Design Dock */}
       <div className={`flex flex-col lg:flex-row gap-4 items-stretch ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
         {isDesignMode && (
@@ -1169,9 +1322,11 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
             <FloorPlanPaletteAndInspector
               lang={lang}
               selectedElement={selectedElement}
+              unplacedShelves={availableUnplacedShelves}
               gridCols={draftLayout.gridCols}
               gridRows={draftLayout.gridRows}
               onAddElement={type => handleAddElementAt(type)}
+              onPlaceShelf={shelf => handlePlaceUnplacedShelf(shelf)}
               onUpdateElement={handleUpdateElement}
               onRotateElement={handleRotateElement}
               onDuplicateElement={handleDuplicateElement}
@@ -1275,11 +1430,19 @@ export const WarehouseFloorPlanView: React.FC<WarehouseFloorPlanViewProps> = ({
                       }}
                       onDrop={e => {
                         if (!isDesignMode || !canvasRef.current) return;
-                        const type = e.dataTransfer.getData('application/x-floor-element-type') as FloorElementType;
-                        if (!type) return;
                         const rect = canvasRef.current.getBoundingClientRect();
                         const col = Math.floor((e.clientX - rect.left) / cellPx);
                         const row = Math.floor((e.clientY - rect.top) / cellPx);
+                        const shelfId = e.dataTransfer.getData('application/x-floor-shelf-id');
+                        if (shelfId) {
+                          const targetShelf = availableUnplacedShelves.find(s => s.shelfId === shelfId);
+                          if (targetShelf) {
+                            handlePlaceUnplacedShelf(targetShelf, col, row);
+                          }
+                          return;
+                        }
+                        const type = e.dataTransfer.getData('application/x-floor-element-type') as FloorElementType;
+                        if (!type) return;
                         handleAddElementAt(type, col, row);
                       }}
                       className="relative w-full h-full overflow-hidden rounded-[6px]"

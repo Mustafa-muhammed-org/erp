@@ -376,6 +376,8 @@ public class WarehouseShelvesController : ControllerBase
             }
 
             var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+            await using var tx = await _context.Database.BeginTransactionAsync();
+
             var shelf = new WarehouseShelf
             {
                 Id = Guid.NewGuid(),
@@ -393,7 +395,70 @@ public class WarehouseShelvesController : ControllerBase
             };
 
             _context.WarehouseShelves.Add(shelf);
+
+            var floorLayout = await _context.WarehouseFloorLayouts
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(l =>
+                    l.WarehouseId == warehouse.Id &&
+                    (!effectiveTenantId.HasValue || l.TenantId == effectiveTenantId.Value));
+
+            if (floorLayout == null)
+            {
+                floorLayout = new WarehouseFloorLayout
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = effectiveTenantId,
+                    WarehouseId = warehouse.Id,
+                    GridCols = 24,
+                    GridRows = 16,
+                    CellSizeMeters = 0.50m,
+                    LengthMeters = 12.00m,
+                    WidthMeters = 8.00m,
+                    UpdatedAt = nowUtc
+                };
+                _context.WarehouseFloorLayouts.Add(floorLayout);
+            }
+
+            var existingElements = await _context.WarehouseFloorElements
+                .IgnoreQueryFilters()
+                .Where(e =>
+                    e.WarehouseId == warehouse.Id &&
+                    e.IsActive &&
+                    (!effectiveTenantId.HasValue || e.TenantId == effectiveTenantId.Value))
+                .ToListAsync();
+
+            var matchedEl = existingElements.FirstOrDefault(el => WarehouseFloorPlanService.ElementMatchesShelf(el, shelf));
+            if (matchedEl == null)
+            {
+                var freePos = WarehouseFloorPlanService.FindFreeGridPosition(3, 2, floorLayout.GridCols, floorLayout.GridRows, existingElements);
+                if (freePos.HasValue)
+                {
+                    var elCode = (normalizedCode ?? shelf.Name).Trim().ToUpperInvariant();
+                    if (elCode.Length > 50) elCode = elCode[..50];
+                    _context.WarehouseFloorElements.Add(new WarehouseFloorElement
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = effectiveTenantId,
+                        WarehouseId = warehouse.Id,
+                        ElementType = "RACK",
+                        Code = elCode,
+                        Label = shelf.Name,
+                        ZoneName = shelf.Zone,
+                        PosX = freePos.Value.PosX,
+                        PosY = freePos.Value.PosY,
+                        WidthCells = Math.Min(3, floorLayout.GridCols - freePos.Value.PosX),
+                        HeightCells = Math.Min(2, floorLayout.GridRows - freePos.Value.PosY),
+                        Rotation = 0,
+                        LevelsCount = 4,
+                        IsActive = true,
+                        CreatedAt = nowUtc,
+                        UpdatedAt = nowUtc
+                    });
+                }
+            }
+
             await _context.SaveChangesAsync();
+            await tx.CommitAsync();
 
             return Ok(new
             {
@@ -521,15 +586,38 @@ public class WarehouseShelvesController : ControllerBase
                 }
             }
 
+            var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+            await using var tx = await _context.Database.BeginTransactionAsync();
+
+            var activeElements = await _context.WarehouseFloorElements
+                .IgnoreQueryFilters()
+                .Where(e =>
+                    e.WarehouseId == warehouse.Id &&
+                    e.IsActive &&
+                    (!effectiveTenantId.HasValue || e.TenantId == effectiveTenantId.Value))
+                .ToListAsync();
+            var matchedEl = activeElements.FirstOrDefault(e => WarehouseFloorPlanService.ElementMatchesShelf(e, shelf));
+
             shelf.Name = request.Name.Trim();
             shelf.Code = normalizedCode;
             shelf.Notes = normalizedNotes;
             shelf.Zone = normalizedZone;
             shelf.Status = normalizedStatus;
             shelf.MaxCapacity = request.MaxCapacity;
-            shelf.UpdatedAt = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+            shelf.UpdatedAt = nowUtc;
+
+            if (matchedEl != null)
+            {
+                var nextElCode = (normalizedCode ?? shelf.Name).Trim().ToUpperInvariant();
+                if (nextElCode.Length > 50) nextElCode = nextElCode[..50];
+                matchedEl.Code = nextElCode;
+                matchedEl.Label = shelf.Name;
+                matchedEl.ZoneName = shelf.Zone;
+                matchedEl.UpdatedAt = nowUtc;
+            }
 
             await _context.SaveChangesAsync();
+            await tx.CommitAsync();
 
             return Ok(new
             {
@@ -818,9 +906,41 @@ public class WarehouseShelvesController : ControllerBase
             return Conflict(new ApiErrorResponse(false, "ERR_SHELF_NOT_EMPTY"));
         }
 
+        var activeElements = await _context.WarehouseFloorElements
+            .IgnoreQueryFilters()
+            .Where(e =>
+                e.WarehouseId == warehouse.Id &&
+                e.IsActive &&
+                (!effectiveTenantId.HasValue || e.TenantId == effectiveTenantId.Value))
+            .ToListAsync();
+        var matchedEl = activeElements.FirstOrDefault(e => WarehouseFloorPlanService.ElementMatchesShelf(e, shelf));
+        if (matchedEl != null)
+        {
+            var hasBinStock = await _context.WarehouseFloorBinAllocations
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(b =>
+                    b.WarehouseId == warehouse.Id &&
+                    b.ElementId == matchedEl.Id &&
+                    b.Quantity > 0 &&
+                    (!effectiveTenantId.HasValue || b.TenantId == effectiveTenantId.Value));
+            if (hasBinStock)
+            {
+                return Conflict(new ApiErrorResponse(false, "ERR_SHELF_NOT_EMPTY"));
+            }
+        }
+
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+        await using var tx = await _context.Database.BeginTransactionAsync();
         shelf.IsActive = false;
-        shelf.UpdatedAt = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+        shelf.UpdatedAt = nowUtc;
+        if (matchedEl != null)
+        {
+            matchedEl.IsActive = false;
+            matchedEl.UpdatedAt = nowUtc;
+        }
         await _context.SaveChangesAsync();
+        await tx.CommitAsync();
 
         return Ok(new { success = true, shelfId = shelf.Id });
     }

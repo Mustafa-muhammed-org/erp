@@ -21,6 +21,15 @@ public record FloorPlanBinItemDto(
     int WarehouseStockQuantity,
     int MinStockLevel);
 
+public record UnplacedWarehouseShelfDto(
+    Guid ShelfId,
+    string? Code,
+    string Name,
+    string? Zone,
+    int? MaxCapacity,
+    int ItemCount,
+    int TotalPieces);
+
 public record FloorPlanElementDto(
     Guid Id,
     string ElementType,
@@ -37,7 +46,8 @@ public record FloorPlanElementDto(
     int TotalPieces,
     decimal OccupancyPercent,
     bool HasLowStock,
-    List<FloorPlanBinItemDto> Items);
+    List<FloorPlanBinItemDto> Items,
+    int? MaxCapacity = null);
 
 public record FloorPlanUnassignedProductDto(
     Guid ProductId,
@@ -55,7 +65,8 @@ public record WarehouseFloorPlanDto(
     FloorPlanLayoutSettingsDto Layout,
     List<FloorPlanElementDto> Elements,
     int UnassignedItemsCount,
-    List<FloorPlanUnassignedProductDto> UnassignedItems);
+    List<FloorPlanUnassignedProductDto> UnassignedItems,
+    List<UnplacedWarehouseShelfDto>? UnplacedShelves = null);
 
 public record ElementLevelBreakdownDto(
     int LevelNumber,
@@ -71,7 +82,8 @@ public record ElementLevelsDetailDto(
     string Label,
     string? ZoneName,
     int LevelsCount,
-    List<ElementLevelBreakdownDto> Levels);
+    List<ElementLevelBreakdownDto> Levels,
+    int? MaxCapacity = null);
 
 public record SaveFloorElementInput(
     Guid? Id,

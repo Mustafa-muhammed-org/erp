@@ -186,6 +186,11 @@ export const RackLevelsDrawer: React.FC<RackLevelsDrawerProps> = ({
                     <bdi dir="auto">{detail.zoneName}</bdi>
                   </span>
                 )}
+                {typeof detail.maxCapacity === 'number' && detail.maxCapacity > 0 && (
+                  <span dir="ltr" className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                    {tr('shelfCapacityTag').replace('{capacity}', formatLatinNumber(detail.maxCapacity))}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-muted-foreground m-0 mt-1">
                 {tr('levelsTag').replace('{count}', formatLatinNumber(detail.levelsCount))}

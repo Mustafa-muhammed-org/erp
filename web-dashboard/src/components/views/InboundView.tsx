@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Clock,
@@ -9,7 +10,10 @@ import {
   AlertCircle,
   MapPin,
   Barcode as BarcodeIcon,
-  ShieldAlert
+  ShieldAlert,
+  FileText,
+  Building2,
+  X
 } from 'lucide-react';
 import { Warehouse } from '../../types/warehouse';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -55,6 +59,13 @@ interface BlindGoodsReceiptOrder {
   items: BlindGoodsReceiptItem[];
 }
 
+interface WarehouseShelfOption {
+  id: string;
+  name: string;
+  code?: string | null;
+  zone?: string | null;
+}
+
 interface InboundViewProps {
   lang: 'en' | 'ar';
   warehouses?: Warehouse[];
@@ -88,9 +99,11 @@ export default function InboundView({
   const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(getStoredJwtToken()));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
 
   const [lineEdits, setLineEdits] = useState<Record<string, LineEditState>>({});
   const [orderNotes, setOrderNotes] = useState<Record<string, string>>({});
+  const [shelvesByWarehouse, setShelvesByWarehouse] = useState<Record<string, WarehouseShelfOption[]>>({});
 
   const fetchReceipts = useCallback(async () => {
     const token = getStoredJwtToken();
@@ -162,6 +175,30 @@ export default function InboundView({
     }
   }, [lang, effectiveWarehouseId]);
 
+  const fetchShelvesForWarehouse = useCallback(async (warehouseId: string) => {
+    const token = getStoredJwtToken();
+    if (!token || !warehouseId) return;
+    try {
+      const res = await fetch(`/api/warehouses/${encodeURIComponent(warehouseId)}/shelves`, {
+        headers: getTenantAuthHeaders()
+      });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => null);
+      const list = Array.isArray(body) ? body : (Array.isArray(body?.data) ? body.data : []);
+      const mapped: WarehouseShelfOption[] = list
+        .filter((s: { id?: string; name?: string; code?: string }) => s && (s.code || s.name))
+        .map((s: { id: string; name: string; code?: string | null; zone?: string | null }) => ({
+          id: String(s.id),
+          name: String(s.name || s.code || ''),
+          code: s.code ? String(s.code) : null,
+          zone: s.zone ? String(s.zone) : null
+        }));
+      setShelvesByWarehouse(prev => ({ ...prev, [warehouseId]: mapped }));
+    } catch {
+      // keep existing cached shelf options if transient failure occurs
+    }
+  }, []);
+
   useEffect(() => {
     const initialTimer = setTimeout(() => {
       void fetchReceipts();
@@ -179,6 +216,28 @@ export default function InboundView({
       window.removeEventListener('zilox_auth_changed', onInvEvent);
     };
   }, [fetchReceipts]);
+
+  const activeOrder = useMemo(
+    () => orders.find(o => o.id === activeOrderId) || null,
+    [orders, activeOrderId]
+  );
+
+  useEffect(() => {
+    if (!activeOrder?.warehouseId) return;
+    const timer = setTimeout(() => {
+      void fetchShelvesForWarehouse(activeOrder.warehouseId);
+    }, 0);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveOrderId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [activeOrder?.warehouseId, fetchShelvesForWarehouse]);
 
   const pendingOrders = useMemo(
     () => orders.filter(o => o.status === 'PENDING_RECEIPT'),
@@ -202,6 +261,7 @@ export default function InboundView({
         o.sourceReference.toLowerCase().includes(q) ||
         o.supplierName.toLowerCase().includes(q) ||
         o.warehouseName.toLowerCase().includes(q) ||
+        (o.receivedByName && o.receivedByName.toLowerCase().includes(q)) ||
         o.items.some(it =>
           it.productName.toLowerCase().includes(q) ||
           it.sku.toLowerCase().includes(q) ||
@@ -219,6 +279,16 @@ export default function InboundView({
   const discrepancyCount = useMemo(
     () => receivedOrders.filter(o => o.hasDiscrepancy).length,
     [receivedOrders]
+  );
+
+  const lockedWarehouse = useMemo(() => {
+    if (warehouses.length === 0) return null;
+    return warehouses.find(w => w.id === effectiveWarehouseId) || warehouses[0];
+  }, [warehouses, effectiveWarehouseId]);
+
+  const activeWarehouseShelves = useMemo(
+    () => (activeOrder ? (shelvesByWarehouse[activeOrder.warehouseId] || []) : []),
+    [activeOrder, shelvesByWarehouse]
   );
 
   const updateLineField = (itemId: string, patch: Partial<LineEditState>, fallback: BlindGoodsReceiptItem) => {
@@ -291,6 +361,7 @@ export default function InboundView({
 
       toast.success(msg);
       onReceiveShipment(order.receiptNumber);
+      setActiveOrderId(null);
       window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
       window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
       await fetchReceipts();
@@ -384,7 +455,7 @@ export default function InboundView({
         </div>
       </div>
 
-      {/* Tabs, Search & Warehouse Filter */}
+      {/* Tabs, Search & Warehouse Filter / Read-Only Badge */}
       <div className="bg-card border border-border rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex p-1 rounded-xl bg-muted border border-border">
           <button
@@ -433,26 +504,30 @@ export default function InboundView({
           </div>
 
           {warehouses.length > 0 && (
-            <select
-              value={effectiveWarehouseId}
-              onChange={(e) => setSelectedWarehouseId(e.target.value)}
-              disabled={isSingleScopeLocked}
-              className="h-9 px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary disabled:opacity-80"
-            >
-              {!isSingleScopeLocked && (
+            isSingleScopeLocked && lockedWarehouse ? (
+              <div className="h-9 px-3 rounded-lg border border-border bg-muted/70 text-foreground text-xs font-bold inline-flex items-center gap-1.5 select-none">
+                <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
+                <bdi dir="auto">{isAr ? lockedWarehouse.nameAr : (lockedWarehouse.nameEn || lockedWarehouse.nameAr)}</bdi>
+              </div>
+            ) : (
+              <select
+                value={effectiveWarehouseId}
+                onChange={(e) => setSelectedWarehouseId(e.target.value)}
+                className="h-9 px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary"
+              >
                 <option value="ALL">{tr('allWarehouses')}</option>
-              )}
-              {warehouses.map(wh => (
-                <option key={wh.id} value={wh.id}>
-                  <bdi dir="auto">{isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)}</bdi>
-                </option>
-              ))}
-            </select>
+                {warehouses.map(wh => (
+                  <option key={wh.id} value={wh.id}>
+                    {isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)}
+                  </option>
+                ))}
+              </select>
+            )
           )}
         </div>
       </div>
 
-      {/* Orders Queue */}
+      {/* Invoices-Only List (No Inline Product Rows) */}
       {filteredOrders.length === 0 ? (
         <div className="bg-card border border-border rounded-2xl p-10 text-center space-y-2">
           <PackageCheck className="w-10 h-10 mx-auto text-muted-foreground opacity-40" />
@@ -462,61 +537,186 @@ export default function InboundView({
           <p className="text-xs text-muted-foreground m-0">{tr('emptyHint')}</p>
         </div>
       ) : (
-        <div className="space-y-4">
-          {filteredOrders.map(order => {
-            const isPending = order.status === 'PENDING_RECEIPT';
-            const isBusy = confirmingOrderId === order.id;
+        <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-start border-collapse min-w-[780px]">
+              <thead>
+                <tr className="border-b border-border bg-muted/40 text-muted-foreground font-bold">
+                  <th className="py-3 px-4 text-start">{tr('colReceiptRef')}</th>
+                  <th className="py-3 px-4 text-start">{tr('supplierLabel')}</th>
+                  <th className="py-3 px-4 text-start">{tr('warehouseLabel')}</th>
+                  <th className="py-3 px-4 text-start">{tr('dateLabel')}</th>
+                  <th className="py-3 px-4 text-start">{tr('colSummary')}</th>
+                  <th className="py-3 px-4 text-start">{tr('colInvoiceStatus')}</th>
+                  <th className="py-3 px-4 text-end">{tr('colAction')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {filteredOrders.map(order => {
+                  const isPending = order.status === 'PENDING_RECEIPT';
+                  const itemsCount = order.items.length;
+                  const totalUnits = order.items.reduce(
+                    (sum, it) => sum + Number(isPending ? it.orderedQuantity : (it.receivedQuantity ?? it.orderedQuantity) || 0),
+                    0
+                  );
+                  const summaryLabel = tr('summaryCountText')
+                    .replace('{items}', formatLatinNumber(itemsCount))
+                    .replace('{units}', formatLatinNumber(totalUnits));
 
-            return (
-              <div
-                key={order.id}
-                className="bg-card border border-border rounded-2xl overflow-hidden shadow-2xs"
-              >
-                {/* Order Header */}
-                <div className="px-4 py-3 border-b border-border bg-muted/40 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <span dir="ltr" className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground font-bold tabular-nums">
-                      {order.receiptNumber}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {tr('refLabel')}: <strong dir="ltr" className="text-foreground">{order.sourceReference}</strong>
-                    </span>
-                    <span className="text-muted-foreground">
-                      {tr('supplierLabel')}: <strong className="text-foreground"><bdi dir="auto">{order.supplierName}</bdi></strong>
-                    </span>
-                    <span className="text-muted-foreground">
-                      {tr('warehouseLabel')}: <strong className="text-foreground"><bdi dir="auto">{order.warehouseName}</bdi></strong>
-                    </span>
-                    <span className="text-muted-foreground">
-                      {tr('dateLabel')}: <span dir="ltr" className="tabular-nums text-foreground">{formatLatinDateTime(order.createdAtUtc, isAr ? 'ar' : 'en')}</span>
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {order.hasDiscrepancy && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400">
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>{tr('discrepancyFlagBadge')}</span>
-                      </span>
-                    )}
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                        isPending
-                          ? 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'
-                          : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
-                      }`}
+                  return (
+                    <tr
+                      key={order.id}
+                      onClick={() => setActiveOrderId(order.id)}
+                      className="hover:bg-muted/35 transition-colors cursor-pointer"
                     >
-                      {isPending ? <Clock className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
-                      <span>{isPending ? tr('tabPending') : tr('confirmedStatusBadge')}</span>
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span dir="ltr" className="px-2 py-0.5 rounded-lg bg-primary text-primary-foreground font-bold tabular-nums">
+                            {order.receiptNumber}
+                          </span>
+                          <span dir="ltr" className="text-muted-foreground font-semibold tabular-nums">
+                            • {order.sourceReference}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 font-bold text-foreground">
+                        <bdi dir="auto">{order.supplierName}</bdi>
+                      </td>
+
+                      <td className="py-3.5 px-4 text-foreground font-semibold">
+                        <bdi dir="auto">{order.warehouseName}</bdi>
+                      </td>
+
+                      <td className="py-3.5 px-4">
+                        <span dir="ltr" className="tabular-nums text-muted-foreground font-medium">
+                          {formatLatinDateTime(order.createdAtUtc, isAr ? 'ar' : 'en')}
+                        </span>
+                      </td>
+
+                      <td className="py-3.5 px-4 font-bold text-foreground tabular-nums">
+                        {summaryLabel}
+                      </td>
+
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-col items-start gap-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                isPending
+                                  ? 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'
+                                  : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {isPending ? <Clock className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                              <span>{isPending ? tr('tabPending') : tr('confirmedStatusBadge')}</span>
+                            </span>
+                            {order.hasDiscrepancy && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400">
+                                <ShieldAlert className="w-3 h-3" />
+                                <span>{tr('discrepancyFlagBadge')}</span>
+                              </span>
+                            )}
+                          </div>
+                          {!isPending && order.receivedByName && (
+                            <span className="text-[11px] text-muted-foreground">
+                              {tr('receivedByLabel')}: <strong className="text-foreground"><bdi dir="auto">{order.receivedByName}</bdi></strong>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 text-end" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => setActiveOrderId(order.id)}
+                          className="h-8 px-3 rounded-xl border border-primary/30 bg-primary/10 hover:bg-primary hover:text-primary-foreground text-primary text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>{tr('openInvoiceBtn')}</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Invoice Details Modal (Blind Line Items + Shelf Picker + Confirm Button) */}
+      {activeOrder && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          dir={isAr ? 'rtl' : 'ltr'}
+          onClick={() => setActiveOrderId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl max-h-[90vh] bg-card border border-border rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-border bg-muted/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-extrabold text-foreground m-0">
+                    {tr('modalTitle')}
+                  </h3>
+                  <span dir="ltr" className="px-2.5 py-0.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold tabular-nums">
+                    {activeOrder.receiptNumber}
+                  </span>
+                  <span dir="ltr" className="text-xs font-semibold text-muted-foreground tabular-nums">
+                    • {activeOrder.sourceReference}
+                  </span>
+                  {activeOrder.hasDiscrepancy && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400">
+                      <ShieldAlert className="w-3 h-3" />
+                      <span>{tr('discrepancyFlagBadge')}</span>
                     </span>
-                  </div>
+                  )}
                 </div>
 
-                {/* Items Grid (Blind Receiving - Zero Cost/Price Fields) */}
+                <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                  <span>
+                    {tr('supplierLabel')}: <strong className="text-foreground"><bdi dir="auto">{activeOrder.supplierName}</bdi></strong>
+                  </span>
+                  <span>
+                    {tr('warehouseLabel')}: <strong className="text-foreground"><bdi dir="auto">{activeOrder.warehouseName}</bdi></strong>
+                  </span>
+                  <span>
+                    {tr('dateLabel')}: <span dir="ltr" className="tabular-nums text-foreground">{formatLatinDateTime(activeOrder.createdAtUtc, isAr ? 'ar' : 'en')}</span>
+                  </span>
+                  <span>
+                    {tr('createdByLabel')}: <strong className="text-foreground"><bdi dir="auto">{activeOrder.createdByName}</bdi></strong>
+                  </span>
+                  {activeOrder.status !== 'PENDING_RECEIPT' && activeOrder.receivedByName && (
+                    <span>
+                      {tr('receivedByLabel')}: <strong className="text-foreground"><bdi dir="auto">{activeOrder.receivedByName}</bdi></strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                aria-label={tr('closeBtn')}
+                onClick={() => setActiveOrderId(null)}
+                className="w-8 h-8 rounded-lg border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Items Table (Zero Financial / Cost Prices) */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+              <div className="border border-border rounded-xl overflow-hidden">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-start border-collapse min-w-[820px]">
+                  <table className="w-full text-xs text-start border-collapse min-w-[780px]">
                     <thead>
-                      <tr className="border-b border-border bg-muted/30 text-muted-foreground font-bold">
+                      <tr className="border-b border-border bg-muted/35 text-muted-foreground font-bold">
                         <th className="py-2.5 px-3 text-start">{tr('colSkuBarcode')}</th>
                         <th className="py-2.5 px-3 text-start">{tr('colItem')}</th>
                         <th className="py-2.5 px-3 text-center">{tr('colOrderedQty')}</th>
@@ -527,8 +727,13 @@ export default function InboundView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
-                      {order.items.map(item => {
+                      {activeOrder.items.map(item => {
+                        const isPending = activeOrder.status === 'PENDING_RECEIPT';
                         const draft = lineEdits[item.id];
+                        const currentShelf = draft?.shelfLocation ?? (item.shelfLocation || 'A-01-01');
+                        const matchingShelfCode = activeWarehouseShelves.some(
+                          s => (s.code || s.name).toLowerCase() === currentShelf.trim().toLowerCase()
+                        );
                         const liveQty = isPending
                           ? Number(draft?.receivedQty ?? item.orderedQuantity)
                           : Number(item.receivedQuantity ?? item.orderedQuantity);
@@ -583,15 +788,43 @@ export default function InboundView({
 
                             <td className="py-3 px-3">
                               {isPending ? (
-                                <div className="inline-flex items-center gap-1.5">
-                                  <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                                  <input
-                                    type="text"
-                                    dir="ltr"
-                                    value={draft?.shelfLocation ?? (item.shelfLocation || 'A-01-01')}
-                                    onChange={(e) => updateLineField(item.id, { shelfLocation: e.target.value }, item)}
-                                    className="w-28 h-8 px-2 rounded-lg border border-border bg-background text-xs font-semibold text-foreground outline-none focus:border-primary"
-                                  />
+                                <div className="space-y-1">
+                                  {activeWarehouseShelves.length > 0 && (
+                                    <select
+                                      value={matchingShelfCode ? currentShelf : '__CUSTOM__'}
+                                      onChange={(e) => {
+                                        if (e.target.value !== '__CUSTOM__') {
+                                          updateLineField(item.id, { shelfLocation: e.target.value }, item);
+                                        }
+                                      }}
+                                      className="w-36 h-8 px-2 rounded-lg border border-border bg-background text-xs font-semibold text-foreground outline-none focus:border-primary"
+                                    >
+                                      {activeWarehouseShelves.map(s => {
+                                        const codeVal = (s.code || s.name).trim();
+                                        const display = s.code && s.name && s.code !== s.name
+                                          ? `${s.code} — ${s.name}`
+                                          : codeVal;
+                                        return (
+                                          <option key={s.id} value={codeVal}>
+                                            {display}
+                                          </option>
+                                        );
+                                      })}
+                                      <option value="__CUSTOM__">{tr('customShelfOption')}</option>
+                                    </select>
+                                  )}
+                                  {(activeWarehouseShelves.length === 0 || !matchingShelfCode) && (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                      <input
+                                        type="text"
+                                        dir="ltr"
+                                        value={currentShelf}
+                                        onChange={(e) => updateLineField(item.id, { shelfLocation: e.target.value }, item)}
+                                        className="w-28 h-8 px-2 rounded-lg border border-border bg-background text-xs font-semibold text-foreground outline-none focus:border-primary"
+                                      />
+                                    </div>
+                                  )}
                                 </div>
                               ) : (
                                 <span dir="ltr" className="px-2 py-0.5 rounded bg-muted border border-border text-[11px] font-semibold">
@@ -645,46 +878,65 @@ export default function InboundView({
                     </tbody>
                   </table>
                 </div>
-
-                {/* Order Footer Actions */}
-                <div className="px-4 py-3 border-t border-border bg-muted/20 flex flex-wrap items-center justify-between gap-3">
-                  {isPending ? (
-                    <>
-                      <input
-                        type="text"
-                        value={orderNotes[order.id] ?? ''}
-                        onChange={(e) => setOrderNotes(prev => ({ ...prev, [order.id]: e.target.value }))}
-                        placeholder={tr('notesPlaceholder')}
-                        className="h-9 flex-1 min-w-[220px] px-3 rounded-lg border border-border bg-background text-xs text-foreground outline-none focus:border-primary"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleConfirmReceipt(order)}
-                        className="h-9 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
-                      >
-                        <PackageCheck className="w-4 h-4" />
-                        <span>{isBusy ? tr('confirmingBtn') : tr('confirmBtn')}</span>
-                      </button>
-                    </>
-                  ) : (
-                    <div className="text-xs text-muted-foreground flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>
-                        {tr('receivedByLabel')}: <strong className="text-foreground">{order.receivedByName || '—'}</strong>
-                        {order.receivedAtUtc && (
-                          <span dir="ltr" className="ms-2 tabular-nums">
-                            ({formatLatinDateTime(order.receivedAtUtc, isAr ? 'ar' : 'en')})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  )}
-                </div>
               </div>
-            );
-          })}
-        </div>
+            </div>
+
+            {/* Modal Footer Actions */}
+            <div className="px-5 py-3.5 border-t border-border bg-muted/30 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              {activeOrder.status === 'PENDING_RECEIPT' ? (
+                <>
+                  <input
+                    type="text"
+                    value={orderNotes[activeOrder.id] ?? ''}
+                    onChange={(e) => setOrderNotes(prev => ({ ...prev, [activeOrder.id]: e.target.value }))}
+                    placeholder={tr('notesPlaceholder')}
+                    className="h-9 flex-1 min-w-[220px] px-3 rounded-lg border border-border bg-background text-xs text-foreground outline-none focus:border-primary"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveOrderId(null)}
+                      className="h-9 px-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer"
+                    >
+                      {tr('closeBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={confirmingOrderId === activeOrder.id}
+                      onClick={() => void handleConfirmReceipt(activeOrder)}
+                      className="h-9 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      <PackageCheck className="w-4 h-4" />
+                      <span>{confirmingOrderId === activeOrder.id ? tr('confirmingBtn') : tr('confirmBtn')}</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="w-full flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-muted-foreground flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>
+                      {tr('receivedByLabel')}: <strong className="text-foreground"><bdi dir="auto">{activeOrder.receivedByName || '—'}</bdi></strong>
+                      {activeOrder.receivedAtUtc && (
+                        <span dir="ltr" className="ms-2 tabular-nums">
+                          ({formatLatinDateTime(activeOrder.receivedAtUtc, isAr ? 'ar' : 'en')})
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveOrderId(null)}
+                    className="h-9 px-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer"
+                  >
+                    {tr('closeBtn')}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

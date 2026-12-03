@@ -41,11 +41,21 @@ public class PurchaseBillsController : ControllerBase
         _realtimePublisher = realtimePublisher;
     }
 
-    private string CurrentActorName =>
-        User.FindFirst(ClaimTypes.Name)?.Value
-        ?? User.FindFirst("username")?.Value
-        ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-        ?? "System";
+    private string CurrentActorName
+    {
+        get
+        {
+            var fullName = User.FindFirst("full_name")?.Value?.Trim();
+            if (!string.IsNullOrWhiteSpace(fullName))
+            {
+                return fullName;
+            }
+            return User.FindFirst(ClaimTypes.Name)?.Value
+                ?? User.FindFirst("username")?.Value
+                ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? "System";
+        }
+    }
 
     /// <summary>
     /// POST /api/purchases/extract-from-image

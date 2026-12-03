@@ -261,8 +261,6 @@ public static class Permissions
     public static IReadOnlyList<string> GetStorekeeperDefaults() => new List<string>
     {
         Inventory.ItemsView,
-        Inventory.ItemsCreate,
-        Inventory.ItemsEdit,
         Inventory.TransfersManage,
         Inventory.StockAdjust,
         Inventory.StockCountsManage,

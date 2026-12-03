@@ -49,14 +49,15 @@ public class StorekeeperInventoryAuditTests
         Assert.DoesNotContain(Permissions.Inventory.CostPriceView, defaults);
         Assert.DoesNotContain(Permissions.Inventory.PricesView, defaults);
         Assert.DoesNotContain(Permissions.Inventory.ValuationView, defaults);
+        Assert.DoesNotContain(Permissions.Inventory.ItemsCreate, defaults);
+        Assert.DoesNotContain(Permissions.Inventory.ItemsEdit, defaults);
 
         Assert.Contains(Permissions.Inventory.ItemsView, defaults);
-        Assert.Contains(Permissions.Inventory.ItemsCreate, defaults);
-        Assert.Contains(Permissions.Inventory.ItemsEdit, defaults);
         Assert.Contains(Permissions.Inventory.TransfersManage, defaults);
         Assert.Contains(Permissions.Inventory.StockAdjust, defaults);
         Assert.Contains(Permissions.Inventory.StockCountsManage, defaults);
         Assert.Contains(Permissions.Inventory.WarehousesManage, defaults);
+        Assert.Contains(Permissions.Inventory.ReceivingManage, defaults);
         Assert.Contains(Permissions.Inventory.SerialsView, defaults);
         Assert.Contains(Permissions.Inventory.SerialsManage, defaults);
     }

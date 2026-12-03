@@ -241,4 +241,107 @@ public class DispatchAndGoodsReceiptTests
 
         Assert.Null(ctx.Result);
     }
+
+    [Fact]
+    public void StorekeeperDefaults_ExcludeProductCatalogCreateEditDeleteAndIncludeReceiving()
+    {
+        var defaults = Permissions.GetStorekeeperDefaults().ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Assert.DoesNotContain(Permissions.Inventory.ItemsCreate, defaults);
+        Assert.DoesNotContain(Permissions.Inventory.ItemsEdit, defaults);
+        Assert.DoesNotContain(Permissions.Inventory.ItemsDelete, defaults);
+        Assert.DoesNotContain(Permissions.Warehouses.Manage, defaults);
+        Assert.Contains(Permissions.Inventory.ReceivingManage, defaults);
+        Assert.Contains(Permissions.Inventory.WarehousesManage, defaults);
+        Assert.Contains(Permissions.Inventory.ItemsView, defaults);
+    }
+
+    [Fact]
+    public void WarehouseFloorPlanService_MatchesShelvesAndAvoidsCollisions()
+    {
+        var shelf = new WarehouseShelf
+        {
+            Id = Guid.NewGuid(),
+            WarehouseId = Guid.NewGuid(),
+            Code = "A-01-01",
+            Name = "رف الإلكترونيات",
+            Zone = "الممر A"
+        };
+
+        var matchingEl = new WarehouseFloorElement
+        {
+            Id = Guid.NewGuid(),
+            ElementType = "RACK",
+            Code = "a-01-01",
+            Label = "رف 1",
+            PosX = 0,
+            PosY = 0,
+            WidthCells = 3,
+            HeightCells = 2
+        };
+
+        var stockById = new WarehouseStock { ShelfId = shelf.Id, ShelfLocation = null, Quantity = 5 };
+        var stockByLoc = new WarehouseStock { ShelfId = null, ShelfLocation = "A-01-01", Quantity = 3 };
+
+        Assert.True(WarehouseFloorPlanService.ElementMatchesShelf(matchingEl, shelf));
+        Assert.True(WarehouseFloorPlanService.StockMatchesShelfOrElement(stockById, shelf, matchingEl));
+        Assert.True(WarehouseFloorPlanService.StockMatchesShelfOrElement(stockByLoc, shelf, matchingEl));
+
+        var free = WarehouseFloorPlanService.FindFreeGridPosition(3, 2, 24, 16, new[] { matchingEl });
+        Assert.NotNull(free);
+        Assert.True(free!.Value.PosX >= 3 || free.Value.PosY >= 2);
+    }
+
+    [Fact]
+    public void GoodsReceiptService_MapBlindDto_ResolvesFullNameAndOmitsCosts()
+    {
+        var order = new GoodsReceiptOrder
+        {
+            Id = Guid.NewGuid(),
+            ReceiptNumber = "GRN-1001",
+            SourceType = "PURCHASE_BILL",
+            SourceReference = "PUR-20261203-01",
+            SupplierName = "AL-RAFIDAIN WHOLESALE CO.",
+            WarehouseId = Guid.NewGuid(),
+            Warehouse = new ERP.Warehouse.Api.Models.Warehouse { Id = Guid.NewGuid(), Name = "مخزن بغداد" },
+            Status = GoodsReceiptStatuses.Received,
+            CreatedByName = "owner@mustafa-store0",
+            ReceivedByName = "aloan@mustafa-store0",
+            CreatedAtUtc = DateTime.UtcNow,
+            ReceivedAtUtc = DateTime.UtcNow
+        };
+
+        var dto = GoodsReceiptService.MapBlindDto(order, "مصطفى", "علوان");
+        Assert.Equal("علوان", dto.ReceivedByName);
+        Assert.Equal("مصطفى", dto.CreatedByName);
+        Assert.DoesNotContain("Cost", string.Join(",", typeof(GoodsReceiptOrderDto).GetProperties().Select(p => p.Name)));
+        Assert.DoesNotContain("Price", string.Join(",", typeof(GoodsReceiptItemDto).GetProperties().Select(p => p.Name)));
+    }
+
+    [Fact]
+    public async Task ProductsController_Storekeeper_BlockedFromCreateUpdateDelete()
+    {
+        var controller = new ProductsController(null!, null!, null!, null!, null!, null!)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = CreatePrincipal(UserRole.Storekeeper, Permissions.GetStorekeeperDefaults())
+                }
+            }
+        };
+
+        var createRes = await controller.CreateProduct(new ProductsController.CreateProductRequestDto { Name = "Test" });
+        var createObj = Assert.IsType<ObjectResult>(createRes.Result);
+        Assert.Equal(StatusCodes.Status403Forbidden, createObj.StatusCode);
+
+        var updateRes = await controller.UpdateProduct(Guid.NewGuid(), new Product { Name = "Updated" });
+        var updateObj = Assert.IsType<ObjectResult>(updateRes.Result);
+        Assert.Equal(StatusCodes.Status403Forbidden, updateObj.StatusCode);
+
+        var deleteRes = await controller.DeleteProduct(Guid.NewGuid());
+        var deleteObj = Assert.IsType<ObjectResult>(deleteRes);
+        Assert.Equal(StatusCodes.Status403Forbidden, deleteObj.StatusCode);
+    }
 }

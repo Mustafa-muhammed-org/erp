@@ -269,6 +269,15 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
 
   useEffect(() => {
     void fetchShelves(false);
+    const onShelvesChanged = () => {
+      void fetchShelves(true);
+    };
+    window.addEventListener('zilox_shelves_updated', onShelvesChanged);
+    window.addEventListener('zilox_realtime_inventory', onShelvesChanged);
+    return () => {
+      window.removeEventListener('zilox_shelves_updated', onShelvesChanged);
+      window.removeEventListener('zilox_realtime_inventory', onShelvesChanged);
+    };
   }, [fetchShelves]);
 
   const availableZones = useMemo(() => {
@@ -447,6 +456,7 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
 
       setIsShelfModalOpen(false);
       toast.success(tr('shelfSavedSuccess'));
+      window.dispatchEvent(new CustomEvent('zilox_shelves_updated'));
       await fetchShelves(true);
     } catch {
       setShelfFormError({
@@ -481,6 +491,7 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
         setSelectedShelf(null);
       }
       toast.success(tr('shelfDeletedSuccess'));
+      window.dispatchEvent(new CustomEvent('zilox_shelves_updated'));
       await fetchShelves(true);
     } catch {
       toast.error(resolveShelfError('ERR_NETWORK'));

@@ -348,6 +348,12 @@ public class ProductsController : ControllerBase
         [FromQuery] int? initialStock = null,
         [FromQuery] Guid? warehouseId = null)
     {
+        if (User.IsInRole(nameof(UserRole.Storekeeper)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<object>.Fail("ERR_FORBIDDEN_PERMISSION_DENIED", "SECURITY"));
+        }
+
         if (dto == null || string.IsNullOrWhiteSpace(dto.Name))
         {
             return BadRequest(new { success = false, errorCode = "ERR_INVALID_PRODUCT_DATA" });
@@ -577,6 +583,12 @@ public class ProductsController : ControllerBase
     [HasPermission(Permissions.Inventory.ItemsEdit)]
     public async Task<ActionResult<Product>> UpdateProduct(Guid id, Product updatedProduct)
     {
+        if (User.IsInRole(nameof(UserRole.Storekeeper)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<object>.Fail("ERR_FORBIDDEN_PERMISSION_DENIED", "SECURITY"));
+        }
+
         var product = await _context.Products.FindAsync(id);
         if (product == null)
         {
@@ -739,6 +751,12 @@ public class ProductsController : ControllerBase
     [HasPermission(Permissions.Inventory.ItemsDelete)]
     public async Task<ActionResult> DeleteProduct(Guid id)
     {
+        if (User.IsInRole(nameof(UserRole.Storekeeper)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<object>.Fail("ERR_FORBIDDEN_PERMISSION_DENIED", "SECURITY"));
+        }
+
         var product = await _context.Products.FindAsync(id);
         if (product == null)
         {

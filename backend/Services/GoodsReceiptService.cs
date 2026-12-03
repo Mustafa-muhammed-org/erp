@@ -120,16 +120,45 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         _realtimePublisher = realtimePublisher;
     }
 
-    private (Guid? UserId, string ActorName) ResolveActor()
+    private (Guid? UserId, string ActorName) ResolveActorFromClaims()
     {
         var user = _httpContextAccessor.HttpContext?.User;
         var rawUid = user?.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? user?.FindFirst("sub")?.Value;
         Guid? uid = Guid.TryParse(rawUid, out var parsed) && parsed != Guid.Empty ? parsed : null;
-        var name = user?.FindFirst("full_name")?.Value
-            ?? user?.FindFirst(ClaimTypes.Name)?.Value
-            ?? user?.FindFirst("username")?.Value
-            ?? "System";
+        var fullName = user?.FindFirst("full_name")?.Value?.Trim();
+        var name = !string.IsNullOrWhiteSpace(fullName)
+            ? fullName
+            : (user?.FindFirst(ClaimTypes.Name)?.Value
+                ?? user?.FindFirst("username")?.Value
+                ?? "System");
         return (uid, name);
+    }
+
+    private async Task<(Guid? UserId, string ActorName)> ResolveActorAsync(CancellationToken ct)
+    {
+        var (uid, claimName) = ResolveActorFromClaims();
+        var fullNameClaim = _httpContextAccessor.HttpContext?.User?.FindFirst("full_name")?.Value?.Trim();
+        if (!string.IsNullOrWhiteSpace(fullNameClaim))
+        {
+            return (uid, fullNameClaim);
+        }
+
+        if (uid.HasValue)
+        {
+            var dbFullName = await _context.Users
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(u => u.Id == uid.Value)
+                .Select(u => u.FullName)
+                .FirstOrDefaultAsync(ct);
+
+            if (!string.IsNullOrWhiteSpace(dbFullName))
+            {
+                return (uid, dbFullName.Trim());
+            }
+        }
+
+        return (uid, claimName);
     }
 
     private async Task<HashSet<Guid>> ResolveUserAccessibleWarehouseIdsAsync(
@@ -208,7 +237,41 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
             .Take(safePageSize)
             .ToListAsync(ct);
 
-        var dtos = rows.Select(MapBlindDto).ToList();
+        var tenantUsers = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.TenantId == branchAccess.TenantId)
+            .Select(u => new { u.Id, u.Username, u.FullName })
+            .ToListAsync(ct);
+
+        var nameByUserId = tenantUsers
+            .Where(u => !string.IsNullOrWhiteSpace(u.FullName))
+            .ToDictionary(u => u.Id, u => u.FullName.Trim());
+        var nameByUsername = tenantUsers
+            .Where(u => !string.IsNullOrWhiteSpace(u.Username) && !string.IsNullOrWhiteSpace(u.FullName))
+            .GroupBy(u => u.Username.Trim().ToLowerInvariant())
+            .ToDictionary(g => g.Key, g => g.First().FullName.Trim(), StringComparer.OrdinalIgnoreCase);
+
+        string? ResolveDisplayName(Guid? userId, string? storedName)
+        {
+            if (userId.HasValue && nameByUserId.TryGetValue(userId.Value, out var byId))
+            {
+                return byId;
+            }
+            if (!string.IsNullOrWhiteSpace(storedName) &&
+                nameByUsername.TryGetValue(storedName.Trim().ToLowerInvariant(), out var byUsername))
+            {
+                return byUsername;
+            }
+            return storedName;
+        }
+
+        var dtos = rows
+            .Select(row => MapBlindDto(
+                row,
+                ResolveDisplayName(null, row.CreatedByName) ?? row.CreatedByName,
+                ResolveDisplayName(row.ReceivedByUserId, row.ReceivedByName)))
+            .ToList();
         return Ok<IReadOnlyList<GoodsReceiptOrderDto>>(dtos);
     }
 
@@ -264,7 +327,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
         try
         {
-            var (_, actorName) = ResolveActor();
+            var (_, actorName) = await ResolveActorAsync(ct);
             var nowUtc = DateTime.UtcNow;
             var receiptNumber = await _sequenceGenerator.NextCodeAsync(branchAccess.TenantId, SequenceEntityType.GoodsReceipt, ct);
 
@@ -366,7 +429,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         }
 
         var accessibleWhIds = await ResolveUserAccessibleWarehouseIdsAsync(branchAccess, ct);
-        var (actorUserId, actorName) = ResolveActor();
+        var (actorUserId, actorName) = await ResolveActorAsync(ct);
         var actorReference = actorUserId?.ToString() ?? actorName;
         var tenantId = branchAccess.TenantId;
 
@@ -736,7 +799,10 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         }
     }
 
-    public static GoodsReceiptOrderDto MapBlindDto(GoodsReceiptOrder order) => new(
+    public static GoodsReceiptOrderDto MapBlindDto(
+        GoodsReceiptOrder order,
+        string? createdByDisplayName = null,
+        string? receivedByDisplayName = null) => new(
         Id: order.Id,
         ReceiptNumber: order.ReceiptNumber,
         PurchaseBillId: order.PurchaseBillId,
@@ -748,8 +814,8 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         Status: order.Status,
         HasDiscrepancy: order.HasDiscrepancy,
         Notes: order.Notes,
-        CreatedByName: order.CreatedByName,
-        ReceivedByName: order.ReceivedByName,
+        CreatedByName: !string.IsNullOrWhiteSpace(createdByDisplayName) ? createdByDisplayName : order.CreatedByName,
+        ReceivedByName: receivedByDisplayName ?? order.ReceivedByName,
         ReceivedAtUtc: order.ReceivedAtUtc,
         CreatedAtUtc: order.CreatedAtUtc,
         Items: order.Items

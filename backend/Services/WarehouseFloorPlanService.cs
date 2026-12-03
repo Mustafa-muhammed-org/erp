@@ -45,17 +45,131 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IAuditLogService _auditLogService;
     private readonly ILogger<WarehouseFloorPlanService> _logger;
+    private readonly IBranchContextService? _branchContext;
 
     public WarehouseFloorPlanService(
         AppDbContext context,
         IHttpContextAccessor httpContextAccessor,
         IAuditLogService auditLogService,
-        ILogger<WarehouseFloorPlanService> logger)
+        ILogger<WarehouseFloorPlanService> logger,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _httpContextAccessor = httpContextAccessor;
         _auditLogService = auditLogService;
         _logger = logger;
+        _branchContext = branchContext;
+    }
+
+    internal static bool ElementMatchesShelf(WarehouseFloorElement el, WarehouseShelf shelf)
+    {
+        var elCode = el.Code?.Trim();
+        var elLabel = el.Label?.Trim();
+        var shCode = shelf.Code?.Trim();
+        var shName = shelf.Name?.Trim();
+
+        if (!string.IsNullOrWhiteSpace(elCode) && !string.IsNullOrWhiteSpace(shCode) &&
+            string.Equals(elCode, shCode, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(elCode) && !string.IsNullOrWhiteSpace(shName) &&
+            string.Equals(elCode, shName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(elLabel) && !string.IsNullOrWhiteSpace(shCode) &&
+            string.Equals(elLabel, shCode, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(elLabel) && !string.IsNullOrWhiteSpace(shName) &&
+            string.Equals(elLabel, shName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    internal static bool StockMatchesShelfOrElement(WarehouseStock ws, WarehouseShelf? shelf, WarehouseFloorElement el)
+    {
+        if (shelf != null && ws.ShelfId == shelf.Id)
+        {
+            return true;
+        }
+        if (ws.ShelfId.HasValue && shelf != null && ws.ShelfId != shelf.Id)
+        {
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(ws.ShelfLocation))
+        {
+            return false;
+        }
+
+        var loc = ws.ShelfLocation.Trim();
+        if (shelf != null)
+        {
+            if ((!string.IsNullOrWhiteSpace(shelf.Code) && string.Equals(loc, shelf.Code.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(loc, shelf.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return (!string.IsNullOrWhiteSpace(el.Code) && string.Equals(loc, el.Code.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+               (!string.IsNullOrWhiteSpace(el.Label) && string.Equals(loc, el.Label.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static (int PosX, int PosY)? FindFreeGridPosition(
+        int widthCells,
+        int heightCells,
+        int gridCols,
+        int gridRows,
+        IReadOnlyList<WarehouseFloorElement> existing)
+    {
+        var w = Math.Max(1, Math.Min(gridCols, widthCells));
+        var h = Math.Max(1, Math.Min(gridRows, heightCells));
+        for (var y = 0; y <= gridRows - h; y++)
+        {
+            for (var x = 0; x <= gridCols - w; x++)
+            {
+                var x2 = x + w;
+                var y2 = y + h;
+                var collides = existing.Any(o =>
+                    x < o.PosX + o.WidthCells &&
+                    x2 > o.PosX &&
+                    y < o.PosY + o.HeightCells &&
+                    y2 > o.PosY);
+                if (!collides)
+                {
+                    return (x, y);
+                }
+            }
+        }
+        return null;
+    }
+
+    private async Task<bool> CanAccessWarehouseAsync(ERP.Warehouse.Api.Models.Warehouse warehouse, Guid tenantId, CancellationToken ct)
+    {
+        if (_branchContext == null) return true;
+        var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(tenantId, ct);
+        if (explicitRestriction != null)
+        {
+            return explicitRestriction.Contains(warehouse.Id);
+        }
+
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct: ct, allowAllBranchesMode: true);
+        if (!access.Success) return false;
+        if (access.AllBranchesAllowed) return true;
+
+        var isRestrictedStorekeeper = _httpContextAccessor.HttpContext?.User?.IsInRole(nameof(UserRole.Storekeeper)) == true;
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            tenantId,
+            access.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper,
+            ct: ct);
+        return scope.AccessibleWarehouseIds.Contains(warehouse.Id);
     }
 
     private (Guid? TenantId, bool IsPlatformAdmin) GetVerifiedCallerScope()
@@ -117,6 +231,11 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
         if (warehouse == null || !warehouse.TenantId.HasValue)
         {
             return (null, "ERR_WAREHOUSE_NOT_FOUND");
+        }
+
+        if (!isPlatformAdmin && !await CanAccessWarehouseAsync(warehouse, warehouse.TenantId.Value, ct))
+        {
+            return (null, "ERR_WAREHOUSE_ACCESS_DENIED");
         }
 
         return (warehouse, null);
@@ -331,6 +450,17 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                 .Select(g => new { ElementId = g.Key, MaxLevel = g.Max(x => x.LevelNumber), TotalQty = g.Sum(x => x.Quantity) })
                 .ToDictionaryAsync(x => x.ElementId, ct);
 
+            var existingShelves = await _context.WarehouseShelves
+                .IgnoreQueryFilters()
+                .Where(s => s.TenantId == tenantId && s.WarehouseId == warehouse.Id && s.IsActive)
+                .ToListAsync(ct);
+
+            var warehouseStocksForShelves = await _context.WarehouseStocks
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(ws => ws.TenantId == tenantId && ws.WarehouseId == warehouse.Id && ws.Quantity > 0)
+                .ToListAsync(ct);
+
             foreach (var existing in existingElements)
             {
                 if (!incomingIds.Contains(existing.Id) &&
@@ -347,6 +477,30 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                             ["code"] = existing.Code ?? string.Empty,
                             ["totalPieces"] = activeBins.TotalQty
                         });
+                }
+
+                if (!incomingIds.Contains(existing.Id) && StorageElementTypes.Contains(existing.ElementType))
+                {
+                    var linkedShelf = existingShelves.FirstOrDefault(s => ElementMatchesShelf(existing, s));
+                    if (linkedShelf != null)
+                    {
+                        var hasAssignedStock = warehouseStocksForShelves.Any(ws => StockMatchesShelfOrElement(ws, linkedShelf, existing));
+                        if (hasAssignedStock)
+                        {
+                            await tx.RollbackAsync(ct);
+                            return ApiResponse<WarehouseFloorPlanDto>.Fail(
+                                "ERR_SHELF_NOT_EMPTY",
+                                Domain,
+                                new Dictionary<string, object>
+                                {
+                                    ["elementId"] = existing.Id,
+                                    ["shelfId"] = linkedShelf.Id,
+                                    ["code"] = linkedShelf.Code ?? linkedShelf.Name
+                                });
+                        }
+                        linkedShelf.IsActive = false;
+                        linkedShelf.UpdatedAt = nowUtc;
+                    }
                 }
             }
 
@@ -380,6 +534,10 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                             });
                     }
 
+                    var matchedShelf = StorageElementTypes.Contains(type)
+                        ? existingShelves.FirstOrDefault(s => s.IsActive && ElementMatchesShelf(target, s))
+                        : null;
+
                     target.ElementType = type;
                     target.Code = cleanCode;
                     target.Label = cleanLabel;
@@ -391,10 +549,41 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                     target.Rotation = input.Rotation;
                     target.LevelsCount = levelsCount;
                     target.UpdatedAt = nowUtc;
+
+                    if (StorageElementTypes.Contains(type))
+                    {
+                        matchedShelf ??= existingShelves.FirstOrDefault(s => s.IsActive && ElementMatchesShelf(target, s));
+                        var targetShelfCode = cleanCode ?? (cleanLabel.Length <= 50 ? cleanLabel : cleanLabel[..50]);
+                        if (matchedShelf != null)
+                        {
+                            matchedShelf.Name = cleanLabel;
+                            matchedShelf.Code = targetShelfCode;
+                            matchedShelf.Zone = cleanZone;
+                            matchedShelf.UpdatedAt = nowUtc;
+                        }
+                        else
+                        {
+                            var createdShelf = new WarehouseShelf
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantId,
+                                WarehouseId = warehouse.Id,
+                                Name = cleanLabel,
+                                Code = targetShelfCode,
+                                Zone = cleanZone,
+                                Status = "Available",
+                                IsActive = true,
+                                CreatedAt = nowUtc,
+                                UpdatedAt = nowUtc
+                            };
+                            _context.WarehouseShelves.Add(createdShelf);
+                            existingShelves.Add(createdShelf);
+                        }
+                    }
                 }
                 else
                 {
-                    _context.WarehouseFloorElements.Add(new WarehouseFloorElement
+                    var newEl = new WarehouseFloorElement
                     {
                         Id = input.Id.HasValue && input.Id.Value != Guid.Empty ? input.Id.Value : Guid.NewGuid(),
                         TenantId = tenantId,
@@ -412,7 +601,39 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                         IsActive = true,
                         CreatedAt = nowUtc,
                         UpdatedAt = nowUtc
-                    });
+                    };
+                    _context.WarehouseFloorElements.Add(newEl);
+
+                    if (StorageElementTypes.Contains(type))
+                    {
+                        var matchedShelf = existingShelves.FirstOrDefault(s => s.IsActive && ElementMatchesShelf(newEl, s));
+                        var targetShelfCode = cleanCode ?? (cleanLabel.Length <= 50 ? cleanLabel : cleanLabel[..50]);
+                        if (matchedShelf != null)
+                        {
+                            matchedShelf.Name = cleanLabel;
+                            matchedShelf.Code = targetShelfCode;
+                            matchedShelf.Zone = cleanZone;
+                            matchedShelf.UpdatedAt = nowUtc;
+                        }
+                        else
+                        {
+                            var createdShelf = new WarehouseShelf
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantId,
+                                WarehouseId = warehouse.Id,
+                                Name = cleanLabel,
+                                Code = targetShelfCode,
+                                Zone = cleanZone,
+                                Status = "Available",
+                                IsActive = true,
+                                CreatedAt = nowUtc,
+                                UpdatedAt = nowUtc
+                            };
+                            _context.WarehouseShelves.Add(createdShelf);
+                            existingShelves.Add(createdShelf);
+                        }
+                    }
                 }
             }
 
@@ -464,6 +685,18 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
 
         var tenantId = element.TenantId.Value;
 
+        if (!isPlatformAdmin)
+        {
+            var wh = await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(w => w.Id == element.WarehouseId && w.TenantId == tenantId && w.IsActive, ct);
+            if (wh == null || !await CanAccessWarehouseAsync(wh, tenantId, ct))
+            {
+                return ApiResponse<ElementLevelsDetailDto>.Fail("ERR_WAREHOUSE_ACCESS_DENIED", Domain);
+            }
+        }
+
         var bins = await _context.WarehouseFloorBinAllocations
             .IgnoreQueryFilters()
             .AsNoTracking()
@@ -471,11 +704,54 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             .Where(b => b.TenantId == tenantId && b.WarehouseId == element.WarehouseId && b.ElementId == element.Id && b.Quantity > 0)
             .ToListAsync(ct);
 
-        var stockMap = await _context.WarehouseStocks
+        var warehouseShelves = await _context.WarehouseShelves
             .IgnoreQueryFilters()
             .AsNoTracking()
+            .Where(s => s.TenantId == tenantId && s.WarehouseId == element.WarehouseId && s.IsActive)
+            .ToListAsync(ct);
+
+        var linkedShelf = StorageElementTypes.Contains(element.ElementType)
+            ? warehouseShelves.FirstOrDefault(s => ElementMatchesShelf(element, s))
+            : null;
+
+        var warehouseStocks = await _context.WarehouseStocks
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(ws => ws.Product)
             .Where(ws => ws.TenantId == tenantId && ws.WarehouseId == element.WarehouseId)
-            .ToDictionaryAsync(ws => ws.ProductId, ws => ws.Quantity, ct);
+            .ToListAsync(ct);
+
+        var stockMap = warehouseStocks
+            .GroupBy(ws => ws.ProductId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+
+        var allBinsInWhByProduct = await _context.WarehouseFloorBinAllocations
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.TenantId == tenantId && b.WarehouseId == element.WarehouseId && b.Quantity > 0)
+            .GroupBy(b => b.ProductId)
+            .Select(g => new { ProductId = g.Key, Qty = g.Sum(x => x.Quantity) })
+            .ToDictionaryAsync(x => x.ProductId, x => x.Qty, ct);
+
+        var syntheticLevel1Items = StorageElementTypes.Contains(element.ElementType)
+            ? warehouseStocks
+                .Where(ws =>
+                    ws.Quantity > 0 &&
+                    ws.Product != null &&
+                    StockMatchesShelfOrElement(ws, linkedShelf, element) &&
+                    (!allBinsInWhByProduct.TryGetValue(ws.ProductId, out var allocated) || allocated <= 0) &&
+                    bins.All(b => b.ProductId != ws.ProductId))
+                .Select(ws => new FloorPlanBinItemDto(
+                    ws.ProductId,
+                    ws.Product!.Sku,
+                    ws.Product.Name,
+                    ws.Product.Barcode ?? string.Empty,
+                    ws.Quantity,
+                    1,
+                    ws.Quantity,
+                    ws.Product.MinStockLevel))
+                .ToList()
+            : new List<FloorPlanBinItemDto>();
 
         var levels = Enumerable.Range(1, element.LevelsCount)
             .Select(levelNum =>
@@ -495,6 +771,7 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                             whQty,
                             b.Product.MinStockLevel);
                     })
+                    .Concat(levelNum == 1 ? syntheticLevel1Items : Enumerable.Empty<FloorPlanBinItemDto>())
                     .OrderBy(i => i.Name)
                     .ToList();
 
@@ -514,7 +791,8 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             element.Label,
             element.ZoneName,
             element.LevelsCount,
-            levels));
+            levels,
+            linkedShelf?.MaxCapacity));
     }
 
     public async Task<ApiResponse<MoveFloorBinStockResultDto>> MoveStockAsync(MoveFloorBinStockRequest? request, CancellationToken ct = default)
@@ -757,14 +1035,56 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             .Where(ws => ws.TenantId == tenantId && ws.WarehouseId == warehouse.Id && ws.Quantity > 0)
             .ToListAsync(ct);
 
-        var stockByProduct = stocks.ToDictionary(ws => ws.ProductId, ws => ws.Quantity);
+        var activeShelves = await _context.WarehouseShelves
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(s => s.TenantId == tenantId && s.WarehouseId == warehouse.Id && s.IsActive)
+            .OrderBy(s => s.Code ?? s.Name)
+            .ToListAsync(ct);
+
+        var stockByProduct = stocks
+            .GroupBy(ws => ws.ProductId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
         var allocatedByProduct = bins
             .GroupBy(b => b.ProductId)
             .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
 
+        var storageElementsOnly = elements.Where(e => StorageElementTypes.Contains(e.ElementType)).ToList();
+        var shelfAssignedProductTotals = new Dictionary<Guid, int>();
+
         var elementDtos = elements.Select(el =>
         {
+            var linkedShelf = StorageElementTypes.Contains(el.ElementType)
+                ? activeShelves.FirstOrDefault(s => ElementMatchesShelf(el, s))
+                : null;
             var elBins = bins.Where(b => b.ElementId == el.Id && b.Product != null).ToList();
+            var binProductIds = elBins.Select(b => b.ProductId).ToHashSet();
+
+            var syntheticShelfItems = StorageElementTypes.Contains(el.ElementType)
+                ? stocks
+                    .Where(ws =>
+                        ws.Product != null &&
+                        StockMatchesShelfOrElement(ws, linkedShelf, el) &&
+                        !allocatedByProduct.ContainsKey(ws.ProductId) &&
+                        !binProductIds.Contains(ws.ProductId))
+                    .Select(ws =>
+                    {
+                        shelfAssignedProductTotals[ws.ProductId] = Math.Max(
+                            shelfAssignedProductTotals.GetValueOrDefault(ws.ProductId),
+                            ws.Quantity);
+                        return new FloorPlanBinItemDto(
+                            ws.ProductId,
+                            ws.Product!.Sku,
+                            ws.Product.Name,
+                            ws.Product.Barcode ?? string.Empty,
+                            ws.Quantity,
+                            1,
+                            ws.Quantity,
+                            ws.Product.MinStockLevel);
+                    })
+                    .ToList()
+                : new List<FloorPlanBinItemDto>();
+
             var items = elBins
                 .Select(b =>
                 {
@@ -779,6 +1099,7 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                         whQty,
                         b.Product.MinStockLevel);
                 })
+                .Concat(syntheticShelfItems)
                 .OrderBy(i => i.LevelNumber)
                 .ThenBy(i => i.Name)
                 .ToList();
@@ -807,14 +1128,36 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
                 totalPieces,
                 occupancyPercent,
                 hasLowStock,
-                items);
+                items,
+                linkedShelf?.MaxCapacity);
         }).ToList();
+
+        var unplacedShelves = activeShelves
+            .Where(s => !storageElementsOnly.Any(el => ElementMatchesShelf(el, s)))
+            .Select(s =>
+            {
+                var dummyEl = new WarehouseFloorElement { Code = s.Code, Label = s.Name };
+                var shelfStocks = stocks.Where(ws => ws.Product != null && StockMatchesShelfOrElement(ws, s, dummyEl)).ToList();
+                return new UnplacedWarehouseShelfDto(
+                    s.Id,
+                    s.Code,
+                    s.Name,
+                    s.Zone,
+                    s.MaxCapacity,
+                    shelfStocks.Select(ws => ws.ProductId).Distinct().Count(),
+                    shelfStocks.Sum(ws => ws.Quantity));
+            })
+            .ToList();
 
         var unassignedItems = stocks
             .Where(ws => ws.Product != null)
             .Select(ws =>
             {
                 allocatedByProduct.TryGetValue(ws.ProductId, out var allocated);
+                if (allocated == 0 && shelfAssignedProductTotals.TryGetValue(ws.ProductId, out var shelfQty))
+                {
+                    allocated = shelfQty;
+                }
                 var unassigned = ws.Quantity - allocated;
                 return new FloorPlanUnassignedProductDto(
                     ws.ProductId,
@@ -852,6 +1195,7 @@ public class WarehouseFloorPlanService : IWarehouseFloorPlanService
             layoutSettings,
             elementDtos,
             unassignedItems.Count,
-            unassignedItems);
+            unassignedItems,
+            unplacedShelves);
     }
 }
