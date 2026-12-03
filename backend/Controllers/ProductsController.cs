@@ -216,6 +216,7 @@ public class ProductsController : ControllerBase
             .AsNoTracking()
             .Include(p => p.Category)
             .Include(p => p.WarehouseStocks)
+                .ThenInclude(ws => ws.Shelf)
             .Include(p => p.QuantityTiers)
             .Include(p => p.BundleComponents)
                 .ThenInclude(bc => bc.ComponentProduct)
@@ -246,7 +247,7 @@ public class ProductsController : ControllerBase
         var results = products.Select(p =>
         {
             var allAccessibleStocks = p.WarehouseStocks
-                .Where(ws => accessibleWhIds.Contains(ws.WarehouseId))
+                .Where(ws => accessibleWhIds.Contains(ws.WarehouseId) && ws.Quantity > 0)
                 .ToList();
 
             var scopedStocks = warehouseId.HasValue && warehouseId.Value != Guid.Empty
@@ -322,7 +323,11 @@ public class ProductsController : ControllerBase
                         : (branchAccess.IsAllBranchesMode || scope.AllowLinkedWarehouseSales ? effectiveTotalQty : internalQty))),
                 WarehouseId = primaryWhId,
                 WarehouseName = primaryWhId.HasValue ? warehouseNames.GetValueOrDefault(primaryWhId.Value, string.Empty) : string.Empty,
-                ShelfLocation = primaryStockRow?.ShelfLocation,
+                ShelfLocation = primaryStockRow != null
+                    ? (primaryStockRow.Shelf != null
+                        ? (!string.IsNullOrWhiteSpace(primaryStockRow.Shelf.Code) ? primaryStockRow.Shelf.Code : primaryStockRow.Shelf.Name)
+                        : (!string.IsNullOrWhiteSpace(primaryStockRow.ShelfLocation) ? primaryStockRow.ShelfLocation : null))
+                    : null,
                 WarehouseStocks = scopedStocks.Select(ws => new
                 {
                     ws.WarehouseId,
@@ -331,7 +336,9 @@ public class ProductsController : ControllerBase
                     ws.ReservedQuantity,
                     AvailableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity),
                     ws.ShelfId,
-                    ws.ShelfLocation
+                    ShelfLocation = ws.Shelf != null
+                        ? (!string.IsNullOrWhiteSpace(ws.Shelf.Code) ? ws.Shelf.Code : ws.Shelf.Name)
+                        : (!string.IsNullOrWhiteSpace(ws.ShelfLocation) ? ws.ShelfLocation : null)
                 }).ToList(),
                 p.IsActive,
                 p.IsBundle,

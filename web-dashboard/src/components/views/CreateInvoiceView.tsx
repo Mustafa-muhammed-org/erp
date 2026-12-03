@@ -51,7 +51,7 @@ import { getTranslation } from '../../lib/i18n';
 import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { syncWarehousesFromServer } from '../../services/purchasesService';
-import { getStoredJwtToken } from '../../lib/api-client';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { toLatinDigits } from '../../lib/formatters';
 import {
   partitionSalesWarehouses,
@@ -174,6 +174,39 @@ export default function CreateInvoiceView({
 
   const [dispenseMode, setDispenseMode] = useState<'IN_STORE' | 'WAREHOUSE_DISPATCH'>('IN_STORE');
   const [targetDispatchWarehouseId, setTargetDispatchWarehouseId] = useState<string>(() => defaultDispatchId);
+  const activeWarehouseId = dispenseMode === 'WAREHOUSE_DISPATCH' ? targetDispatchWarehouseId : selectedWarehouseId;
+
+  const [liveWarehouseStockMap, setLiveWarehouseStockMap] = useState<Record<string, number>>({});
+  const [loadedStockWarehouseId, setLoadedStockWarehouseId] = useState<string>('');
+
+  useEffect(() => {
+    if (!activeWarehouseId || !getStoredJwtToken()) {
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/inventory/warehouse-stock?warehouseId=${encodeURIComponent(activeWarehouseId)}`, {
+      headers: getTenantAuthHeaders()
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then((rows: any[] | null) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const map: Record<string, number> = {};
+        for (const r of rows) {
+          const pid = String(r?.productId || r?.id || '').trim().toLowerCase();
+          if (pid) {
+            map[pid] = Math.max(0, Number(r?.availableQuantity ?? r?.quantity ?? 0));
+          }
+        }
+        setLiveWarehouseStockMap(map);
+        setLoadedStockWarehouseId(activeWarehouseId);
+      })
+      .catch(() => {
+        // Keep product warehouseStocks fallback if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWarehouseId, products.length]);
 
   useEffect(() => {
     if (activeWarehouses.length === 0) return;
@@ -286,6 +319,14 @@ export default function CreateInvoiceView({
 
   const storedBundles = getStoredProductBundles();
 
+  const resolveInvoiceAvailableStock = React.useCallback((product: Product): number => {
+    if (!product) return 0;
+    if (!product.isBundle && loadedStockWarehouseId && loadedStockWarehouseId === activeWarehouseId) {
+      return Math.max(0, liveWarehouseStockMap[product.id.toLowerCase()] ?? 0);
+    }
+    return getEffectiveProductStock(product, products, storedBundles, activeWarehouseId);
+  }, [loadedStockWarehouseId, activeWarehouseId, liveWarehouseStockMap, products, storedBundles]);
+
   // Add Item to Invoice
   const handleAddItem = () => {
     setFormError('');
@@ -310,7 +351,7 @@ export default function CreateInvoiceView({
       return;
     }
 
-    const availableStock = getEffectiveProductStock(product, products, storedBundles, selectedWarehouseId);
+    const availableStock = resolveInvoiceAvailableStock(product);
     if (availableStock <= 0) {
       setFormError(isAr ? `نفد رصيد هذه المادة في المخزن (${product.nameAr})` : `Item is out of stock (${product.nameEn || product.nameAr})`);
       return;
@@ -368,7 +409,7 @@ export default function CreateInvoiceView({
     const updated = [...lineItems];
     const item = updated[index];
     const product = products.find(p => p.id === item.productId);
-    const maxStock = product ? getEffectiveProductStock(product, products, storedBundles, selectedWarehouseId) : 999;
+    const maxStock = product ? resolveInvoiceAvailableStock(product) : 999;
     const nextQty = item.quantity + delta;
 
     if (nextQty <= 0) {
@@ -781,20 +822,22 @@ export default function CreateInvoiceView({
                   />
                 </div>
 
-                {/* Fulfillment / Dispense Toggle & Warehouse */}
-                {isMultiWarehouse ? (
-                  <div className="space-y-1">
-                    <Label className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5">
-                      <Package size={12} className="text-muted-foreground" />
-                      <span>{isAr ? 'طريقة الاستلام والتجهيز' : 'Fulfillment Method'}</span>
-                    </Label>
-                    
-                    <div className="flex items-center gap-2">
-                      {/* Compact Segmented Control - Clean Text, Zero Emojis */}
-                      <div className="inline-flex p-0.5 bg-muted rounded-lg border border-border/60 shrink-0">
+                {/* Fulfillment / Dispense Toggle & Selectable Warehouse */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5">
+                    <Building2 size={12} className="text-muted-foreground" />
+                    <span>{isAr ? 'طريقة الاستلام والمستودع' : 'Fulfillment & Warehouse'}</span>
+                  </Label>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    {isMultiWarehouse && (
+                      <div className="inline-flex p-0.5 bg-muted rounded-lg border border-border/60 shrink-0 w-fit">
                         <button
                           type="button"
-                          onClick={() => setDispenseMode('IN_STORE')}
+                          onClick={() => {
+                            setDispenseMode('IN_STORE');
+                            setFormError('');
+                          }}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${
                             dispenseMode === 'IN_STORE'
                               ? 'bg-background text-foreground shadow-2xs font-bold'
@@ -806,7 +849,10 @@ export default function CreateInvoiceView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDispenseMode('WAREHOUSE_DISPATCH')}
+                          onClick={() => {
+                            setDispenseMode('WAREHOUSE_DISPATCH');
+                            setFormError('');
+                          }}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${
                             dispenseMode === 'WAREHOUSE_DISPATCH'
                               ? 'bg-background text-blue-600 shadow-2xs font-bold'
@@ -817,88 +863,83 @@ export default function CreateInvoiceView({
                           <span>{isAr ? 'تجهيز مستودع' : 'Warehouse Dispatch'}</span>
                         </button>
                       </div>
+                    )}
 
-                      {/* Warehouse Dropdown - Dynamic based on Mode */}
-                      <div className="flex-1 min-w-[170px]">
-                        {dispenseMode === 'WAREHOUSE_DISPATCH' ? (
-                          <Select
-                            value={targetDispatchWarehouseId}
-                            onValueChange={setTargetDispatchWarehouseId}
-                          >
-                            <SelectTrigger className="h-8 border-blue-300 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-950/20 text-blue-950 dark:text-blue-100 font-semibold text-xs rounded-lg">
-                              <SelectValue placeholder={getTranslation(lang, 'ui.salesInvoiceForm.selectDispatchPlaceholder')} />
-                            </SelectTrigger>
-                            <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                              {realWarehouses.length > 0 && (
-                                <SelectGroup>
-                                  <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}</SelectLabel>
-                                  {realWarehouses.map((wh) => (
-                                    <SelectItem key={wh.id} value={wh.id}>
-                                      {formatSalesWarehouseLabel(wh, lang, getTranslation(lang, 'ui.salesInvoiceForm.realWarehousePrefix'))}
-                                    </SelectItem>
-                                  ))}
-                                </SelectGroup>
-                              )}
-                              {branchWarehouses.length > 0 && (
-                                <SelectGroup>
-                                  <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}</SelectLabel>
-                                  {branchWarehouses.map((wh) => (
-                                    <SelectItem key={wh.id} value={wh.id}>
-                                      {formatSalesWarehouseLabel(wh, lang, '')}
-                                    </SelectItem>
-                                  ))}
-                                </SelectGroup>
-                              )}
-                            </SelectContent>
-                          </Select>
-                        ) : (
-                          <Select
-                            value={selectedWarehouseId}
-                            onValueChange={setSelectedWarehouseId}
-                            disabled={currentUser.role === 'BranchManager' && branchWarehouses.length <= 1 && realWarehouses.length === 0}
-                          >
-                            <SelectTrigger className="h-8 border-border/80 bg-background text-xs rounded-lg font-medium">
-                              <SelectValue placeholder={getTranslation(lang, 'ui.salesInvoiceForm.selectWarehousePlaceholder')} />
-                            </SelectTrigger>
-                            <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                              {branchWarehouses.length > 0 && (
-                                <SelectGroup>
-                                  <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}</SelectLabel>
-                                  {branchWarehouses.map((wh) => (
-                                    <SelectItem key={wh.id} value={wh.id}>
-                                      {formatSalesWarehouseLabel(wh, lang, '')}
-                                    </SelectItem>
-                                  ))}
-                                </SelectGroup>
-                              )}
-                              {realWarehouses.length > 0 && (
-                                <SelectGroup>
-                                  <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}</SelectLabel>
-                                  {realWarehouses.map((wh) => (
-                                    <SelectItem key={wh.id} value={wh.id}>
-                                      {formatSalesWarehouseLabel(wh, lang, getTranslation(lang, 'ui.salesInvoiceForm.realWarehousePrefix'))}
-                                    </SelectItem>
-                                  ))}
-                                </SelectGroup>
-                              )}
-                            </SelectContent>
-                          </Select>
-                        )}
-                      </div>
+                    {/* Clean Full-Name Selectable Warehouse Dropdown */}
+                    <div className="flex-1 min-w-[230px]">
+                      {dispenseMode === 'WAREHOUSE_DISPATCH' && isMultiWarehouse ? (
+                        <Select
+                          value={targetDispatchWarehouseId}
+                          onValueChange={(val) => {
+                            setTargetDispatchWarehouseId(val);
+                            setFormError('');
+                          }}
+                        >
+                          <SelectTrigger className="w-full min-h-9 border-blue-300 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-950/20 text-blue-950 dark:text-blue-100 font-semibold text-xs rounded-lg">
+                            <SelectValue placeholder={getTranslation(lang, 'ui.salesInvoiceForm.selectDispatchPlaceholder')} />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                            {realWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}</SelectLabel>
+                                {realWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, '')}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                            {branchWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}</SelectLabel>
+                                {branchWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, '')}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Select
+                          value={selectedWarehouseId}
+                          onValueChange={(val) => {
+                            setSelectedWarehouseId(val);
+                            setFormError('');
+                          }}
+                          disabled={activeWarehouses.length <= 1 && currentUser.role === 'BranchManager'}
+                        >
+                          <SelectTrigger className="w-full min-h-9 border-border/80 bg-background text-xs rounded-lg font-semibold">
+                            <SelectValue placeholder={getTranslation(lang, 'ui.salesInvoiceForm.selectWarehousePlaceholder')} />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                            {branchWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}</SelectLabel>
+                                {branchWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, '')}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                            {realWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}</SelectLabel>
+                                {realWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, getTranslation(lang, 'ui.salesInvoiceForm.realWarehousePrefix'))}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      )}
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-1">
-                    <Label className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5">
-                      <Building2 size={12} className="text-muted-foreground" />
-                      <span>{isAr ? 'المستودع المعتمد' : 'Default Warehouse'}</span>
-                    </Label>
-                    <div className="flex items-center gap-2 h-8 px-3 bg-muted/60 border border-border/60 rounded-lg text-xs font-medium text-foreground/80">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                      <span>{isAr ? 'المستودع الرئيسي (اعتماد تلقائي)' : 'Main Warehouse (Auto Assigned)'}</span>
-                    </div>
-                  </div>
-                )}
+                </div>
               </div>
             </div>
 
@@ -932,11 +973,11 @@ export default function CreateInvoiceView({
                       </SelectTrigger>
                       <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl max-h-60">
                         {products.map((p) => {
-                          const effStock = getEffectiveProductStock(p, products, storedBundles, selectedWarehouseId);
+                          const effStock = resolveInvoiceAvailableStock(p);
                           return (
                             <SelectItem key={p.id} value={p.id}>
                               {p.isBundle ? `[${getTranslation(lang, 'bundles.bundleBadge')}] ` : ''}
-                              {isAr ? p.nameAr : (p.nameEn || p.nameAr)} — {formatMoney(p.sellingPrice)} ({isAr ? 'متاح:' : 'Avail:'} {effStock})
+                              {isAr ? p.nameAr : (p.nameEn || p.nameAr)} — {formatMoney(p.sellingPrice)} ({isAr ? 'متاح:' : 'Avail:'} {toLatinDigits(effStock)})
                             </SelectItem>
                           );
                         })}

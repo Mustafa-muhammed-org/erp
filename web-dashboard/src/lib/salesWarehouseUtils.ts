@@ -49,12 +49,10 @@ export function formatSalesWarehouseLabel(
   realPrefix: string
 ): string {
   const rawName = (lang === 'ar' ? wh.nameAr : (wh.nameEn || wh.nameAr)) || wh.nameAr || wh.nameEn || wh.code || wh.id;
-  const code = wh.code?.trim();
-  const displayName = code ? `${rawName} (${code})` : rawName;
   if (!isStoreInternalWarehouse(wh) && realPrefix) {
-    return `${realPrefix}: ${displayName}`;
+    return `${realPrefix}: ${rawName}`;
   }
-  return displayName;
+  return rawName;
 }
 
 export function formatActiveShiftLabel(shift: ActiveShift | null | undefined): string {

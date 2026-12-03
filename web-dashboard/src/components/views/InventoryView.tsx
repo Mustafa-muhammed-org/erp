@@ -1317,7 +1317,7 @@ export default function InventoryView({
                                 </strong>
                               </div>
                               <span className="inv-shelf-chip">
-                                <span className="shelf-label">{isAr ? 'الرف المعتمد' : 'Shelf'}:</span> {p.shelf}
+                                <span className="shelf-label">{isAr ? 'الرف المعتمد' : 'Shelf'}:</span> {p.shelf ? p.shelf : (isAr ? 'غير مسكّن' : 'Unassigned')}
                               </span>
                               <button 
                                 type="button" 

@@ -382,6 +382,122 @@ public class WarehousesController : ControllerBase
     }
 
     /// <summary>
+    /// GET /api/warehouses/{id}/inventory
+    /// Returns strictly isolated WarehouseStock items and real shelf assignments for a specific warehouseId and tenant.
+    /// Never falls back to global tenant stock or another warehouse.
+    /// </summary>
+    [HttpGet("{id}/inventory")]
+    [HasPermission(Permissions.Inventory.ItemsView)]
+    public async Task<ActionResult<IEnumerable<object>>> GetWarehouseInventory(string id, [FromQuery] bool includeZero = false)
+    {
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!access.Success)
+        {
+            return StatusCode(access.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = access.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = access.Domain ?? "BRANCH"
+            });
+        }
+
+        var tenantId = access.TenantId;
+        var whQuery = _context.Warehouses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(w => w.TenantId == tenantId && w.IsActive);
+
+        ERP.Warehouse.Api.Models.Warehouse? warehouse = Guid.TryParse(id, out var whGuid)
+            ? await whQuery.FirstOrDefaultAsync(w => w.Id == whGuid)
+            : await whQuery.FirstOrDefaultAsync(w => w.Code == id);
+
+        if (warehouse == null)
+        {
+            return NotFound(new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_FOUND",
+                domain = "INVENTORY"
+            });
+        }
+
+        var isRestrictedStorekeeper = !access.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            tenantId,
+            access.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+
+        if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                domain = "INVENTORY"
+            });
+        }
+
+        var canViewCost = ProductsController.HasCostPricePermission(User);
+        var canViewPrices = ProductsController.HasPriceViewPermission(User);
+
+        var stockQuery = _context.WarehouseStocks
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(ws => ws.Product)
+                .ThenInclude(p => p!.Category)
+            .Include(ws => ws.Shelf)
+            .Where(ws => ws.WarehouseId == warehouse.Id
+                      && (ws.TenantId == tenantId || ws.TenantId == null)
+                      && ws.Product != null
+                      && ws.Product.TenantId == tenantId
+                      && ws.Product.IsActive
+                      && !ws.Product.IsBundle);
+
+        if (!includeZero)
+        {
+            stockQuery = stockQuery.Where(ws => ws.Quantity > 0);
+        }
+
+        var rows = await stockQuery
+            .OrderBy(ws => ws.Product!.Name)
+            .ToListAsync();
+
+        var result = rows.Select(ws =>
+        {
+            var prod = ws.Product!;
+            var resolvedShelf = ws.Shelf != null
+                ? (!string.IsNullOrWhiteSpace(ws.Shelf.Code) ? ws.Shelf.Code : ws.Shelf.Name)
+                : (!string.IsNullOrWhiteSpace(ws.ShelfLocation) ? ws.ShelfLocation : null);
+
+            return new
+            {
+                id = prod.Id,
+                productId = prod.Id,
+                warehouseId = warehouse.Id,
+                warehouseCode = warehouse.Code,
+                warehouseName = warehouse.Name,
+                sku = prod.Sku,
+                barcode = prod.Barcode,
+                name = prod.Name,
+                categoryName = prod.Category != null ? prod.Category.Name : "عام",
+                unitOfMeasure = prod.UnitOfMeasure,
+                minStockLevel = prod.MinStockLevel,
+                quantity = ws.Quantity,
+                reservedQuantity = ws.ReservedQuantity,
+                availableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity),
+                shelfId = ws.ShelfId,
+                shelfLocation = resolvedShelf,
+                costPrice = canViewCost ? (decimal?)prod.CostPrice : null,
+                sellingPrice = canViewPrices ? (decimal?)prod.SellingPrice : null,
+                updatedAt = ws.LastCountedAt
+            };
+        }).ToList();
+
+        return Ok(result);
+    }
+
+    /// <summary>
     /// POST /api/v1/warehouses
     /// Creates a new warehouse strictly assigned to the caller's tenant.
     /// </summary>

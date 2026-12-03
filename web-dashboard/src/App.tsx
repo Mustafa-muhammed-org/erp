@@ -1261,7 +1261,7 @@ function DashboardApp() {
               }))
             : undefined,
           status: (resolvedStock <= 0 ? 'out_of_stock' : resolvedStock <= minLevel ? 'low' : 'available'),
-          shelf: String(p.shelfLocation || 'A-01-01'),
+          shelf: p.shelfLocation ? String(p.shelfLocation) : '',
           requiresSerialNumber: Boolean(p.requiresSerialNumber),
           warrantyMonths: Number(p.warrantyMonths) || 0,
           updatedAt: String(p.updatedAt || new Date().toISOString().slice(0, 10)),
@@ -1653,9 +1653,26 @@ function DashboardApp() {
         return prevProducts.map(p => {
           const deductQty = deductionByProductId.get(p.id);
           if (deductQty && !p.isBundle) {
-            const newStock = Math.max(0, p.currentStock - deductQty);
+            const targetWhId = requestTargetWarehouseId || requestWarehouseId || p.warehouseId;
+            const updatedStocks = Array.isArray(p.warehouseStocks)
+              ? p.warehouseStocks
+                  .map(ws =>
+                    ws.warehouseId === targetWhId
+                      ? {
+                          ...ws,
+                          quantity: Math.max(0, ws.quantity - deductQty),
+                          availableQuantity: Math.max(0, (ws.availableQuantity ?? ws.quantity) - deductQty)
+                        }
+                      : ws
+                  )
+                  .filter(ws => ws.quantity > 0)
+              : p.warehouseStocks;
+            const newStock = Array.isArray(updatedStocks)
+              ? updatedStocks.reduce((s, ws) => s + Math.max(0, Number(ws.quantity) || 0), 0)
+              : Math.max(0, p.currentStock - deductQty);
             return {
               ...p,
+              warehouseStocks: updatedStocks,
               currentStock: newStock,
               status: newStock <= 0 ? 'out_of_stock' : newStock <= p.minStockAlert ? 'low' : 'available'
             };
@@ -1663,6 +1680,10 @@ function DashboardApp() {
           return p;
         });
       });
+
+      if (token) {
+        setLocalInventoryNonce(n => n + 1);
+      }
 
       // 3. Generate atomic Outbound Stock Movements for each item (expanding bundles into physical components + COGS)
       const newTxs: TransactionDetail[] = [];

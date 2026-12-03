@@ -33,6 +33,8 @@ import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { usePermissions } from '../../hooks/usePermissions';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { toLatinDigits } from '../../lib/formatters';
 import { projectProductForWarehouse } from '../../services/storageService';
 
 export interface WarehousesRacksViewProps {
@@ -154,6 +156,7 @@ export default function WarehousesRacksView({
   const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [liveRacksByWarehouse, setLiveRacksByWarehouse] = useState<Record<string, RackBayItem[]>>({});
+  const [serverInventoryByWh, setServerInventoryByWh] = useState<Record<string, Product[]>>({});
   const [rackLayoutTab, setRackLayoutTab] = useState<'CARDS' | 'FLOOR_PLAN'>('CARDS');
 
   const [selectedWhId, setSelectedWhId] = useState<string>(() => {
@@ -210,13 +213,73 @@ export default function WarehousesRacksView({
 
   const activeWh = warehouses.find(w => w.id === selectedWhId) || filteredWarehouses[0] || warehouses[0] || null;
 
+  React.useEffect(() => {
+    const whId = activeWh?.id;
+    const whNameAr = activeWh?.nameAr || '';
+    const whNameEn = activeWh?.nameEn || whNameAr;
+    if (!whId || !getStoredJwtToken()) return;
+    let cancelled = false;
+
+    const loadIsolatedWarehouseInventory = () => {
+      fetch(`/api/warehouses/${encodeURIComponent(whId)}/inventory`, {
+        headers: getTenantAuthHeaders()
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then((rows: any[] | null) => {
+          if (cancelled || !Array.isArray(rows)) return;
+          const mapped: Product[] = rows.map(r => {
+            const qty = Math.max(0, Number(r.quantity) || 0);
+            const minLevel = Number(r.minStockLevel ?? 5);
+            return {
+              id: String(r.productId || r.id || ''),
+              sku: String(r.sku || ''),
+              barcode: String(r.barcode || ''),
+              nameAr: String(r.name || ''),
+              nameEn: String(r.name || ''),
+              category: String(r.categoryName || 'عام'),
+              categoryEn: String(r.categoryName || 'General'),
+              costPrice: Number(r.costPrice) || 0,
+              sellingPrice: Number(r.sellingPrice) || 0,
+              minStockAlert: minLevel,
+              unit: String(r.unitOfMeasure || 'قطعة'),
+              unitEn: String(r.unitOfMeasure || 'Piece'),
+              currentStock: qty,
+              warehouseId: String(r.warehouseId || whId),
+              warehouseName: String(r.warehouseName || whNameAr),
+              warehouseNameEn: whNameEn,
+              shelf: r.shelfLocation ? String(r.shelfLocation) : '',
+              status: qty <= 0 ? 'out_of_stock' : qty <= minLevel ? 'low' : 'available',
+              updatedAt: String(r.updatedAt || '')
+            };
+          });
+          setServerInventoryByWh(prev => ({ ...prev, [whId]: mapped }));
+        })
+        .catch(() => {
+          // Keep projected prop products on network failure
+        });
+    };
+
+    loadIsolatedWarehouseInventory();
+    const onInventoryChanged = () => loadIsolatedWarehouseInventory();
+    window.addEventListener('zilox_realtime_inventory', onInventoryChanged);
+    window.addEventListener('zilox_shelves_updated', onInventoryChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('zilox_realtime_inventory', onInventoryChanged);
+      window.removeEventListener('zilox_shelves_updated', onInventoryChanged);
+    };
+  }, [activeWh?.id, activeWh?.nameAr, activeWh?.nameEn, products.length]);
+
   const activeWhProducts = useMemo(() => {
     if (!activeWh) return [] as Product[];
+    if (Object.prototype.hasOwnProperty.call(serverInventoryByWh, activeWh.id)) {
+      return serverInventoryByWh[activeWh.id];
+    }
     return products
       .filter(p => !p.isBundle)
       .map(p => projectProductForWarehouse(p, activeWh.id, activeWh))
       .filter((p): p is Product => p !== null);
-  }, [activeWh, products]);
+  }, [activeWh, products, serverInventoryByWh]);
 
   const activeMetrics = useMemo(() => {
     if (!activeWh) {
@@ -229,8 +292,18 @@ export default function WarehousesRacksView({
         occupancyPct: 0
       };
     }
-    return computeWarehouseMetrics(activeWh, products, liveRacksByWarehouse[activeWh.id]);
-  }, [activeWh, products, liveRacksByWarehouse]);
+    const baseMetrics = computeWarehouseMetrics(activeWh, products, liveRacksByWarehouse[activeWh.id]);
+    if (Object.prototype.hasOwnProperty.call(serverInventoryByWh, activeWh.id)) {
+      const serverProducts = serverInventoryByWh[activeWh.id];
+      const serverStock = serverProducts.reduce((sum, p) => sum + Math.max(0, Number(p.currentStock) || 0), 0);
+      return {
+        ...baseMetrics,
+        whProducts: serverProducts,
+        storedStock: serverStock
+      };
+    }
+    return baseMetrics;
+  }, [activeWh, products, liveRacksByWarehouse, serverInventoryByWh]);
 
   const activeWhTotalStock = activeMetrics.storedStock;
   const hasStockOrProducts = activeWhProducts.length > 0;
@@ -1064,8 +1137,8 @@ export default function WarehousesRacksView({
                             </span>
                           </td>
                           <td style={{ padding: '12px 14px' }}>
-                            <span dir="ltr" style={{ background: 'var(--muted)', border: '1px solid var(--border)', padding: '2px 8px', borderRadius: '4px', fontFamily: 'monospace', color: 'var(--badge-amber-fg)', fontSize: '0.78rem', fontWeight: 700 }}>
-                              {p.shelf}
+                            <span dir="ltr" style={{ background: 'var(--muted)', border: '1px solid var(--border)', padding: '2px 8px', borderRadius: '4px', fontFamily: 'monospace', color: p.shelf ? 'var(--badge-amber-fg)' : 'var(--muted-foreground)', fontSize: '0.78rem', fontWeight: 700 }}>
+                              {p.shelf ? toLatinDigits(p.shelf) : (isAr ? 'غير مسكّن' : 'Unassigned')}
                             </span>
                           </td>
                           <td style={{ padding: '12px 14px' }}>
