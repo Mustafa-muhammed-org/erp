@@ -69,3 +69,14 @@ CREATE INDEX IF NOT EXISTS ix_goods_receipt_items_tenant_order
 
 CREATE INDEX IF NOT EXISTS ix_goods_receipt_items_order_id
     ON goods_receipt_order_items (goods_receipt_order_id);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'permissions') THEN
+        INSERT INTO permissions (id, code, group_name, name_ar, name_en, description_ar, description_en)
+        VALUES
+            (gen_random_uuid(), 'inventory.receiving.manage', 'Inventory', 'استلام البضائع الواردة (العدّ الأعمى)', 'Inbound Goods Receiving (Blind Count)', 'استعراض شحنات المشتريات الواردة وتأكيد الاستلام الفعلي والرفوف دون كشف التكاليف', 'View pending inbound shipments and confirm physical goods receipt without seeing financial costs'),
+            (gen_random_uuid(), 'inventory.stock.approve_adjustment', 'Inventory', 'اعتماد التسويات المخزنية والأرصدة الافتتاحية', 'Approve Stock Adjustments & Opening Balances', 'اعتماد فروقات الجرد والتسويات المخزنية والأرصدة الافتتاحية', 'Approve stock count variances, manual adjustments, and opening balances')
+        ON CONFLICT (code) DO NOTHING;
+    END IF;
+END $$;

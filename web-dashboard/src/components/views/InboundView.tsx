@@ -14,7 +14,7 @@ import {
 import { Warehouse } from '../../types/warehouse';
 import { usePermissions } from '../../hooks/usePermissions';
 import { getTranslation } from '../../lib/i18n';
-import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { getStoredJwtToken, getTenantAuthHeaders, silentRefreshSession } from '../../lib/api-client';
 import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { toast } from 'sonner';
 
@@ -106,10 +106,20 @@ export default function InboundView({
       const qs = effectiveWarehouseId && effectiveWarehouseId !== 'ALL'
         ? `?status=ALL&warehouseId=${encodeURIComponent(effectiveWarehouseId)}`
         : '?status=ALL';
-      const res = await fetch(`/api/goods-receipts${qs}`, {
+      const url = `/api/goods-receipts${qs}`;
+      let res = await fetch(url, {
         headers: getTenantAuthHeaders()
       });
-      const body = await res.json().catch(() => null);
+      let body = await res.json().catch(() => null);
+      if (res.status === 401 || (res.status === 403 && body?.errorCode === 'ERR_FORBIDDEN_PERMISSION_DENIED')) {
+        const refreshed = await silentRefreshSession();
+        if (refreshed) {
+          res = await fetch(url, {
+            headers: getTenantAuthHeaders()
+          });
+          body = await res.json().catch(() => null);
+        }
+      }
       if (!res.ok) {
         const code = body?.errorCode || 'ERR_UNKNOWN';
         const domain = body?.domain || 'INVENTORY';
@@ -161,10 +171,12 @@ export default function InboundView({
     };
     window.addEventListener('zilox_realtime_inventory', onInvEvent);
     window.addEventListener('erp_purchases_updated', onInvEvent);
+    window.addEventListener('zilox_auth_changed', onInvEvent);
     return () => {
       clearTimeout(initialTimer);
       window.removeEventListener('zilox_realtime_inventory', onInvEvent);
       window.removeEventListener('erp_purchases_updated', onInvEvent);
+      window.removeEventListener('zilox_auth_changed', onInvEvent);
     };
   }, [fetchReceipts]);
 

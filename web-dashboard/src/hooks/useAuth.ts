@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { UserProfile, CompanyFeatures } from '../types/rbac';
 import { getStoredAuthSession, safeSet, KEYS } from '../services/storageService';
 import {
+  getJwtPermissions,
+  getJwtRole,
   getStoredJwtToken,
   getTenantAuthHeaders,
   isJwtExpiringSoon,
@@ -234,11 +236,29 @@ export function useTenantFeatures(userOverride?: UserProfile | null) {
           const livePermissions = Array.isArray(data?.permissions)
             ? data.permissions
             : (Array.isArray(data?.permissionsList) ? data.permissionsList : storedProfile.permissions);
+
+          if (!supportMode && Array.isArray(livePermissions)) {
+            const latestToken = getStoredJwtToken();
+            const jwtPerms = getJwtPermissions(latestToken).map(p => p.toLowerCase().trim()).sort();
+            const liveNorm = livePermissions.map(p => String(p).toLowerCase().trim()).sort();
+            const jwtRole = getJwtRole(latestToken);
+            const liveRole = data?.role ? String(data.role).toLowerCase() : null;
+            const roleDesynced = Boolean(liveRole && jwtRole && liveRole !== jwtRole.toLowerCase());
+            const permsDesynced = jwtPerms.length > 0 && JSON.stringify(liveNorm) !== JSON.stringify(jwtPerms);
+
+            if (roleDesynced || permsDesynced) {
+              const rotated = await silentRefreshSession();
+              if (rotated) {
+                return;
+              }
+            }
+          }
+
           const updatedProfile: UserProfile = {
             ...storedProfile,
             ...(data?.features ? { features: data.features } : {}),
             plan: data?.entitlements?.planTier || (storedProfile as any).plan,
-            ...(livePermissions ? { permissions: livePermissions } : {}),
+            ...(livePermissions ? { permissions: livePermissions, permissionsList: livePermissions } : {}),
             ...(data?.role ? { role: data.role } : {}),
           };
           if (hasSessionEntitlementChanges(storedProfile, updatedProfile)) {

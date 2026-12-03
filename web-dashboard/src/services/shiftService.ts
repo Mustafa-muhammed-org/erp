@@ -73,7 +73,7 @@ export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey
       return getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
     }
     if (err.status === 403 || err.errorCode === 'ERR_FORBIDDEN_PERMISSION_DENIED') {
-      return getTranslation(lang, 'errors.ERR.SECURITY.ERR_FORBIDDEN_PERMISSION_DENIED');
+      return getTranslation(lang, 'errors.ERR.POS.ERR_FORBIDDEN_PERMISSION_DENIED');
     }
     const candidates = [
       `errors.ERR.${err.domain}.${err.errorCode}`,

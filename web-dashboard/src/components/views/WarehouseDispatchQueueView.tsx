@@ -26,7 +26,7 @@ import {
   approveDispatchOrder
 } from '../../services/storageService';
 import { formatLatinTime } from '../../lib/formatters';
-import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { getStoredJwtToken, getTenantAuthHeaders, silentRefreshSession } from '../../lib/api-client';
 import { usePermissions } from '../../hooks/usePermissions';
 import { getTranslation } from '../../lib/i18n';
 import { toast } from 'sonner';
@@ -103,10 +103,20 @@ export default function WarehouseDispatchQueueView({
       const qs = effectiveWarehouseFilter && effectiveWarehouseFilter !== 'ALL'
         ? `?status=ALL&warehouseId=${encodeURIComponent(effectiveWarehouseFilter)}`
         : '?status=ALL';
-      const res = await fetch(`/api/warehouse/dispatches/queue${qs}`, {
+      const url = `/api/warehouse/dispatches/queue${qs}`;
+      let res = await fetch(url, {
         headers: getTenantAuthHeaders()
       });
-      const body = await res.json().catch(() => null);
+      let body = await res.json().catch(() => null);
+      if (res.status === 401 || (res.status === 403 && body?.errorCode === 'ERR_FORBIDDEN_PERMISSION_DENIED')) {
+        const refreshed = await silentRefreshSession();
+        if (refreshed) {
+          res = await fetch(url, {
+            headers: getTenantAuthHeaders()
+          });
+          body = await res.json().catch(() => null);
+        }
+      }
       if (!res.ok) {
         const code = body?.errorCode || 'ERR_DISPATCH_QUEUE_FORBIDDEN';
         const msg = getTranslation(lang, `errors.ERR.INVENTORY.${code}`, getTranslation(lang, `errors.${code}`, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')));
@@ -150,10 +160,12 @@ export default function WarehouseDispatchQueueView({
       void refreshOrders();
     };
     window.addEventListener('zilox_realtime_inventory', onInventoryEvent);
+    window.addEventListener('zilox_auth_changed', onInventoryEvent);
     return () => {
       clearTimeout(initialTimer);
       clearInterval(timer);
       window.removeEventListener('zilox_realtime_inventory', onInventoryEvent);
+      window.removeEventListener('zilox_auth_changed', onInventoryEvent);
     };
   }, [refreshOrders]);
 

@@ -317,7 +317,7 @@ export default function OpenShiftModal({
           return;
         }
         if (response.status === 403 || code === 'ERR_FORBIDDEN_PERMISSION_DENIED') {
-          setDenominationError(getTranslation(lang, 'errors.ERR.SECURITY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+          setDenominationError(getTranslation(lang, 'errors.ERR.POS.ERR_FORBIDDEN_PERMISSION_DENIED'));
           setIsSubmitting(false);
           return;
         }

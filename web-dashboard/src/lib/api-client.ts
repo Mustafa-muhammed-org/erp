@@ -113,6 +113,11 @@ export function getTenantAuthHeaders(): Record<string, string> {
 interface DecodedJwtPayload {
   exp?: number;
   support_session?: string;
+  role?: string;
+  Permission?: string | string[];
+  permission?: string | string[];
+  permissions?: string | string[];
+  [key: string]: unknown;
 }
 
 function parseJwtPayload(token: string | null | undefined): DecodedJwtPayload | null {
@@ -127,6 +132,26 @@ function parseJwtPayload(token: string | null | undefined): DecodedJwtPayload | 
   } catch {
     return null;
   }
+}
+
+export function getJwtPermissions(token: string | null | undefined): string[] {
+  const payload = parseJwtPayload(token);
+  if (!payload) return [];
+  const raw = payload.Permission ?? payload.permissions ?? payload.permission;
+  if (Array.isArray(raw)) {
+    return raw.map(v => String(v).trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return [raw.trim()];
+  }
+  return [];
+}
+
+export function getJwtRole(token: string | null | undefined): string | null {
+  const payload = parseJwtPayload(token);
+  if (!payload) return null;
+  const roleVal = payload.role ?? payload['http://schemas.microsoft.com/ws/2008/06/identity/claims/role'];
+  return typeof roleVal === 'string' && roleVal.trim() ? roleVal.trim() : null;
 }
 
 export function isJwtSupportSession(token: string | null | undefined): boolean {

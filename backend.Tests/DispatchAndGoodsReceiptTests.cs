@@ -229,4 +229,16 @@ public class DispatchAndGoodsReceiptTests
         Assert.True(ProductsController.HasApproveAdjustmentPermission(owner));
         Assert.True(ProductsController.HasApproveAdjustmentPermission(delegatedAdmin));
     }
+
+    [Fact]
+    public async Task PermissionFilter_SupportsLegacyInventoryManageAliasForReceiving()
+    {
+        var filter = new PermissionAuthorizationFilter(Permissions.Inventory.ReceivingManage);
+        var legacyPrincipal = CreatePrincipal(UserRole.Storekeeper, new[] { "inventory.manage" });
+        var ctx = CreateAuthFilterContext(legacyPrincipal);
+
+        await filter.OnAuthorizationAsync(ctx);
+
+        Assert.Null(ctx.Result);
+    }
 }
