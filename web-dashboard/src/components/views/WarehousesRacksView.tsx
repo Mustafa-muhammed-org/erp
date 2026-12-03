@@ -33,6 +33,7 @@ import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { usePermissions } from '../../hooks/usePermissions';
+import { projectProductForWarehouse } from '../../services/storageService';
 
 export interface WarehousesRacksViewProps {
   lang: 'en' | 'ar';
@@ -76,9 +77,10 @@ function computeWarehouseMetrics(
   allProducts: Product[],
   liveRacksForWh?: RackBayItem[]
 ) {
-  const whProducts = allProducts.filter(
-    p => !p.isBundle && (p.warehouseId === wh.id || p.warehouseId === wh.code)
-  );
+  const whProducts = allProducts
+    .filter(p => !p.isBundle)
+    .map(p => projectProductForWarehouse(p, wh.id, wh))
+    .filter((p): p is Product => p !== null);
   const storedStock = whProducts.reduce((sum, p) => sum + Math.max(0, Number(p.currentStock) || 0), 0);
 
   const distinctShelves = new Set<string>();
@@ -210,9 +212,10 @@ export default function WarehousesRacksView({
 
   const activeWhProducts = useMemo(() => {
     if (!activeWh) return [] as Product[];
-    return products.filter(
-      p => !p.isBundle && (p.warehouseId === activeWh.id || p.warehouseId === activeWh.code)
-    );
+    return products
+      .filter(p => !p.isBundle)
+      .map(p => projectProductForWarehouse(p, activeWh.id, activeWh))
+      .filter((p): p is Product => p !== null);
   }, [activeWh, products]);
 
   const activeMetrics = useMemo(() => {

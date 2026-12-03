@@ -300,7 +300,7 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
     items: [
       {
         id: 'Reports',
-        titleAr: 'التقارير التنفيذية والذكاء الاصطناعي',
+        titleAr: 'التقارير والتحليلات الذكية',
         titleEn: 'Executive Reports & AI',
         path: '/reports',
         requiredPermission: 'reports.executive',

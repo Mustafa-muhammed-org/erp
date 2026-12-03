@@ -1,4 +1,4 @@
-import { Product, SalesInvoice, Warehouse, WarehouseDispatchOrder, DispenseMode, InstallmentContract, InstallmentScheduleItem, InstallmentStats, InstallmentStatus, InstallmentScheduleStatus } from '../types/warehouse';
+import { Product, SalesInvoice, Warehouse, WarehouseStockBreakdown, WarehouseDispatchOrder, DispenseMode, InstallmentContract, InstallmentScheduleItem, InstallmentStats, InstallmentStatus, InstallmentScheduleStatus } from '../types/warehouse';
 import { TransactionDetail } from '../components/TransactionModal';
 import { localizeCategory, localizeUnit, localizeWarehouse } from '../lib/localeHelpers';
 import { parseDateSafely } from '../utils/dateFormatter';
@@ -4517,6 +4517,52 @@ export function getBundleAvailableStock(
 /**
  * Returns physical stock for standalone items or dynamic component-derived stock for bundles.
  */
+export function getProductWarehouseStockEntry(
+  product: Product,
+  warehouseId?: string
+): WarehouseStockBreakdown | null {
+  if (!product || !warehouseId || warehouseId === 'ALL') return null;
+  if (!Array.isArray(product.warehouseStocks)) return null;
+  const target = warehouseId.trim().toLowerCase();
+  return product.warehouseStocks.find(ws => String(ws.warehouseId || '').trim().toLowerCase() === target) || null;
+}
+
+export function projectProductForWarehouse(
+  product: Product,
+  warehouseId?: string,
+  warehouseObj?: Warehouse | null
+): Product | null {
+  if (!product) return null;
+  if (!warehouseId || warehouseId === 'ALL') return product;
+
+  const targetLower = warehouseId.trim().toLowerCase();
+  if (Array.isArray(product.warehouseStocks)) {
+    const matchedWs = product.warehouseStocks.find(
+      ws => String(ws.warehouseId || '').trim().toLowerCase() === targetLower
+    );
+    if (!matchedWs) {
+      return null;
+    }
+    const qty = Math.max(0, Number(matchedWs.quantity) || 0);
+    return {
+      ...product,
+      warehouseId: String(matchedWs.warehouseId),
+      warehouseName: matchedWs.warehouseName || warehouseObj?.nameAr || product.warehouseName,
+      warehouseNameEn: warehouseObj?.nameEn || matchedWs.warehouseName || product.warehouseNameEn,
+      currentStock: qty,
+      shelf: matchedWs.shelfLocation ?? '',
+      status: qty <= 0 ? 'out_of_stock' : qty <= product.minStockAlert ? 'low' : 'available'
+    };
+  }
+
+  const directIdMatch = String(product.warehouseId || '').trim().toLowerCase() === targetLower;
+  const codeMatch = Boolean(warehouseObj?.code && String(product.warehouseId || '').trim().toLowerCase() === warehouseObj.code.trim().toLowerCase());
+  if (directIdMatch || codeMatch) {
+    return product;
+  }
+  return null;
+}
+
 export function getEffectiveProductStock(
   product: Product,
   allProducts?: Product[],
@@ -4526,6 +4572,15 @@ export function getEffectiveProductStock(
   if (!product) return 0;
   if (product.isBundle) {
     return getBundleAvailableStock(product.id, allProducts, allBundles, warehouseId);
+  }
+  if (warehouseId && warehouseId !== 'ALL') {
+    if (Array.isArray(product.warehouseStocks)) {
+      const entry = getProductWarehouseStockEntry(product, warehouseId);
+      return entry ? Math.max(0, Number(entry.quantity) || 0) : 0;
+    }
+    if (product.warehouseId && product.warehouseId.trim().toLowerCase() !== warehouseId.trim().toLowerCase()) {
+      return 0;
+    }
   }
   return Math.max(0, Number(product.currentStock) || 0);
 }

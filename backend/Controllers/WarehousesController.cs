@@ -157,8 +157,9 @@ public class WarehousesController : ControllerBase
         var warehouseIds = warehouseEntities.Select(w => w.Id).ToList();
         var stockRows = warehouseIds.Count > 0
             ? await _context.WarehouseStocks
+                .IgnoreQueryFilters()
                 .AsNoTracking()
-                .Where(ws => warehouseIds.Contains(ws.WarehouseId))
+                .Where(ws => warehouseIds.Contains(ws.WarehouseId) && (ws.TenantId == resolvedTenantId || ws.TenantId == null))
                 .Select(ws => new { ws.WarehouseId, ws.Quantity, ws.ShelfLocation })
                 .ToListAsync()
             : new();

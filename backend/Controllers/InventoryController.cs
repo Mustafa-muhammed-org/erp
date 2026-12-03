@@ -687,15 +687,42 @@ public class InventoryController : ControllerBase
         }
 
         var tenantId = branchAccess.TenantId;
+        var canViewCost = ProductsController.HasCostPricePermission(User);
+        var canViewPrices = ProductsController.HasPriceViewPermission(User);
+
         var rows = await _context.WarehouseStocks
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(ws => ws.WarehouseId == warehouseId && ws.TenantId == tenantId)
+            .Include(ws => ws.Product)
+                .ThenInclude(p => p!.Category)
+            .Include(ws => ws.Warehouse)
+            .Where(ws => ws.WarehouseId == warehouseId
+                      && ws.Warehouse != null
+                      && ws.Warehouse.TenantId == tenantId
+                      && ws.Warehouse.IsActive
+                      && (ws.TenantId == tenantId || ws.TenantId == null)
+                      && ws.Product != null
+                      && ws.Product.TenantId == tenantId
+                      && ws.Product.IsActive)
+            .OrderBy(ws => ws.Product!.Name)
             .Select(ws => new
             {
                 productId = ws.ProductId,
+                warehouseId = ws.WarehouseId,
+                warehouseName = ws.Warehouse != null ? ws.Warehouse.Name : string.Empty,
+                sku = ws.Product!.Sku,
+                barcode = ws.Product.Barcode,
+                productName = ws.Product.Name,
+                unitOfMeasure = ws.Product.UnitOfMeasure,
+                categoryName = ws.Product.Category != null ? ws.Product.Category.Name : "عام",
+                minStockLevel = ws.Product.MinStockLevel,
+                shelfId = ws.ShelfId,
+                shelfLocation = ws.ShelfLocation,
                 quantity = ws.Quantity,
                 reservedQuantity = ws.ReservedQuantity,
-                availableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity)
+                availableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity),
+                costPrice = canViewCost ? (decimal?)ws.Product.CostPrice : null,
+                sellingPrice = canViewPrices ? (decimal?)ws.Product.SellingPrice : null
             })
             .ToListAsync();
 

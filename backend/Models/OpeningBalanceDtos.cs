@@ -41,8 +41,18 @@ public class CreateOpeningBalanceBatchRequest
     [MaxLength(1000)]
     public string? Notes { get; set; }
 
+    [MaxLength(30)]
+    public string? SourceMode { get; set; }
+
     public List<OpeningBalanceLineRequest> Items { get; set; } = new();
 }
+
+public record OpeningBalanceDetectedColumnDto(
+    int ColumnIndex,
+    string HeaderName,
+    string? MappedField,
+    bool AutoMatched
+);
 
 public record OpeningBalancePreviewRowDto(
     int RowNumber,
@@ -75,6 +85,7 @@ public record OpeningBalanceImportResultDto(
     int InvalidRows,
     int TotalUnitsCount,
     decimal TotalValuation,
+    IReadOnlyList<OpeningBalanceDetectedColumnDto> DetectedColumns,
     IReadOnlyList<OpeningBalancePreviewRowDto> Rows,
     OpeningBalanceBatchDto? Batch
 );

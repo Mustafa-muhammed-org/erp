@@ -7,6 +7,16 @@ export interface ProductQuantityTierRule {
   updatedAt?: string;
 }
 
+export interface WarehouseStockBreakdown {
+  warehouseId: string;
+  warehouseName?: string;
+  quantity: number;
+  reservedQuantity?: number;
+  availableQuantity?: number;
+  shelfId?: string | null;
+  shelfLocation?: string | null;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -29,6 +39,7 @@ export interface Product {
   warehouseId: string;
   warehouseName: string;
   warehouseNameEn?: string;
+  warehouseStocks?: WarehouseStockBreakdown[];
   status: 'available' | 'low' | 'out_of_stock';
   shelf: string;
   updatedAt: string;

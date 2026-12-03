@@ -166,4 +166,52 @@ public class OpeningBalanceTests
     {
         Assert.Equal(expected, InventoryController.NormalizeDashboardMovementType(raw));
     }
+
+    [Theory]
+    [InlineData("اسم المادة", "name")]
+    [InlineData("البيان", "name")]
+    [InlineData("Product Name", "name")]
+    [InlineData("الموجود", "quantity")]
+    [InlineData("الرصيد", "quantity")]
+    [InlineData("Opening Stock", "quantity")]
+    [InlineData("سعر الشراء", "costprice")]
+    [InlineData("الكلفة", "costprice")]
+    [InlineData("Unit Cost", "costprice")]
+    [InlineData("سعر المفرد", "sellingprice")]
+    [InlineData("Retail Price", "sellingprice")]
+    [InlineData("الباركود", "barcode")]
+    [InlineData("الكود", "sku")]
+    [InlineData("المجموعة", "category")]
+    [InlineData("وحدة القياس", "unit")]
+    [InlineData("الموقع", "shelfcode")]
+    public void DetectSpreadsheetColumns_AutoMapsBilingualSynonyms(string header, string expectedField)
+    {
+        var (fieldMap, detected) = OpeningBalanceService.DetectSpreadsheetColumns(new[] { header });
+
+        Assert.Single(detected);
+        Assert.True(detected[0].AutoMatched);
+        Assert.Equal(expectedField, detected[0].MappedField);
+        Assert.Equal(0, fieldMap[expectedField]);
+    }
+
+    [Fact]
+    public void DetectSpreadsheetColumns_LeavesUnrecognizedColumnsUnmapped_AndRespectsOverrides()
+    {
+        var headers = new[] { "اسم الصنف", "عمود غريب", "التكلفة" };
+
+        var (autoMap, autoDetected) = OpeningBalanceService.DetectSpreadsheetColumns(headers);
+        Assert.Equal(2, autoMap.Count);
+        Assert.Null(autoDetected[1].MappedField);
+        Assert.False(autoDetected[1].AutoMatched);
+
+        var overrides = new Dictionary<int, string>
+        {
+            [0] = "name",
+            [1] = "quantity",
+            [2] = "costprice"
+        };
+        var (overrideMap, overrideDetected) = OpeningBalanceService.DetectSpreadsheetColumns(headers, overrides);
+        Assert.Equal(1, overrideMap["quantity"]);
+        Assert.Equal("quantity", overrideDetected[1].MappedField);
+    }
 }

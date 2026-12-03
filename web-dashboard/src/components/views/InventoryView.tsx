@@ -22,7 +22,7 @@ import { getTenantAuthHeaders } from '../../lib/api-client';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { toLatinDigits } from '../../lib/formatters';
-import { saveStoredProducts } from '../../services/storageService';
+import { saveStoredProducts, projectProductForWarehouse } from '../../services/storageService';
 import { ModalBackdropPortal } from '../ui/dialog';
 
 interface InventoryViewProps {
@@ -275,8 +275,10 @@ export default function InventoryView({
 
   const baseProducts = useMemo(() => {
     if (!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') return physicalProducts;
-    return physicalProducts.filter(p => p.warehouseId === effectiveSelectedWarehouseId);
-  }, [physicalProducts, effectiveSelectedWarehouseId]);
+    return physicalProducts
+      .map(p => projectProductForWarehouse(p, effectiveSelectedWarehouseId, activeWh))
+      .filter((p): p is Product => p !== null);
+  }, [physicalProducts, effectiveSelectedWarehouseId, activeWh]);
 
   const categories = useMemo(() => {
     const rawCats = Array.from(new Set(baseProducts.map(p => p.category)));
@@ -296,6 +298,23 @@ export default function InventoryView({
 
   // Multi-Warehouse real allocation lookup
   const getWarehouseBreakdown = (p: Product) => {
+    if (Array.isArray(p.warehouseStocks) && p.warehouseStocks.length > 0) {
+      const totalMatchingStock = p.warehouseStocks.reduce((sum, ws) => sum + Math.max(0, Number(ws.quantity) || 0), 0);
+      return p.warehouseStocks.map(ws => {
+        const wh = warehouses.find(w => w.id === ws.warehouseId);
+        const whName = ws.warehouseName || wh?.nameAr || ws.warehouseId;
+        const qty = Math.max(0, Number(ws.quantity) || 0);
+        const pct = totalMatchingStock > 0 ? Math.round((qty / totalMatchingStock) * 100) : 0;
+        return {
+          id: ws.warehouseId,
+          name: whName,
+          shelf: ws.shelfLocation || '—',
+          stock: qty,
+          percent: pct
+        };
+      });
+    }
+
     const matchingProducts = products.filter(item => item.sku === p.sku || item.id === p.id);
     const totalMatchingStock = matchingProducts.reduce((sum, item) => sum + item.currentStock, 0);
 
@@ -753,7 +772,7 @@ export default function InventoryView({
           {/* Each individual warehouse */}
           {warehouses.map(w => {
             const isSelected = effectiveSelectedWarehouseId === w.id;
-            const hubCount = products.filter(p => p.warehouseId === w.id).length;
+            const hubCount = physicalProducts.filter(p => projectProductForWarehouse(p, w.id, w) !== null).length;
 
             return (
               <button
@@ -793,8 +812,8 @@ export default function InventoryView({
             <div className="inv-kpi-data">
               <span className="inv-kpi-label">{isAr ? 'إجمالي تقييم المخزون' : 'Inventory Valuation'}</span>
               <div className="inv-kpi-val-row">
-                <span className="inv-kpi-val text-emerald">
-                  <bdi dir="ltr">{formatMoney(totalValuation, true)}</bdi>
+                <span className="inv-kpi-val text-emerald" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <bdi dir="ltr">{formatMoney(totalValuation)}</bdi>
                 </span>
               </div>
               <span className="inv-kpi-sub">

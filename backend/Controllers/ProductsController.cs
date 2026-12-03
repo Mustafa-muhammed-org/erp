@@ -172,7 +172,8 @@ public class ProductsController : ControllerBase
         [FromQuery] Guid? categoryId,
         [FromQuery] bool includeCost = false,
         [FromQuery] bool includeBundles = true,
-        [FromQuery] Guid? branchId = null)
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] Guid? warehouseId = null)
     {
         var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: true);
         if (!branchAccess.Success)
@@ -192,6 +193,24 @@ public class ProductsController : ControllerBase
             applyUserWarehouseRestriction: true,
             includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
         var accessibleWhIds = scope.AccessibleWarehouseIds;
+
+        if (warehouseId.HasValue && warehouseId.Value != Guid.Empty && !accessibleWhIds.Contains(warehouseId.Value))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                domain = "BRANCH"
+            });
+        }
+
+        var warehouseNames = accessibleWhIds.Count > 0
+            ? await _context.Warehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(w => w.TenantId == branchAccess.TenantId && accessibleWhIds.Contains(w.Id))
+                .ToDictionaryAsync(w => w.Id, w => w.Name)
+            : new Dictionary<Guid, string>();
 
         var query = _context.Products
             .AsNoTracking()
@@ -226,14 +245,18 @@ public class ProductsController : ControllerBase
 
         var results = products.Select(p =>
         {
-            var scopedStocks = p.WarehouseStocks
+            var allAccessibleStocks = p.WarehouseStocks
                 .Where(ws => accessibleWhIds.Contains(ws.WarehouseId))
                 .ToList();
 
+            var scopedStocks = warehouseId.HasValue && warehouseId.Value != Guid.Empty
+                ? allAccessibleStocks.Where(ws => ws.WarehouseId == warehouseId.Value).ToList()
+                : allAccessibleStocks;
+
             var internalQty = scope.InternalWarehouseId.HasValue
-                ? scopedStocks.Where(ws => ws.WarehouseId == scope.InternalWarehouseId.Value).Sum(ws => ws.Quantity)
+                ? allAccessibleStocks.Where(ws => ws.WarehouseId == scope.InternalWarehouseId.Value).Sum(ws => ws.Quantity)
                 : 0;
-            var linkedQty = scopedStocks
+            var linkedQty = allAccessibleStocks
                 .Where(ws => scope.LinkedWarehouseIds.Contains(ws.WarehouseId))
                 .Sum(ws => ws.Quantity);
 
@@ -243,14 +266,23 @@ public class ProductsController : ControllerBase
                     : p.BundleComponents.Min(bc =>
                     {
                         var compAvail = bc.ComponentProduct?.WarehouseStocks
-                            .Where(ws => accessibleWhIds.Contains(ws.WarehouseId))
+                            .Where(ws => warehouseId.HasValue && warehouseId.Value != Guid.Empty
+                                ? ws.WarehouseId == warehouseId.Value
+                                : accessibleWhIds.Contains(ws.WarehouseId))
                             .Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
                         return bc.Quantity > 0 ? (int)Math.Floor((decimal)compAvail / bc.Quantity) : 0;
                     }))
                 : scopedStocks.Sum(ws => ws.Quantity);
 
-            var primaryWhId = scope.InternalWarehouseId
-                ?? scopedStocks.OrderByDescending(ws => ws.Quantity).Select(ws => (Guid?)ws.WarehouseId).FirstOrDefault();
+            var primaryWhId = warehouseId.HasValue && warehouseId.Value != Guid.Empty
+                ? warehouseId
+                : (scopedStocks.Where(ws => ws.Quantity > 0).OrderByDescending(ws => ws.Quantity).Select(ws => (Guid?)ws.WarehouseId).FirstOrDefault()
+                    ?? scopedStocks.OrderByDescending(ws => ws.Quantity).Select(ws => (Guid?)ws.WarehouseId).FirstOrDefault()
+                    ?? scope.InternalWarehouseId);
+
+            var primaryStockRow = primaryWhId.HasValue
+                ? allAccessibleStocks.FirstOrDefault(ws => ws.WarehouseId == primaryWhId.Value)
+                : null;
 
             var effectiveCost = p.IsBundle && p.BundleComponents.Count > 0
                 ? p.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
@@ -285,8 +317,22 @@ public class ProductsController : ControllerBase
                 LinkedStock = Math.Max(0, linkedQty),
                 SellableStock = Math.Max(0, p.IsBundle
                     ? effectiveTotalQty
-                    : (branchAccess.IsAllBranchesMode || scope.AllowLinkedWarehouseSales ? effectiveTotalQty : internalQty)),
+                    : (warehouseId.HasValue && warehouseId.Value != Guid.Empty
+                        ? effectiveTotalQty
+                        : (branchAccess.IsAllBranchesMode || scope.AllowLinkedWarehouseSales ? effectiveTotalQty : internalQty))),
                 WarehouseId = primaryWhId,
+                WarehouseName = primaryWhId.HasValue ? warehouseNames.GetValueOrDefault(primaryWhId.Value, string.Empty) : string.Empty,
+                ShelfLocation = primaryStockRow?.ShelfLocation,
+                WarehouseStocks = scopedStocks.Select(ws => new
+                {
+                    ws.WarehouseId,
+                    WarehouseName = warehouseNames.GetValueOrDefault(ws.WarehouseId, string.Empty),
+                    ws.Quantity,
+                    ws.ReservedQuantity,
+                    AvailableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity),
+                    ws.ShelfId,
+                    ws.ShelfLocation
+                }).ToList(),
                 p.IsActive,
                 p.IsBundle,
                 p.RequiresSerialNumber,

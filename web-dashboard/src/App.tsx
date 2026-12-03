@@ -1249,6 +1249,17 @@ function DashboardApp() {
           warehouseId: String(p.warehouseId || ''),
           warehouseName: String(p.warehouseName || ''),
           warehouseNameEn: String(p.warehouseName || ''),
+          warehouseStocks: Array.isArray(p.warehouseStocks)
+            ? p.warehouseStocks.map((ws: any) => ({
+                warehouseId: String(ws.warehouseId || ''),
+                warehouseName: ws.warehouseName ? String(ws.warehouseName) : undefined,
+                quantity: Number(ws.quantity) || 0,
+                reservedQuantity: Number(ws.reservedQuantity) || 0,
+                availableQuantity: Number(ws.availableQuantity ?? ws.quantity) || 0,
+                shelfId: ws.shelfId ? String(ws.shelfId) : null,
+                shelfLocation: ws.shelfLocation ? String(ws.shelfLocation) : null
+              }))
+            : undefined,
           status: (resolvedStock <= 0 ? 'out_of_stock' : resolvedStock <= minLevel ? 'low' : 'available'),
           shelf: String(p.shelfLocation || 'A-01-01'),
           requiresSerialNumber: Boolean(p.requiresSerialNumber),

@@ -179,6 +179,7 @@ public class OpeningBalancesController : ControllerBase
         [FromQuery] bool dryRun = false,
         [FromForm] DateTime? effectiveDate = null,
         [FromForm] string? notes = null,
+        [FromForm] string? columnMappingJson = null,
         CancellationToken ct = default)
     {
         var ctx = ResolveAuthorizedContext();
@@ -186,6 +187,30 @@ public class OpeningBalancesController : ControllerBase
         if (!ctx.TenantId.HasValue || ctx.TenantId.Value == Guid.Empty)
         {
             return BadRequest(new { success = false, errorCode = "ERR_TENANT_REQUIRED", domain = "TENANCY" });
+        }
+
+        Dictionary<int, string>? columnOverrides = null;
+        if (!string.IsNullOrWhiteSpace(columnMappingJson))
+        {
+            try
+            {
+                var parsed = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(columnMappingJson);
+                if (parsed != null)
+                {
+                    columnOverrides = new Dictionary<int, string>();
+                    foreach (var kv in parsed)
+                    {
+                        if (int.TryParse(kv.Key, out var colIdx) && colIdx >= 0 && !string.IsNullOrWhiteSpace(kv.Value))
+                        {
+                            columnOverrides[colIdx] = kv.Value.Trim();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD", domain = "INVENTORY" });
+            }
         }
 
         try
@@ -199,6 +224,7 @@ public class OpeningBalancesController : ControllerBase
                 dryRun,
                 effectiveDate,
                 notes,
+                columnOverrides,
                 ct);
 
             return Ok(new { success = true, data = result });

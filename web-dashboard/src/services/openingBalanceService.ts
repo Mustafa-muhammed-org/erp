@@ -20,7 +20,15 @@ export interface CreateOpeningBalanceRequest {
   warehouseId: string;
   effectiveDate?: string;
   notes?: string;
+  sourceMode?: 'MANUAL' | 'EXCEL_IMPORT';
   items: OpeningBalanceLineInput[];
+}
+
+export interface OpeningBalanceDetectedColumn {
+  columnIndex: number;
+  headerName: string;
+  mappedField?: string | null;
+  autoMatched: boolean;
 }
 
 export interface OpeningBalancePreviewRow {
@@ -99,6 +107,7 @@ export interface OpeningBalanceImportResponse {
   invalidRows: number;
   totalUnitsCount: number;
   totalValuation: number;
+  detectedColumns?: OpeningBalanceDetectedColumn[];
   rows: OpeningBalancePreviewRow[];
   batch?: OpeningBalanceBatch | null;
 }
@@ -181,6 +190,7 @@ export async function uploadOpeningBalanceExcel(
     dryRun: boolean;
     effectiveDate?: string;
     notes?: string;
+    columnMapping?: Record<number, string>;
   }
 ): Promise<OpeningBalanceImportResponse> {
   const headers = getTenantAuthHeaders();
@@ -194,6 +204,9 @@ export async function uploadOpeningBalanceExcel(
   }
   if (params.notes) {
     formData.append('notes', params.notes);
+  }
+  if (params.columnMapping && Object.keys(params.columnMapping).length > 0) {
+    formData.append('columnMappingJson', JSON.stringify(params.columnMapping));
   }
 
   const res = await fetch(`/api/inventory/opening-balances/import-excel?dryRun=${params.dryRun ? 'true' : 'false'}`, {

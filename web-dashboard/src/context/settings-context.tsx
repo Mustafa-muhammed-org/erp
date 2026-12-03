@@ -569,19 +569,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return Number((num * rate).toFixed(decimals));
   }, [settings.baseCurrency, exchangeRate, currentCurrencyMeta]);
 
-  const formatMoney = useCallback((amount: number, compact: boolean = false): string => {
+  const formatMoney = useCallback((amount: number, _compact: boolean = false): string => {
     const num = Number(amount) || 0;
     const sym = isAr ? currentCurrencyMeta.symbolAr : currentCurrencyMeta.symbolEn;
     const decimals = getCurrencyDecimals(settings.baseCurrency);
-
-    if (compact) {
-      if (Math.abs(num) >= 1_000_000) {
-        return `${(num / 1_000_000).toFixed(decimals === 0 ? 1 : 2)}M ${sym}`;
-      }
-      if (Math.abs(num) >= 1_000) {
-        return `${(num / 1_000).toFixed(decimals === 0 ? 0 : 1)}k ${sym}`;
-      }
-    }
 
     const formatted = toLatinDigits(
       num.toLocaleString('en-US', {
@@ -678,13 +669,9 @@ const fallbackContextValue: SettingsContextType = {
   currencySymbol: defaultFinancialSettings.baseCurrency.symbol,
   currencyLabel: `${defaultFinancialSettings.baseCurrency.code} (${defaultFinancialSettings.baseCurrency.symbol})`,
   exchangeRate: DEFAULT_SETTINGS.exchangeRateUsdToIqd || 1520,
-  formatMoney: (val: number, compact: boolean = false) => {
+  formatMoney: (val: number, _compact: boolean = false) => {
     const num = Number(val) || 0;
     const sym = defaultFinancialSettings.baseCurrency.symbol;
-    if (compact) {
-      if (Math.abs(num) >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M ${sym}`;
-      if (Math.abs(num) >= 1_000) return `${(num / 1_000).toFixed(1)}k ${sym}`;
-    }
     const decimals = defaultFinancialSettings.baseCurrency.decimals;
     return `${toLatinDigits(num.toLocaleString('en-US', { numberingSystem: 'latn', minimumFractionDigits: decimals, maximumFractionDigits: decimals }))} ${sym}`;
   },

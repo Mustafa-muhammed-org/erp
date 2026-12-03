@@ -42,6 +42,7 @@ public interface IOpeningBalanceService
         bool dryRun,
         DateTime? effectiveDate,
         string? notes,
+        IReadOnlyDictionary<int, string>? columnOverrides = null,
         CancellationToken ct = default);
     byte[] GenerateTemplateXlsx();
     byte[] GenerateTemplateCsv();
@@ -63,51 +64,132 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         "MinStockLevel"
     };
 
+    private static readonly IReadOnlySet<string> CanonicalFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "name",
+        "quantity",
+        "costprice",
+        "sellingprice",
+        "barcode",
+        "sku",
+        "category",
+        "unit",
+        "shelfcode",
+        "minstocklevel"
+    };
+
     private static readonly IReadOnlyDictionary<string, string> HeaderAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
-        ["sku"] = "sku",
-        ["رمزالصنف"] = "sku",
-        ["الرمز"] = "sku",
-        ["كود"] = "sku",
+        // Product Name
+        ["name"] = "name",
+        ["product"] = "name",
+        ["productname"] = "name",
+        ["item"] = "name",
+        ["itemname"] = "name",
+        ["title"] = "name",
+        ["اسمالصنف"] = "name",
+        ["اسميمادة"] = "name",
+        ["اسميماده"] = "name",
+        ["اسمالمادة"] = "name",
+        ["اسمالماده"] = "name",
+        ["الاسم"] = "name",
+        ["الصنف"] = "name",
+        ["المادة"] = "name",
+        ["الماده"] = "name",
+        ["البيان"] = "name",
+
+        // Quantity
+        ["quantity"] = "quantity",
+        ["qty"] = "quantity",
+        ["stock"] = "quantity",
+        ["count"] = "quantity",
+        ["openingstock"] = "quantity",
+        ["openingquantity"] = "quantity",
+        ["الكمية"] = "quantity",
+        ["الكميه"] = "quantity",
+        ["العدد"] = "quantity",
+        ["الرصيد"] = "quantity",
+        ["الموجود"] = "quantity",
+        ["الكميةالافتتاحية"] = "quantity",
+        ["الكميهالافتتاحيه"] = "quantity",
+
+        // Cost Price
+        ["cost"] = "costprice",
+        ["costprice"] = "costprice",
+        ["purchaseprice"] = "costprice",
+        ["unitcost"] = "costprice",
+        ["سعرالتكلفة"] = "costprice",
+        ["سعرالتكلفه"] = "costprice",
+        ["التكلفة"] = "costprice",
+        ["التكلفه"] = "costprice",
+        ["الكلفة"] = "costprice",
+        ["الكلفه"] = "costprice",
+        ["سعرالشراء"] = "costprice",
+        ["شراء"] = "costprice",
+        ["سعرالجملة"] = "costprice",
+        ["سعرالجمله"] = "costprice",
+
+        // Selling Price
+        ["price"] = "sellingprice",
+        ["sellingprice"] = "sellingprice",
+        ["saleprice"] = "sellingprice",
+        ["retailprice"] = "sellingprice",
+        ["سعرالبيع"] = "sellingprice",
+        ["السعر"] = "sellingprice",
+        ["سعرالمفرد"] = "sellingprice",
+        ["بيع"] = "sellingprice",
+
+        // Barcode
         ["barcode"] = "barcode",
         ["الباركود"] = "barcode",
         ["باركود"] = "barcode",
-        ["name"] = "name",
-        ["productname"] = "name",
-        ["اسمالصنف"] = "name",
-        ["الاسم"] = "name",
-        ["الصنف"] = "name",
-        ["unit"] = "unit",
-        ["unitofmeasure"] = "unit",
-        ["uom"] = "unit",
-        ["الوحدة"] = "unit",
+
+        // SKU / Item Code
+        ["sku"] = "sku",
+        ["code"] = "sku",
+        ["itemcode"] = "sku",
+        ["الرمز"] = "sku",
+        ["الكود"] = "sku",
+        ["رمزالصف"] = "sku",
+        ["رمزالصنف"] = "sku",
+        ["كود"] = "sku",
+
+        // Category
         ["category"] = "category",
-        ["الفئة"] = "category",
+        ["group"] = "category",
+        ["department"] = "category",
         ["التصنيف"] = "category",
-        ["quantity"] = "quantity",
-        ["qty"] = "quantity",
-        ["openingquantity"] = "quantity",
-        ["الكمية"] = "quantity",
-        ["الكميةالافتتاحية"] = "quantity",
-        ["costprice"] = "costprice",
-        ["unitcost"] = "costprice",
-        ["cost"] = "costprice",
-        ["سعرالتكلفة"] = "costprice",
-        ["التكلفة"] = "costprice",
-        ["sellingprice"] = "sellingprice",
-        ["saleprice"] = "sellingprice",
-        ["price"] = "sellingprice",
-        ["سعرالبيع"] = "sellingprice",
-        ["shelfcode"] = "shelfcode",
+        ["الفئة"] = "category",
+        ["الفئه"] = "category",
+        ["القسم"] = "category",
+        ["المجموعة"] = "category",
+        ["المجموعه"] = "category",
+
+        // Unit
+        ["unit"] = "unit",
+        ["uom"] = "unit",
+        ["unitofmeasure"] = "unit",
+        ["الوحدة"] = "unit",
+        ["الوحده"] = "unit",
+        ["وحدةالقياس"] = "unit",
+        ["وحدهالقياس"] = "unit",
+
+        // Shelf / Bin Location
         ["shelf"] = "shelfcode",
+        ["shelfcode"] = "shelfcode",
+        ["location"] = "shelfcode",
         ["bin"] = "shelfcode",
         ["الرف"] = "shelfcode",
-        ["رمزوالرف"] = "shelfcode",
         ["رمزالرف"] = "shelfcode",
+        ["رمزوالرف"] = "shelfcode",
+        ["الموقع"] = "shelfcode",
         ["موقعالرف"] = "shelfcode",
+
+        // Min Stock Level
         ["minstocklevel"] = "minstocklevel",
         ["minstock"] = "minstocklevel",
-        ["الحدالادنى"] = "minstocklevel"
+        ["الحدالادنى"] = "minstocklevel",
+        ["الحدالأدنى"] = "minstocklevel"
     };
 
     private readonly AppDbContext _context;
@@ -220,6 +302,72 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         return batch == null ? null : MapBatchDto(batch);
     }
 
+    public static (Dictionary<string, int> FieldMap, IReadOnlyList<OpeningBalanceDetectedColumnDto> DetectedColumns) DetectSpreadsheetColumns(
+        string[] headerRow,
+        IReadOnlyDictionary<int, string>? columnOverrides = null)
+    {
+        var fieldMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var detected = new List<OpeningBalanceDetectedColumnDto>();
+
+        for (int i = 0; i < headerRow.Length; i++)
+        {
+            var rawHeader = (headerRow[i] ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(rawHeader))
+            {
+                rawHeader = $"Column {i + 1}";
+            }
+
+            string? mappedField = null;
+            bool autoMatched = false;
+
+            if (columnOverrides != null && columnOverrides.TryGetValue(i, out var overrideVal))
+            {
+                var trimmed = (overrideVal ?? string.Empty).Trim().ToLowerInvariant();
+                if (trimmed != "ignore" && CanonicalFields.Contains(trimmed))
+                {
+                    mappedField = trimmed;
+                }
+            }
+            else
+            {
+                var clean = NormalizeArabicHeaderKey(rawHeader);
+                if (!string.IsNullOrEmpty(clean) && HeaderAliases.TryGetValue(clean, out var aliasField))
+                {
+                    mappedField = aliasField;
+                    autoMatched = true;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(mappedField) && !fieldMap.ContainsKey(mappedField))
+            {
+                fieldMap[mappedField] = i;
+            }
+            else if (!string.IsNullOrEmpty(mappedField) && fieldMap.ContainsKey(mappedField))
+            {
+                mappedField = null;
+                autoMatched = false;
+            }
+
+            detected.Add(new OpeningBalanceDetectedColumnDto(
+                ColumnIndex: i,
+                HeaderName: rawHeader,
+                MappedField: mappedField,
+                AutoMatched: autoMatched));
+        }
+
+        return (fieldMap, detected);
+    }
+
+    private static string NormalizeArabicHeaderKey(string raw)
+    {
+        var clean = SpreadsheetXmlHelper.NormalizeHeaderKey(raw)
+            .Replace("ـ", "")
+            .Replace("أ", "ا")
+            .Replace("إ", "ا")
+            .Replace("آ", "ا");
+        return clean;
+    }
+
     public async Task<OpeningBalanceBatchDto> CreateManualBatchAsync(
         Guid tenantId,
         Guid? actorUserId,
@@ -237,6 +385,10 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
             throw new OpeningBalanceDomainException("ERR_OPENING_BALANCE_EMPTY", 400);
         }
 
+        var sourceMode = string.Equals(request.SourceMode, OpeningBalanceSourceModes.ExcelImport, StringComparison.OrdinalIgnoreCase)
+            ? OpeningBalanceSourceModes.ExcelImport
+            : OpeningBalanceSourceModes.Manual;
+
         return await ExecuteCommitAsync(
             tenantId,
             actorUserId,
@@ -244,7 +396,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
             request.WarehouseId,
             request.EffectiveDate,
             request.Notes,
-            OpeningBalanceSourceModes.Manual,
+            sourceMode,
             request.Items,
             ct);
     }
@@ -258,6 +410,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         bool dryRun,
         DateTime? effectiveDate,
         string? notes,
+        IReadOnlyDictionary<int, string>? columnOverrides = null,
         CancellationToken ct = default)
     {
         if (warehouseId == Guid.Empty)
@@ -297,8 +450,8 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
             throw new OpeningBalanceDomainException("ERR_IMPORT_EMPTY_FILE", 400);
         }
 
-        var headerMap = SpreadsheetXmlHelper.BuildHeaderIndexMap(rawRows[0], HeaderAliases);
-        if (!headerMap.ContainsKey("quantity") || (!headerMap.ContainsKey("name") && !headerMap.ContainsKey("sku") && !headerMap.ContainsKey("barcode")))
+        var (headerMap, detectedColumns) = DetectSpreadsheetColumns(rawRows[0], columnOverrides);
+        if (!dryRun && (!headerMap.ContainsKey("quantity") || (!headerMap.ContainsKey("name") && !headerMap.ContainsKey("sku") && !headerMap.ContainsKey("barcode"))))
         {
             throw new OpeningBalanceDomainException("ERR_IMPORT_INVALID_FORMAT", 400);
         }
@@ -344,8 +497,8 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
             var skuRaw = SpreadsheetXmlHelper.NormalizeWesternDigits(SpreadsheetXmlHelper.GetCell(row, headerMap, "sku")).Trim();
             var barcodeRaw = NullIfEmpty(SpreadsheetXmlHelper.NormalizeWesternDigits(SpreadsheetXmlHelper.GetCell(row, headerMap, "barcode")));
             var nameRaw = SpreadsheetXmlHelper.GetCell(row, headerMap, "name").Trim();
-            var unitRaw = NullIfEmpty(SpreadsheetXmlHelper.GetCell(row, headerMap, "unit")) ?? "قطعة (Piece)";
-            var categoryRaw = NullIfEmpty(SpreadsheetXmlHelper.GetCell(row, headerMap, "category")) ?? string.Empty;
+            var unitRaw = NullIfEmpty(SpreadsheetXmlHelper.GetCell(row, headerMap, "unit")) ?? "قطعة";
+            var categoryRaw = NullIfEmpty(SpreadsheetXmlHelper.GetCell(row, headerMap, "category")) ?? "عام";
             var qtyRaw = SpreadsheetXmlHelper.GetCell(row, headerMap, "quantity");
             var costRaw = SpreadsheetXmlHelper.GetCell(row, headerMap, "costprice");
             var saleRaw = SpreadsheetXmlHelper.GetCell(row, headerMap, "sellingprice");
@@ -510,6 +663,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 InvalidRows: invalidCount,
                 TotalUnitsCount: totalUnits,
                 TotalValuation: totalValuation,
+                DetectedColumns: detectedColumns,
                 Rows: previewRows,
                 Batch: null);
         }
@@ -543,6 +697,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
             InvalidRows: 0,
             TotalUnitsCount: committedBatch.TotalUnitsCount,
             TotalValuation: committedBatch.TotalValuation,
+            DetectedColumns: detectedColumns,
             Rows: previewRows,
             Batch: committedBatch);
     }
@@ -741,25 +896,21 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 else
                 {
                     isNewProduct = true;
-                    Guid? categoryId = null;
-                    if (!string.IsNullOrWhiteSpace(rawLine.CategoryName))
+                    var catName = string.IsNullOrWhiteSpace(rawLine.CategoryName) ? "عام" : rawLine.CategoryName.Trim();
+                    var existingCat = existingCategories.FirstOrDefault(c =>
+                        string.Equals(c.Name, catName, StringComparison.OrdinalIgnoreCase));
+                    if (existingCat == null)
                     {
-                        var catName = rawLine.CategoryName.Trim();
-                        var existingCat = existingCategories.FirstOrDefault(c =>
-                            string.Equals(c.Name, catName, StringComparison.OrdinalIgnoreCase));
-                        if (existingCat == null)
+                        existingCat = new Category
                         {
-                            existingCat = new Category
-                            {
-                                Id = Guid.NewGuid(),
-                                TenantId = tenantId,
-                                Name = catName
-                            };
-                            _context.Categories.Add(existingCat);
-                            existingCategories.Add(existingCat);
-                        }
-                        categoryId = existingCat.Id;
+                            Id = Guid.NewGuid(),
+                            TenantId = tenantId,
+                            Name = catName
+                        };
+                        _context.Categories.Add(existingCat);
+                        existingCategories.Add(existingCat);
                     }
+                    Guid? categoryId = existingCat.Id;
 
                     var unitCost = Math.Round(rawLine.CostPrice, 4, MidpointRounding.AwayFromZero);
                     var sellPrice = rawLine.SellingPrice > 0m
@@ -777,7 +928,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                         CostPrice = unitCost,
                         SellingPrice = sellPrice,
                         MinSellingPrice = 0m,
-                        UnitOfMeasure = NullIfEmpty(rawLine.UnitOfMeasure) ?? "قطعة (Piece)",
+                        UnitOfMeasure = NullIfEmpty(rawLine.UnitOfMeasure) ?? "قطعة",
                         MinStockLevel = Math.Max(0, rawLine.MinStockLevel ?? 10),
                         MaxStockLevel = 500,
                         IsActive = true,

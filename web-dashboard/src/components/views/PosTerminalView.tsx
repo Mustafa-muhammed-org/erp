@@ -82,6 +82,7 @@ import {
   getStoredProductBundles,
   recordLocalAuditLog,
   getEffectiveProductStock,
+  getProductWarehouseStockEntry,
   validateCartStockWithBundles,
   getMaxAllowedCartQuantity,
   getStoredCustomers,
@@ -894,19 +895,27 @@ export default function PosTerminalView({
   });
 
   const filteredProducts = products.filter(p => {
-    // 1. Warehouse Binding:
-    // If selectedWarehouseId is 'ALL' or empty, display products from all warehouses!
+    // 1. Strict Per-Warehouse Binding:
+    // If a specific warehouse is active, prefer warehouseStocks breakdown; never show items missing from that warehouse
+    const wsEntry = selectedWarehouseId && selectedWarehouseId !== 'ALL'
+      ? getProductWarehouseStockEntry(p, selectedWarehouseId)
+      : null;
     const matchesWarehouse =
       !selectedWarehouseId ||
       selectedWarehouseId === 'ALL' ||
-      !p.warehouseId ||
-      p.warehouseId === 'ALL' ||
-      p.warehouseId.toLowerCase() === selectedWarehouseId.toLowerCase() ||
-      (selectedWarehouse && (
-        (p.warehouseName && p.warehouseName === selectedWarehouse.nameAr) ||
-        (p.warehouseName && p.warehouseName === selectedWarehouse.nameEn) ||
-        p.warehouseId === selectedWarehouse.code
-      ));
+      p.isBundle ||
+      (Array.isArray(p.warehouseStocks)
+        ? Boolean(wsEntry)
+        : (
+          !p.warehouseId ||
+          p.warehouseId === 'ALL' ||
+          p.warehouseId.toLowerCase() === selectedWarehouseId.toLowerCase() ||
+          (selectedWarehouse && (
+            (p.warehouseName && p.warehouseName === selectedWarehouse.nameAr) ||
+            (p.warehouseName && p.warehouseName === selectedWarehouse.nameEn) ||
+            p.warehouseId === selectedWarehouse.code
+          ))
+        ));
     if (!matchesWarehouse) return false;
 
     const selectedCatObj = categories.find(c => c.id === selectedCategory);
@@ -1901,7 +1910,7 @@ export default function PosTerminalView({
         <div className="module-context-box">
           <p className="module-context-subtitle">
             <ShoppingCart size={15} style={{ color: 'var(--primary)' }} />
-            <span>{isAr ? 'نقطة البيع السريعة وقارئ الباركود (Blind Discount Engine)' : 'Fast Cloud POS Terminal (Blind Discount Engine)'}</span>
+            <span>{isAr ? 'نقطة البيع السريعة وقارئ الباركود' : 'Fast Cloud POS Terminal'}</span>
             {activeBranch && !isAllBranchesMode && (
               <span className="ms-2 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-bold" dir="auto">
                 {activeBranch.code} — {activeBranch.name}
@@ -2022,7 +2031,7 @@ export default function PosTerminalView({
             fontWeight: 700
           }}>
             <ShieldCheck size={13} />
-            <span>{isAr ? 'حماية التكلفة مشغلة (Cost Masked)' : 'Strict Cost Masking Active'}</span>
+            <span>{isAr ? 'حماية التكلفة مفعّلة' : 'Cost Protection Active'}</span>
           </div>
 
           {/* Audit Trail Button */}
@@ -2504,20 +2513,21 @@ export default function PosTerminalView({
                       <h4 style={{ fontSize: '13px', margin: '6px 0 4px 0', fontWeight: 700, color: 'var(--foreground)', lineHeight: '1.4' }}>{getProductName(p)}</h4>
 
                       {/* Live Stock Badge */}
-                      <div style={{ marginTop: '4px' }}>
-                        <span style={{
-                          fontSize: '10px',
-                          fontWeight: 700,
-                          color: currentAvailable > 5 ? 'var(--badge-emerald-fg)' : currentAvailable > 0 ? 'var(--badge-amber-fg)' : 'var(--badge-red-fg)',
-                          background: currentAvailable > 5 ? 'var(--badge-emerald-bg)' : currentAvailable > 0 ? 'var(--badge-amber-bg)' : 'var(--badge-red-bg)',
-                          border: `1px solid ${currentAvailable > 5 ? 'var(--badge-emerald-border)' : currentAvailable > 0 ? 'var(--badge-amber-border)' : 'var(--badge-red-border)'}`,
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          display: 'inline-block'
-                        }}>
+                      <div style={{ marginTop: '6px' }}>
+                        <span
+                          className="text-xs font-semibold tabular-nums"
+                          style={{
+                            color: currentAvailable > 5 ? 'var(--badge-emerald-fg)' : currentAvailable > 0 ? 'var(--badge-amber-fg)' : 'var(--badge-red-fg)',
+                            background: currentAvailable > 5 ? 'var(--badge-emerald-bg)' : currentAvailable > 0 ? 'var(--badge-amber-bg)' : 'var(--badge-red-bg)',
+                            border: `1px solid ${currentAvailable > 5 ? 'var(--badge-emerald-border)' : currentAvailable > 0 ? 'var(--badge-amber-border)' : 'var(--badge-red-border)'}`,
+                            padding: '3px 8px',
+                            borderRadius: '6px',
+                            display: 'inline-block'
+                          }}
+                        >
                           {currentAvailable > 0
-                            ? `${isAr ? 'المخزون:' : 'Stock:'} ${currentAvailable} ${p.unit || ''}`
-                            : (isAr ? 'نفد من المستودع' : 'Out of stock')}
+                            ? `${isAr ? 'المخزون:' : 'Stock:'} ${toLatinDigits(currentAvailable)} ${p.unit || ''}`
+                            : (isAr ? 'نافد من المستودع' : 'Out of stock')}
                         </span>
                       </div>
                     </div>

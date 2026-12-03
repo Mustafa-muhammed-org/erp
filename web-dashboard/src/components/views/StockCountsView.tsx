@@ -20,7 +20,7 @@ import { Product, Warehouse } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { usePermissions } from '../../hooks/usePermissions';
-import { getStoredWarehouses, getStoredProducts } from '../../services/storageService';
+import { getStoredWarehouses, getStoredProducts, projectProductForWarehouse } from '../../services/storageService';
 import { getTranslation } from '../../lib/i18n';
 import { getTenantAuthHeaders, getStoredJwtToken } from '../../lib/api-client';
 import { toast } from 'sonner';
@@ -199,31 +199,38 @@ export default function StockCountsView({
       if (res.ok) {
         const stockRows = await res.json();
         if (Array.isArray(stockRows)) {
-          const qtyByProd = new Map<string, number>();
-          stockRows.forEach((sr: any) => {
-            if (sr?.productId) {
-              qtyByProd.set(String(sr.productId), Number(sr.quantity ?? 0));
-            }
-          });
           const seenKeys = new Map<string, number>();
           const initialMap: Record<string, string> = {};
           const whObj = allWarehouses.find(w => w.id === whId);
-          const normalizedRows = allProducts.map((p, idx) => {
-            const productId = String(p.id || p.sku || `row-${idx}`);
+          const whLabel = whObj ? (isAr ? whObj.nameAr : (whObj.nameEn || whObj.nameAr)) : whId;
+          const productsById = new Map(allProducts.map(p => [String(p.id).toLowerCase(), p]));
+
+          const normalizedRows = stockRows.map((sr: any, idx: number) => {
+            const productId = String(sr?.productId || sr?.id || `row-${idx}`);
+            const catalogProd = productsById.get(productId.toLowerCase());
             const baseKey = `${productId}-${whId}`;
             const rowKey = buildUniqueRowKey(baseKey, seenKeys);
-            const sysQty = qtyByProd.get(productId) ?? 0;
+            const sysQty = Math.max(0, Number(sr?.quantity ?? 0));
             initialMap[rowKey] = String(sysQty);
+
             return {
-              ...p,
+              ...(catalogProd || {}),
+              id: productId,
+              sku: String(sr?.sku || catalogProd?.sku || ''),
+              barcode: String(sr?.barcode || catalogProd?.barcode || sr?.sku || catalogProd?.sku || ''),
+              nameAr: String(sr?.productName || catalogProd?.nameAr || ''),
+              nameEn: String(sr?.productName || catalogProd?.nameEn || catalogProd?.nameAr || ''),
+              unit: String(sr?.unitOfMeasure || catalogProd?.unit || tr('defaultUnit')),
+              shelf: String(sr?.shelfLocation || catalogProd?.shelf || 'A-01'),
               __rowKey: rowKey,
               __productId: productId,
               __warehouseId: whId,
-              warehouseName: whObj ? (isAr ? whObj.nameAr : (whObj.nameEn || whObj.nameAr)) : p.warehouseName,
+              warehouseName: sr?.warehouseName ? String(sr.warehouseName) : whLabel,
               systemQty: sysQty,
-              unitCost: p.costPrice
+              unitCost: Number(sr?.costPrice ?? catalogProd?.costPrice ?? 0)
             };
           });
+
           setApiRows(normalizedRows);
           setPhysicalCounts(initialMap);
           setIsLoading(false);
@@ -231,7 +238,7 @@ export default function StockCountsView({
         }
       }
     } catch {
-      // Fallback to loaded products if offline
+      // Fallback strictly to isolated warehouse projection below
     }
 
     setApiRows(null);
@@ -247,7 +254,7 @@ export default function StockCountsView({
   const auditItems: StockAuditItem[] = useMemo(() => {
     const seenKeys = new Map<string, number>();
 
-    if (apiRows && apiRows.length > 0) {
+    if (apiRows !== null) {
       return apiRows.map((it: any, idx: number) => {
         const rowKey = it.__rowKey || buildUniqueRowKey(`${it.__productId || idx}-${it.__warehouseId || selectedWarehouseId}`, seenKeys);
         const sysQty = Number(it.systemQty ?? it.bookQuantity ?? 0);
@@ -255,7 +262,7 @@ export default function StockCountsView({
         const parsedQty = rawInput.trim() === '' ? 0 : Math.max(0, Number(rawInput));
         const physicalQty = Number.isFinite(parsedQty) ? parsedQty : sysQty;
         const wh = allWarehouses.find(w => w.id === it.__warehouseId);
-        const whName = wh ? (isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)) : (it.warehouse || '');
+        const whName = wh ? (isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)) : (it.warehouseName || it.warehouse || '');
 
         return {
           rowKey,
@@ -277,9 +284,19 @@ export default function StockCountsView({
       });
     }
 
-    const list = selectedWarehouseId === 'ALL'
-      ? allProducts
-      : allProducts.filter(p => p.warehouseId === selectedWarehouseId);
+    const whObj = selectedWarehouseId !== 'ALL' ? allWarehouses.find(w => w.id === selectedWarehouseId) || null : null;
+    const list: Product[] = selectedWarehouseId === 'ALL'
+      ? allProducts.flatMap(p => {
+          if (Array.isArray(p.warehouseStocks) && p.warehouseStocks.length > 0) {
+            return p.warehouseStocks
+              .map(ws => projectProductForWarehouse(p, ws.warehouseId, allWarehouses.find(w => w.id === ws.warehouseId) || null))
+              .filter((proj): proj is Product => proj !== null);
+          }
+          return [p];
+        })
+      : allProducts
+          .map(p => projectProductForWarehouse(p, selectedWarehouseId, whObj))
+          .filter((proj): proj is Product => proj !== null);
 
     return list.map((p, idx) => {
       const productId = p.id ? String(p.id).trim() : String(p.sku || `item-${idx}`);

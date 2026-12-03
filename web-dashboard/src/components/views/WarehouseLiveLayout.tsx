@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import { Product, Warehouse as WarehouseType } from '../../types/warehouse';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { syncWarehouseToServer, warehouseApiRef } from '../../services/warehouseSync';
+import { projectProductForWarehouse } from '../../services/storageService';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinNumber } from '../../lib/formatters';
 import PrintBarcodeLabelsModal from '../modals/PrintBarcodeLabelsModal';
@@ -228,9 +229,10 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
       setIsRefreshing(false);
     }
 
-    const whProducts = (productsRef.current || []).filter(
-      p => !p.isBundle && (p.warehouseId === warehouse.id || p.warehouseId === warehouse.code)
-    );
+    const whProducts = (productsRef.current || [])
+      .filter(p => !p.isBundle)
+      .map(p => projectProductForWarehouse(p, warehouse.id, warehouse))
+      .filter((p): p is Product => p !== null);
     const shelfGroups: Record<string, Product[]> = {};
     whProducts.forEach(prod => {
       if (prod.shelf && prod.shelf.trim().length > 0) {
@@ -292,24 +294,25 @@ export const WarehouseLiveLayout: React.FC<WarehouseLiveLayoutProps> = ({
     const assignedIds = new Set<string>();
     shelves.forEach(s => s.items.forEach(it => assignedIds.add(it.id)));
 
-    return products.filter(p => {
-      if (p.isBundle) return false;
-      if (p.warehouseId !== warehouse.id && p.warehouseId !== warehouse.code) return false;
-      if (assignedIds.has(p.id)) return false;
-      if (!loadedFromServer && p.shelf && p.shelf.trim().length > 0) return false;
-      return true;
-    });
-  }, [shelves, products, warehouse.id, warehouse.code, loadedFromServer]);
+    return products
+      .filter(p => !p.isBundle)
+      .map(p => projectProductForWarehouse(p, warehouse.id, warehouse))
+      .filter((p): p is Product => {
+        if (!p) return false;
+        if (assignedIds.has(p.id)) return false;
+        if (!loadedFromServer && p.shelf && p.shelf.trim().length > 0) return false;
+        return true;
+      });
+  }, [shelves, products, warehouse, loadedFromServer]);
 
   const drawerAvailableItems = useMemo(() => {
     if (!selectedShelf) return [];
     const onShelfIds = new Set(selectedShelf.items.map(it => it.id));
-    return products.filter(p => {
-      if (p.isBundle) return false;
-      if (p.warehouseId !== warehouse.id && p.warehouseId !== warehouse.code) return false;
-      return !onShelfIds.has(p.id);
-    });
-  }, [selectedShelf, products, warehouse.id, warehouse.code]);
+    return products
+      .filter(p => !p.isBundle)
+      .map(p => projectProductForWarehouse(p, warehouse.id, warehouse))
+      .filter((p): p is Product => Boolean(p) && !onShelfIds.has(p!.id));
+  }, [selectedShelf, products, warehouse]);
 
   const summaryStats = useMemo(() => {
     const total = shelves.length;
