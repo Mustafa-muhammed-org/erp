@@ -4,7 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Boxes,
-  Building2,
+  ChevronDown,
   Loader2,
   Package,
   Plus,
@@ -19,7 +19,7 @@ import { Input } from '../ui/input';
 import { Product, Warehouse } from '../../types/warehouse';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinNumber } from '../../lib/formatters';
+import { formatLatinNumber, toLatinDigits } from '../../lib/formatters';
 import {
   BranchRecord,
   StockTransferDto,
@@ -57,6 +57,41 @@ interface CreateTransferModalProps {
   onCreated?: (transfer: StockTransferDto) => void;
 }
 
+function resolveBranchIdForWarehouse(
+  whId: string,
+  whList: SimpleWarehouseOption[],
+  branchList: BranchRecord[],
+  activeBranchId: string,
+  isAllBranchesMode: boolean
+): string {
+  const wh = whList.find((w) => w.id === whId);
+  const activeBranchIds = new Set(branchList.map((b) => b.id));
+
+  if (wh) {
+    if (wh.ownerBranchId && activeBranchIds.has(wh.ownerBranchId)) {
+      return wh.ownerBranchId;
+    }
+    const owningBranch = branchList.find(
+      (b) => b.internalWarehouseId === wh.id || b.defaultWarehouseId === wh.id
+    );
+    if (owningBranch) {
+      return owningBranch.id;
+    }
+    if (wh.branchId && activeBranchIds.has(wh.branchId)) {
+      return wh.branchId;
+    }
+    const linked = wh.linkedBranchIds?.find((bid) => activeBranchIds.has(bid));
+    if (linked) {
+      return linked;
+    }
+  }
+
+  if (!isAllBranchesMode && activeBranchId && activeBranchIds.has(activeBranchId)) {
+    return activeBranchId;
+  }
+  return branchList[0]?.id || '';
+}
+
 export default function CreateTransferModal({
   isOpen,
   onClose,
@@ -71,9 +106,7 @@ export default function CreateTransferModal({
   const [warehouses, setWarehouses] = useState<SimpleWarehouseOption[]>([]);
   const [isLoadingRefs, setIsLoadingRefs] = useState(false);
 
-  const [fromBranchId, setFromBranchId] = useState('');
   const [fromWhId, setFromWhId] = useState('');
-  const [toBranchId, setToBranchId] = useState('');
   const [toWhId, setToWhId] = useState('');
   const [notes, setNotes] = useState('');
 
@@ -83,6 +116,21 @@ export default function CreateTransferModal({
   const [sourceStockMap, setSourceStockMap] = useState<Record<string, number> | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const formatWarehouseDisplayName = (wh: SimpleWarehouseOption): string => {
+    const rawName = wh.name.trim();
+    const ownerId =
+      wh.ownerBranchId ||
+      wh.branchId ||
+      (wh.linkedBranchIds && wh.linkedBranchIds.length === 1 ? wh.linkedBranchIds[0] : '');
+    const branchObj = branches.find((b) => b.id === ownerId);
+    const branchName = branchObj?.name?.trim();
+
+    if (branchName && !rawName.toLowerCase().includes(branchName.toLowerCase())) {
+      return `${rawName} — ${branchName}`;
+    }
+    return rawName;
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -120,44 +168,22 @@ export default function CreateTransferModal({
         setBranches(activeBranches);
         setWarehouses(whList);
 
-        const defaultFromBranch =
-          (!isAllBranchesMode &&
-            activeBranchId &&
-            activeBranches.find((b) => b.id === activeBranchId)?.id) ||
-          activeBranches[0]?.id ||
-          '';
+        const activeBranchObj =
+          !isAllBranchesMode && activeBranchId
+            ? activeBranches.find((b) => b.id === activeBranchId)
+            : activeBranches[0];
 
-        const defaultToObj = activeBranches.find((b) => b.id !== defaultFromBranch) || activeBranches.find((b) => b.id === defaultFromBranch);
-
-        const isAccessibleToBranch = (w: SimpleWarehouseOption, bid?: string) => {
-          if (!bid) return true;
-          if (w.isStoreInternal) return w.ownerBranchId === bid || w.branchId === bid;
-          return (w.linkedBranchIds && w.linkedBranchIds.includes(bid)) || w.branchId === bid;
-        };
-
-        const defaultFromObj = activeBranches.find((b) => b.id === defaultFromBranch);
-        setFromBranchId(defaultFromBranch);
-        setToBranchId(defaultToObj?.id || '');
-
-        const fromDefaultWh =
-          defaultFromObj?.internalWarehouseId ||
-          defaultFromObj?.defaultWarehouseId ||
-          whList.find((w) => isAccessibleToBranch(w, defaultFromBranch))?.id ||
+        const defaultFromWh =
+          activeBranchObj?.internalWarehouseId ||
+          activeBranchObj?.defaultWarehouseId ||
+          whList.find((w) => w.ownerBranchId === activeBranchObj?.id || w.branchId === activeBranchObj?.id)?.id ||
           whList[0]?.id ||
           '';
-        setFromWhId(fromDefaultWh);
 
-        const toDefaultWh =
-          (defaultToObj?.internalWarehouseId && defaultToObj.internalWarehouseId !== fromDefaultWh
-            ? defaultToObj.internalWarehouseId
-            : undefined) ||
-          (defaultToObj?.defaultWarehouseId && defaultToObj.defaultWarehouseId !== fromDefaultWh
-            ? defaultToObj.defaultWarehouseId
-            : undefined) ||
-          whList.find((w) => isAccessibleToBranch(w, defaultToObj?.id) && w.id !== fromDefaultWh)?.id ||
-          whList.find((w) => w.id !== fromDefaultWh)?.id ||
-          '';
-        setToWhId(toDefaultWh);
+        const defaultToWh = whList.find((w) => w.id !== defaultFromWh)?.id || '';
+
+        setFromWhId(defaultFromWh);
+        setToWhId(defaultToWh);
       })
       .catch((err) => {
         if (active) setErrorMsg(formatBranchErrorMessage(err, lang));
@@ -171,6 +197,11 @@ export default function CreateTransferModal({
     };
   }, [isOpen, activeBranchId, isAllBranchesMode, lang]);
 
+  const resolvedFromBranchId = useMemo(
+    () => (fromWhId ? resolveBranchIdForWarehouse(fromWhId, warehouses, branches, activeBranchId, isAllBranchesMode) : ''),
+    [fromWhId, warehouses, branches, activeBranchId, isAllBranchesMode]
+  );
+
   useEffect(() => {
     if (!isOpen || !fromWhId) {
       setSourceStockMap(null);
@@ -178,7 +209,9 @@ export default function CreateTransferModal({
     }
     let cancelled = false;
     const headers = getTenantAuthHeaders();
-    if (fromBranchId) headers['X-Branch-Id'] = fromBranchId;
+    if (resolvedFromBranchId) {
+      headers['X-Branch-Id'] = resolvedFromBranchId;
+    }
     fetch(`/api/inventory/warehouse-stock?warehouseId=${encodeURIComponent(fromWhId)}`, { headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((rows) => {
@@ -197,56 +230,29 @@ export default function CreateTransferModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, fromWhId, fromBranchId]);
+  }, [isOpen, fromWhId, resolvedFromBranchId]);
 
   const physicalProducts = useMemo(
     () => products.filter((p) => !p.isBundle),
     [products]
   );
 
-  const belongsToBranch = (w: SimpleWarehouseOption, branchId: string) => {
-    if (!branchId) return true;
-    if (w.isStoreInternal) return w.ownerBranchId === branchId || w.branchId === branchId;
-    return (w.linkedBranchIds && w.linkedBranchIds.includes(branchId)) || w.branchId === branchId;
-  };
-
-  const fromWarehouses = useMemo(() => {
-    return warehouses.filter((w) => belongsToBranch(w, fromBranchId));
-  }, [warehouses, fromBranchId]);
-
-  const toWarehouses = useMemo(() => {
-    return warehouses.filter((w) => belongsToBranch(w, toBranchId));
-  }, [warehouses, toBranchId]);
+  const destinationWarehouses = useMemo(
+    () => warehouses.filter((w) => w.id !== fromWhId),
+    [warehouses, fromWhId]
+  );
 
   if (!isOpen) return null;
 
-  const handleFromBranchChange = (nextBranchId: string) => {
-    setFromBranchId(nextBranchId);
-    const branchObj = branches.find((b) => b.id === nextBranchId);
-    const matchedList = warehouses.filter((w) => belongsToBranch(w, nextBranchId));
-    const nextWh =
-      branchObj?.internalWarehouseId ||
-      branchObj?.defaultWarehouseId ||
-      matchedList[0]?.id ||
-      '';
-    setFromWhId(nextWh);
-  };
-
-  const handleToBranchChange = (nextBranchId: string) => {
-    setToBranchId(nextBranchId);
-    const branchObj = branches.find((b) => b.id === nextBranchId);
-    const matchedList = warehouses.filter((w) => belongsToBranch(w, nextBranchId));
-    const nextWh =
-      (branchObj?.internalWarehouseId && branchObj.internalWarehouseId !== fromWhId
-        ? branchObj.internalWarehouseId
-        : undefined) ||
-      (branchObj?.defaultWarehouseId && branchObj.defaultWarehouseId !== fromWhId
-        ? branchObj.defaultWarehouseId
-        : undefined) ||
-      matchedList.find((w) => w.id !== fromWhId)?.id ||
-      matchedList[0]?.id ||
-      '';
-    setToWhId(nextWh);
+  const handleFromWarehouseChange = (nextFromWhId: string) => {
+    setFromWhId(nextFromWhId);
+    setCargoItems([]);
+    setSelectedProdId('');
+    setErrorMsg('');
+    if (nextFromWhId && nextFromWhId === toWhId) {
+      const nextDest = warehouses.find((w) => w.id !== nextFromWhId)?.id || '';
+      setToWhId(nextDest);
+    }
   };
 
   const handleAddCargoItem = () => {
@@ -292,7 +298,10 @@ export default function CreateTransferModal({
     e.preventDefault();
     setErrorMsg('');
 
-    if (!fromBranchId || !toBranchId || !fromWhId || !toWhId) {
+    const fromBranchId = resolveBranchIdForWarehouse(fromWhId, warehouses, branches, activeBranchId, isAllBranchesMode);
+    const toBranchId = resolveBranchIdForWarehouse(toWhId, warehouses, branches, activeBranchId, isAllBranchesMode);
+
+    if (!fromWhId || !toWhId || !fromBranchId || !toBranchId) {
       setErrorMsg(getTranslation(lang, 'stockTransfers.selectRouteError'));
       return;
     }
@@ -331,17 +340,22 @@ export default function CreateTransferModal({
   return (
     <DialogPortal>
       <DialogOverlay onClick={onClose} />
-      <DialogContent className="max-w-2xl p-0 overflow-hidden bg-card border-border shadow-2xl rounded-2xl">
-        <div className="px-5 py-4 border-b border-border flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+      <DialogContent
+        dir={isAr ? 'rtl' : 'ltr'}
+        className="sm:max-w-2xl md:max-w-3xl w-full p-0 overflow-hidden bg-card border-border shadow-2xl rounded-2xl"
+        style={{ maxWidth: '48rem', padding: 0 }}
+      >
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-3 bg-muted/30">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary border border-primary/20 flex items-center justify-center shrink-0">
               <Send size={16} />
             </div>
-            <div>
+            <div className="min-w-0">
               <h3 className="text-sm font-bold text-foreground m-0">
                 {getTranslation(lang, 'stockTransfers.createModalTitle')}
               </h3>
-              <p className="text-[11px] text-muted-foreground m-0">
+              <p className="text-xs text-muted-foreground m-0 mt-0.5 truncate">
                 {getTranslation(lang, 'stockTransfers.createModalSubtitle')}
               </p>
             </div>
@@ -349,106 +363,89 @@ export default function CreateTransferModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-muted-foreground hover:bg-muted"
+            aria-label={getTranslation(lang, 'common.actions.cancel')}
+            className="p-1.5 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
           {errorMsg && (
-            <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-xs font-semibold flex items-center gap-2">
+            <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-semibold flex items-center gap-2">
               <AlertCircle size={15} className="shrink-0" />
               <span>{errorMsg}</span>
             </div>
           )}
 
           {isLoadingRefs ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+            <div className="py-12 flex items-center justify-center gap-2 text-xs text-muted-foreground">
               <Loader2 size={18} className="animate-spin text-primary" />
               <span>{getTranslation(lang, 'branches.loadingLabel')}</span>
             </div>
           ) : (
             <>
-              {/* Route: Source Branch/Warehouse -> Destination Branch/Warehouse */}
-              <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-end">
-                <div className="md:col-span-5 space-y-2 p-3 rounded-xl bg-muted/40 border border-border">
-                  <div className="text-[11px] font-bold text-muted-foreground flex items-center gap-1.5">
-                    <Building2 size={12} className="text-primary" />
-                    <span>{getTranslation(lang, 'stockTransfers.sourceSection')}</span>
-                  </div>
-                  <select
-                    value={fromBranchId}
-                    onChange={(e) => handleFromBranchChange(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
-                  >
-                    <option value="">{getTranslation(lang, 'stockTransfers.chooseBranch')}</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground pt-1">
-                    <WarehouseIcon size={12} />
+              {/* Clean A -> B Warehouse Transfer Route */}
+              <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-4 p-4 rounded-xl bg-muted/30 border border-border">
+                {/* Source Warehouse */}
+                <div className="space-y-1.5 min-w-0">
+                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <WarehouseIcon size={13} className="text-primary shrink-0" />
                     <span>{getTranslation(lang, 'stockTransfers.sourceWarehouse')}</span>
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={fromWhId}
+                      onChange={(e) => handleFromWarehouseChange(e.target.value)}
+                      className="appearance-none w-full h-10 rounded-xl border border-border bg-background ps-3 pe-8 text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {formatWarehouseDisplayName(w)}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={15} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
                   </div>
-                  <select
-                    value={fromWhId}
-                    onChange={(e) => setFromWhId(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
-                  >
-                    <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
-                    {fromWarehouses.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.code} — {w.name} [{getTranslation(lang, w.isStoreInternal ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
-                      </option>
-                    ))}
-                  </select>
                 </div>
 
-                <div className="md:col-span-1 flex items-center justify-center py-2 text-primary">
-                  {isAr ? <ArrowLeft size={20} /> : <ArrowRight size={20} />}
+                {/* Centered Transfer Direction Badge */}
+                <div className="flex items-center justify-center md:pt-5">
+                  <div className="w-9 h-9 rounded-full bg-primary/10 border border-primary/20 text-primary flex items-center justify-center shrink-0">
+                    {isAr ? <ArrowLeft size={16} /> : <ArrowRight size={16} />}
+                  </div>
                 </div>
 
-                <div className="md:col-span-5 space-y-2 p-3 rounded-xl bg-muted/40 border border-border">
-                  <div className="text-[11px] font-bold text-muted-foreground flex items-center gap-1.5">
-                    <Building2 size={12} className="text-emerald-600 dark:text-emerald-400" />
-                    <span>{getTranslation(lang, 'stockTransfers.destinationSection')}</span>
-                  </div>
-                  <select
-                    value={toBranchId}
-                    onChange={(e) => handleToBranchChange(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
-                  >
-                    <option value="">{getTranslation(lang, 'stockTransfers.chooseBranch')}</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground pt-1">
-                    <WarehouseIcon size={12} />
+                {/* Destination Warehouse */}
+                <div className="space-y-1.5 min-w-0">
+                  <label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <WarehouseIcon size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span>{getTranslation(lang, 'stockTransfers.destinationWarehouse')}</span>
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={toWhId}
+                      onChange={(e) => {
+                        setToWhId(e.target.value);
+                        setErrorMsg('');
+                      }}
+                      className="appearance-none w-full h-10 rounded-xl border border-border bg-background ps-3 pe-8 text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
+                      {destinationWarehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {formatWarehouseDisplayName(w)}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={15} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
                   </div>
-                  <select
-                    value={toWhId}
-                    onChange={(e) => setToWhId(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground"
-                  >
-                    <option value="">{getTranslation(lang, 'stockTransfers.chooseWarehouse')}</option>
-                    {toWarehouses.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.code} — {w.name} [{getTranslation(lang, w.isStoreInternal ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
-                      </option>
-                    ))}
-                  </select>
                 </div>
               </div>
 
-              {/* Cargo Item Picker */}
-              <div className="p-3.5 rounded-xl border border-border bg-muted/30 space-y-3">
+              {/* Spacious Product Picker */}
+              <div className="p-4 rounded-xl border border-border bg-muted/25 space-y-3">
                 <div className="flex items-center justify-between text-xs font-bold text-foreground">
                   <span className="flex items-center gap-1.5">
                     <Package size={14} className="text-primary" />
@@ -459,29 +456,33 @@ export default function CreateTransferModal({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                  <select
-                    value={selectedProdId}
-                    onChange={(e) => setSelectedProdId(e.target.value)}
-                    className="flex-1 min-w-[180px] h-9 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground"
-                  >
-                    <option value="">{getTranslation(lang, 'stockTransfers.selectProductOption')}</option>
-                    {physicalProducts.map((p) => {
-                      const avail = sourceStockMap ? (sourceStockMap[p.id] ?? 0) : p.currentStock;
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {p.sku} — {isAr ? p.nameAr : p.nameEn || p.nameAr} ({avail})
-                        </option>
-                      );
-                    })}
-                  </select>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+                  <div className="relative flex-1 min-w-0">
+                    <select
+                      value={selectedProdId}
+                      onChange={(e) => setSelectedProdId(e.target.value)}
+                      className="appearance-none w-full h-10 rounded-xl border border-border bg-background ps-3 pe-8 text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'stockTransfers.selectProductOption')}</option>
+                      {physicalProducts.map((p) => {
+                        const avail = sourceStockMap ? (sourceStockMap[p.id] ?? 0) : p.currentStock;
+                        const labelName = isAr ? p.nameAr : (p.nameEn || p.nameAr);
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {labelName} — {getTranslation(lang, 'stockTransfers.availableInSourceShort')}: {toLatinDigits(avail)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <ChevronDown size={15} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+                  </div>
 
                   <Input
                     type="number"
                     min={1}
                     value={itemQty}
                     onChange={(e) => setItemQty(Number(e.target.value) || 1)}
-                    className="w-24 h-9 text-xs text-center font-bold tabular-nums"
+                    className="w-24 h-10 text-xs text-center font-bold tabular-nums shrink-0"
                     dir="ltr"
                   />
 
@@ -489,7 +490,7 @@ export default function CreateTransferModal({
                     type="button"
                     variant="outline"
                     onClick={handleAddCargoItem}
-                    className="h-9 px-3 text-xs font-bold gap-1 shrink-0"
+                    className="h-10 px-4 text-xs font-bold gap-1.5 shrink-0"
                   >
                     <Plus size={14} />
                     <span>{getTranslation(lang, 'stockTransfers.addItemBtn')}</span>
@@ -497,29 +498,30 @@ export default function CreateTransferModal({
                 </div>
 
                 {cargoItems.length > 0 && (
-                  <div className="divide-y divide-border/60 border border-border rounded-lg bg-background overflow-hidden">
+                  <div className="divide-y divide-border/60 border border-border rounded-xl bg-background overflow-hidden">
                     {cargoItems.map((item) => (
                       <div
                         key={item.productId}
-                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <Boxes size={13} className="text-primary shrink-0" />
-                          <span className="font-mono text-[11px] text-muted-foreground shrink-0" dir="ltr">
-                            {item.sku}
-                          </span>
+                          <Boxes size={14} className="text-primary shrink-0" />
                           <span className="font-semibold text-foreground truncate" dir="auto">
                             {item.name}
                           </span>
+                          <span className="text-[11px] text-muted-foreground tabular-nums shrink-0" dir="ltr">
+                            ({toLatinDigits(item.sku)})
+                          </span>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
-                          <span className="px-2 py-0.5 rounded bg-muted font-bold tabular-nums">
+                          <span className="px-2.5 py-0.5 rounded-md bg-muted font-bold tabular-nums" dir="ltr">
                             {formatLatinNumber(item.quantity)}
                           </span>
                           <button
                             type="button"
                             onClick={() => handleRemoveCargoItem(item.productId)}
-                            className="p-1 text-destructive hover:bg-destructive/10 rounded"
+                            className="p-1.5 text-destructive hover:bg-destructive/10 rounded-lg cursor-pointer"
+                            aria-label={getTranslation(lang, 'common.actions.delete')}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -530,27 +532,29 @@ export default function CreateTransferModal({
                 )}
               </div>
 
+              {/* Optional Transfer Notes */}
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-muted-foreground">
+                <label className="text-xs font-semibold text-foreground block">
                   {getTranslation(lang, 'stockTransfers.notesLabel')}
                 </label>
                 <Input
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder={getTranslation(lang, 'stockTransfers.notesPlaceholder')}
-                  className="text-xs"
+                  className="text-xs h-10"
                 />
               </div>
             </>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
-            <Button type="button" variant="outline" onClick={onClose}>
-              {getTranslation(lang, 'branches.cancelBtn')}
-            </Button>
-            <Button type="submit" disabled={isSubmitting || isLoadingRefs} className="gap-1.5">
+          {/* Clean RTL Footer: Primary Send first (right), Secondary Cancel second (left) */}
+          <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-border">
+            <Button type="submit" disabled={isSubmitting || isLoadingRefs} className="gap-1.5 px-5">
               {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
               <span>{getTranslation(lang, 'stockTransfers.dispatchNowBtn')}</span>
+            </Button>
+            <Button type="button" variant="outline" onClick={onClose} className="px-4">
+              {getTranslation(lang, 'common.actions.cancel')}
             </Button>
           </div>
         </form>
