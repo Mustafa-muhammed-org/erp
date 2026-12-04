@@ -300,7 +300,11 @@ public sealed class RefreshTokenService : IRefreshTokenService
         {
             HttpOnly = true,
             Secure = true,
-            SameSite = SameSiteMode.None,
+            // Strict: the browser never attaches the refresh cookie to a request started by
+            // another site, so no third-party page can mint an access token for the user.
+            // The dashboard calls /api/auth/refresh from the same site (same origin in
+            // production, the Vite proxy in development).
+            SameSite = SameSiteMode.Strict,
             Path = RefreshCookiePath,
             Expires = expiresAt,
             IsEssential = true

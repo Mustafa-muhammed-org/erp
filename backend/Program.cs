@@ -265,12 +265,37 @@ builder.Services.AddAuthorization(options =>
         policy.RequireClaim("Permission", Permissions.SettingsAudit));
 });
 
-// Enable CORS for Web Dashboard & Flutter (AllowCredentials supports SignalR WebSockets)
+// CORS: only origins listed in configuration may make credentialed cross-origin calls.
+// The dashboard is served from the same origin as the API (and through the Vite proxy in
+// development), so the default is an empty list = same-origin only.
+// Configure with Cors__AllowedOrigins__0=https://app.example.com (array) or
+// Cors__AllowedOrigins=https://a.example.com,https://b.example.com (comma-separated).
+var corsSection = builder.Configuration.GetSection("Cors:AllowedOrigins");
+var configuredOrigins = corsSection.GetChildren().Any()
+    ? corsSection.GetChildren().Select(c => c.Value ?? string.Empty)
+    : (corsSection.Value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var allowedCorsOrigins = configuredOrigins
+    .Select(o => o.Trim().TrimEnd('/'))
+    .Where(o => o.Length > 0)
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToArray();
+foreach (var origin in allowedCorsOrigins)
+{
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
+        || (originUri.Scheme != Uri.UriSchemeHttps && originUri.Scheme != Uri.UriSchemeHttp)
+        || originUri.AbsolutePath != "/"
+        || !string.IsNullOrEmpty(originUri.Query))
+    {
+        throw new InvalidOperationException(
+            $"Invalid CORS origin '{origin}' in Cors:AllowedOrigins. Use scheme://host[:port] with no path, e.g. https://app.example.com.");
+    }
+}
+
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowAll", policy =>
+    options.AddPolicy("ConfiguredOrigins", policy =>
     {
-        policy.SetIsOriginAllowed(_ => true)
+        policy.WithOrigins(allowedCorsOrigins)
               .AllowAnyMethod()
               .AllowAnyHeader()
               .AllowCredentials();
@@ -323,7 +348,7 @@ else
     app.UseStaticFiles();
 }
 
-app.UseCors("AllowAll");
+app.UseCors("ConfiguredOrigins");
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -811,7 +836,9 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("48_otp_verifications.sql");
                 RunScriptSafe("49_multi_branch_architecture.sql");
                 RunScriptSafe("50_internal_store_stock_and_warehouse_links.sql");
-                RunScriptSafe("51_warehouse_location_type_and_legacy_cleanup.sql");
+                // 51 is not run on existing databases: its legacy "Main Warehouse" merge moved stock
+                // without stock movements and deleted warehouses at every boot. 58 carries its schema part.
+                RunScriptSafe("58_warehouse_location_type_schema.sql");
                 RunScriptSafe("52_categories_default_protection.sql");
                 RunScriptSafe("53_staff_warehouse_scope_and_prep_slip.sql");
                 RunScriptSafe("54_stock_count_drafts.sql");
@@ -1530,37 +1557,6 @@ using (var scope = app.Services.CreateScope())
             catch (Exception ex)
             {
                 logger.LogError(ex, "Internal store stock and branch_warehouse_links startup DDL failed.");
-            }
-
-            // Always ensure warehouses.location_type + safe cleanup of legacy "المخزن/المستودع الرئيسي" records
-            try
-            {
-                string[] ltScriptPaths =
-                {
-                    Path.Combine(AppContext.BaseDirectory, "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql"),
-                    Path.Combine(AppContext.BaseDirectory, "..", "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql"),
-                    Path.Combine(Directory.GetCurrentDirectory(), "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql"),
-                    Path.Combine(Directory.GetCurrentDirectory(), "..", "database", "scripts", "51_warehouse_location_type_and_legacy_cleanup.sql")
-                };
-                var ltScriptPath = ltScriptPaths.FirstOrDefault(File.Exists);
-                if (ltScriptPath != null)
-                {
-                    ExecRaw(File.ReadAllText(ltScriptPath));
-                }
-                else
-                {
-                    ExecRaw(@"
-                        ALTER TABLE IF EXISTS warehouses
-                            ADD COLUMN IF NOT EXISTS location_type VARCHAR(24) NOT NULL DEFAULT 'RealWarehouse';
-                        UPDATE warehouses
-                        SET location_type = CASE WHEN is_store_internal = TRUE THEN 'StoreInternal' ELSE 'RealWarehouse' END
-                        WHERE location_type IS DISTINCT FROM (CASE WHEN is_store_internal = TRUE THEN 'StoreInternal' ELSE 'RealWarehouse' END);
-                    ");
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Warehouse LocationType and legacy cleanup startup DDL failed.");
             }
 
             // Always ensure categories.is_default protection and default "عام" category per tenant

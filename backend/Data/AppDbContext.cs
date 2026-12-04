@@ -845,10 +845,12 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<Models.Warehouse>(entity =>
         {
+            // No HasDefaultValue here: StoreInternal is the enum's CLR default (0), so EF would omit
+            // the column on insert and the database default 'RealWarehouse' would silently replace
+            // StoreInternal. The C# property already defaults to RealWarehouse.
             entity.Property(w => w.LocationType)
                 .HasConversion<string>()
-                .HasMaxLength(24)
-                .HasDefaultValue(WarehouseLocationType.RealWarehouse);
+                .HasMaxLength(24);
 
             entity.HasOne(w => w.Branch)
                 .WithMany()
