@@ -1,4 +1,84 @@
 {
+  "invoiceSheet": {
+    "invoice": "Invoice",
+    "helloNamedPrefix": "Thank you",
+    "helloNamedSuffix": ",",
+    "helloGeneric": "Thank you for shopping with us,",
+    "helloLine2": "here is what you bought today.",
+    "date": "Date",
+    "time": "Time",
+    "cashier": "Cashier",
+    "item": "Item",
+    "qty": "Qty",
+    "price": "Price",
+    "amount": "Amount",
+    "total": "Total",
+    "totalAfterDiscount": "Total after {amount} discount",
+    "subtotal": "Subtotal",
+    "includesTax": "Includes tax",
+    "pieces": "{count} items",
+    "paidAmount": "Paid",
+    "contact": "Questions:",
+    "qrCaption": "Invoice code",
+    "payment": {
+      "label": "Payment",
+      "cash": "Cash",
+      "card": "Card",
+      "credit": "On account",
+      "bank_transfer": "Bank transfer",
+      "installment": "Installments",
+      "zain_cash": "Zain Cash",
+      "qi_card": "Qi Card",
+      "cod": "Cash on delivery"
+    },
+    "stamp": {
+      "paid": "PAID",
+      "partial1": "PARTLY",
+      "partial2": "PAID",
+      "credit": "CREDIT",
+      "refunded": "REFUNDED"
+    },
+    "statement": {
+      "thisInvoice": "This invoice",
+      "paidToday": "Paid",
+      "remaining": "You still owe on this invoice",
+      "dueDate": "Due {date}",
+      "signText": "I confirm I received the goods above and owe the remaining amount.",
+      "signLine": "Customer signature"
+    },
+    "warranty": {
+      "cut": "Cut here and keep the warranty card with your device",
+      "title": "Warranty card",
+      "text": "Keep it with your device. Warranty is as per the manufacturer.",
+      "exchange": "Exchanges within {days} days of purchase.",
+      "until": "Warranty until {date}",
+      "more": "and {count} more serial numbers on this invoice",
+      "forInvoice": "Invoice {no}",
+      "forCustomer": "for {name}"
+    },
+    "exchange": {
+      "cut": "Cut here and keep the exchange card",
+      "title": "Exchange card",
+      "text": "Bring it with the item in its original packaging within {days} days of purchase to exchange or return it.",
+      "validUntil": "Valid until",
+      "invoice": "Invoice",
+      "amount": "Amount"
+    },
+    "final": {
+      "title": "Final sale",
+      "text": "These items can't be exchanged or returned. Keep this invoice as proof of purchase."
+    },
+    "modal": {
+      "warrantyLoadFailed": "Couldn't load the warranty serial numbers for this invoice, so the warranty card won't print. Reopen the invoice to try again.",
+      "printUnavailable": "Couldn't open the print window. Try again."
+    },
+    "settings": {
+      "returnDaysLabel": "Exchange and return period (days)",
+      "returnDaysHint": "Printed on invoices as an exchange card. Enter 0 for final sale.",
+      "returnDaysInvalid": "The exchange period must be a whole number from 0 to 365.",
+      "saveFailed": "Couldn't save the exchange period to the server."
+    }
+  },
   "loyalty": {
     "toggle": {
       "headerTitle": "Loyalty & Rewards Settings",
