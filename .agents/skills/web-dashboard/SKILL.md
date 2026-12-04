@@ -20,7 +20,7 @@ description: Use for any change in web-dashboard/ (Vite + React 19 + TypeScript 
 - **i18n:** `src/lib/i18n.ts` `getTranslation(locale, key, fallback?)` over `src/locales/{ar,en}.json` plus namespaces `common`, `inventory`, `errors` in `src/locales/{ar,en}/*.json`. See `i18n-errors`.
 - **Formatting:** `src/lib/formatters.ts` (`formatLatinNumber`, `formatLatinDate`, `toLatinDigits`, …), `src/lib/currencyUtils.ts` (`formatCurrencyAmount`, `getCurrencyDecimals`, `buildCurrencyConfig`).
 - **Desktop bridge:** `src/services/desktopBridgeService.ts` talks to the WPF host (`window.chrome.webview.hostObjects.posPrinterBridge`).
-- **Baseline:** `npm --prefix web-dashboard run lint` → 140 errors (all `react-hooks(rules-of-hooks)`), 606 warnings. `npm --prefix web-dashboard run build` passes. One JS bundle of ~2.6 MB.
+- **Baseline:** `npm --prefix web-dashboard run lint` → 47 errors (all `react-hooks(rules-of-hooks)`), 614 warnings (2026-12-05; CI enforces `scripts/ci/baselines.json`). `npm --prefix web-dashboard run build` passes. One JS bundle of ~3.8 MB.
 
 ## Rules
 
@@ -39,7 +39,7 @@ description: Use for any change in web-dashboard/ (Vite + React 19 + TypeScript 
 10. No `catch {}` / `.catch(() => {})`. A `catch` shows the error (or rethrows). Network errors show a "cannot reach server" message.
 
 ### React
-11. **Rules of Hooks:** every hook runs on every render, before any early `return`. Never put a hook after `if (!isOpen) return null;` — move the condition below the hooks. (This is the cause of all 140 current lint errors; do not add more, and fix them in files you substantially edit.)
+11. **Rules of Hooks:** every hook runs on every render, before any early `return`. Never put a hook after `if (!isOpen) return null;` — move the condition below the hooks. (This is the cause of all 47 current lint errors; do not add more, and fix them in files you substantially edit.)
 12. Do not call `setState` synchronously inside `useEffect` to derive values; compute during render or with `useMemo`.
 13. Keep new components small and in their feature folder (`components/<area>/`). Do not grow `App.tsx` or `storageService.ts`.
 14. No `any` in new code; type API responses with interfaces in `src/types/`.
