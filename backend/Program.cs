@@ -110,6 +110,7 @@ builder.Services.AddScoped<IBranchContextService, BranchContextService>();
 builder.Services.AddScoped<IBranchService, BranchService>();
 builder.Services.AddScoped<IStockTransferService, StockTransferService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
+builder.Services.AddScoped<IPaymentAccountResolver, PaymentAccountResolver>();
 builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
 builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
 builder.Services.AddScoped<ITenantPlanService, TenantPlanService>();
@@ -845,6 +846,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("55_dispatch_and_goods_receipt.sql");
                 RunScriptSafe("56_opening_balances.sql");
                 RunScriptSafe("57_unified_delivery_system.sql");
+                RunScriptSafe("59_branch_payment_accounts.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

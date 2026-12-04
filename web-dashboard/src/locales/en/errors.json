@@ -445,6 +445,18 @@
       "ERR_DELIVERY_ASSIGN_FAILED": "Failed to assign delivery shipment.",
       "ERR_DELIVERY_STATUS_UPDATE_FAILED": "Failed to update shipment delivery status.",
       "ERR_COD_SETTLEMENT_FAILED": "Failed to settle driver COD custody into treasury."
+    },
+    "PAYMENT": {
+      "ERR_PAYMENT_METHOD_NOT_SUPPORTED": "This payment method is not accepted here. Choose a specific payment method.",
+      "ERR_PAYMENT_METHOD_NOT_SUPPORTED_IN_REGION": "This payment method is not available in the company's country.",
+      "ERR_TENANT_REQUIRED": "Your session does not identify a company. Please sign in again.",
+      "ERR_BRANCH_NOT_FOUND": "Branch not found.",
+      "ERR_PAYMENT_METHOD_ACCOUNT_NOT_CONFIGURED": "No account is linked to this payment method in this branch. Link one in Branches → Payment accounts.",
+      "ERR_PAYMENT_ACCOUNT_NOT_FOUND": "The selected account was not found.",
+      "ERR_PAYMENT_ACCOUNT_INACTIVE": "The account linked to this payment method is inactive. Activate it or link another account.",
+      "ERR_PAYMENT_ACCOUNT_BRANCH_MISMATCH": "The selected account belongs to another branch.",
+      "ERR_PAYMENT_ACCOUNT_TYPE_MISMATCH": "The account type does not fit the payment method (card and transfer need a bank account, Zain Cash needs a digital wallet).",
+      "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "The account currency differs from the company's base currency."
     }
   }
 }

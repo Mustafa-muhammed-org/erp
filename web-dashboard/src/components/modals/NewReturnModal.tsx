@@ -19,7 +19,7 @@ import {
   Lock,
   Info,
   Warehouse as WarehouseIcon
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';

@@ -18,7 +18,7 @@ import {
   Receipt,
   X,
   Save
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import {
   Tenant,

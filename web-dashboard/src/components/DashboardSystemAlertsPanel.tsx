@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BellRing, CheckCircle2, ArrowLeft, ArrowUpRight, AlertTriangle } from 'lucide-react';
+import { BellRing, CheckCircle2, ArrowLeft, ArrowUpRight, AlertTriangle } from '@/components/shared/icons';
 import { RecurringExpenseRule } from '../types/businessModules';
 import { getTranslation } from '../lib/i18n';
 import { formatLatinDate } from '../lib/formatters';
@@ -29,15 +29,13 @@ export default function DashboardSystemAlertsPanel({
 
   return (
     <>
-      <div className="bg-card border border-amber-500/40 rounded-2xl p-4 shadow-sm space-y-3">
+      <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 p-3.5 space-y-3 dark:bg-amber-500/[0.12]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
-              <AlertTriangle size={18} />
-            </div>
+            <AlertTriangle size={17} className="shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-foreground">
+                <h3 className="text-xs font-bold text-foreground">
                   {getTranslation(lang, 'ui.recurringExpenses.dashboardAlertsTitle')}
                 </h3>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 tabular-nums">
@@ -47,16 +45,13 @@ export default function DashboardSystemAlertsPanel({
                   )}
                 </span>
               </div>
-              <p className="text-xs text-muted-foreground">
-                {getTranslation(lang, 'ui.recurringExpenses.dashboardAlertsSubtitle')}
-              </p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={onNavigateExpenses}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-background hover:bg-muted text-xs font-semibold text-foreground transition-colors"
+            className="inline-flex h-8 items-center gap-1.5 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-xs font-bold text-amber-800 dark:text-amber-200 transition-colors"
           >
             <span>{getTranslation(lang, 'ui.recurringExpenses.dashboardManageRecurringBtn')}</span>
             {isAr ? <ArrowLeft size={13} /> : <ArrowUpRight size={13} />}
@@ -67,7 +62,7 @@ export default function DashboardSystemAlertsPanel({
           {dueRecurringExpenses.map(rule => (
             <div
               key={rule.id}
-              className="p-3 rounded-xl bg-muted/40 border border-border/70 flex items-center justify-between gap-3"
+              className="p-3 rounded-xl bg-card/80 flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <BellRing size={15} className="text-amber-500 shrink-0" />

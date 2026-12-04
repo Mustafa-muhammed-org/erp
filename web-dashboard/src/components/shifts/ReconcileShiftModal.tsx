@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Calculator, CheckCircle2, Loader2, X, AlertCircle } from 'lucide-react';
+import { Calculator, CheckCircle2, Loader2, X, AlertCircle } from '@/components/shared/icons';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinNumber, toLatinDigits } from '../../lib/formatters';
 import { ServerShiftRecordDto } from '../../types/shifts';

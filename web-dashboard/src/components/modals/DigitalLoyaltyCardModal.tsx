@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, Check, Copy, ExternalLink, MessageCircle, QrCode, X } from 'lucide-react';
+import { Award, Check, Copy, ExternalLink, MessageCircle, QrCode, X } from '@/components/shared/icons';
 import { ModalBackdropPortal } from '../ui/dialog';
 import QrCodeSvg from '../QrCodeSvg';
 import BarcodeSvg from '../BarcodeSvg';

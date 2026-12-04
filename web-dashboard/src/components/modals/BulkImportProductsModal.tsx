@@ -10,7 +10,7 @@ import {
   ArrowRight,
   ArrowLeft,
   Check
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { getTranslation } from '../../lib/i18n';

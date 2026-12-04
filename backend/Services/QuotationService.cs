@@ -18,17 +18,20 @@ public class QuotationService : IQuotationService
     private readonly AppDbContext _context;
     private readonly ILogger<QuotationService> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IPaymentAccountResolver _paymentAccountResolver;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public QuotationService(
         AppDbContext context,
         ILogger<QuotationService> logger,
         ITenantSequenceGenerator sequenceGenerator,
+        IPaymentAccountResolver paymentAccountResolver,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _paymentAccountResolver = paymentAccountResolver;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -248,6 +251,32 @@ public class QuotationService : IQuotationService
                 return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
             }
 
+            // Payment method and the branch account that receives it are checked before any write.
+            // Conversion has no installment plan and no delivery, so only cash-like methods and credit apply.
+            var tenantId = quotation.TenantId ?? _context.CurrentTenantId;
+            if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_TENANT_REQUIRED", "AUTH");
+            }
+            var invoiceBranchId = targetWarehouse.OwnerBranchId ?? targetWarehouse.BranchId;
+            if (!invoiceBranchId.HasValue || invoiceBranchId.Value == Guid.Empty)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_BRANCH_REQUIRED", "BRANCH");
+            }
+            var methodNorm = await _paymentAccountResolver.NormalizeAndAuthorizeAsync(request.PaymentMethod, tenantId.Value, allowCod: false);
+            bool isCreditSale = methodNorm == SalePaymentMethods.Credit;
+            if (!isCreditSale && !SalePaymentMethods.TreasuryMethods.Contains(methodNorm))
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_PAYMENT_METHOD_NOT_SUPPORTED", "PAYMENT");
+            }
+            if (!isCreditSale)
+            {
+                await _paymentAccountResolver.EnsureConfiguredAsync(tenantId.Value, invoiceBranchId.Value, methodNorm);
+            }
+
             // 1. Stock ATP Verification (handles Product Bundles via components)
             foreach (var item in quotation.Items)
             {
@@ -305,18 +334,14 @@ public class QuotationService : IQuotationService
             }
 
             // 2. Create Sales Invoice
-            var tenantId = quotation.TenantId ?? _context.CurrentTenantId;
-            var invoiceNumber = tenantId.HasValue && tenantId.Value != Guid.Empty
-                ? await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Invoice)
-                : throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+            var invoiceNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Invoice);
             var dispenseMode = string.IsNullOrWhiteSpace(request.DispenseMode) ? "IN_STORE" : request.DispenseMode.ToUpper();
             var isWarehouseDispatch = dispenseMode == "WAREHOUSE_DISPATCH";
-            var methodNorm = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-            bool isCreditSale = methodNorm is "CREDIT" or "CUSTOMER_ACCOUNT_DEBIT";
 
             var invoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
+                BranchId = invoiceBranchId,
                 WarehouseId = targetWarehouseId,
                 DispenseMode = dispenseMode,
                 FulfillmentStatus = isWarehouseDispatch ? "PENDING_DISPATCH" : "FULFILLED",
@@ -375,44 +400,28 @@ public class QuotationService : IQuotationService
             }
             else if (invoice.TotalAmount > 0m)
             {
-                var preferredType = methodNorm is "CARD" or "CREDIT_CARD" ? "BankAccount"
-                    : (methodNorm is "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET" ? "DigitalWallet" : "Cashbox");
-                var boxId = await _context.CashBoxes
-                    .Where(cb => cb.IsActive)
-                    .OrderByDescending(cb => cb.AccountType == preferredType)
-                    .ThenByDescending(cb => cb.IsDefaultPos)
-                    .ThenBy(cb => cb.Code)
-                    .Select(cb => (Guid?)cb.Id)
-                    .FirstOrDefaultAsync();
+                // The account comes only from the branch configuration; a missing one rolls back the conversion.
+                var cashBox = await _paymentAccountResolver.ResolveAndLockAsync(tenantId.Value, invoiceBranchId.Value, methodNorm);
+                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + invoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = DateTime.UtcNow;
+                invoice.TreasuryAccountId = cashBox.Id;
 
-                if (boxId.HasValue)
+                _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
-                    var cashBox = await _context.CashBoxes
-                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {boxId.Value} FOR UPDATE")
-                        .FirstOrDefaultAsync();
-                    if (cashBox != null)
-                    {
-                        cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + invoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
-                        cashBox.UpdatedAt = DateTime.UtcNow;
-                        invoice.TreasuryAccountId = cashBox.Id;
-
-                        _context.TreasuryTransactions.Add(new TreasuryTransaction
-                        {
-                            TenantId = quotation.TenantId,
-                            CashBoxId = cashBox.Id,
-                            CustomerId = quotation.CustomerId,
-                            TransactionType = "RECEIPT",
-                            Amount = invoice.TotalAmount,
-                            BalanceAfter = cashBox.CurrentBalance,
-                            ReferenceNumber = invoice.InvoiceNumber,
-                            PartyName = quotation.CustomerName,
-                            VoucherDate = DateTimeOffset.UtcNow,
-                            Notes = $"تحويل عرض سعر {quotation.QuotationNumber} ({methodNorm})",
-                            CreatedBy = invoice.CashierName,
-                            CreatedAt = DateTimeOffset.UtcNow
-                        });
-                    }
-                }
+                    TenantId = quotation.TenantId,
+                    BranchId = invoiceBranchId,
+                    CashBoxId = cashBox.Id,
+                    CustomerId = quotation.CustomerId,
+                    TransactionType = "RECEIPT",
+                    Amount = invoice.TotalAmount,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = invoice.InvoiceNumber,
+                    PartyName = quotation.CustomerName,
+                    VoucherDate = DateTimeOffset.UtcNow,
+                    Notes = $"تحويل عرض سعر {quotation.QuotationNumber} ({methodNorm})",
+                    CreatedBy = invoice.CashierName,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
             }
 
             // 3. Process Stock & Line Items
@@ -588,6 +597,11 @@ public class QuotationService : IQuotationService
             );
 
             return ApiResponse<ConvertQuotationResponseDto>.Ok(response);
+        }
+        catch (PaymentAccountException ex)
+        {
+            await transaction.RollbackAsync();
+            return ApiResponse<ConvertQuotationResponseDto>.Fail(ex.ErrorCode, "PAYMENT");
         }
         catch (Exception ex)
         {

@@ -8,7 +8,7 @@ import {
   FileText,
   Search,
   Check
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { StockMovement, Warehouse as WarehouseType, Product } from '../types/warehouse';
 import { localizeTxType, localizeWarehouse } from '../lib/localeHelpers';
 import { formatMovementDate } from '../utils/dateFormatter';

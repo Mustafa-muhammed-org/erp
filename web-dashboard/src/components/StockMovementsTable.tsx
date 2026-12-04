@@ -8,7 +8,7 @@ import {
   Filter,
   Calendar,
   Box
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { StockMovement, TransactionDetail } from '../types/warehouse';
 import { localizeTxType, localizeWarehouse } from '../lib/localeHelpers';
 import { formatMovementDate } from '../utils/dateFormatter';

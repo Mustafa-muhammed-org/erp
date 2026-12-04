@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Unlock, X, AlertTriangle, User, Clock, CheckCircle2, Monitor, RotateCcw } from 'lucide-react';
+import { Unlock, X, AlertTriangle, User, Clock, CheckCircle2, Monitor, RotateCcw } from '@/components/shared/icons';
 import { UserProfile } from '../../types/rbac';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { useSettings } from '../../context/settings-context';

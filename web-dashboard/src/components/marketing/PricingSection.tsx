@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Check, Sparkles, CloudUpload, ArrowRight, Globe, ChevronDown } from 'lucide-react';
+import { Check, Sparkles, CloudUpload, ArrowRight, Globe, ChevronDown } from '@/components/shared/icons';
 import {
   PRICING_TIERS_LIST,
   BillingCycle,

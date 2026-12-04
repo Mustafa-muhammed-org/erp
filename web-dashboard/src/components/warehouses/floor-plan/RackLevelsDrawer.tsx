@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Trash2,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getTranslation } from '../../../lib/i18n';
 import { formatLatinNumber } from '../../../lib/formatters';
 import {

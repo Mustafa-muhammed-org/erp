@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { cn } from '@/lib/utils';
 import { toLatinDigits } from '../../lib/formatters';
 import { normalizeElementDigitsInPlace } from '../../utils/arabicNumeralConverter';
 
@@ -148,7 +149,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         spellCheck={false}
         data-lpignore="true"
         data-form-type="other"
-        className={`flex h-10 w-full rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground shadow-xs ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-50 transition-colors ${className}`}
+        className={cn('flex h-10 w-full rounded-xl border border-input bg-card px-3 py-2 text-[13px] text-foreground shadow-2xs placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 transition-[border-color,box-shadow] duration-150', className)}
         {...props}
       />
     );

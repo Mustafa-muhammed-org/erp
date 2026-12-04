@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Building2, ChevronDown, LogOut, Settings, Users, Sparkles, UserCog } from "lucide-react";
+import { Building2, ChevronDown, LogOut, Settings, Users, Sparkles, UserCog } from '@/components/shared/icons';
 import { UserProfile } from "@/types/rbac";
 import { checkUserHasPermission, resolveUserPermissions } from "@/config/navigationSchema";
 import { resolveUserAvatar } from "@/services/avatarService";

@@ -12,7 +12,7 @@ import {
   MapPin,
   Check,
   AlertCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   WarehouseDispatchOrder,
   WarehouseDispatchOrderItem,

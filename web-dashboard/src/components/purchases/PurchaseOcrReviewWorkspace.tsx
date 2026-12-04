@@ -25,7 +25,7 @@ import {
   Unlink,
   Eye,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchasePaymentTerm, PurchasePaymentType } from '../../types/purchases';
 import {

@@ -17,7 +17,7 @@ import {
   Receipt,
   Lock,
   AlertCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import EmployeeStatementModal from '../modals/EmployeeStatementModal';
 import { UserAccount, UserRole, UserProfile } from '../../types/rbac';
 import { Warehouse } from '../../types/warehouse';

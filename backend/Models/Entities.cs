@@ -3770,6 +3770,20 @@ public class Branch : ITenantEntity
     [Column("default_cash_box_id")]
     public Guid? DefaultCashBoxId { get; set; }
 
+    // Treasury accounts that receive non-cash payments in this branch (script 59).
+    // Cash uses DefaultCashBoxId. A missing account rejects the sale; nothing is guessed.
+    [Column("card_account_id")]
+    public Guid? CardAccountId { get; set; }
+
+    [Column("bank_transfer_account_id")]
+    public Guid? BankTransferAccountId { get; set; }
+
+    [Column("zain_cash_account_id")]
+    public Guid? ZainCashAccountId { get; set; }
+
+    [Column("qi_card_account_id")]
+    public Guid? QiCardAccountId { get; set; }
+
     [Column("is_main_branch")]
     public bool IsMainBranch { get; set; } = false;
 

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { QrCode, X, Search, CheckCircle, AlertCircle, Plus, Minus, MapPin, Tag, DollarSign, Package, Scale, Lock } from 'lucide-react';
+import { QrCode, X, Search, CheckCircle, AlertCircle, Plus, Minus, MapPin, Tag, DollarSign, Package, Scale, Lock } from '@/components/shared/icons';
 import { toLatinDigits } from '../lib/formatters';
 import { resolveLatinDigitFromKeyboardEvent } from '../utils/arabicNumeralConverter';
 import { Product } from '../types/warehouse';

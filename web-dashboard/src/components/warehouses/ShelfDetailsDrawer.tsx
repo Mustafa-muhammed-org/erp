@@ -13,7 +13,7 @@ import {
   Search,
   Trash2,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinNumber } from '../../lib/formatters';

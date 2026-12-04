@@ -17,7 +17,7 @@ import {
   CalendarClock,
   RotateCcw,
   BellRing
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';

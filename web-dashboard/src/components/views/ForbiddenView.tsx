@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldAlert, ArrowLeft, ArrowRight, Lock } from 'lucide-react';
+import { ShieldAlert, ArrowLeft, ArrowRight, Lock } from '@/components/shared/icons';
 import { UserProfile } from '../../types/rbac';
 import { getCleanUsername, getRoleDefaultNav } from '../../auth/login-handler';
 

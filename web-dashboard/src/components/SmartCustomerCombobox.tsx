@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { User, Search, UserPlus, X, Check, AlertCircle, Wallet } from 'lucide-react';
+import { User, Search, UserPlus, X, Check, AlertCircle, Wallet } from '@/components/shared/icons';
 import { getTranslation } from '../lib/i18n';
 import { useSettings } from '../context/settings-context';
 

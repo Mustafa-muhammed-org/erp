@@ -17,7 +17,7 @@ import {
   DollarSign,
   ChevronLeft,
   ChevronRight
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDateTime } from '../../lib/formatters';

@@ -167,9 +167,25 @@ public class PosTerminalController : ControllerBase
     /// Returns allowed payment methods based on tenant country isolation rules.
     /// </summary>
     [HttpGet("payment-methods")]
-    public ActionResult<IEnumerable<string>> GetPaymentMethods([FromHeader(Name = "X-Tenant-Country")] string? countryCode)
+    public async Task<ActionResult<IEnumerable<string>>> GetPaymentMethods(CancellationToken ct)
     {
-        var tenantCountry = string.IsNullOrWhiteSpace(countryCode) ? "IQ" : countryCode;
+        // The country comes from the tenant record of the verified token, never from a request header.
+        var tenantId = _context.CurrentTenantId;
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var tenantCountry = await _context.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId.Value)
+            .Select(t => t.CountryCode)
+            .FirstOrDefaultAsync(ct);
+        if (tenantCountry == null)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         return Ok(Erp.Domain.Entities.PaymentMethodsRegistry.GetAllowedMethodsForCountry(tenantCountry));
     }
 
@@ -181,21 +197,10 @@ public class PosTerminalController : ControllerBase
     [HttpPost("invoices")]
     [HttpPost("checkout")]
     [HasPermission(Permissions.POS.TerminalAccess)]
-    public async Task<ActionResult<PosInvoiceResponse>> CreateInvoice(
-        [FromBody] CreatePosInvoiceRequest request,
-        [FromHeader(Name = "X-Tenant-Country")] string? countryCode)
+    public async Task<ActionResult<PosInvoiceResponse>> CreateInvoice([FromBody] CreatePosInvoiceRequest request)
     {
-        var tenantCountry = string.IsNullOrWhiteSpace(countryCode) ? "IQ" : countryCode;
-        if (!Erp.Domain.Entities.PaymentMethodsRegistry.IsMethodAllowedForCountry(request.PaymentMethod, tenantCountry))
-        {
-            return BadRequest(new
-            {
-                errorCode = "ERR_PAYMENT_METHOD_NOT_SUPPORTED_IN_REGION",
-                message = $"وسيلة الدفع ({request.PaymentMethod}) غير مدعومة في النطاق الجغرافي للمتجر ({tenantCountry}).",
-                allowedMethods = Erp.Domain.Entities.PaymentMethodsRegistry.GetAllowedMethodsForCountry(tenantCountry)
-            });
-        }
-
+        // The payment method, its allowed region (from the tenant record) and its treasury
+        // account are validated inside CreatePosInvoiceAsync, for this route and /api/invoices alike.
         request.Source = InvoiceSource.POS;
 
         var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
@@ -214,6 +219,10 @@ public class PosTerminalController : ControllerBase
         {
             var invoice = await _discountEngine.CreatePosInvoiceAsync(request);
             return CreatedAtAction(nameof(GetProducts), new { id = invoice.InvoiceId }, invoice);
+        }
+        catch (PaymentAccountException ex)
+        {
+            return StatusCode(ex.StatusCode, new { success = false, errorCode = ex.ErrorCode, domain = "PAYMENT" });
         }
         catch (ApplicationException ex)
         {

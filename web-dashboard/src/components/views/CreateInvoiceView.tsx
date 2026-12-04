@@ -25,7 +25,7 @@ import {
   Lock,
   Unlock,
   Truck
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
 import {
   fetchDeliveryDrivers,
@@ -48,7 +48,6 @@ import {
   getStoredProductBundles,
   getEffectiveProductStock,
   resolveOrCreateLocalCustomer,
-  getStoredTreasuryAccounts,
   getStoredLoyaltySettings,
   calculateLoyaltyCurrencyEquivalent,
   calculateProfitBasedEarnedPoints,
@@ -247,7 +246,7 @@ export default function CreateInvoiceView({
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([]);
 
   // Financials & Payment (Strictly decoupled from POS shifts: routes to Safe / Bank Account)
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit' | 'card' | 'bank_transfer' | 'electronic' | 'installment' | 'cod'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit' | 'card' | 'bank_transfer' | 'zain_cash' | 'qi_card' | 'installment' | 'cod'>('cash');
   const [includeDelivery, setIncludeDelivery] = useState<boolean>(false);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('INTERNAL_DRIVER');
   const [selectedDriverId, setSelectedDriverId] = useState<string>('');
@@ -262,11 +261,6 @@ export default function CreateInvoiceView({
   const [deliveryFeeBearer, setDeliveryFeeBearer] = useState<DeliveryFeeBearer>('CUSTOMER');
   const [driversOptions, setDriversOptions] = useState<DriverSummaryDto[]>([]);
   const [providersOptions, setProvidersOptions] = useState<DeliveryProviderDto[]>([]);
-  const [treasuryAccounts] = useState<any[]>(() => getStoredTreasuryAccounts());
-  const [selectedTreasuryAccountId, setSelectedTreasuryAccountId] = useState<string>(() => {
-    const accounts = getStoredTreasuryAccounts();
-    return accounts.find(a => a.id === 'ACC-01' || a.type === 'CASH')?.id || accounts[0]?.id || 'ACC-01';
-  });
   const [downPayment, setDownPayment] = useState<number>(0);
   const [installmentCount, setInstallmentCount] = useState<number>(6);
   const [guarantorName, setGuarantorName] = useState<string>('');
@@ -280,9 +274,9 @@ export default function CreateInvoiceView({
   const selectedCustomerObj = selectedCustomerId ? (customersList.find(c => c && c.id === selectedCustomerId) || null) : null;
   const isWalkInCustomer = !selectedCustomerObj || Boolean(selectedCustomerObj.isDefaultCashCustomer) || selectedCustomerId === 'CUST-WALKIN';
 
-  // Automatically reset payment method to cash if user is not in Iraq and had electronic selected
+  // Zain Cash and Qi Card exist only in Iraq: reset to cash if the tenant is elsewhere
   useEffect(() => {
-    if (!isIraqTenant && paymentMethod === 'electronic') {
+    if (!isIraqTenant && (paymentMethod === 'zain_cash' || paymentMethod === 'qi_card')) {
       setPaymentMethod('cash');
     }
   }, [isIraqTenant, paymentMethod]);
@@ -305,22 +299,6 @@ export default function CreateInvoiceView({
       active = false;
     };
   }, [includeDelivery, lang]);
-
-  // Auto-select sensible default Treasury account (Safe vs Bank) when payment method switches
-  useEffect(() => {
-    if (treasuryAccounts.length === 0) return;
-    if (paymentMethod === 'card' || paymentMethod === 'bank_transfer' || paymentMethod === 'electronic') {
-      const bankAcc = treasuryAccounts.find(a => a.type === 'BANK');
-      if (bankAcc) {
-        setSelectedTreasuryAccountId(bankAcc.id);
-        return;
-      }
-    }
-    if (paymentMethod === 'cash') {
-      const cashSafe = treasuryAccounts.find(a => a.id === 'ACC-01' || a.type === 'CASH');
-      if (cashSafe) setSelectedTreasuryAccountId(cashSafe.id);
-    }
-  }, [paymentMethod, treasuryAccounts]);
 
   // Tax calculation from settings
   const taxRatePercent = typeof settings?.taxRate === 'number' ? settings.taxRate : 0;
@@ -662,7 +640,6 @@ export default function CreateInvoiceView({
       installmentContractId = contract.id;
     }
 
-    const chosenTreasury = treasuryAccounts.find(a => a.id === selectedTreasuryAccountId);
     const liveShiftForStamp = getStoredActiveShift();
     const shouldAttachDelivery = includeDelivery || paymentMethod === 'cod';
     const computedDeliveryCod = shouldAttachDelivery
@@ -682,8 +659,6 @@ export default function CreateInvoiceView({
       warehouseName: resolvedWarehouseName,
       shiftId: liveShiftForStamp?.id || activeShift?.id || null,
       sourceModule: 'STANDARD_INVOICE',
-      treasuryAccountId: paymentMethod !== 'credit' && paymentMethod !== 'cod' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
-      treasuryAccountName: paymentMethod !== 'credit' && paymentMethod !== 'cod' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
       dispenseMode,
       fulfillmentStatus: isWarehouseDispatch ? 'PENDING_DISPATCH' : 'FULFILLED',
       dispatchOrderId: dispatchOrder?.id,
@@ -699,7 +674,7 @@ export default function CreateInvoiceView({
       loyaltyPointsEarned: estimatedEarnedPoints,
       loyaltyPointsRedeemed: redeemPoints,
       loyaltyDiscountAmount,
-      paymentMethod: paymentMethod === 'electronic' ? 'card' : paymentMethod,
+      paymentMethod,
       delivery: shouldAttachDelivery
         ? {
             deliveryMode,
@@ -1272,45 +1247,25 @@ export default function CreateInvoiceView({
                       {isAr ? 'الدفع عند الاستلام (توصيل COD)' : 'Cash on Delivery (COD)'}
                     </SelectItem>
                     {isIraqTenant && (
-                      <SelectItem value="electronic">
-                        {isAr ? 'دفع إلكتروني (زين كاش / كي كارد)' : 'E-Wallet (ZainCash / Qi)'}
+                      <SelectItem value="zain_cash">
+                        {getTranslation(lang, 'ui.invoiceTreasury.methodZainCash')}
+                      </SelectItem>
+                    )}
+                    {isIraqTenant && (
+                      <SelectItem value="qi_card">
+                        {getTranslation(lang, 'ui.invoiceTreasury.methodQiCard')}
                       </SelectItem>
                     )}
                   </SelectContent>
                 </Select>
               </div>
 
-              {/* Safe / Bank Account Selector for Paid Standard Sales Invoices */}
+              {/* The receiving account is the one linked to the method in the branch settings. */}
               {paymentMethod !== 'credit' && paymentMethod !== 'cod' && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label htmlFor="treasuryAccountSelect" className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5 m-0">
-                      <Wallet size={13} className="text-emerald-600" />
-                      <span>{getTranslation(lang, 'ui.invoiceTreasury.safeBankLabel')}</span>
-                    </Label>
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      {getTranslation(lang, 'ui.invoiceTreasury.independentBadge')}
-                    </span>
-                  </div>
-                  <Select
-                    value={selectedTreasuryAccountId}
-                    onValueChange={setSelectedTreasuryAccountId}
-                  >
-                    <SelectTrigger id="treasuryAccountSelect" className="h-9 rounded-lg border border-border/80 bg-background text-xs font-medium">
-                      <SelectValue placeholder={getTranslation(lang, 'ui.invoiceTreasury.selectTreasuryPlaceholder')} />
-                    </SelectTrigger>
-                    <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                      {treasuryAccounts.map((acc) => (
-                        <SelectItem key={acc.id} value={acc.id}>
-                          {isAr ? (acc.nameAr || acc.name) : (acc.nameEn || acc.name)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[10.5px] text-muted-foreground m-0">
-                    {getTranslation(lang, 'ui.invoiceTreasury.defaultMainSafeHint')}
-                  </p>
-                </div>
+                <p className="flex items-start gap-1.5 text-[10.5px] text-muted-foreground m-0">
+                  <Wallet size={13} className="shrink-0 mt-px" />
+                  <span>{getTranslation(lang, 'ui.invoiceTreasury.branchAccountHint')}</span>
+                </p>
               )}
 
               {/* Installment Plan Configuration Box */}

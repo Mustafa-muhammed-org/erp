@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { 
   ShoppingBag, Plus, Search, CheckCircle2, Clock, 
   Receipt, Building2, Printer, Eye, X, Filter, Sparkles, RotateCcw, Wallet, AlertCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { PurchaseInvoice, PurchaseInvoiceItem } from '../../types/purchases';
 import { TransactionDetail } from '../TransactionModal';

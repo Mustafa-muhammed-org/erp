@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UserPlus, AlertTriangle, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { UserPlus, AlertTriangle, Eye, EyeOff, Loader2 } from '@/components/shared/icons';
 import { UserProfile, UserRole, UserAccount } from '../../types/rbac';
 import { Warehouse } from '../../types/warehouse';
 import { createUserAccount } from '../../services/storageService';

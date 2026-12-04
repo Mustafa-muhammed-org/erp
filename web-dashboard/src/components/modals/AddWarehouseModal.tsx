@@ -12,7 +12,7 @@ import {
   Plus,
   Package,
   Snowflake
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Warehouse, WarehouseStorageType } from '../../types/warehouse';
 import { 
   GLOBAL_COUNTRIES, 

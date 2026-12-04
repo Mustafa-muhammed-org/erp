@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Building2, Calendar, FileText, CheckCircle2, 
   ArrowRight, Scale, AlertCircle, Plus, X, Sparkles, Receipt, Wallet
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchasePaymentTerm, PurchasePaymentType, PurchaseJournalEntry } from '../../types/purchases';
 import { 

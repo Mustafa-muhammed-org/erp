@@ -13,7 +13,7 @@ import {
   CheckCircle2,
   Package,
   Snowflake
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Warehouse, WarehouseStorageType, normalizeWarehouseStorageType } from '../../types/warehouse';
 import { 
   GLOBAL_COUNTRIES, 

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ShieldCheck, KeyRound, Lock, ShieldOff, Clock, RefreshCw } from 'lucide-react';
+import { ShieldCheck, KeyRound, Lock, ShieldOff, Clock, RefreshCw } from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import {

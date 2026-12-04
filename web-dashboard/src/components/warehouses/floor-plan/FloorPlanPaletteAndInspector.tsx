@@ -9,7 +9,7 @@ import {
   Tag,
   Trash2,
   Wrench
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { getTranslation } from '../../../lib/i18n';
 import { formatLatinNumber } from '../../../lib/formatters';

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Plus, Check } from 'lucide-react';
+import { Search, Plus, Check } from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 

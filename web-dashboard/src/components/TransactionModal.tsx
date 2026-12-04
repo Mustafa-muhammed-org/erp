@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Package, Printer } from 'lucide-react';
+import { X, Package, Printer } from '@/components/shared/icons';
 import BarcodeSvg from './BarcodeSvg';
 import {
   localizeTxType,

@@ -17,7 +17,7 @@ import {
   CheckCheck,
   Award,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   Dialog,
   DialogPortal,

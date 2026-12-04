@@ -26,7 +26,7 @@ import {
   MessageCircle,
   Lock,
   Sparkles
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings } from '../../context/settings-context';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { getTranslation } from '../../lib/i18n';

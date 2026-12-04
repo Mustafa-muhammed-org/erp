@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   QrCode,
   Plus
-} from 'lucide-react';
+} from '@/components/shared/icons';
 
 interface WarehouseNavbarProps {
   selectedWarehouse: string;

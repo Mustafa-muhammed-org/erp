@@ -29,6 +29,13 @@ import { formatLatinDateTime, formatLatinNumber, formatStatementDateTime, toLati
 import { ModalBackdropPortal } from '../ui/dialog';
 import { Switch } from '../ui/switch';
 import { toast } from 'sonner';
+import { LayoutGroup, motion } from 'motion/react';
+import PageHero, { LeadPanel } from '@/components/shared/PageHero';
+import { heroGhostButton, heroPrimaryButton } from '@/components/shared/page-hero-styles';
+import KpiCard from '@/components/dashboard/KpiCard';
+import { cn } from '@/lib/utils';
+
+const glideSpring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const;
 import {
   Users,
   Award,
@@ -51,7 +58,7 @@ import {
   FileText,
   Printer,
   AlertCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 
 interface CustomerRecord {
   id: string;
@@ -79,6 +86,7 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
   const { formatMoney, settings, updateSetting } = useSettings();
   const { activeBranch } = useBranch();
   const lTr = (key: string, fallback?: string) => getTranslation(lang, `ui.loyalty.${key}`, fallback);
+  const cv = (key: string) => getTranslation(lang, `ui.customersView.${key}`);
   const [isTogglingLoyalty, setIsTogglingLoyalty] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'directory' | 'history' | 'rewards'>('directory');
@@ -307,6 +315,18 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
   const totalDebt = customers.reduce((acc, c) => acc + (Number(c.currentBalance) > 0 ? Number(c.currentBalance) : 0), 0);
   const totalPoints = customers.reduce((acc, c) => acc + getCustomerPoints(c), 0);
   const vipCount = customers.filter(c => c.loyaltyTier === 'GOLD' || c.loyaltyTier === 'PLATINUM').length;
+  const debtorsCount = customers.filter(c => Number(c.currentBalance) > 0).length;
+  const tierMix: { id: CustomerRecord['loyaltyTier']; label: string; dot: string; count: number }[] = [
+    { id: 'PLATINUM', label: isAr ? 'بلاتيني' : 'Platinum', dot: 'bg-indigo-500' },
+    { id: 'GOLD', label: isAr ? 'ذهبي' : 'Gold', dot: 'bg-amber-400' },
+    { id: 'SILVER', label: isAr ? 'فضي' : 'Silver', dot: 'bg-slate-400' },
+    { id: 'BRONZE', label: isAr ? 'برونزي' : 'Bronze', dot: 'bg-orange-400' },
+  ].map(t => ({ ...t, id: t.id as CustomerRecord['loyaltyTier'], count: customers.filter(c => c.loyaltyTier === t.id).length }));
+  const sectionTabs: { id: 'directory' | 'history' | 'rewards'; label: string; icon: typeof Users; badge: number }[] = [
+    { id: 'directory', label: lTr('customersTabDirectory'), icon: Users, badge: 0 },
+    { id: 'history', label: lTr('customersTabHistory'), icon: History, badge: loyaltyTransactions.length },
+    { id: 'rewards', label: getTranslation(lang, 'ui.rewardsStore.tabTitle'), icon: Gift, badge: 0 },
+  ];
 
   const openReceiptForCustomer = async (cust: CustomerRecord) => {
     setReceiptTarget(cust);
@@ -632,158 +652,161 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
         </div>
       )}
 
-      {/* Module Context Header */}
-      <div className="module-header-clean">
-        <div className="module-context-box">
-          <p className="module-context-subtitle">
-            <Users size={15} style={{ color: 'var(--primary)' }} />
-            <span>{isAr ? 'العملاء والمالية / دليل العملاء وسقوف الائتمان وبرنامج الولاء' : 'Commercial / Customer Accounts, Credit Limits & Profit-Based Loyalty'}</span>
-          </p>
-        </div>
+      {/* Page header (title, actions), then money owed beside the loyalty program switchboard */}
+      <PageHero
+        className="mb-5"
+        icon={Users}
+        title={cv('title')}
+        subtitle={isAr ? 'العملاء والمالية / دليل العملاء وسقوف الائتمان وبرنامج الولاء' : 'Commercial / Customer Accounts, Credit Limits & Profit-Based Loyalty'}
+        actions={
+          <>
+            <button type="button" className={heroPrimaryButton} onClick={() => setIsNewCustomerModalOpen(true)}>
+              <Plus size={15} />
+              <span>{isAr ? 'إضافة عميل جديد' : 'New Customer'}</span>
+            </button>
+            <button
+              type="button"
+              className={heroGhostButton}
+              disabled={!loyaltySettings.isLoyaltyEnabled}
+              onClick={() => setIsNotifyModalOpen(true)}
+            >
+              <Bell size={15} />
+              <span>{lTr('sendNotificationBtn')}</span>
+            </button>
+            <button
+              type="button"
+              className={heroGhostButton}
+              onClick={() => setActiveTab(activeTab === 'directory' ? 'history' : 'directory')}
+            >
+              {activeTab === 'directory' ? <History size={15} /> : <Users size={15} />}
+              <span>{activeTab === 'directory' ? lTr('customersTabHistory') : lTr('customersTabDirectory')}</span>
+            </button>
+          </>
+        }
+      />
 
-        <div className="module-actions-wrap" style={{ display: 'flex', gap: '8px' }}>
-          <button
-            type="button"
-            className="btn-clean-secondary"
-            onClick={() => setActiveTab(activeTab === 'directory' ? 'history' : 'directory')}
-          >
-            {activeTab === 'directory' ? <History size={15} /> : <Users size={15} />}
-            <span>{activeTab === 'directory' ? lTr('customersTabHistory') : lTr('customersTabDirectory')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-clean-secondary"
-            disabled={!loyaltySettings.isLoyaltyEnabled}
-            onClick={() => setIsNotifyModalOpen(true)}
-          >
-            <Bell size={15} />
-            <span>{lTr('sendNotificationBtn')}</span>
-          </button>
-          <button
-            type="button"
-            className="btn-clean-primary"
-            onClick={() => setIsNewCustomerModalOpen(true)}
-          >
-            <Plus size={15} />
-            <span>{isAr ? 'إضافة عميل جديد' : 'New Customer'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Master Loyalty & Rewards Status Card */}
-      <div className="mb-4 rounded-2xl border border-border bg-card p-4 shadow-sm space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
-              <Award size={18} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-foreground m-0">
-                  {getTranslation(lang, 'loyalty.toggle.headerTitle')}
-                </h3>
-                <span
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                    loyaltySettings.isLoyaltyEnabled
-                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                      : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
-                  }`}
-                >
-                  {loyaltySettings.isLoyaltyEnabled
-                    ? getTranslation(lang, 'loyalty.toggle.statusEnabled')
-                    : getTranslation(lang, 'loyalty.toggle.statusPaused')}
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground m-0 mt-0.5">
-                {getTranslation(lang, 'loyalty.toggle.masterDesc')}
-              </p>
+      <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <LeadPanel className="md:col-span-2 xl:col-span-8">
+          <div className="mt-auto">
+            <span className="text-xs font-semibold text-indigo-100">{isAr ? 'إجمالي الديون المستحقة' : 'Outstanding Receivables'}</span>
+            <div className="mt-1.5 flex flex-wrap items-end gap-x-3 gap-y-2">
+              <span dir="ltr" className="text-[2rem] font-black leading-none tracking-[-0.04em] tabular-nums sm:text-[2.5rem]">
+                {formatMoney(totalDebt)}
+              </span>
+              <span className="mb-1 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ring-white/20">
+                <CreditCard size={12} />
+                <bdi dir="ltr">{formatLatinNumber(debtorsCount)}</bdi>
+                <span>{cv('debtorsLabel')}</span>
+              </span>
             </div>
           </div>
+        </LeadPanel>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">
-                {getTranslation(lang, 'loyalty.toggle.masterLabel')}
+        {/* Loyalty program switchboard */}
+        <section className="flex flex-col gap-4 rounded-2xl border border-border bg-muted/60 p-[18px] shadow-2xs dark:bg-muted/50 md:col-span-2 xl:col-span-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/25 dark:text-indigo-300">
+                <Award size={16} />
               </span>
+              <div className="min-w-0">
+                <h3 className="m-0 text-[13px] font-bold text-foreground">{getTranslation(lang, 'loyalty.toggle.headerTitle')}</h3>
+                <p className="m-0 mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{getTranslation(lang, 'loyalty.toggle.masterDesc')}</p>
+              </div>
+            </div>
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
+                loyaltySettings.isLoyaltyEnabled
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              )}
+            >
+              {loyaltySettings.isLoyaltyEnabled
+                ? getTranslation(lang, 'loyalty.toggle.statusEnabled')
+                : getTranslation(lang, 'loyalty.toggle.statusPaused')}
+            </span>
+          </div>
+
+          <div className="mt-auto divide-y divide-border rounded-xl border border-border bg-card/80">
+            <label className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3">
+              <span className="text-xs font-semibold text-foreground">{getTranslation(lang, 'loyalty.toggle.masterLabel')}</span>
               <Switch
                 checked={loyaltySettings.isLoyaltyEnabled}
                 disabled={isTogglingLoyalty}
                 onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isEnabled: checked })}
                 aria-label={getTranslation(lang, 'loyalty.toggle.masterLabel')}
               />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">
-                {getTranslation(lang, 'loyalty.toggle.catalogLabel')}
-              </span>
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3">
+              <span className="text-xs font-semibold text-foreground">{getTranslation(lang, 'loyalty.toggle.catalogLabel')}</span>
               <Switch
                 checked={loyaltySettings.isRewardsCatalogEnabled !== false}
                 disabled={isTogglingLoyalty || !loyaltySettings.isLoyaltyEnabled}
                 onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isRewardsCatalogEnabled: checked })}
                 aria-label={getTranslation(lang, 'loyalty.toggle.catalogLabel')}
               />
-            </div>
+            </label>
           </div>
-        </div>
 
-        {!loyaltySettings.isLoyaltyEnabled && (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
-            <AlertCircle size={15} className="shrink-0" />
-            <span>{getTranslation(lang, 'loyalty.toggle.pausedBanner')}</span>
-          </div>
-        )}
-      </div>
-
-      {/* 4 KPI Cards */}
-      <div className="module-kpi-grid">
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{isAr ? 'إجمالي الديون المستحقة' : 'Outstanding Receivables'}</span>
-            <div className="module-kpi-value font-mono tabular-nums" style={{ color: '#ef4444' }}>
-              {formatMoney(totalDebt)}
+          {!loyaltySettings.isLoyaltyEnabled && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
+              <AlertCircle size={15} className="shrink-0" />
+              <span>{getTranslation(lang, 'loyalty.toggle.pausedBanner')}</span>
             </div>
-          </div>
-          <div className="module-kpi-icon rose">
-            <CreditCard size={20} />
-          </div>
-        </div>
+          )}
+        </section>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{isAr ? 'حسابات العملاء النشطة' : 'Active Accounts'}</span>
-            <div className="module-kpi-value tabular-nums">
-              {customers.length} <span className="kpi-sub-unit">{isAr ? 'حساب' : 'accounts'}</span>
-            </div>
-          </div>
-          <div className="module-kpi-icon indigo">
-            <Users size={20} />
-          </div>
-        </div>
+        <KpiCard
+          className="xl:col-span-4"
+          icon={Users}
+          tone="primary"
+          label={isAr ? 'حسابات العملاء النشطة' : 'Active Accounts'}
+          value={formatLatinNumber(customers.length)}
+          unit={isAr ? 'حساب' : 'accounts'}
+        />
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{isAr ? 'نقاط الولاء الصادرة' : 'Issued Reward Points'}</span>
-            <div className="module-kpi-value tabular-nums" style={{ color: '#fbbf24' }}>
-              {totalPoints.toLocaleString('en-US')} <span className="kpi-sub-unit">{lTr('pointsUnit')}</span>
-            </div>
-          </div>
-          <div className="module-kpi-icon amber">
-            <Award size={20} />
-          </div>
-        </div>
+        <KpiCard
+          className="xl:col-span-4"
+          icon={Award}
+          tone="amber"
+          label={isAr ? 'نقاط الولاء الصادرة' : 'Issued Reward Points'}
+          value={formatLatinNumber(totalPoints)}
+          unit={lTr('pointsUnit')}
+          valueClassName="text-amber-600 dark:text-amber-400"
+          footer={<span>{cv('pointsWorth')} <bdi dir="ltr">{formatMoney(calculateLoyaltyCurrencyEquivalent(totalPoints, loyaltySettings))}</bdi></span>}
+        />
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{isAr ? 'عملاء الفئة المميزة VIP' : 'VIP Tier Accounts'}</span>
-            <div className="module-kpi-value tabular-nums">
-              {vipCount} <span className="kpi-sub-unit">{isAr ? 'عملاء' : 'clients'}</span>
+        <KpiCard
+          className="md:col-span-2 xl:col-span-4"
+          icon={Star}
+          tone="sky"
+          label={isAr ? 'عملاء الفئة المميزة VIP' : 'VIP Tier Accounts'}
+          value={formatLatinNumber(vipCount)}
+          unit={isAr ? 'عملاء' : 'clients'}
+          footer={
+            <div className="space-y-1.5">
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted" role="img" aria-label={cv('tierMix')}>
+                {tierMix.map(t => (
+                  <span
+                    key={t.id}
+                    className={cn('h-full transition-[width] duration-500 ease-out-quint', t.dot)}
+                    style={{ width: `${customers.length > 0 ? (t.count / customers.length) * 100 : 0}%` }}
+                  />
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {tierMix.map(t => (
+                  <span key={t.id} className="inline-flex items-center gap-1">
+                    <span className={cn('h-2 w-2 rounded-full', t.dot)} aria-hidden />
+                    <span>{t.label}</span>
+                    <bdi dir="ltr" className="font-bold text-foreground">{formatLatinNumber(t.count)}</bdi>
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
-          <div className="module-kpi-icon purple">
-            <Star size={20} />
-          </div>
-        </div>
+          }
+        />
       </div>
 
       {/* Sub-navigation Tabs */}
@@ -794,43 +817,42 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
         </div>
       )}
 
-      <div className="flex gap-1 border-b border-border mb-4">
-        <button
-          type="button"
-          onClick={() => setActiveTab('directory')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer ${
-            activeTab === 'directory' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
-          }`}
+      <LayoutGroup id="customers-sections">
+        <div
+          role="tablist"
+          aria-label={cv('sectionsLabel')}
+          className="mb-4 flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1 shadow-2xs [scrollbar-width:none] sm:w-fit [&::-webkit-scrollbar]:hidden"
         >
-          <Users size={15} />
-          <span>{lTr('customersTabDirectory')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('history')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer ${
-            activeTab === 'history' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <History size={15} />
-          <span>{lTr('customersTabHistory')}</span>
-          {loyaltyTransactions.length > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums bg-primary/10 text-primary">
-              {loyaltyTransactions.length}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('rewards')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer ${
-            activeTab === 'rewards' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          <Gift size={15} />
-          <span>{getTranslation(lang, 'ui.rewardsStore.tabTitle')}</span>
-        </button>
-      </div>
+          {sectionTabs.map(tab => {
+            const active = activeTab === tab.id;
+            const TabIcon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'relative inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-xl border-0 bg-transparent px-4 text-[13px] font-semibold transition-colors duration-150',
+                  active ? 'text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {active && (
+                  <motion.span layoutId="customers-sections-pill" transition={glideSpring} className="absolute inset-0 rounded-xl bg-primary shadow-xs" />
+                )}
+                <TabIcon size={15} className="relative" />
+                <span className="relative">{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className={cn('relative rounded-full px-1.5 text-[10px] font-bold tabular-nums', active ? 'bg-white/20' : 'bg-primary/10 text-primary dark:text-indigo-300')}>
+                    {formatLatinNumber(tab.badge)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </LayoutGroup>
 
       {/* Toolbar */}
       {activeTab !== 'rewards' && (
@@ -849,10 +871,7 @@ export default function CustomersLoyaltyView({ lang }: CustomersLoyaltyViewProps
           <div className="module-filter-pills">
             {[
               { id: 'ALL', label: isAr ? 'جميع الفئات' : 'All Tiers' },
-              { id: 'PLATINUM', label: isAr ? 'بلاتيني' : 'Platinum' },
-              { id: 'GOLD', label: isAr ? 'ذهبي' : 'Gold' },
-              { id: 'SILVER', label: isAr ? 'فضي' : 'Silver' },
-              { id: 'BRONZE', label: isAr ? 'برونزي' : 'Bronze' }
+              ...tierMix.map(t => ({ id: t.id, label: t.label }))
             ].map(f => (
               <button
                 key={f.id}

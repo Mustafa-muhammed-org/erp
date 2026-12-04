@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, ArrowRightLeft } from 'lucide-react';
+import { Building2, ArrowRightLeft } from '@/components/shared/icons';
 import { useBranch } from '../../context/BranchContext';
 import { getTranslation } from '../../lib/i18n';
 

@@ -445,6 +445,18 @@
       "ERR_DELIVERY_ASSIGN_FAILED": "تعذر إسناد شحنة التوصيل حالياً.",
       "ERR_DELIVERY_STATUS_UPDATE_FAILED": "تعذر تحديث حالة شحنة التوصيل.",
       "ERR_COD_SETTLEMENT_FAILED": "تعذر ترحيل تسوية مبالغ COD إلى الخزينة."
+    },
+    "PAYMENT": {
+      "ERR_PAYMENT_METHOD_NOT_SUPPORTED": "طريقة الدفع هذه غير مقبولة هنا. اختر طريقة دفع محددة.",
+      "ERR_PAYMENT_METHOD_NOT_SUPPORTED_IN_REGION": "طريقة الدفع هذه غير متاحة في بلد الشركة.",
+      "ERR_TENANT_REQUIRED": "تعذّر تحديد الشركة من جلسة الدخول. سجّل الدخول من جديد.",
+      "ERR_BRANCH_NOT_FOUND": "الفرع غير موجود.",
+      "ERR_PAYMENT_METHOD_ACCOUNT_NOT_CONFIGURED": "لا يوجد حساب مربوط بطريقة الدفع هذه في هذا الفرع. اربطه من إدارة الفروع ← حسابات الدفع.",
+      "ERR_PAYMENT_ACCOUNT_NOT_FOUND": "الحساب المختار غير موجود.",
+      "ERR_PAYMENT_ACCOUNT_INACTIVE": "الحساب المربوط بطريقة الدفع هذه موقوف. فعّله أو اربط حساباً آخر.",
+      "ERR_PAYMENT_ACCOUNT_BRANCH_MISMATCH": "الحساب المختار تابع لفرع آخر.",
+      "ERR_PAYMENT_ACCOUNT_TYPE_MISMATCH": "نوع الحساب لا يناسب طريقة الدفع (البطاقة والحوالة لحساب بنكي، وزين كاش لمحفظة إلكترونية).",
+      "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "عملة الحساب تختلف عن العملة الأساسية للشركة."
     }
   }
 }

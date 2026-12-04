@@ -105,7 +105,12 @@
   "inbound": "توريد واستلام شحنات",
   "purchases": "فواتير ومشتريات الموردين",
   "delivery": "التوصيل والتوزيع اللوجستي",
-  "customers": "دليل الزبائن والولاء",
+  "customers": {
+    "openExistingProfileBtn": "فتح ملف العميل الموجود",
+    "digitalPassLabel": "بطاقة الولاء",
+    "phoneOptionalHint": "(اختياري)",
+    "duplicateBannerHint": "يمكنك فتح ملف العميل المسجل مسبقاً لمراجعة كشف الحساب أو تحديث بياناته:"
+  },
   "treasury": "الخزينة والحسابات المالية",
   "reports": "التقارير التنفيذية",
   "users": "إدارة المستخدمين والموظفين",
@@ -662,7 +667,8 @@
       "localStorageActive": "الحفظ المحلي نشط",
       "appearanceLanguage": "المظهر واللغة (العربية)",
       "openSettingsTooltip": "فتح إعدادات المظهر واللغة",
-      "railHint": "التنقل السريع"
+      "railHint": "التنقل السريع",
+      "homeShort": "الرئيسية"
     },
     "header": {
       "commandBarPlaceholder": "انتقل لأي شاشة، ابحث بفاتورة، أو امسح الرقم التسلسلي...",
@@ -680,7 +686,8 @@
       "switchToDark": "التبديل للوضع الداكن",
       "backToDashboard": "العودة إلى لوحة القيادة",
       "dashboardTitle": "لوحة القيادة التنفيذية",
-      "dashboardSubtitle": "مراقبة المخزون، المبيعات، الخزينة والعمليات لحظياً"
+      "dashboardSubtitle": "مراقبة المخزون، المبيعات، الخزينة والعمليات لحظياً",
+      "openNavigation": "فتح قائمة التنقل"
     },
     "commandPalette": {
       "placeholder": "اكتب اسم الشاشة، رقم فاتورة، رمز SKU، أو امسح Serial / IMEI...",
@@ -759,7 +766,14 @@
       "bankBreakdown": "بنك",
       "inventoryAndLowStock": "قيمة المخزون والنواقص",
       "lowStockPill": "{count} صنف ناقص",
-      "healthyStockPill": "المخزون متوازن"
+      "healthyStockPill": "المخزون متوازن",
+      "greetingMorning": "صباح الخير",
+      "greetingAfternoon": "نهارك سعيد",
+      "greetingEvening": "مساء الخير",
+      "heroSubtitle": "نظرة سريعة على أداء منشأتك",
+      "periodLabel": "الفترة الزمنية",
+      "warehouseLabel": "المخزن",
+      "profitMargin": "هامش الربح"
     },
     "shiftBreakdown": {
       "sectionTitle": "فواتير وحركات الصندوق في الوردية",
@@ -796,7 +810,8 @@
       "expensesCountLabel": "حركة مصروف",
       "summaryBarLabel": "إجمالي تدقيق حركات الوردية",
       "openingFloatRow": "العهدة الافتتاحية",
-      "cashImpactNet": "صافي النقد المتوقع بالدرج"
+      "cashImpactNet": "صافي النقد المتوقع بالدرج",
+      "methodBankTransfer": "حوالة بنكية"
     },
     "rma": {
       "breadcrumb": "المبيعات / المرتجعات وإدارة الضمان (RMA)",
@@ -948,7 +963,26 @@
       "independentBadge": "مرتبط بالوردية النشطة",
       "selectTreasuryPlaceholder": "اختر الخزينة أو الحساب البنكي...",
       "errNoActiveShift": "لا توجد وردية كاشير مفتوحة حالياً! يرجى فتح وردية أولاً لإتمام البيع.",
-      "drawerTransferredToast": "تم ترحيل صافي نقدية الوردية ({amount}) إلى الخزينة الرئيسية بنجاح!"
+      "drawerTransferredToast": "تم ترحيل صافي نقدية الوردية ({amount}) إلى الخزينة الرئيسية بنجاح!",
+      "methodZainCash": "زين كاش",
+      "methodQiCard": "كي كارد",
+      "branchAccountHint": "يُسجَّل المبلغ في الحساب المربوط بطريقة الدفع هذه في إعدادات الفرع (إدارة الفروع ← حسابات الدفع)."
+    },
+    "financeView": {
+      "title": "الخزينة والمالية",
+      "liquidityMix": "أين توجد السيولة",
+      "sectionsLabel": "أقسام الخزينة"
+    },
+    "customersView": {
+      "title": "العملاء والولاء",
+      "debtorsLabel": "عميل عليه رصيد",
+      "pointsWorth": "قيمتها التقريبية",
+      "tierMix": "توزيع العملاء حسب الفئة",
+      "sectionsLabel": "أقسام العملاء"
+    },
+    "salesInvoicesView": {
+      "collectionRate": "نسبة التحصيل",
+      "statusFilterLabel": "حالة الفاتورة"
     },
     "invoiceShiftGate": {
       "noActiveShiftTitle": "لا توجد وردية نشطة مفتوحة",
@@ -1188,33 +1222,33 @@
       "errSellingPriceRequired": "يرجى إدخال سعر بيع يدوي أكبر من 0 لجميع الأصناف (وخاصة الأصناف الجديدة).",
       "errPaidAmountInvalid": "المبلغ المدفوع يجب أن يكون بين 0 والصافي النهائي.",
       "errors": {
-    "ERR_INVALID_RETURN_ITEMS": "يرجى تحديد مادة واحدة على الأقل بكمية صالحة للإرجاع.",
-    "ERR_INVOICE_NOT_FOUND": "الفاتورة المطلوبة غير موجودة.",
-    "ERR_INVOICE_ITEM_NOT_FOUND": "أحد الأصناف المحددة غير موجود في هذه الفاتورة.",
-    "ERR_RETURN_QTY_EXCEEDS_SOLD": "الكمية المطلوب إرجاعها تتجاوز الكمية المتبقية القابلة للإرجاع.",
-    "ERR_WAREHOUSE_NOT_FOUND": "لم يتم العثور على مستودع نشط لإتمام العملية.",
-    "ERR_RETURN_INVOICE_FAILED": "حدث خطأ أثناء تنفيذ إرجاع الفاتورة.",
-    "ERR_INVALID_INVOICE_ITEMS": "يجب أن تحتوي الفاتورة على مادة واحدة على الأقل بكمية موجبة.",
-    "ERR_INVOICE_FULLY_RETURNED": "لا يمكن تعديل فاتورة تم إرجاعها بالكامل.",
-    "ERR_INSUFFICIENT_STOCK": "الكمية المطلوبة تتجاوز الرصيد المتوفر في المستودع.",
-    "ERR_EDIT_INVOICE_FAILED": "تعذر حفظ تعديلات الفاتورة.",
-    "ERR_LOYALTY_PIN_LOCKED": "تم قفل البطاقة مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال رمز خاطئ.",
-    "ERR_INVALID_LOYALTY_PIN": "الرمز السري غير صحيح.",
-    "ERR_INVALID_PIN_FORMAT": "يجب أن يتكون الرمز السري من 4 أرقام إنجليزية (0-9) فقط.",
-    "ERR_LOYALTY_PIN_REQUIRED": "يرجى إدخال الرمز السري للعميل المكون من 4 أرقام لإتمام استبدال النقاط.",
-    "ERR_LOYALTY_PIN_RESET_FAILED": "تعذر تصفير الرمز السري للعميل.",
-    "ERR_CROSS_TENANT_REFERENCE": "مرجع غير مصرح به خارج نطاق المتجر.",
-    "ERR_NO_RECIPIENTS_SELECTED": "يرجى تحديد عميل واحد على الأقل لإرسال الإشعار.",
-    "ERR_LOYALTY_PORTAL_NOT_FOUND": "بوابة الولاء لهذا المتجر غير موجودة أو غير مفعّلة.",
-    "ERR_LOYALTY_DISABLED": "برنامج نقاط الولاء متوقف مؤقتاً لهذا المتجر.",
-    "ERR_LOYALTY_SYSTEM_DISABLED": "برنامج الولاء والمكافآت متوقف حالياً لهذا المتجر.",
-    "ERR_REWARDS_CATALOG_DISABLED": "كتالوج الهدايا والمكافآت متوقف حالياً لهذا المتجر.",
-    "ERR_INVALID_PHONE_NUMBER": "يرجى إدخال رقم هاتف عراقي صحيح يبدأ بـ 07.",
-    "ERR_LOYALTY_NAME_REQUIRED_FOR_JOIN": "أهلاً بك! يرجى كتابة اسمك لإصدار بطاقة الولاء الخاصة بك.",
-    "ERR_LOYALTY_PORTAL_JOIN_FAILED": "تعذر إصدار بطاقة الولاء حالياً، يرجى المحاولة مجدداً.",
-    "ERR_LOYALTY_SETTINGS_UPDATE_FAILED": "فشل حفظ إعدادات الولاء على الخادم.",
-    "ERR_INVALID_LOYALTY_CONFIG": "قيم إعدادات الولاء أو اللون غير صالحة.",
-    "ERR_NETWORK_ERROR": "تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت.",
+        "ERR_INVALID_RETURN_ITEMS": "يرجى تحديد مادة واحدة على الأقل بكمية صالحة للإرجاع.",
+        "ERR_INVOICE_NOT_FOUND": "الفاتورة المطلوبة غير موجودة.",
+        "ERR_INVOICE_ITEM_NOT_FOUND": "أحد الأصناف المحددة غير موجود في هذه الفاتورة.",
+        "ERR_RETURN_QTY_EXCEEDS_SOLD": "الكمية المطلوب إرجاعها تتجاوز الكمية المتبقية القابلة للإرجاع.",
+        "ERR_WAREHOUSE_NOT_FOUND": "لم يتم العثور على مستودع نشط لإتمام العملية.",
+        "ERR_RETURN_INVOICE_FAILED": "حدث خطأ أثناء تنفيذ إرجاع الفاتورة.",
+        "ERR_INVALID_INVOICE_ITEMS": "يجب أن تحتوي الفاتورة على مادة واحدة على الأقل بكمية موجبة.",
+        "ERR_INVOICE_FULLY_RETURNED": "لا يمكن تعديل فاتورة تم إرجاعها بالكامل.",
+        "ERR_INSUFFICIENT_STOCK": "الكمية المطلوبة تتجاوز الرصيد المتوفر في المستودع.",
+        "ERR_EDIT_INVOICE_FAILED": "تعذر حفظ تعديلات الفاتورة.",
+        "ERR_LOYALTY_PIN_LOCKED": "تم قفل البطاقة مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال رمز خاطئ.",
+        "ERR_INVALID_LOYALTY_PIN": "الرمز السري غير صحيح.",
+        "ERR_INVALID_PIN_FORMAT": "يجب أن يتكون الرمز السري من 4 أرقام إنجليزية (0-9) فقط.",
+        "ERR_LOYALTY_PIN_REQUIRED": "يرجى إدخال الرمز السري للعميل المكون من 4 أرقام لإتمام استبدال النقاط.",
+        "ERR_LOYALTY_PIN_RESET_FAILED": "تعذر تصفير الرمز السري للعميل.",
+        "ERR_CROSS_TENANT_REFERENCE": "مرجع غير مصرح به خارج نطاق المتجر.",
+        "ERR_NO_RECIPIENTS_SELECTED": "يرجى تحديد عميل واحد على الأقل لإرسال الإشعار.",
+        "ERR_LOYALTY_PORTAL_NOT_FOUND": "بوابة الولاء لهذا المتجر غير موجودة أو غير مفعّلة.",
+        "ERR_LOYALTY_DISABLED": "برنامج نقاط الولاء متوقف مؤقتاً لهذا المتجر.",
+        "ERR_LOYALTY_SYSTEM_DISABLED": "برنامج الولاء والمكافآت متوقف حالياً لهذا المتجر.",
+        "ERR_REWARDS_CATALOG_DISABLED": "كتالوج الهدايا والمكافآت متوقف حالياً لهذا المتجر.",
+        "ERR_INVALID_PHONE_NUMBER": "يرجى إدخال رقم هاتف عراقي صحيح يبدأ بـ 07.",
+        "ERR_LOYALTY_NAME_REQUIRED_FOR_JOIN": "أهلاً بك! يرجى كتابة اسمك لإصدار بطاقة الولاء الخاصة بك.",
+        "ERR_LOYALTY_PORTAL_JOIN_FAILED": "تعذر إصدار بطاقة الولاء حالياً، يرجى المحاولة مجدداً.",
+        "ERR_LOYALTY_SETTINGS_UPDATE_FAILED": "فشل حفظ إعدادات الولاء على الخادم.",
+        "ERR_INVALID_LOYALTY_CONFIG": "قيم إعدادات الولاء أو اللون غير صالحة.",
+        "ERR_NETWORK_ERROR": "تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت.",
         "ERR_INVALID_FILE_FORMAT": "صيغة الملف غير صالحة. يرجى رفع صورة JPG أو PNG أو WEBP أو ملف PDF.",
         "ERR_FILE_TOO_LARGE": "حجم الملف يتجاوز الحد الأقصى المسموح به (10 ميجابايت).",
         "ERR_AI_SCAN_UNAVAILABLE": "خدمة المسح الذكي غير متاحة حالياً، يرجى المحاولة لاحقاً أو إدخال الفاتورة يدوياً.",
@@ -2901,7 +2935,23 @@
     "addRealWarehouseModalTitle": "إضافة مخزن حقيقي مستقل",
     "realWarehouseNameLabel": "اسم المخزن الحقيقي",
     "realWarehouseNamePlaceholder": "مثال: المخزن المركزي — الكرخ",
-    "realWarehouseCodeLabel": "رمز المخزن (اختياري)"
+    "realWarehouseCodeLabel": "رمز المخزن (اختياري)",
+    "paymentAccountsBtn": "حسابات الدفع",
+    "paymentAccountsTitle": "حسابات استلام الدفع",
+    "paymentAccountsSubtitle": "كل طريقة دفع تُسجَّل في الحساب المربوط بها هنا فقط. الطريقة بلا حساب تُرفض عند البيع في هذا الفرع.",
+    "paymentAccountsCashLabel": "النقد",
+    "paymentAccountsCashHint": "يُضبط من تعديل الفرع ← الصندوق الافتراضي.",
+    "paymentAccountsCardLabel": "البطاقة المصرفية",
+    "paymentAccountsBankTransferLabel": "الحوالة البنكية",
+    "paymentAccountsZainCashLabel": "زين كاش",
+    "paymentAccountsQiCardLabel": "كي كارد",
+    "paymentAccountsNoneOption": "غير مربوط (تُرفض هذه الطريقة)",
+    "paymentAccountsNoEligible": "لا يوجد حساب مناسب. أنشئ حساباً من الخزينة أولاً.",
+    "paymentAccountsNotConfiguredBadge": "غير مربوط",
+    "paymentAccountsConfiguredCount": "مربوط {count} من {total}",
+    "paymentAccountsSavedToast": "تم حفظ حسابات الدفع للفرع",
+    "paymentAccountsSaveBtn": "حفظ",
+    "paymentAccountsCancelBtn": "إلغاء"
   },
   "stockTransfers": {
     "pageTitle": "المناقلات المخزنية بين الفروع",
@@ -3025,12 +3075,6 @@
     "sentSuccess": "تم إرسال وصل التجهيز #{num} إلى طابعة المخزن.",
     "printWarning": "تم تسجيل الفاتورة بنجاح، لكن تعذر طباعة وصل التجهيز تلقائياً.",
     "saveFailed": "تعذر حفظ إعدادات وصل التجهيز على الخادم."
-  },
-  "customers": {
-    "openExistingProfileBtn": "فتح ملف العميل الموجود",
-    "digitalPassLabel": "بطاقة الولاء",
-    "phoneOptionalHint": "(اختياري)",
-    "duplicateBannerHint": "يمكنك فتح ملف العميل المسجل مسبقاً لمراجعة كشف الحساب أو تحديث بياناته:"
   },
   "inventoryMovements": {
     "types": {

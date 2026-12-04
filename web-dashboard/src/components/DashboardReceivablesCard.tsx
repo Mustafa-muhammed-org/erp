@@ -1,5 +1,5 @@
 import React from 'react';
-import { CreditCard, Users, CalendarClock, ArrowLeft, ArrowUpRight, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { CreditCard, Users, CalendarClock, ArrowLeft, ArrowUpRight, CheckCircle2, AlertTriangle } from '@/components/shared/icons';
 import { getTranslation } from '../lib/i18n';
 import { useSettings } from '../context/settings-context';
 
@@ -32,26 +32,15 @@ export default function DashboardReceivablesCard({
 
   return (
     <div
-      className="bg-card border border-border rounded-2xl p-5 flex flex-col justify-between gap-4 h-full"
-      style={{ boxShadow: 'var(--shadow-card)' }}
+      className="rounded-2xl border border-border shadow-2xs bg-muted/60 p-5 flex flex-col justify-between gap-4 h-full dark:bg-muted/50"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border border-border bg-muted"
-            style={{ color: 'var(--primary)' }}
-          >
-            <CreditCard size={18} />
-          </div>
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-foreground m-0 truncate">
-              {t('ui.receivables.title')}
-            </h3>
-            <p className="text-xs text-muted-foreground m-0 mt-0.5 truncate">
-              {t('ui.receivables.subtitle')}
-            </p>
-          </div>
+        <div className="flex items-center gap-2 min-w-0">
+          <CreditCard size={16} className="shrink-0 text-primary dark:text-indigo-300" />
+          <h3 className="text-[13px] font-bold text-foreground m-0 truncate">
+            {t('ui.receivables.title')}
+          </h3>
         </div>
       </div>
 
@@ -61,8 +50,7 @@ export default function DashboardReceivablesCard({
         <button
           type="button"
           onClick={onNavigateCustomers}
-          className="w-full text-start p-3.5 rounded-xl border border-border bg-muted/40 hover:bg-muted transition-colors cursor-pointer flex items-center justify-between gap-3"
-          style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 45%, transparent)' }}
+          className="w-full text-start p-3.5 rounded-xl bg-card/80 hover:bg-card transition-colors cursor-pointer flex items-center justify-between gap-3"
         >
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -92,8 +80,7 @@ export default function DashboardReceivablesCard({
           <button
             type="button"
             onClick={onNavigateInstallments}
-            className="w-full text-start p-3.5 rounded-xl border border-border bg-muted/40 hover:bg-muted transition-colors cursor-pointer flex items-center justify-between gap-3"
-            style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 45%, transparent)' }}
+            className="w-full text-start p-3.5 rounded-xl bg-card/80 hover:bg-card transition-colors cursor-pointer flex items-center justify-between gap-3"
           >
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -142,11 +129,11 @@ export default function DashboardReceivablesCard({
       </div>
 
       {/* Footer Quick Links */}
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
+      <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={onNavigateCustomers}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card/80 hover:bg-card text-xs font-semibold text-foreground transition-colors cursor-pointer"
         >
           <span>{t('ui.receivables.manageCustomersBtn')}</span>
           {isAr ? <ArrowLeft size={13} /> : <ArrowUpRight size={13} />}
@@ -156,7 +143,7 @@ export default function DashboardReceivablesCard({
           <button
             type="button"
             onClick={onNavigateInstallments}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card/80 hover:bg-card text-xs font-semibold text-foreground transition-colors cursor-pointer"
           >
             <span>{t('ui.receivables.manageInstallmentsBtn')}</span>
             {isAr ? <ArrowLeft size={13} /> : <ArrowUpRight size={13} />}

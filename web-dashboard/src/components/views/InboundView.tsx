@@ -14,7 +14,7 @@ import {
   FileText,
   Building2,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Warehouse } from '../../types/warehouse';
 import { usePermissions } from '../../hooks/usePermissions';
 import { getTranslation } from '../../lib/i18n';

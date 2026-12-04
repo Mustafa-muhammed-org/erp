@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Loader2, ShieldAlert, TrendingUp } from 'lucide-react';
+import { Building2, Loader2, ShieldAlert, TrendingUp } from '@/components/shared/icons';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { formatLatinNumber } from '../../lib/formatters';
 import { getTranslation } from '../../lib/i18n';
@@ -110,31 +110,24 @@ export const BranchComparisonPanel: React.FC<BranchComparisonPanelProps> = ({
   }
 
   return (
-    <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
+    <div className="rounded-2xl border border-border shadow-2xs bg-muted/60 p-5 space-y-4 dark:bg-muted/50">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <TrendingUp size={16} />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-foreground m-0">
-              {getTranslation(lang, 'branches.comparisonTitle')}
-            </h3>
-            <p className="text-xs text-muted-foreground m-0">
-              {getTranslation(lang, 'branches.comparisonSubtitle')}
-            </p>
-          </div>
+        <div className="flex items-center gap-2">
+          <TrendingUp size={16} className="shrink-0 text-primary dark:text-indigo-300" />
+          <h3 className="text-[13px] font-bold text-foreground m-0">
+            {getTranslation(lang, 'branches.comparisonTitle')}
+          </h3>
         </div>
 
         {data && (
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <div className="px-3 py-1.5 rounded-lg bg-muted/50 border border-border font-semibold">
+            <div className="px-3 py-1.5 rounded-lg bg-card/80 font-semibold">
               <span className="text-muted-foreground">{getTranslation(lang, 'branches.consolidatedRevenueLabel')}: </span>
               <span className="font-extrabold text-foreground tabular-nums">
                 {formatMoney(data.consolidatedRevenue)}
               </span>
             </div>
-            <div className="px-3 py-1.5 rounded-lg bg-muted/50 border border-border font-semibold">
+            <div className="px-3 py-1.5 rounded-lg bg-card/80 font-semibold">
               <span className="text-muted-foreground">{getTranslation(lang, 'branches.consolidatedTreasuryLabel')}: </span>
               <span className="font-extrabold text-foreground tabular-nums">
                 {formatMoney(data.consolidatedTreasuryBalance)}
@@ -158,7 +151,7 @@ export const BranchComparisonPanel: React.FC<BranchComparisonPanelProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-xs border-collapse">
             <thead>
-              <tr className="border-b border-border text-muted-foreground">
+              <tr className="text-muted-foreground">
                 <th className="py-2.5 px-3 text-start font-bold">{getTranslation(lang, 'branches.colBranch')}</th>
                 <th className="py-2.5 px-3 text-start font-bold">{getTranslation(lang, 'branches.colInvoices')}</th>
                 <th className="py-2.5 px-3 text-start font-bold">{getTranslation(lang, 'branches.colRevenue')}</th>
@@ -177,13 +170,13 @@ export const BranchComparisonPanel: React.FC<BranchComparisonPanelProps> = ({
                     key={row.branchId}
                     onClick={() => switchBranch(row.branchId)}
                     className={`cursor-pointer transition-colors ${
-                      isSelected ? 'bg-primary/5' : 'hover:bg-muted/40'
+                      isSelected ? 'bg-primary/[0.07]' : 'hover:bg-card/70'
                     }`}
                   >
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2">
                         <Building2 size={14} className={isSelected ? 'text-primary' : 'text-muted-foreground'} />
-                        <span className="px-1.5 py-0.5 rounded bg-muted font-mono text-[10px] font-bold" dir="ltr">
+                        <span className="px-1.5 py-0.5 rounded bg-card font-mono text-[10px] font-bold" dir="ltr">
                           {row.code}
                         </span>
                         <span className="font-bold text-foreground" dir="auto">

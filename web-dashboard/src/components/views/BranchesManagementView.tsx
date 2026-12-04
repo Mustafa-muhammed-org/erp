@@ -13,9 +13,13 @@ import {
   ShieldAlert,
   Users,
   Vault,
+  Wallet,
   Warehouse as WarehouseIcon,
   X,
-} from 'lucide-react';
+} from '@/components/shared/icons';
+import BranchPaymentAccountsDialog, {
+  PaymentAccountOption,
+} from '../branches/BranchPaymentAccountsDialog';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { formatLatinNumber } from '../../lib/formatters';
 import { getTranslation } from '../../lib/i18n';
@@ -54,13 +58,6 @@ interface SimpleWarehouseOption {
   isActive?: boolean;
 }
 
-interface SimpleCashBoxOption {
-  id: string;
-  code: string;
-  name: string;
-  currency: string;
-  branchId?: string | null;
-}
 
 interface SimpleStaffOption {
   id: string;
@@ -87,7 +84,7 @@ export default function BranchesManagementView({
   const [branches, setBranches] = useState<BranchRecord[]>([]);
   const [quota, setQuota] = useState<BranchPlanQuota | null>(null);
   const [warehouses, setWarehouses] = useState<SimpleWarehouseOption[]>([]);
-  const [cashBoxes, setCashBoxes] = useState<SimpleCashBoxOption[]>([]);
+  const [cashBoxes, setCashBoxes] = useState<PaymentAccountOption[]>([]);
   const [staffList, setStaffList] = useState<SimpleStaffOption[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -126,6 +123,9 @@ export default function BranchesManagementView({
   const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(false);
   const [isSavingUsers, setIsSavingUsers] = useState<boolean>(false);
   const [assignError, setAssignError] = useState<string | null>(null);
+
+  // Payment Accounts Dialog State
+  const [paymentAccountsBranch, setPaymentAccountsBranch] = useState<BranchRecord | null>(null);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -178,6 +178,8 @@ export default function BranchesManagementView({
               name: String(cb.name || cb.code || ''),
               currency: String(cb.currency || 'IQD'),
               branchId: cb.branchId ? String(cb.branchId) : null,
+              accountType: String(cb.accountType || ''),
+              isActive: cb.isActive !== false,
             }))
           );
         }
@@ -654,6 +656,37 @@ export default function BranchesManagementView({
 
                   <button
                     type="button"
+                    onClick={() => setPaymentAccountsBranch(branch)}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-semibold text-foreground transition-colors"
+                  >
+                    <Wallet size={13} />
+                    <span>{getTranslation(lang, 'branches.paymentAccountsBtn')}</span>
+                    {(() => {
+                      const linked = [
+                        branch.cardAccountId,
+                        branch.bankTransferAccountId,
+                        branch.zainCashAccountId,
+                        branch.qiCardAccountId,
+                      ].filter(Boolean).length;
+                      return (
+                        <span
+                          className={`inline-flex items-center px-1.5 rounded-full text-[10px] font-bold tabular-nums border ${
+                            linked === 0
+                              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                              : 'bg-primary/10 text-primary border-primary/20'
+                          }`}
+                          title={getTranslation(lang, 'branches.paymentAccountsConfiguredCount')
+                            .replace('{count}', formatLatinNumber(linked))
+                            .replace('{total}', formatLatinNumber(4))}
+                        >
+                          {formatLatinNumber(linked)}/{formatLatinNumber(4)}
+                        </span>
+                      );
+                    })()}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => openEditModal(branch)}
                     className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-semibold text-foreground transition-colors"
                   >
@@ -808,6 +841,32 @@ export default function BranchesManagementView({
             </div>
           )}
         </div>
+      )}
+
+      {/* Branch Payment Accounts Dialog */}
+      {paymentAccountsBranch && (
+        <BranchPaymentAccountsDialog
+          lang={lang}
+          branch={paymentAccountsBranch}
+          accounts={cashBoxes}
+          onClose={() => setPaymentAccountsBranch(null)}
+          onSaved={(saved) => {
+            setBranches((prev) =>
+              prev.map((b) =>
+                b.id === saved.branchId
+                  ? {
+                      ...b,
+                      cardAccountId: saved.cardAccountId,
+                      bankTransferAccountId: saved.bankTransferAccountId,
+                      zainCashAccountId: saved.zainCashAccountId,
+                      qiCardAccountId: saved.qiCardAccountId,
+                    }
+                  : b
+              )
+            );
+            setPaymentAccountsBranch(null);
+          }}
+        />
       )}
 
       {/* Create / Edit Branch Modal */}

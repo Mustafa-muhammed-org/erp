@@ -28,7 +28,7 @@ import {
   Ticket,
   UserPlus,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import QrCodeSvg from '../QrCodeSvg';
 import BarcodeSvg from '../BarcodeSvg';
 import { ModalBackdropPortal } from '../ui/dialog';

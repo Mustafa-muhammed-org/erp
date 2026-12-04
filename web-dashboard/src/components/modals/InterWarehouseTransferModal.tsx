@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, ArrowLeftRight, CheckCircle2, AlertCircle, Info, Barcode, Loader2, ChevronDown } from 'lucide-react';
+import { X, ArrowLeftRight, CheckCircle2, AlertCircle, Info, Barcode, Loader2, ChevronDown } from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { getStoredWarehouses, getStoredProductSerials, saveStoredProductSerials } from '../../services/storageService';
 import { getAuthToken, isUuid } from '../../services/purchasesService';

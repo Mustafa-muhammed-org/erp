@@ -17,7 +17,7 @@ import {
   MessageCircle,
   RotateCcw,
   Pencil
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { SalesInvoice, Product } from '../../types/warehouse';
 import { Button } from '../ui/button';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
@@ -31,6 +31,14 @@ import { ActiveShift, getStoredActiveShift, getStoredAuthSession } from '../../s
 import { formatActiveShiftLabel } from '../../lib/salesWarehouseUtils';
 import { formatInvoiceWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
 import { toast } from 'sonner';
+import { LayoutGroup, motion } from 'motion/react';
+import PageHero, { LeadPanel } from '@/components/shared/PageHero';
+import { heroPrimaryButton } from '@/components/shared/page-hero-styles';
+import KpiCard from '@/components/dashboard/KpiCard';
+import { formatLatinNumber, formatLatinPercent } from '@/lib/formatters';
+import { cn } from '@/lib/utils';
+
+const glideSpring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const;
 
 interface ReturnableInvoiceItem {
   itemId: string;
@@ -71,6 +79,7 @@ export default function SalesInvoicesView({
   const { settings, formatMoney } = useSettings();
   const { activeBranchId } = useBranch();
   const gt = (key: string, fallback?: string) => getTranslation(lang, `ui.invoiceShiftGate.${key}`, fallback);
+  const sv = (key: string) => getTranslation(lang, `ui.salesInvoicesView.${key}`);
 
   const handleShareInvoiceWhatsApp = (inv: SalesInvoice, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -216,6 +225,13 @@ export default function SalesInvoicesView({
   const pendingCount = invoices.filter(inv => inv.status === 'pending').length;
   const creditCount = invoices.filter(inv => inv.status === 'credit').length;
   const outstandingAmount = invoices.filter(inv => inv.status !== 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
+  const collectedRatio = totalRevenue > 0 ? paidAmount / totalRevenue : null;
+  const statusTabs: { id: 'ALL' | 'PAID' | 'PENDING' | 'CREDIT'; label: string; count: number; activeText: string }[] = [
+    { id: 'ALL', label: isAr ? 'الكل' : 'All', count: invoices.length, activeText: 'text-foreground' },
+    { id: 'PAID', label: isAr ? 'مسددة' : 'Paid', count: paidCount, activeText: 'text-emerald-600 dark:text-emerald-400' },
+    { id: 'PENDING', label: isAr ? 'معلقة' : 'Pending', count: pendingCount, activeText: 'text-amber-600 dark:text-amber-400' },
+    { id: 'CREDIT', label: isAr ? 'آجل / ذمم' : 'Credit', count: creditCount, activeText: 'text-amber-600 dark:text-amber-400' },
+  ];
 
   const filtered = invoices.filter(inv => {
     const term = searchTerm.toLowerCase().trim();
@@ -255,116 +271,117 @@ export default function SalesInvoicesView({
 
   return (
     <div className="view-content-wrapper fade-in" dir={isAr ? 'rtl' : 'ltr'}>
-      {/* Top Header Bar */}
-      <div className="view-header-bar flex items-center justify-between mb-5">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <FileText className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="view-title text-xl font-bold m-0 leading-tight">
-                {isAr ? 'فواتير المبيعات' : 'Sales Invoices'}
-              </h2>
-              {isShiftActive && activeShift ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  <Unlock size={11} />
-                  <span>{gt('activeShiftLinkedBadge').replace('{shiftId}', formatActiveShiftLabel(activeShift))}</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25">
-                  <Lock size={11} />
-                  <span>{gt('noActiveShiftBadge')}</span>
-                </span>
-              )}
-            </div>
-            <p className="view-subtitle text-xs text-muted-foreground m-0 mt-0.5">
-              {isAr ? 'سجل العمليات المفوترة، التحصيل النقدي، وإدارة الذمم المدينة' : 'Issued invoices register, cash receipts, and customer receivables'}
-            </p>
-          </div>
-        </div>
-
-        <div className="view-header-actions">
-          {hasPermission('sales.invoices.create') && (
-            <Button
-              type="button"
-              onClick={handleCreateClick}
-              className="h-10 px-4 text-sm font-medium bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 flex items-center gap-2"
-            >
-              <Plus size={16} />
-              <span>{isAr ? 'إنشاء فاتورة جديدة' : 'New Invoice'}</span>
-            </Button>
-          )}
-        </div>
-
-      </div>
-
-      {/* Top KPI Metrics Row */}
-      <div className="inventory-kpi-row grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
-        <div className="inv-kpi-card bg-card border border-border p-4 rounded-xl shadow-xs">
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label text-xs font-semibold text-muted-foreground">{isAr ? 'إجمالي المبيعات المفوترة' : 'Total Revenue'}</span>
-            <div className="inv-kpi-val-row mt-1">
-              <span className="inv-kpi-val text-xl font-extrabold text-foreground font-mono">
-                {formatMoney(totalRevenue)}
+      {/* Page header (title, shift), then total and collection beside the status tiles */}
+      <PageHero
+        className="mb-5"
+        icon={FileText}
+        title={isAr ? 'فواتير المبيعات' : 'Sales Invoices'}
+        subtitle={isAr ? 'سجل العمليات المفوترة، التحصيل النقدي، وإدارة الذمم المدينة' : 'Issued invoices register, cash receipts, and customer receivables'}
+        actions={
+          <>
+            {hasPermission('sales.invoices.create') && (
+              <button type="button" className={heroPrimaryButton} onClick={handleCreateClick}>
+                <Plus size={15} />
+                <span>{isAr ? 'إنشاء فاتورة جديدة' : 'New Invoice'}</span>
+              </button>
+            )}
+            {isShiftActive && activeShift ? (
+              <span className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-500/25 dark:text-emerald-300">
+                <Unlock size={13} />
+                <span>{gt('activeShiftLinkedBadge').replace('{shiftId}', formatActiveShiftLabel(activeShift))}</span>
               </span>
-            </div>
-            <span className="inv-kpi-sub text-xs text-muted-foreground">{isAr ? 'إجمالي المبيعات الصادرة' : 'Gross revenue'}</span>
-          </div>
-        </div>
+            ) : (
+              <span className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-500/10 px-3 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-500/30 dark:text-amber-200">
+                <Lock size={13} />
+                <span>{gt('noActiveShiftBadge')}</span>
+              </span>
+            )}
+          </>
+        }
+      />
 
-        <div 
-          className="inv-kpi-card bg-card border border-border p-4 rounded-xl shadow-xs cursor-pointer hover:border-primary/50 transition-colors" 
+      <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <LeadPanel className="md:col-span-2 xl:col-span-6">
+          <div className="mt-auto space-y-4">
+            <div>
+              <span className="text-xs font-semibold text-indigo-100">{isAr ? 'إجمالي المبيعات المفوترة' : 'Total Revenue'}</span>
+              <div className="mt-1.5 flex flex-wrap items-end gap-x-3 gap-y-2">
+                <span dir="ltr" className="text-[2rem] font-black leading-none tracking-[-0.04em] tabular-nums sm:text-[2.5rem]">
+                  {formatMoney(totalRevenue)}
+                </span>
+                <span className="mb-1 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ring-white/20">
+                  <Layers size={12} />
+                  <bdi dir="ltr">{formatLatinNumber(invoices.length)}</bdi>
+                  <span>{isAr ? 'عملية' : 'total'}</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Collection: share of invoiced value already paid. Width is capped for geometry only; the label prints the true ratio. */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-100">
+                <span>{sv('collectionRate')}</span>
+                <span dir="ltr" className="text-xs font-bold text-white tabular-nums">
+                  {collectedRatio === null ? '—' : formatLatinPercent(collectedRatio * 100, 0)}
+                </span>
+              </div>
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/15" aria-hidden>
+                <span
+                  className="h-full rounded-full bg-white transition-[width] duration-500 ease-out-quint"
+                  style={{ width: `${collectedRatio === null ? 0 : Math.min(Math.max(collectedRatio, 0), 1) * 100}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-indigo-100">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-white" aria-hidden />
+                  <bdi dir="ltr" className="font-bold text-white">{formatMoney(paidAmount)}</bdi>
+                  <span>{isAr ? 'متحصلات' : 'collected'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-white/30" aria-hidden />
+                  <bdi dir="ltr" className="font-bold text-white">{formatMoney(outstandingAmount)}</bdi>
+                  <span>{isAr ? 'مستحقات معلقة' : 'due'}</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </LeadPanel>
+
+        <KpiCard
+          className="xl:col-span-3"
+          icon={CheckCircle2}
+          tone="emerald"
+          label={isAr ? 'فواتير مسددة بالكامل' : 'Paid Invoices'}
+          value={formatLatinNumber(paidCount)}
+          unit={isAr ? 'فاتورة' : 'invoices'}
+          valueClassName="text-emerald-600 dark:text-emerald-400"
+          selected={statusFilter === 'PAID'}
           onClick={() => setStatusFilter(statusFilter === 'PAID' ? 'ALL' : 'PAID')}
-        >
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label text-xs font-semibold text-muted-foreground">{isAr ? 'فواتير مسددة بالكامل' : 'Paid Invoices'}</span>
-            <div className="inv-kpi-val-row mt-1 flex items-baseline gap-1.5">
-              <span className="inv-kpi-val text-xl font-extrabold text-emerald-600 font-mono">{paidCount}</span>
-              <span className="text-xs text-muted-foreground font-medium">{isAr ? 'فاتورة' : 'invoices'}</span>
-            </div>
-            <span className="inv-kpi-sub text-xs text-muted-foreground">
-              ({formatMoney(paidAmount)} {isAr ? 'متحصلات' : 'collected'})
-            </span>
-          </div>
-        </div>
+          footer={<span><bdi dir="ltr">{formatMoney(paidAmount)}</bdi> {isAr ? 'متحصلات' : 'collected'}</span>}
+        />
 
-        <div 
-          className="inv-kpi-card bg-card border border-border p-4 rounded-xl shadow-xs cursor-pointer hover:border-primary/50 transition-colors" 
+        <KpiCard
+          className="xl:col-span-3"
+          icon={Clock}
+          tone="amber"
+          label={isAr ? 'فواتير آجلة وذمم' : 'Pending Receivables'}
+          value={formatLatinNumber(pendingCount + creditCount)}
+          unit={isAr ? 'فاتورة' : 'invoices'}
+          valueClassName="text-amber-600 dark:text-amber-400"
+          selected={statusFilter === 'CREDIT'}
           onClick={() => setStatusFilter(statusFilter === 'CREDIT' ? 'ALL' : 'CREDIT')}
-        >
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label text-xs font-semibold text-muted-foreground">{isAr ? 'فواتير آجلة وذمم' : 'Pending Receivables'}</span>
-            <div className="inv-kpi-val-row mt-1 flex items-baseline gap-1.5">
-              <span className="inv-kpi-val text-xl font-extrabold text-amber-500 font-mono">{pendingCount + creditCount}</span>
-              <span className="text-xs text-muted-foreground font-medium">{isAr ? 'فاتورة' : 'invoices'}</span>
-            </div>
-            <span className="inv-kpi-sub text-xs text-muted-foreground">
-              ({formatMoney(outstandingAmount)} {isAr ? 'مستحقات معلقة' : 'due'})
-            </span>
-          </div>
-        </div>
-
-        <div className="inv-kpi-card bg-card border border-border p-4 rounded-xl shadow-xs">
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label text-xs font-semibold text-muted-foreground">{isAr ? 'عدد العمليات الصادرة' : 'Issued Invoices'}</span>
-            <div className="inv-kpi-val-row mt-1 flex items-baseline gap-1.5">
-              <span className="inv-kpi-val text-xl font-extrabold text-foreground font-mono">{invoices.length}</span>
-              <span className="text-xs text-muted-foreground font-medium">{isAr ? 'عملية' : 'total'}</span>
-            </div>
-            <span className="inv-kpi-sub text-xs text-muted-foreground">{isAr ? 'سجل العمليات المعتمد' : 'approved operations'}</span>
-          </div>
-        </div>
+          footer={<span><bdi dir="ltr">{formatMoney(outstandingAmount)}</bdi> {isAr ? 'مستحقات معلقة' : 'due'}</span>}
+        />
       </div>
 
       {/* Filter & Search Panel */}
-      <div className="inventory-filter-panel mb-4 p-3 bg-card border border-border rounded-xl">
+      <div className="inventory-filter-panel mb-4 rounded-2xl border border-border bg-muted/60 p-3 shadow-2xs dark:bg-muted/50">
         <div className="inventory-search-row flex flex-wrap items-center justify-between gap-3">
           <div className="inventory-search-input-box relative flex-1 min-w-[280px]">
             <Search size={16} className="absolute start-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <input 
               type="text" 
-              className="h-10 w-full rounded-lg border border-border/80 bg-background ps-9 pe-8 text-sm text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-xs"
+              className="h-10 w-full rounded-xl border border-border/80 bg-background ps-9 pe-8 text-sm text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-xs"
               placeholder={isAr ? 'ابحث برقم الفاتورة، اسم العميل، الهاتف، أو المستودع...' : 'Search by invoice number, customer name, phone, or warehouse...'}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -381,46 +398,48 @@ export default function SalesInvoicesView({
             )}
           </div>
 
-          {/* Status Filter Tabs */}
-          <div className="inventory-status-tabs flex items-center gap-1.5 bg-muted/60 p-1 rounded-lg border border-border/60">
-            <button 
-              type="button" 
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${statusFilter === 'ALL' ? 'bg-card text-foreground shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
-              onClick={() => setStatusFilter('ALL')}
+          {/* Status filter: one sliding pill marks the active status */}
+          <LayoutGroup id="sales-invoices-status">
+            <div
+              role="radiogroup"
+              aria-label={sv('statusFilterLabel')}
+              className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-border/60 bg-muted/60 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
-              <span>{isAr ? 'الكل' : 'All'}</span>
-              <span className="ms-1.5 text-[11px] opacity-75">({invoices.length})</span>
-            </button>
-            <button 
-              type="button" 
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${statusFilter === 'PAID' ? 'bg-card text-emerald-600 shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
-              onClick={() => setStatusFilter('PAID')}
-            >
-              <span>{isAr ? 'مسددة' : 'Paid'}</span>
-              <span className="ms-1.5 text-[11px] opacity-75">({paidCount})</span>
-            </button>
-            <button 
-              type="button" 
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${statusFilter === 'PENDING' ? 'bg-card text-amber-600 shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
-              onClick={() => setStatusFilter('PENDING')}
-            >
-              <span>{isAr ? 'معلقة' : 'Pending'}</span>
-              <span className="ms-1.5 text-[11px] opacity-75">({pendingCount})</span>
-            </button>
-            <button 
-              type="button" 
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${statusFilter === 'CREDIT' ? 'bg-card text-amber-600 shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
-              onClick={() => setStatusFilter('CREDIT')}
-            >
-              <span>{isAr ? 'آجل / ذمم' : 'Credit'}</span>
-              <span className="ms-1.5 text-[11px] opacity-75">({creditCount})</span>
-            </button>
-          </div>
+              {statusTabs.map(tab => {
+                const active = statusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={cn(
+                      'relative inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border-0 bg-transparent px-3 text-xs font-semibold transition-colors duration-150',
+                      active ? tab.activeText : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="sales-invoices-status-pill"
+                        transition={glideSpring}
+                        className="absolute inset-0 -z-0 rounded-xl bg-card shadow-xs ring-1 ring-border/60"
+                      />
+                    )}
+                    <span className="relative">{tab.label}</span>
+                    <span className="relative rounded-full bg-foreground/5 px-1.5 text-[10px] font-bold tabular-nums dark:bg-white/10">
+                      {formatLatinNumber(tab.count)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </LayoutGroup>
         </div>
       </div>
 
       {/* Invoices Master Table */}
-      <div className="inventory-table-card bg-card border border-border rounded-2xl shadow-xs overflow-hidden">
+      <div className="inventory-table-card overflow-hidden rounded-2xl border border-border bg-card shadow-2xs">
         <div className="table-responsive-wrapper overflow-x-auto">
           <table className="inventory-master-table w-full text-sm text-start">
             <thead>

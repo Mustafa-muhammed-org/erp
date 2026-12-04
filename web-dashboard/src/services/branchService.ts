@@ -1,4 +1,4 @@
-import { getTenantAuthHeaders } from '../lib/api-client';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 import { BranchSummaryOption } from '../types/rbac';
 import { getTranslation } from '../lib/i18n';
 
@@ -13,6 +13,10 @@ export interface BranchRecord {
   defaultWarehouseName?: string | null;
   defaultCashBoxId?: string | null;
   defaultCashBoxName?: string | null;
+  cardAccountId?: string | null;
+  bankTransferAccountId?: string | null;
+  zainCashAccountId?: string | null;
+  qiCardAccountId?: string | null;
   isMainBranch: boolean;
   allowLinkedWarehouseSales?: boolean;
   internalWarehouseId?: string | null;
@@ -53,6 +57,19 @@ export interface UpsertBranchPayload {
   createDefaultCashBox?: boolean;
   allowLinkedWarehouseSales?: boolean;
   linkedWarehouseIds?: string[];
+}
+
+/** Treasury accounts that receive non-cash sale payments in a branch. Null means not configured. */
+export interface BranchPaymentAccountsPayload {
+  cardAccountId: string | null;
+  bankTransferAccountId: string | null;
+  zainCashAccountId: string | null;
+  qiCardAccountId: string | null;
+}
+
+export interface BranchPaymentAccountsResult extends BranchPaymentAccountsPayload {
+  branchId: string;
+  cashAccountId: string | null;
 }
 
 export interface StockTransferItemDto {
@@ -157,6 +174,7 @@ export function formatBranchErrorMessage(err: unknown, lang: 'ar' | 'en'): strin
 
   const lookupKeys = [
     `errors.ERR.BRANCH.${code}`,
+    `errors.ERR.PAYMENT.${code}`,
     `errors.ERR.SUBSCRIPTION.${code}`,
     `errors.ERR.INVENTORY.${code}`,
     `errors.ERR.AUTH.${code}`,
@@ -218,6 +236,24 @@ export async function updateBranch(id: string, payload: UpsertBranchPayload): Pr
   const updated = await parseApiEnvelope<BranchRecord>(res);
   window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
   return updated;
+}
+
+export async function setBranchPaymentAccounts(
+  id: string,
+  payload: BranchPaymentAccountsPayload
+): Promise<BranchPaymentAccountsResult> {
+  const token = getStoredJwtToken();
+  const res = await fetch(`/api/branches/${id}/payment-accounts`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+  const saved = await parseApiEnvelope<BranchPaymentAccountsResult>(res);
+  window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
+  return saved;
 }
 
 export async function toggleBranchStatus(id: string, isActive?: boolean): Promise<BranchRecord> {

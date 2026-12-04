@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, Send, Bot, User, Trash2, ArrowRight, Loader2, Lightbulb, Copy, Check, TrendingUp, Package, AlertTriangle, DollarSign, Activity, Users } from 'lucide-react';
+import { X, Send, Bot, User, Trash2, ArrowRight, Loader2, Lightbulb, Copy, Check, TrendingUp, Package, AlertTriangle, DollarSign, Activity, Users } from '@/components/shared/icons';
 import { Product, SalesInvoice } from '../types/warehouse';
 import { askGeminiWarehouseCopilot, ChatMessage } from '../lib/gemini';
 import { askExecutiveCopilot } from '../services/aiService';

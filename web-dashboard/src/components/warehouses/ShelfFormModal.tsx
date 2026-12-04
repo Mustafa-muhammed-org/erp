@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { RefreshCw, X } from 'lucide-react';
+import { RefreshCw, X } from '@/components/shared/icons';
 import { getTranslation } from '../../lib/i18n';
 import { RackBayItem, ShelfFormError, ShelfFormValues, ShelfStatus } from './shelfTypes';
 

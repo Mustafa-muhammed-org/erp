@@ -10,7 +10,7 @@ import {
   Globe,
   Sun,
   Moon
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { UserProfile } from '../types/rbac';
 import { getTranslation } from '../lib/i18n';
 

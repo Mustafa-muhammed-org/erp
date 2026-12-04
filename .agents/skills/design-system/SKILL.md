@@ -147,19 +147,15 @@ Recurring patterns (build them once as components):
 
 `class="dark"` on `<html>` (Tailwind `darkMode: 'class'`), with a light/dark/system choice. Every new surface, border, chip and chart must be checked in both. Dark surfaces use the tokens above, not `bg-black` / `bg-gray-900`.
 
-## 11. Applying this to the ERP (current gap and migration)
+## 11. Applying this to the ERP (current state and migration)
 
-Current ERP dashboard: Tailwind 3 with the **same token names** (`--background`, `--primary`, `--card`, `--sidebar-*` in `web-dashboard/src/index.css`, mapped in `web-dashboard/tailwind.config.ts`) but different values: primary `#4f46e5` (Tailwind indigo, not brand indigo), slate neutrals, `lucide-react` icons, no shadcn/Radix, no motion library. **Font is already done:** Thmanyah Sans is self-hosted from `web-dashboard/src/assets/fonts/` through `src/fonts.css` (imported first in `src/main.tsx`) and is the `sans` family. JetBrains Mono, loaded from Google Fonts, is still the `mono` family and is used in `App.css` and in inline `fontFamily: 'monospace'` styles; moving those to Thmanyah Sans is a separate step.
+Done (stage 1, 2026-12-04):
+- **Tokens:** `web-dashboard/src/index.css` holds the §2 values (light and dark), `--canvas-gradient`, `--sidebar-gradient`, chart ramp. `tailwind.config.ts` maps every token through a `token()` helper that applies opacity with `color-mix`, so `bg-primary/10`, `border-border/60` etc. generate CSS (before this they silently produced nothing). `indigo` and `blue` are the brand scale, `slate` is zinc, `mono` is Thmanyah Sans. `App.css` neutrals were moved from slate to zinc hex values; they are still hex, not tokens.
+- **Icons:** `@hugeicons/react` + `@hugeicons/core-free-icons`. All screens import from `@/components/shared/icons` (Hugeicons behind lucide-style names, size 16, stroke 1.8). Need a new icon? Add a name to that file. `lucide-react` is still in `package.json` but no file imports it.
+- **Components:** `cn()` in `src/lib/utils.ts`; `ui/button.tsx` (cva, Inbex variants, `buttonVariants` in `ui/button-variants.ts`), `ui/tooltip.tsx` (Radix, ported from Inbex). `ui/input`, `textarea`, `select`, `dialog` keep their own behavior (autofill and digit handling) with Inbex styling. Radix dialog/dropdown/popover/tabs and `motion` are installed.
+- **Shell:** `components/layout/AppSidebar.tsx` is a brand-gradient icon rail (one tile per module, a white active tile that glides with `motion` layoutId) plus a module panel listing the selected module's pages. The header is a floating glass bar in the content column (`.app-shell` / `.app-column` in `App.css`).
 
-Migration is a series of separate, confirmed tasks, in this order. Each one is verified with screenshots in light/dark × Arabic/English next to the matching Inbex screen:
-
-1. **Tokens:** replace the token values in `src/index.css` with §2 (light and dark), and add the brand `indigo` scale plus `--canvas-gradient`/`--sidebar-gradient`. This changes only how things look; no layout edits. (The font part of this step is done; only the `mono` family is left.)
-2. **Icons:** add `@hugeicons/react` and `@hugeicons/core-free-icons`, copy Inbex `HugeiconsAdapter.tsx`, and point existing `lucide-react` imports at the adapter (alias or import change) so every icon switches at once; extend the adapter for any missing names.
-3. **Components:** add `@radix-ui/*`, `class-variance-authority`, `clsx`, `tailwind-merge`, a `cn()` helper and the `@/` path alias; copy the needed `components/ui/*` files from Inbex unchanged.
-4. **Shell:** rail + header + canvas as in §8.
-5. **Screens:** convert screen by screen when they are touched for other reasons or in planned UI passes; never mass-restyle unrelated screens inside a feature change.
-
-New dependencies in steps 2–3 need the owner's approval (rule 22 in `AGENTS.md`).
+Next (separate, confirmed tasks): screens one by one (dashboard home, POS, inventory first), replacing raw controls with the shared components and remaining hex colors in `App.css` with tokens; the inline `fontFamily: 'monospace'` styles in label/barcode printing screens.
 
 ## 12. Other surfaces
 

@@ -15,7 +15,7 @@ import {
   Wallet,
   AlertTriangle,
   PackageX
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { apiClient } from '../../lib/api-client';

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Printer, Barcode, CheckCircle2, Copy } from 'lucide-react';
+import { X, Printer, Barcode, CheckCircle2, Copy } from '@/components/shared/icons';
 import { PurchaseInvoiceItem } from '../../types/purchases';
 import BarcodeSvg from '../BarcodeSvg';
 import { ModalBackdropPortal } from '../ui/dialog';

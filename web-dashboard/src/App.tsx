@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   LayoutGrid,
   Package,
-  Warehouse as WarehouseIcon,
   ArrowDownToLine,
   ArrowUpFromLine,
   Calculator,
@@ -16,8 +15,8 @@ import {
   ChevronRight,
   AlertTriangle,
   Send,
-  Boxes,
   Globe,
+  Menu,
   Plus,
   CheckCircle2,
   LogOut,
@@ -29,7 +28,6 @@ import {
   EyeOff,
   Copy,
   Check,
-  ShoppingCart,
   ArrowLeftRight,
   Truck,
   Clock,
@@ -47,7 +45,7 @@ import {
   Building2,
   TrendingUp,
   Command
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { SettingsProvider, useSettings } from './context/settings-context';
 import { getTranslation } from './lib/i18n';
 import { toLatinDigits, formatLatinNumber } from './lib/formatters';
@@ -130,6 +128,9 @@ import BranchesManagementView from './components/views/BranchesManagementView';
 import { BranchProvider, useBranch } from './context/BranchContext';
 import { BranchSwitcher } from './components/layout/BranchSwitcher';
 import { BranchComparisonPanel } from './components/dashboard/BranchComparisonPanel';
+import DashboardScopeBar from './components/dashboard/DashboardScopeBar';
+import KpiCard from './components/dashboard/KpiCard';
+import { MarginRing, SplitBar } from './components/dashboard/KpiVisuals';
 import PosTerminalView from './components/views/PosTerminalView';
 import ShiftsView from './components/views/ShiftsView';
 import ReturnsWarrantyView from './components/views/ReturnsWarrantyView';
@@ -717,6 +718,9 @@ function DashboardApp() {
     }
   });
 
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
+  const closeMobileNav = useCallback(() => setIsMobileNavOpen(false), []);
+
   const handleToggleSidebarCollapse = () => {
     setIsSidebarCollapsed(prev => {
       const next = !prev;
@@ -729,35 +733,7 @@ function DashboardApp() {
     });
   };
 
-  // Collapsible Sidebar Groups State (Only POS & Inventory expanded by default)
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    pos: true,
-    sales: false,
-    purchases: false,
-    warehouse: true,
-    finance: false,
-    system: false
-  });
-
-  const toggleGroup = (key: string) => {
-    setExpandedGroups(prev => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  // Auto-expand matching parent group when navigating
   useEffect(() => {
-    if (['Cloud POS', 'Shifts & Cash Drawer'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, pos: true }));
-    } else if (['Invoices & Billing', 'Sales Invoices', 'Create Invoice', 'Installments', 'Returns & Warranty', 'Customers & Loyalty', 'Sales Quotations', 'Price Lists & Promotions'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, sales: true }));
-    } else if (['Purchases & POs', 'Purchase Orders', 'Suppliers', 'Purchase Returns'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, purchases: true }));
-    } else if (['Inventory & Items', 'Transfers & In-Transit', 'Stock Counts', 'Opening Balance', 'Warehouses & Racks', 'Dispatch Queue', 'Serial & Warranty Tracking'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, warehouse: true }));
-    } else if (['Finance & Treasury', 'Finance Vouchers', 'Operational Expenses', 'Partners & Profit Sharing'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, finance: true }));
-    } else if (['Reports', 'Branches Management', 'Users & Staff', 'Audit Log', 'Settings'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, system: true }));
-    }
     if (activeNav !== 'Operational Expenses') {
       setExpensesInitialTab('VOUCHERS');
     }
@@ -1483,7 +1459,6 @@ function DashboardApp() {
         customerName: newInvoice.customerName || null,
         shiftId: newInvoice.shiftId || liveShift.id,
         source: 'StandardInvoice',
-        treasuryAccountId: uuidRegex.test(newInvoice.treasuryAccountId || '') ? newInvoice.treasuryAccountId : null,
         cashierId: currentUser?.username || 'ADMIN',
         cashierName: effectiveOperator,
         paymentMethod: (newInvoice.paymentMethod || 'CASH').toUpperCase(),
@@ -1514,10 +1489,13 @@ function DashboardApp() {
         const body = await apiRes.json().catch(() => null);
         if (!apiRes.ok) {
           const code = body?.errorCode || 'ERR_CREATE_STANDARD_INVOICE_FAILED';
+          const domainKey = body?.domain ? `errors.ERR.${body.domain}.${code}` : '';
+          const domainErr = domainKey ? getTranslation(lang, domainKey, '') : '';
           const directErr = getTranslation(lang, `errors.${code}`, '');
           const authErr = getTranslation(lang, `auth.errors.${code}`, '');
           const branchErr = getTranslation(lang, `errors.ERR.BRANCH.${code}`, '');
           const errMsg =
+            (domainErr && domainErr !== domainKey ? domainErr : '') ||
             (directErr && directErr !== `errors.${code}` ? directErr : '') ||
             (authErr && authErr !== `auth.errors.${code}` ? authErr : '') ||
             (branchErr && branchErr !== `errors.ERR.BRANCH.${code}` ? branchErr : '') ||
@@ -2382,24 +2360,32 @@ function DashboardApp() {
         </div>
       )}
 
-      {/* Global Unified Topbar Header - Executive SaaS Command Bar & Controls */}
-      <header className="topbar bg-card text-foreground border-border">
-        {/* Brand Section */}
-        <div
-          className="topbar-brand"
-          onClick={() => setActiveNav('Dashboard')}
-          style={{ cursor: 'pointer' }}
-          title={getTranslation(lang, 'ui.header.backToDashboard')}
-        >
-          <div className="brand-cube-icon">
-            <Boxes size={20} strokeWidth={1.9} className="cube-svg" />
-          </div>
-          <span className="brand-name">
-            {currentUser?.tenantName?.trim() || getTranslation(lang, 'ui.brand.name')}
-          </span>
-        </div>
+      {/* App shell: brand-gradient icon rail + module panel, then header and content (Inbex layout) */}
+      <div className="app-shell">
+        <AppSidebar
+          activeNav={activeNav}
+          setActiveNav={setActiveNav}
+          currentUser={currentUser}
+          lang={lang}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebarCollapse}
+          isMobileOpen={isMobileNavOpen}
+          onMobileClose={closeMobileNav}
+        />
 
-        <div className="topbar-divider" />
+        <div className="app-column">
+      {/* Global Unified Topbar Header - Executive SaaS Command Bar & Controls */}
+      <header className="topbar text-foreground">
+        <button
+          type="button"
+          className="topbar-menu-btn"
+          onClick={() => setIsMobileNavOpen(true)}
+          aria-label={getTranslation(lang, 'ui.header.openNavigation')}
+          aria-expanded={isMobileNavOpen}
+          aria-controls="app-sidebar"
+        >
+          <Menu size={18} />
+        </button>
 
         <div className="topbar-title-block">
           <h1 className="page-title">
@@ -2407,9 +2393,6 @@ function DashboardApp() {
               ? getTranslation(lang, 'ui.header.dashboardTitle')
               : (NAV_TITLES[activeNav] ? (isAr ? NAV_TITLES[activeNav].ar : NAV_TITLES[activeNav].en) : activeNav)}
           </h1>
-          <p className="page-subtitle">
-            {getTranslation(lang, 'ui.header.dashboardSubtitle')}
-          </p>
         </div>
 
           <div className="topbar-center">
@@ -2583,21 +2566,10 @@ function DashboardApp() {
           </div>
         </header>
 
-        {/* Workspace Area: Collapsible Sidebar + Scrollable Main Content */}
+        {/* Scrollable Main Content */}
         <div className="app-workspace">
-          <AppSidebar
-            activeNav={activeNav}
-            setActiveNav={setActiveNav}
-            currentUser={currentUser}
-            lang={lang}
-            expandedGroups={expandedGroups}
-            onToggleGroup={toggleGroup}
-            isCollapsed={isSidebarCollapsed}
-            onToggleCollapse={handleToggleSidebarCollapse}
-          />
-
           {/* Main Content Viewport */}
-          <main className="main-content">
+          <main className="main-content view-soft-zoom" key={activeNav}>
             {/* Dynamic Route Guard: Strict RBAC Permission Check */}
         {!isRouteAllowed(currentUser, activeNav) ? (
           <ForbiddenView
@@ -2630,101 +2602,8 @@ function DashboardApp() {
               const activePeriodLabel = getTranslation(lang, activePeriodOpt.key);
 
               return (
-          <div className="dashboard-tab-content fade-in space-y-5">
-            {/* Global Dashboard Period & Warehouse Filter Header */}
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border rounded-2xl px-4 py-3"
-              style={{ boxShadow: 'var(--shadow-card)' }}
-            >
-              {/* Segmented Period Filter */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-muted border border-border">
-                  {DATE_RANGE_OPTIONS.map((opt) => {
-                    const isActive = selectedDateRangeId === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSelectedDateRangeId(opt.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer border-0 ${
-                          isActive
-                            ? 'bg-card text-foreground font-bold shadow-xs'
-                            : 'bg-transparent text-muted-foreground hover:text-foreground font-medium'
-                        }`}
-                      >
-                        {getTranslation(lang, opt.key)}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {selectedDateRangeId === 'custom' && (
-                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted/50 border border-border">
-                    <span className="text-[11px] font-medium text-muted-foreground">{getTranslation(lang, 'ui.dashboard.periodFrom')}</span>
-                    <input
-                      type="date"
-                      dir="ltr"
-                      value={customDateFrom}
-                      onChange={(e) => setCustomDateFrom(e.target.value)}
-                      className="bg-transparent text-xs font-mono text-foreground border-0 outline-none"
-                    />
-                    <span className="text-[11px] font-medium text-muted-foreground">{getTranslation(lang, 'ui.dashboard.periodTo')}</span>
-                    <input
-                      type="date"
-                      dir="ltr"
-                      value={customDateTo}
-                      onChange={(e) => setCustomDateTo(e.target.value)}
-                      className="bg-transparent text-xs font-mono text-foreground border-0 outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Warehouse Filter */}
-              <div className="flex items-center gap-2">
-                <WarehouseIcon size={15} className="text-muted-foreground shrink-0" />
-                <select
-                  value={selectedWarehouseId}
-                  onChange={(e) => {
-                    setSelectedWarehouseId(e.target.value);
-                    saveStoredSelectedWarehouseId(e.target.value);
-                  }}
-                  className="h-9 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground focus:outline-none focus:border-primary cursor-pointer"
-                >
-                  {warehouseFilterOptions.map((wh) => (
-                    <option key={wh.id} value={wh.id}>
-                      {wh.id === 'ALL' ? getTranslation(lang, 'branches.allAccessibleWarehouses') : (isAr ? wh.ar : wh.en)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Dashboard Quick Operations Bar */}
-            <QuickOperationsBar
-              onPos={() => setActiveNav('Cloud POS')}
-              onInboundReceipt={() => setActiveNav('Purchases & POs')}
-              onNewProduct={() => {
-                setAddProductModalMode('new_product');
-                setIsAddProductOpen(true);
-              }}
-              onQuickExpense={() => setIsQuickExpenseOpen(true)}
-              onTransfer={() => {
-                if (!canAccess('WarehouseTransfers')) {
-                  openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'WarehouseTransfers');
-                  return;
-                }
-                setIsTransferModalOpen(true);
-              }}
-              onSerialLookup={isSerialModuleEnabled ? () => {
-                setSerialLookupQuery('');
-                setActiveNav('Serial & Warranty Tracking');
-              } : undefined}
-              isAr={isAr}
-              lang={lang}
-            />
-
-            {/* Operational & System Alerts (Due Recurring Fixed Bills) */}
+          <div className="dashboard-tab-content space-y-6">
+            {/* Operational & System Alerts (Due Recurring Fixed Bills) — only rendered when something is due */}
             <DashboardSystemAlertsPanel
               lang={lang}
               dueRecurringExpenses={dueRecurringExpenses}
@@ -2735,35 +2614,49 @@ function DashboardApp() {
               }}
             />
 
-            {/* Row 1: Executive Business KPI Cards (Full Localized Numbers) */}
-            <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewProfits ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}>
-              {/* KPI 1: Period Sales */}
-              <div
-                className="kpi-card clickable"
+            {/* Greeting, then the period and warehouse that scope every figure below */}
+            <DashboardScopeBar
+              lang={lang}
+              userName={currentUser?.fullName?.trim() || currentUser?.username?.trim() || ''}
+              periodOptions={DATE_RANGE_OPTIONS}
+              selectedPeriodId={selectedDateRangeId}
+              onPeriodChange={setSelectedDateRangeId}
+              customDateFrom={customDateFrom}
+              customDateTo={customDateTo}
+              onCustomDateFromChange={setCustomDateFrom}
+              onCustomDateToChange={setCustomDateTo}
+              warehouseOptions={warehouseFilterOptions.map((wh) => ({
+                id: wh.id,
+                label: wh.id === 'ALL' ? getTranslation(lang, 'branches.allAccessibleWarehouses') : (isAr ? wh.ar : wh.en),
+              }))}
+              selectedWarehouseId={selectedWarehouseId}
+              onWarehouseChange={(id) => {
+                setSelectedWarehouseId(id);
+                saveStoredSelectedWarehouseId(id);
+              }}
+            />
+
+            {/* Key figures: period sales leads in Electric Indigo, the rest are calm tiles */}
+            <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${canViewProfits ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
+              <KpiCard
+                variant="lead"
+                icon={Receipt}
+                label={`${getTranslation(lang, 'ui.dashboard.periodSales')} · ${activePeriodLabel}`}
                 onClick={() => setActiveNav('Sales Invoices')}
-                title={getTranslation(lang, 'ui.dashboard.periodSales')}
-              >
-                <div className="kpi-card-header">
-                  <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.periodSales')}</span>
-                  <span className="kpi-trend-pill indigo">
-                    <ShoppingCart size={12} />
-                    <span>{activePeriodLabel}</span>
-                  </span>
-                </div>
-                <div className="kpi-main-number tabular-nums m-0">
-                  {formatMoney(effectivePeriodSales)}
-                </div>
-                <div className="kpi-card-footer text-muted mt-1">
+                value={formatMoney(effectivePeriodSales)}
+                footer={
                   <span className="tabular-nums">
                     {formatLatinNumber(effectiveInvoicesCount)} {getTranslation(lang, 'ui.dashboard.invoiceUnit')}
                   </span>
-                </div>
-              </div>
+                }
+              />
 
-              {/* KPI 2: Net Profit (Profit/Cost permission only) */}
+              {/* Net Profit (Profit/Cost permission only) */}
               {canViewProfits && (
-                <div
-                  className="kpi-card kpi-card-green clickable"
+                <KpiCard
+                  icon={TrendingUp}
+                  tone={effectiveNetProfit >= 0 ? 'emerald' : 'rose'}
+                  label={getTranslation(lang, 'ui.dashboard.netProfit')}
                   onClick={() => {
                     if (!canAccess('PartnersAndProfitShare')) {
                       openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'PartnersAndProfitShare');
@@ -2771,74 +2664,65 @@ function DashboardApp() {
                     }
                     setActiveNav('Partners & Profit Sharing');
                   }}
-                  title={getTranslation(lang, 'ui.dashboard.netProfit')}
-                >
-                  <div className="kpi-card-header">
-                    <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.netProfit')}</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`kpi-trend-pill ${effectiveNetProfit >= 0 ? 'positive' : 'warning'}`}>
-                        <TrendingUp size={11} />
-                        <span>{activePeriodLabel}</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-toggle-eye"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowValuation(!showValuation);
-                        }}
-                        title={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
-                      >
-                        {showValuation ? <Eye size={14} /> : <EyeOff size={14} />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className={`kpi-main-number tabular-nums m-0 ${effectiveNetProfit < 0 ? 'text-destructive' : ''}`}>
-                    {showValuation ? (
+                  headerAction={
+                    <button
+                      type="button"
+                      className="btn-toggle-eye"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowValuation(!showValuation);
+                      }}
+                      title={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
+                      aria-label={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
+                    >
+                      {showValuation ? <Eye size={14} /> : <EyeOff size={14} />}
+                    </button>
+                  }
+                  valueClassName={effectiveNetProfit < 0 ? 'text-destructive' : undefined}
+                  value={
+                    showValuation ? (
                       formatMoney(effectiveNetProfit)
                     ) : (
                       <span className="confidential-masked">
                         •••••••• <span className="confidential-tag">{getTranslation(lang, 'ui.dashboard.confidential')}</span>
                       </span>
-                    )}
-                  </div>
-                  <div className="kpi-card-footer text-muted mt-1">
-                    <span>{getTranslation(lang, 'ui.dashboard.netProfitFormula')}</span>
-                  </div>
-                </div>
+                    )
+                  }
+                  visual={
+                    showValuation ? (
+                      <MarginRing
+                        ratio={effectivePeriodSales > 0 ? effectiveNetProfit / effectivePeriodSales : null}
+                        ariaLabel={getTranslation(lang, 'ui.dashboard.profitMargin')}
+                      />
+                    ) : undefined
+                  }
+                />
               )}
 
-              {/* KPI 3: Treasury Balance */}
-              <div
-                className="kpi-card clickable"
+              {/* Treasury Balance */}
+              <KpiCard
+                icon={Wallet}
+                tone="sky"
+                label={getTranslation(lang, 'ui.dashboard.treasuryBalance')}
                 onClick={() => setActiveNav('Finance & Treasury')}
-                title={getTranslation(lang, 'ui.dashboard.treasuryBalance')}
-              >
-                <div className="kpi-card-header">
-                  <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.treasuryBalance')}</span>
-                  <span className="kpi-trend-pill positive">
-                    <Wallet size={12} />
-                    <span>{getTranslation(lang, 'ui.dashboard.trendLive')}</span>
-                  </span>
-                </div>
-                <div className="kpi-main-number tabular-nums m-0">
-                  {formatMoney(effectiveTreasuryTotal)}
-                </div>
-                <div className="kpi-card-footer text-muted mt-1">
-                  <span className="tabular-nums">
-                    {getTranslation(lang, 'ui.dashboard.cashBreakdown')}: {formatMoney(effectiveTreasuryCash)} • {getTranslation(lang, 'ui.dashboard.bankBreakdown')}: {formatMoney(effectiveTreasuryBank)}
-                  </span>
-                </div>
-              </div>
+                value={formatMoney(effectiveTreasuryTotal)}
+                footer={
+                  <SplitBar
+                    cash={effectiveTreasuryCash}
+                    bank={effectiveTreasuryBank}
+                    cashLabel={`${getTranslation(lang, 'ui.dashboard.cashBreakdown')}: ${formatMoney(effectiveTreasuryCash)}`}
+                    bankLabel={`${getTranslation(lang, 'ui.dashboard.bankBreakdown')}: ${formatMoney(effectiveTreasuryBank)}`}
+                  />
+                }
+              />
 
-              {/* KPI 4: Inventory Value & Low Stock */}
-              <div
-                className={`kpi-card ${effectiveLowStockCount > 0 ? 'kpi-card-orange' : ''} clickable`}
+              {/* Inventory Value & Low Stock */}
+              <KpiCard
+                icon={Package}
+                tone={effectiveLowStockCount > 0 ? 'amber' : 'primary'}
+                label={getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}
                 onClick={() => setActiveNav('Inventory & Items')}
-                title={getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}
-              >
-                <div className="kpi-card-header">
-                  <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}</span>
+                headerAction={
                   <button
                     type="button"
                     className="btn-toggle-eye"
@@ -2851,20 +2735,21 @@ function DashboardApp() {
                       }
                     }}
                     title={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
+                    aria-label={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
                   >
                     {showValuation && canViewProfits ? <Eye size={14} /> : <EyeOff size={14} />}
                   </button>
-                </div>
-                <div className="kpi-main-number tabular-nums m-0">
-                  {showValuation && canViewProfits ? (
+                }
+                value={
+                  showValuation && canViewProfits ? (
                     formatMoney(effectiveInventoryValuation)
                   ) : (
                     <span className="confidential-masked">
                       •••••••• <span className="confidential-tag">{getTranslation(lang, 'ui.dashboard.confidential')}</span>
                     </span>
-                  )}
-                </div>
-                <div className="mt-2 flex items-center justify-between gap-2">
+                  )
+                }
+                footer={
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2874,7 +2759,7 @@ function DashboardApp() {
                         showToast(getTranslation(lang, 'ui.dashboard.openingLowStockToast'));
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums border cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums border cursor-pointer transition-colors ${
                       effectiveLowStockCount > 0
                         ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
                         : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
@@ -2894,17 +2779,42 @@ function DashboardApp() {
                       </>
                     )}
                   </button>
-                </div>
-              </div>
+                }
+              />
+
             </div>
 
-            {/* Row 2: Weekly Movement Chart + Receivables & Installments Summary */}
-            <div className="charts-row">
-              <div className="chart-box left-chart">
+              {/* Quick Operations */}
+              <QuickOperationsBar
+                onPos={() => setActiveNav('Cloud POS')}
+                onInboundReceipt={() => setActiveNav('Purchases & POs')}
+                onNewProduct={() => {
+                  setAddProductModalMode('new_product');
+                  setIsAddProductOpen(true);
+                }}
+                onQuickExpense={() => setIsQuickExpenseOpen(true)}
+                onTransfer={() => {
+                  if (!canAccess('WarehouseTransfers')) {
+                    openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'WarehouseTransfers');
+                    return;
+                  }
+                  setIsTransferModalOpen(true);
+                }}
+                onSerialLookup={isSerialModuleEnabled ? () => {
+                  setSerialLookupQuery('');
+                  setActiveNav('Serial & Warranty Tracking');
+                } : undefined}
+                isAr={isAr}
+                lang={lang}
+              />
+
+            {/* Weekly stock flow + receivables */}
+            <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+              <div className="min-w-0 rounded-2xl border border-border shadow-2xs bg-muted/60 p-5 dark:bg-muted/50 xl:col-span-8">
                 <WeeklyStockChart lang={lang} transactions={transactions} />
               </div>
 
-              <div className="chart-box right-chart">
+              <div className="min-w-0 xl:col-span-4">
                 <DashboardReceivablesCard
                   lang={lang}
                   customerCreditTotal={effectiveReceivablesBalance}
@@ -3343,6 +3253,8 @@ function DashboardApp() {
     )}
   </main>
 </div>
+        </div>
+      </div>
 
 
       {/* Transaction Details Modal */}

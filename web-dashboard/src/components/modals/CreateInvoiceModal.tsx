@@ -20,7 +20,7 @@ import {
   Wallet,
   Lock,
   Unlock
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 import {

@@ -17,7 +17,7 @@ import {
   Printer,
   RotateCcw,
   Ban
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getTranslation } from '../../lib/i18n';
 import { apiClient } from '../../lib/api-client';
 import {

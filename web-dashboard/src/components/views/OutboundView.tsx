@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowUpFromLine, Send, CheckCircle2, Clock, MapPin, Truck, Box, Package } from 'lucide-react';
+import { ArrowUpFromLine, Send, CheckCircle2, Clock, MapPin, Truck, Box, Package } from '@/components/shared/icons';
 import { getStoredOutboundOrders, saveStoredOutboundOrders } from '../../services/storageService';
 
 interface OutboundViewProps {

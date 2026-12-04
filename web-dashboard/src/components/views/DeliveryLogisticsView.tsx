@@ -18,7 +18,7 @@ import {
   Package,
   ChevronDown,
   ChevronUp
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { useSettings } from '../../context/settings-context';
 import { usePermissions } from '../../hooks/usePermissions';

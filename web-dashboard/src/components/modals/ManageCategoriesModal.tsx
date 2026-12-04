@@ -12,7 +12,7 @@ import {
   FolderTree,
   ShieldCheck,
   Loader2,
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { saveStoredProducts } from '../../services/storageService';
 import { getTenantAuthHeaders } from '../../lib/api-client';

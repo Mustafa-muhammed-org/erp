@@ -8,7 +8,7 @@ import {
   RotateCw,
   Trash2,
   Wrench
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getTranslation } from '../../../lib/i18n';
 import { formatLatinNumber } from '../../../lib/formatters';
 import {

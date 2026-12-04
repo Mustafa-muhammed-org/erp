@@ -12,7 +12,7 @@ import {
   ArrowLeft,
   CornerDownLeft,
   Receipt
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay } from '../ui/dialog';
 import { Product, SalesInvoice } from '../../types/warehouse';
 import { UserProfile } from '../../types/rbac';

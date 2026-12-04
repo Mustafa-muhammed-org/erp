@@ -9,7 +9,7 @@ import {
   Plus,
   Trash2,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getTranslation } from '../../lib/i18n';
 import { getStoredProducts } from '../../services/storageService';

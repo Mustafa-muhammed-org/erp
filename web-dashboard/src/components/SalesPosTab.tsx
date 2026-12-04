@@ -10,7 +10,7 @@ import {
   CreditCard,
   Banknote,
   Barcode
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, SalesInvoice } from '../types/warehouse';
 import { useSettings } from '../context/settings-context';
 

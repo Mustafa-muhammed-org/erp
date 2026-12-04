@@ -3,7 +3,7 @@ import {
   X, Plus, Package, Barcode, Warehouse, ArrowDownToLine, 
   CheckCircle2, Sparkles, RefreshCw, Layers, DollarSign, 
   TrendingUp, Truck, FileText, Check, Search, Tag, AlertTriangle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse as WarehouseType } from '../types/warehouse';
 import BarcodeSvg from './BarcodeSvg';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
@@ -21,7 +21,7 @@ import { getTranslation } from '../lib/i18n';
 import { apiClient, getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 import { fetchNextSequencePreviews } from '../services/sequenceService';
 import { toLatinDigits } from '../lib/formatters';
-import { ChevronDown, Trash2 } from 'lucide-react';
+import { ChevronDown, Trash2 } from '@/components/shared/icons';
 import { ModalBackdropPortal } from './ui/dialog';
 import { toast } from 'sonner';
 

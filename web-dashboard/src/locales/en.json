@@ -105,7 +105,12 @@
   "inbound": "Inbound Restock Shipments",
   "purchases": "Supplier Purchase Bills",
   "delivery": "Freight & Logistics Distribution",
-  "customers": "Customer Directory & CRM",
+  "customers": {
+    "openExistingProfileBtn": "Open Existing Customer Profile",
+    "digitalPassLabel": "Loyalty Pass",
+    "phoneOptionalHint": "(Optional)",
+    "duplicateBannerHint": "You can open the existing customer's profile to view their statement or update details:"
+  },
   "treasury": "Finance & Treasury Accounts",
   "reports": "Executive Reports & Audit",
   "users": "Staff & User Roles",
@@ -662,7 +667,8 @@
       "localStorageActive": "Local storage active",
       "appearanceLanguage": "Appearance & Language (EN)",
       "openSettingsTooltip": "Open Appearance & Language Settings",
-      "railHint": "Navigation"
+      "railHint": "Navigation",
+      "homeShort": "Home"
     },
     "header": {
       "commandBarPlaceholder": "Jump to module, invoice, or serial number...",
@@ -680,7 +686,8 @@
       "switchToDark": "Switch to Dark Mode",
       "backToDashboard": "Back to Dashboard",
       "dashboardTitle": "Executive Dashboard",
-      "dashboardSubtitle": "Real-time Inventory, Sales, Finance & Operations"
+      "dashboardSubtitle": "Real-time Inventory, Sales, Finance & Operations",
+      "openNavigation": "Open navigation"
     },
     "commandPalette": {
       "placeholder": "Type a command, screen name, SKU, invoice #, or scan Serial/IMEI...",
@@ -759,7 +766,14 @@
       "bankBreakdown": "Bank",
       "inventoryAndLowStock": "Inventory Value & Low Stock",
       "lowStockPill": "{count} low stock",
-      "healthyStockPill": "Stock healthy"
+      "healthyStockPill": "Stock healthy",
+      "greetingMorning": "Good morning",
+      "greetingAfternoon": "Good afternoon",
+      "greetingEvening": "Good evening",
+      "heroSubtitle": "A quick look at how your business is doing",
+      "periodLabel": "Time period",
+      "warehouseLabel": "Warehouse",
+      "profitMargin": "Profit margin"
     },
     "shiftBreakdown": {
       "sectionTitle": "Shift Invoices & Cash Movements",
@@ -796,7 +810,8 @@
       "expensesCountLabel": "Expenses",
       "summaryBarLabel": "Shift Movements Audit Summary",
       "openingFloatRow": "Opening Float",
-      "cashImpactNet": "Net Expected Cash"
+      "cashImpactNet": "Net Expected Cash",
+      "methodBankTransfer": "Bank transfer"
     },
     "rma": {
       "breadcrumb": "Sales / Returns Management & Warranty (RMA)",
@@ -948,7 +963,26 @@
       "independentBadge": "Bound to Active Shift",
       "selectTreasuryPlaceholder": "Select safe or bank account...",
       "errNoActiveShift": "No active shift is open! Please open a cashier shift first to checkout.",
-      "drawerTransferredToast": "Net shift drawer cash ({amount}) transferred to Main Safe!"
+      "drawerTransferredToast": "Net shift drawer cash ({amount}) transferred to Main Safe!",
+      "methodZainCash": "Zain Cash",
+      "methodQiCard": "Qi Card",
+      "branchAccountHint": "The amount is recorded in the account linked to this payment method in the branch settings (Branches → Payment accounts)."
+    },
+    "financeView": {
+      "title": "Treasury & Finance",
+      "liquidityMix": "Where the money sits",
+      "sectionsLabel": "Treasury sections"
+    },
+    "customersView": {
+      "title": "Customers & Loyalty",
+      "debtorsLabel": "with a balance",
+      "pointsWorth": "Worth about",
+      "tierMix": "Customers by tier",
+      "sectionsLabel": "Customer sections"
+    },
+    "salesInvoicesView": {
+      "collectionRate": "Collected",
+      "statusFilterLabel": "Invoice status"
     },
     "invoiceShiftGate": {
       "noActiveShiftTitle": "No Active Shift Open",
@@ -1188,33 +1222,33 @@
       "errSellingPriceRequired": "Please enter a valid manual selling price greater than 0 for all items.",
       "errPaidAmountInvalid": "Paid amount must be between 0 and the net grand total.",
       "errors": {
-    "ERR_INVALID_RETURN_ITEMS": "Please select at least one item with a valid return quantity.",
-    "ERR_INVOICE_NOT_FOUND": "Invoice not found.",
-    "ERR_INVOICE_ITEM_NOT_FOUND": "Selected item does not belong to this invoice.",
-    "ERR_RETURN_QTY_EXCEEDS_SOLD": "Return quantity exceeds remaining returnable quantity.",
-    "ERR_WAREHOUSE_NOT_FOUND": "No active warehouse found to complete the operation.",
-    "ERR_RETURN_INVOICE_FAILED": "Failed to process invoice return.",
-    "ERR_INVALID_INVOICE_ITEMS": "Invoice must contain at least one item with a positive quantity.",
-    "ERR_INVOICE_FULLY_RETURNED": "Cannot edit an invoice that has been fully returned.",
-    "ERR_INSUFFICIENT_STOCK": "Requested quantity exceeds available warehouse stock.",
-    "ERR_EDIT_INVOICE_FAILED": "Failed to save invoice changes.",
-    "ERR_LOYALTY_PIN_LOCKED": "Card temporarily locked for 15 minutes due to too many failed PIN attempts.",
-    "ERR_INVALID_LOYALTY_PIN": "Incorrect 4-digit loyalty PIN.",
-    "ERR_INVALID_PIN_FORMAT": "PIN must be exactly 4 digits (0-9).",
-    "ERR_LOYALTY_PIN_REQUIRED": "Customer's 4-digit loyalty PIN is required to redeem points.",
-    "ERR_LOYALTY_PIN_RESET_FAILED": "Failed to reset customer loyalty PIN.",
-    "ERR_CROSS_TENANT_REFERENCE": "Cross-tenant customer reference is not permitted.",
-    "ERR_NO_RECIPIENTS_SELECTED": "Please select at least one recipient to send the notification.",
-    "ERR_LOYALTY_PORTAL_NOT_FOUND": "This store's loyalty portal was not found.",
-    "ERR_LOYALTY_DISABLED": "This store's loyalty program is currently paused.",
-    "ERR_LOYALTY_SYSTEM_DISABLED": "This store's loyalty and rewards program is currently paused.",
-    "ERR_REWARDS_CATALOG_DISABLED": "The gifts and rewards catalog is currently disabled at this store.",
-    "ERR_INVALID_PHONE_NUMBER": "Please enter a valid Iraqi phone number starting with 07.",
-    "ERR_LOYALTY_NAME_REQUIRED_FOR_JOIN": "Welcome! Please enter your full name to create your loyalty card.",
-    "ERR_LOYALTY_PORTAL_JOIN_FAILED": "Could not create your loyalty card right now. Please try again.",
-    "ERR_LOYALTY_SETTINGS_UPDATE_FAILED": "Failed to save loyalty settings on the server.",
-    "ERR_INVALID_LOYALTY_CONFIG": "Invalid loyalty configuration or brand color.",
-    "ERR_NETWORK_ERROR": "Network connection failed. Please try again.",
+        "ERR_INVALID_RETURN_ITEMS": "Please select at least one item with a valid return quantity.",
+        "ERR_INVOICE_NOT_FOUND": "Invoice not found.",
+        "ERR_INVOICE_ITEM_NOT_FOUND": "Selected item does not belong to this invoice.",
+        "ERR_RETURN_QTY_EXCEEDS_SOLD": "Return quantity exceeds remaining returnable quantity.",
+        "ERR_WAREHOUSE_NOT_FOUND": "No active warehouse found to complete the operation.",
+        "ERR_RETURN_INVOICE_FAILED": "Failed to process invoice return.",
+        "ERR_INVALID_INVOICE_ITEMS": "Invoice must contain at least one item with a positive quantity.",
+        "ERR_INVOICE_FULLY_RETURNED": "Cannot edit an invoice that has been fully returned.",
+        "ERR_INSUFFICIENT_STOCK": "Requested quantity exceeds available warehouse stock.",
+        "ERR_EDIT_INVOICE_FAILED": "Failed to save invoice changes.",
+        "ERR_LOYALTY_PIN_LOCKED": "Card temporarily locked for 15 minutes due to too many failed PIN attempts.",
+        "ERR_INVALID_LOYALTY_PIN": "Incorrect 4-digit loyalty PIN.",
+        "ERR_INVALID_PIN_FORMAT": "PIN must be exactly 4 digits (0-9).",
+        "ERR_LOYALTY_PIN_REQUIRED": "Customer's 4-digit loyalty PIN is required to redeem points.",
+        "ERR_LOYALTY_PIN_RESET_FAILED": "Failed to reset customer loyalty PIN.",
+        "ERR_CROSS_TENANT_REFERENCE": "Cross-tenant customer reference is not permitted.",
+        "ERR_NO_RECIPIENTS_SELECTED": "Please select at least one recipient to send the notification.",
+        "ERR_LOYALTY_PORTAL_NOT_FOUND": "This store's loyalty portal was not found.",
+        "ERR_LOYALTY_DISABLED": "This store's loyalty program is currently paused.",
+        "ERR_LOYALTY_SYSTEM_DISABLED": "This store's loyalty and rewards program is currently paused.",
+        "ERR_REWARDS_CATALOG_DISABLED": "The gifts and rewards catalog is currently disabled at this store.",
+        "ERR_INVALID_PHONE_NUMBER": "Please enter a valid Iraqi phone number starting with 07.",
+        "ERR_LOYALTY_NAME_REQUIRED_FOR_JOIN": "Welcome! Please enter your full name to create your loyalty card.",
+        "ERR_LOYALTY_PORTAL_JOIN_FAILED": "Could not create your loyalty card right now. Please try again.",
+        "ERR_LOYALTY_SETTINGS_UPDATE_FAILED": "Failed to save loyalty settings on the server.",
+        "ERR_INVALID_LOYALTY_CONFIG": "Invalid loyalty configuration or brand color.",
+        "ERR_NETWORK_ERROR": "Network connection failed. Please try again.",
         "ERR_INVALID_FILE_FORMAT": "Invalid file format. Please upload a JPG, PNG, WEBP image or PDF document.",
         "ERR_FILE_TOO_LARGE": "File size exceeds the 10 MB limit.",
         "ERR_AI_SCAN_UNAVAILABLE": "AI smart scanning is currently unavailable. Please try again later or enter the invoice manually.",
@@ -2901,7 +2935,23 @@
     "addRealWarehouseModalTitle": "Add Standalone Real Warehouse",
     "realWarehouseNameLabel": "Real Warehouse Name",
     "realWarehouseNamePlaceholder": "e.g. Central Hub — Karkh",
-    "realWarehouseCodeLabel": "Warehouse Code (Optional)"
+    "realWarehouseCodeLabel": "Warehouse Code (Optional)",
+    "paymentAccountsBtn": "Payment accounts",
+    "paymentAccountsTitle": "Payment receiving accounts",
+    "paymentAccountsSubtitle": "Each payment method is recorded only in the account linked to it here. A method with no account is rejected at sale time in this branch.",
+    "paymentAccountsCashLabel": "Cash",
+    "paymentAccountsCashHint": "Set in Edit branch → Default cash box.",
+    "paymentAccountsCardLabel": "Bank card",
+    "paymentAccountsBankTransferLabel": "Bank transfer",
+    "paymentAccountsZainCashLabel": "Zain Cash",
+    "paymentAccountsQiCardLabel": "Qi Card",
+    "paymentAccountsNoneOption": "Not linked (method is rejected)",
+    "paymentAccountsNoEligible": "No suitable account. Create one in Treasury first.",
+    "paymentAccountsNotConfiguredBadge": "Not linked",
+    "paymentAccountsConfiguredCount": "{count} of {total} linked",
+    "paymentAccountsSavedToast": "Branch payment accounts saved",
+    "paymentAccountsSaveBtn": "Save",
+    "paymentAccountsCancelBtn": "Cancel"
   },
   "stockTransfers": {
     "pageTitle": "Inter-Branch Stock Transfers",
@@ -3025,12 +3075,6 @@
     "sentSuccess": "Warehouse Prep Slip #{num} sent to printer.",
     "printWarning": "Sale recorded successfully, but automatic prep slip printing failed.",
     "saveFailed": "Could not save warehouse prep slip settings on the server."
-  },
-  "customers": {
-    "openExistingProfileBtn": "Open Existing Customer Profile",
-    "digitalPassLabel": "Loyalty Pass",
-    "phoneOptionalHint": "(Optional)",
-    "duplicateBannerHint": "You can open the existing customer's profile to view their statement or update details:"
   },
   "inventoryMovements": {
     "types": {
