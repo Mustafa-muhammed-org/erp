@@ -692,7 +692,6 @@ function DashboardApp() {
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
   const [adjustingProductForModal, setAdjustingProductForModal] = useState<Product | null>(null);
   const [selectedInvoiceForModal, setSelectedInvoiceForModal] = useState<SalesInvoice | null>(null);
-  const [editingPosInvoice, setEditingPosInvoice] = useState<SalesInvoice | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scannerInitialBarcode, setScannerInitialBarcode] = useState('');
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
@@ -2937,10 +2936,6 @@ function DashboardApp() {
             }}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
             onOpenInvoiceDetails={(inv) => setSelectedInvoiceForModal(inv)}
-            onEditInvoice={(inv) => {
-              setEditingPosInvoice(inv);
-              setActiveNav('Cloud POS');
-            }}
             onInvoiceReturned={(invoiceId, returnStatus, returnedAmount) => {
               setInvoices((prev) =>
                 prev.map((i) =>
@@ -2988,15 +2983,6 @@ function DashboardApp() {
             lang={lang} 
             currentUser={currentUser}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
-            editingInvoice={editingPosInvoice}
-            onCancelEditInvoice={() => setEditingPosInvoice(null)}
-            onInvoiceUpdated={(invoiceId, newTotal) => {
-              setInvoices((prev) =>
-                prev.map((i) => (i.id === invoiceId ? { ...i, total: newTotal } : i))
-              );
-              setEditingPosInvoice(null);
-              setActiveNav('Sales Invoices');
-            }}
           />
         )}
 

@@ -1817,6 +1817,10 @@ public class RmaReturnRequest : ITenantEntity
     [Column("invoice_number")]
     public string InvoiceNumber { get; set; } = string.Empty;
 
+    /// <summary>The invoice line this return belongs to. Null on rows written before script 60.</summary>
+    [Column("invoice_item_id")]
+    public Guid? InvoiceItemId { get; set; }
+
     [Column("product_id")]
     public Guid ProductId { get; set; }
     public Product? Product { get; set; }

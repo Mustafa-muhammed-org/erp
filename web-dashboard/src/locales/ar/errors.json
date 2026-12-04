@@ -5,10 +5,7 @@
   "ERR_RETURN_QTY_EXCEEDS_SOLD": "الكمية المطلوب إرجاعها تتجاوز الكمية المتبقية القابلة للإرجاع.",
   "ERR_WAREHOUSE_NOT_FOUND": "لم يتم العثور على مستودع نشط لإتمام العملية.",
   "ERR_RETURN_INVOICE_FAILED": "حدث خطأ أثناء تنفيذ إرجاع الفاتورة.",
-  "ERR_INVALID_INVOICE_ITEMS": "يجب أن تحتوي الفاتورة على مادة واحدة على الأقل بكمية موجبة.",
-  "ERR_INVOICE_FULLY_RETURNED": "لا يمكن تعديل فاتورة تم إرجاعها بالكامل.",
   "ERR_INSUFFICIENT_STOCK": "الكمية المطلوبة تتجاوز الرصيد المتوفر في المستودع.",
-  "ERR_EDIT_INVOICE_FAILED": "تعذر حفظ تعديلات الفاتورة.",
   "ERR_FEATURE_NOT_INCLUDED_IN_PLAN": "هذه الميزة غير مشمولة في باقتك الحالية. يرجى الترقية إلى باقة أعلى.",
   "ERR_INVALID_TAX_RATE": "نسبة الضريبة يجب أن تكون بين 0% و 100%.",
   "ERR_LOYALTY_PIN_LOCKED": "تم قفل البطاقة مؤقتاً لمدة 15 دقيقة بسبب تكرار إدخال رمز خاطئ.",
@@ -458,5 +455,26 @@
       "ERR_PAYMENT_ACCOUNT_TYPE_MISMATCH": "نوع الحساب لا يناسب طريقة الدفع (البطاقة والحوالة لحساب بنكي، وزين كاش لمحفظة إلكترونية).",
       "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "عملة الحساب تختلف عن العملة الأساسية للشركة."
     }
-  }
+  },
+  "ERR_RETURN_LINE_AMBIGUOUS": "هذه المادة موجودة بأكثر من سطر في الفاتورة. حدّد السطر المراد إرجاعه.",
+  "ERR_PRODUCT_NOT_IN_INVOICE": "المادة المحددة غير موجودة ضمن بنود هذه الفاتورة.",
+  "ERR_RETURN_AMOUNT_EXCEEDS_INVOICE": "مبلغ الإرجاع يتجاوز ما تبقى من قيمة الفاتورة.",
+  "ERR_RETURN_PAYMENT_METHOD_UNKNOWN": "طريقة دفع الفاتورة غير معروفة، لذلك لا يمكن تحديد جهة رد المبلغ.",
+  "ERR_RETURN_INVOICE_UNPAID": "لم يُستلم مبلغ هذه الفاتورة بعد، فلا يوجد مبلغ لرده.",
+  "ERR_RETURN_CUSTOMER_MISSING": "الفاتورة آجلة أو بالأقساط لكن الزبون غير موجود، فلا يمكن تسوية ذمته.",
+  "ERR_INSTALLMENT_CONTRACT_NOT_FOUND": "لم يُعثر على عقد الأقساط المرتبط بهذه الفاتورة.",
+  "ERR_INSTALLMENT_SCHEDULE_MISMATCH": "جدول الأقساط لا يطابق الباقي المسجل في العقد. راجع العقد قبل الإرجاع.",
+  "ERR_RETURN_INVOICE_NOT_FULFILLED": "الفاتورة أمر تجهيز لم يُصرف من المخزن بعد. ألغِ أمر التجهيز بدل الإرجاع.",
+  "ERR_RETURN_REJECTED": "هذا المرتجع مرفوض ولا يمكن اعتماده.",
+  "ERR_RETURN_NOT_ON_SERVER": "هذا المرتجع غير مسجل على الخادم، فلا يمكن اعتماده.",
+  "ERR_INSUFFICIENT_TREASURY_BALANCE": "رصيد الحساب الذي استلم المبلغ غير كافٍ لرده.",
+  "ERR_INVALID_RETURN_QUANTITY": "يجب أن تكون كمية الإرجاع أكبر من صفر.",
+  "ERR_LOCK_CONFLICT": "هناك عملية أخرى على نفس المادة الآن. أعد المحاولة بعد لحظات.",
+  "ERR_RMA_NOT_FOUND": "طلب الإرجاع غير موجود.",
+  "ERR_RETURN_ALREADY_RESTOCKED": "تم اعتماد هذا المرتجع وإعادته للمخزن مسبقاً.",
+  "ERR_PRODUCT_NOT_FOUND": "المادة غير موجودة في دليل المواد.",
+  "ERR_CREATE_RMA_FAILED": "حدث خطأ أثناء تسجيل طلب الإرجاع.",
+  "ERR_APPROVE_RMA_FAILED": "حدث خطأ أثناء اعتماد المرتجع.",
+  "ERR_TENANT_REQUIRED": "تعذر تحديد الشركة لهذه العملية. سجّل الدخول من جديد.",
+  "ERR_SERIAL_NOT_FOUND_FOR_RETURN": "الرقم التسلسلي غير مسجل كمباع ضمن هذه الفاتورة."
 }

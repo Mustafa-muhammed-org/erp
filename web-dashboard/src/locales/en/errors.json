@@ -5,10 +5,7 @@
   "ERR_RETURN_QTY_EXCEEDS_SOLD": "Return quantity exceeds remaining returnable quantity.",
   "ERR_WAREHOUSE_NOT_FOUND": "No active warehouse found to complete the operation.",
   "ERR_RETURN_INVOICE_FAILED": "Failed to process invoice return.",
-  "ERR_INVALID_INVOICE_ITEMS": "Invoice must contain at least one item with a positive quantity.",
-  "ERR_INVOICE_FULLY_RETURNED": "Cannot edit an invoice that has been fully returned.",
   "ERR_INSUFFICIENT_STOCK": "Requested quantity exceeds available warehouse stock.",
-  "ERR_EDIT_INVOICE_FAILED": "Failed to save invoice changes.",
   "ERR_FEATURE_NOT_INCLUDED_IN_PLAN": "This feature is not included in your current plan. Please upgrade.",
   "ERR_INVALID_TAX_RATE": "Tax rate must be between 0% and 100%.",
   "ERR_LOYALTY_PIN_LOCKED": "Card temporarily locked for 15 minutes due to too many failed PIN attempts.",
@@ -458,5 +455,26 @@
       "ERR_PAYMENT_ACCOUNT_TYPE_MISMATCH": "The account type does not fit the payment method (card and transfer need a bank account, Zain Cash needs a digital wallet).",
       "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "The account currency differs from the company's base currency."
     }
-  }
+  },
+  "ERR_RETURN_LINE_AMBIGUOUS": "This product is on more than one line of the invoice. Choose the line to return.",
+  "ERR_PRODUCT_NOT_IN_INVOICE": "The selected product is not on this invoice.",
+  "ERR_RETURN_AMOUNT_EXCEEDS_INVOICE": "The return amount is more than what is left of the invoice total.",
+  "ERR_RETURN_PAYMENT_METHOD_UNKNOWN": "The invoice payment method is unknown, so the refund destination cannot be decided.",
+  "ERR_RETURN_INVOICE_UNPAID": "No money has been received for this invoice yet, so there is nothing to refund.",
+  "ERR_RETURN_CUSTOMER_MISSING": "This credit or installment invoice has no customer, so the balance cannot be adjusted.",
+  "ERR_INSTALLMENT_CONTRACT_NOT_FOUND": "The installment contract for this invoice was not found.",
+  "ERR_INSTALLMENT_SCHEDULE_MISMATCH": "The installment schedule does not match the unpaid amount on the contract. Check the contract before returning.",
+  "ERR_RETURN_INVOICE_NOT_FULFILLED": "This invoice is a dispatch order that has not left the warehouse. Cancel the dispatch instead of returning it.",
+  "ERR_RETURN_REJECTED": "This return was rejected and cannot be approved.",
+  "ERR_RETURN_NOT_ON_SERVER": "This return is not recorded on the server, so it cannot be approved.",
+  "ERR_INSUFFICIENT_TREASURY_BALANCE": "The account that received the payment does not have enough balance for the refund.",
+  "ERR_INVALID_RETURN_QUANTITY": "The return quantity must be greater than zero.",
+  "ERR_LOCK_CONFLICT": "Another operation is using this product right now. Try again in a moment.",
+  "ERR_RMA_NOT_FOUND": "The return request was not found.",
+  "ERR_RETURN_ALREADY_RESTOCKED": "This return was already approved and restocked.",
+  "ERR_PRODUCT_NOT_FOUND": "The product was not found in the catalog.",
+  "ERR_CREATE_RMA_FAILED": "Something went wrong while recording the return.",
+  "ERR_APPROVE_RMA_FAILED": "Something went wrong while approving the return.",
+  "ERR_TENANT_REQUIRED": "The company for this operation could not be determined. Sign in again.",
+  "ERR_SERIAL_NOT_FOUND_FOR_RETURN": "This serial number is not recorded as sold on this invoice."
 }

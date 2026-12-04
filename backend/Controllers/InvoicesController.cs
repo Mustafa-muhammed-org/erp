@@ -26,26 +26,20 @@ public class InvoicesController : ControllerBase
     private readonly ISalesReturnService _salesReturnService;
     private readonly IDiscountEngineService _discountEngine;
     private readonly ILogger<InvoicesController> _logger;
-    private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
-    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InvoicesController(
         AppDbContext context,
         ISalesReturnService salesReturnService,
         IDiscountEngineService discountEngine,
         ILogger<InvoicesController> logger,
-        ITenantSequenceGenerator sequenceGenerator,
-        IBranchContextService branchContext,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IBranchContextService branchContext)
     {
         _context = context;
         _salesReturnService = salesReturnService;
         _discountEngine = discountEngine;
         _logger = logger;
-        _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
-        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -313,11 +307,13 @@ public class InvoicesController : ControllerBase
                 }
             }
 
-            // Fetch already processed returns for this invoice
+            // Already returned quantities, per invoice line (pending returns reserve their quantity)
             var existingReturns = await _context.RmaReturnRequests
                 .Where(r => (r.InvoiceId == invoice.Id || r.InvoiceNumber == invoice.InvoiceNumber) && r.Decision != "REJECTED")
                 .AsNoTracking()
                 .ToListAsync();
+            var orderedLines = invoice.Items.OrderBy(i => i.Id).ToList();
+            var returnedByLine = SalesReturnService.AllocateReturnedQuantities(orderedLines, existingReturns);
 
             // Fetch sold serials bound to this invoice
             var soldSerials = await _context.ProductSerials
@@ -329,13 +325,10 @@ public class InvoicesController : ControllerBase
             var returnableItems = new List<ReturnableInvoiceItemDto>();
             var warehousesMap = await _context.Warehouses.AsNoTracking().ToDictionaryAsync(w => w.Id, w => w.Name);
 
-            foreach (var item in invoice.Items)
+            foreach (var item in orderedLines)
             {
-                var returnedQty = existingReturns
-                    .Where(r => r.ProductId == item.ProductId || (r.Sku == item.Product?.Sku))
-                    .Sum(r => r.ReturnQuantity);
-
-                var remainingQty = Math.Max(0, item.Quantity - returnedQty);
+                var returnedQty = returnedByLine.GetValueOrDefault(item.Id).Quantity;
+                var remainingQty = item.Quantity - returnedQty;
                 var itemWarehouseId = item.SourceWarehouseId ?? invoice.WarehouseId;
                 warehousesMap.TryGetValue(itemWarehouseId, out var itemWarehouseName);
 
@@ -413,6 +406,7 @@ public class InvoicesController : ControllerBase
             return StatusCode(result.StatusCode, new
             {
                 errorCode = result.ErrorCode ?? "ERR_CREATE_RMA_FAILED",
+                domain = result.Domain,
                 message = result.Message ?? "حدث خطأ أثناء تسجيل طلب الإرجاع."
             });
         }
@@ -436,6 +430,7 @@ public class InvoicesController : ControllerBase
             return StatusCode(result.StatusCode, new
             {
                 errorCode = result.ErrorCode ?? "ERR_APPROVE_RMA_FAILED",
+                domain = result.Domain,
                 message = result.Message ?? "حدث خطأ أثناء اعتماد المرتجع وإرجاع البضاعة للمستودع."
             });
         }
@@ -445,533 +440,24 @@ public class InvoicesController : ControllerBase
 
     /// <summary>
     /// POST /api/sales/invoices/{id}/return
-    /// Structured atomic invoice return with restocking, cashbox/installment refund, loyalty clawback, and audit log.
+    /// Returns several invoice lines at once: restocks them and refunds the money. Where the money
+    /// goes is decided by the server from the invoice's payment method (SalesReturnService).
     /// </summary>
     [HttpPost("invoices/{id:guid}/return")]
     [HttpPost("{id:guid}/return")]
     [HasPermission(Permissions.Sales.ReturnsManage)]
     public async Task<IActionResult> ReturnSalesInvoice(Guid id, [FromBody] StructuredInvoiceReturnRequestDto request)
     {
-        if (request?.Items == null || !request.Items.Any(i => i.Quantity > 0))
-            return BadRequest(new { errorCode = "ERR_INVALID_RETURN_ITEMS" });
-
-        var invoice = await _context.SalesInvoices
-            .Include(i => i.Items)
-                .ThenInclude(item => item.Product)
-            .Include(i => i.Customer)
-            .FirstOrDefaultAsync(i => i.Id == id);
-
-        if (invoice == null)
-            return NotFound(new { errorCode = "ERR_INVOICE_NOT_FOUND" });
-
-        if (invoice.BranchId.HasValue)
+        var actorUserId = User.FindFirst("sub")?.Value
+            ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? CurrentActorName;
+        var result = await _salesReturnService.CreateStructuredReturnAsync(id, request, CurrentActorName, actorUserId);
+        if (!result.Success)
         {
-            var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
-            if (!branchAccess.Success)
-            {
-                return StatusCode(branchAccess.HttpStatusCode, new
-                {
-                    success = false,
-                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
-                    domain = branchAccess.Domain ?? "BRANCH"
-                });
-            }
+            return StatusCode(result.StatusCode, new { success = false, errorCode = result.ErrorCode, domain = result.Domain });
         }
 
-        var existingReturns = await _context.RmaReturnRequests
-            .Where(r => r.InvoiceId == invoice.Id && r.Decision != "REJECTED")
-            .ToListAsync();
-
-        var returnedByProduct = existingReturns
-            .GroupBy(r => r.ProductId)
-            .ToDictionary(g => g.Key, g => g.Sum(r => r.ReturnQuantity));
-
-        var defaultWarehouse = await _context.Warehouses.FirstOrDefaultAsync();
-
-        if (defaultWarehouse == null)
-            return BadRequest(new { errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
-
-        var returnLines = new List<(SalesInvoiceItem Item, int Qty)>();
-        foreach (var reqItem in request.Items.Where(i => i.Quantity > 0))
-        {
-            var invItem = invoice.Items.FirstOrDefault(i => i.ProductId == reqItem.ProductId);
-            if (invItem == null)
-                return BadRequest(new { errorCode = "ERR_INVOICE_ITEM_NOT_FOUND" });
-
-            var alreadyReturned = returnedByProduct.GetValueOrDefault(invItem.ProductId, 0);
-            var remaining = invItem.Quantity - alreadyReturned;
-            if (reqItem.Quantity > remaining)
-                return BadRequest(new { errorCode = "ERR_RETURN_QTY_EXCEEDS_SOLD" });
-
-            returnLines.Add((invItem, reqItem.Quantity));
-        }
-
-        var now = DateTime.UtcNow;
-
-        var invoiceItemsSubtotal = invoice.Items.Sum(i => i.UnitPrice * i.Quantity);
-        var returnItemsSubtotal = returnLines.Sum(x => x.Item.UnitPrice * x.Qty);
-        var totalRefund = invoiceItemsSubtotal > 0
-            ? Math.Round(invoice.TotalAmount * (returnItemsSubtotal / invoiceItemsSubtotal), 2, MidpointRounding.AwayFromZero)
-            : returnItemsSubtotal;
-
-        var maxRemainingRefund = Math.Max(0m, invoice.TotalAmount - invoice.ReturnedAmount);
-        if (totalRefund > maxRemainingRefund)
-            totalRefund = maxRemainingRefund;
-
-        await using var tx = await _context.Database.BeginTransactionAsync();
-        try
-        {
-            var rmaTenantId = invoice.TenantId ?? defaultWarehouse.TenantId ?? _context.CurrentTenantId;
-            if (!rmaTenantId.HasValue || rmaTenantId.Value == Guid.Empty)
-            {
-                await tx.RollbackAsync();
-                return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
-            }
-            var rmaNumber = await _sequenceGenerator.NextCodeAsync(rmaTenantId.Value, SequenceEntityType.SalesReturn);
-
-            var stockMovement = new StockMovement
-            {
-                MovementNumber = rmaNumber,
-                BranchId = invoice.BranchId ?? defaultWarehouse.BranchId,
-                MovementType = "IN",
-                ToWarehouseId = defaultWarehouse.Id,
-                ReferenceNumber = invoice.InvoiceNumber,
-                ReferenceType = "SALES_RETURN",
-                Notes = request.Notes ?? $"Sales return for {invoice.InvoiceNumber}",
-                CreatedBy = CurrentActorName,
-                MovementDate = now,
-                Items = new List<StockMovementItem>()
-            };
-
-            foreach (var (invItem, retQty) in returnLines)
-            {
-                var targetWarehouseId = invItem.SourceWarehouseId ?? (invoice.WarehouseId != Guid.Empty ? invoice.WarehouseId : defaultWarehouse.Id);
-                var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == targetWarehouseId && ws.ProductId == invItem.ProductId);
-
-                if (stock == null)
-                {
-                    stock = new WarehouseStock
-                    {
-                        WarehouseId = targetWarehouseId,
-                        ProductId = invItem.ProductId,
-                        Quantity = retQty,
-                        ReservedQuantity = 0,
-                        ShelfLocation = "A-01",
-                        LastCountedAt = now
-                    };
-                    _context.WarehouseStocks.Add(stock);
-                }
-                else
-                {
-                    stock.Quantity += retQty;
-                    stock.LastCountedAt = now;
-                }
-
-                stockMovement.Items.Add(new StockMovementItem
-                {
-                    ProductId = invItem.ProductId,
-                    Quantity = retQty,
-                    UnitCost = invItem.UnitCostPrice
-                });
-
-                _context.InventoryTransactions.Add(new InventoryTransaction
-                {
-                    ProductId = invItem.ProductId,
-                    WarehouseId = targetWarehouseId,
-                    QuantityChange = retQty,
-                    TransactionType = "SALES_RETURN",
-                    Reason = $"Sales return {rmaNumber}",
-                    ReferenceUserId = CurrentActorName,
-                    Notes = request.Notes,
-                    CreatedAt = now
-                });
-
-                var lineRefund = returnItemsSubtotal > 0
-                    ? Math.Round(totalRefund * ((invItem.UnitPrice * retQty) / returnItemsSubtotal), 2, MidpointRounding.AwayFromZero)
-                    : 0m;
-
-                _context.RmaReturnRequests.Add(new RmaReturnRequest
-                {
-                    RmaNumber = rmaNumber,
-                    BranchId = invoice.BranchId ?? defaultWarehouse.BranchId,
-                    InvoiceId = invoice.Id,
-                    InvoiceNumber = invoice.InvoiceNumber,
-                    ProductId = invItem.ProductId,
-                    Sku = invItem.Product?.Sku ?? string.Empty,
-                    ProductName = invItem.Product?.Name ?? string.Empty,
-                    SerialNumber = string.Empty,
-                    CustomerName = invoice.CustomerName ?? invoice.Customer?.Name ?? "عميل نقدي",
-                    CustomerPhone = invoice.Customer?.Phone ?? string.Empty,
-                    ReturnQuantity = retQty,
-                    RefundAmount = lineRefund,
-                    Currency = "IQD",
-                    Decision = "RESTOCKED",
-                    WarehouseId = targetWarehouseId,
-                    RestockedAt = now,
-                    RestockedBy = CurrentActorName,
-                    ReturnReason = request.Notes ?? "إرجاع مبيعات",
-                    CreatedAt = now
-                });
-            }
-
-            _context.StockMovements.Add(stockMovement);
-
-            // Financial settlement
-            var settlement = string.Equals(request.RefundSettlement, "CreditOrInstallmentAdjustment", StringComparison.OrdinalIgnoreCase)
-                ? "CreditOrInstallmentAdjustment"
-                : "CashBoxRefund";
-
-            if (totalRefund > 0)
-            {
-                if (settlement == "CreditOrInstallmentAdjustment" && invoice.Customer != null)
-                {
-                    invoice.Customer.CurrentBalance = Math.Max(0m, invoice.Customer.CurrentBalance - totalRefund);
-                    var contract = await _context.InstallmentContracts
-                        .FirstOrDefaultAsync(c => c.InvoiceId == invoice.Id);
-                    if (contract != null)
-                    {
-                        contract.RemainingAmount = Math.Max(0m, contract.RemainingAmount - totalRefund);
-                        if (contract.RemainingAmount == 0m)
-                            contract.Status = InstallmentContractStatus.Completed;
-                        contract.UpdatedAt = now;
-                    }
-                }
-                else
-                {
-                    var cashBox = invoice.TreasuryAccountId.HasValue
-                        ? await _context.CashBoxes.FirstOrDefaultAsync(c => c.Id == invoice.TreasuryAccountId.Value)
-                        : await _context.CashBoxes.FirstOrDefaultAsync();
-                    if (cashBox != null)
-                    {
-                        cashBox.CurrentBalance -= totalRefund;
-                        _context.TreasuryTransactions.Add(new TreasuryTransaction
-                        {
-                            BranchId = invoice.BranchId ?? cashBox.BranchId,
-                            CashBoxId = cashBox.Id,
-                            CustomerId = invoice.CustomerId,
-                            TransactionType = "REFUND",
-                            Amount = totalRefund,
-                            BalanceAfter = cashBox.CurrentBalance,
-                            ReferenceNumber = rmaNumber,
-                            PartyName = invoice.CustomerName ?? invoice.Customer?.Name,
-                            Notes = request.Notes ?? $"Refund for {invoice.InvoiceNumber}",
-                            CreatedBy = CurrentActorName,
-                            VoucherDate = DateTimeOffset.UtcNow
-                        });
-                    }
-                }
-            }
-
-            // Proportional loyalty points clawback (Pending first, then Active)
-            int loyaltyClawedBack = 0;
-            if (invoice.Customer != null && invoice.TotalAmount > 0)
-            {
-                var earnedTxs = await _context.LoyaltyTransactions
-                    .Where(t => t.InvoiceId == invoice.Id
-                             && t.Type == LoyaltyTransactionTypes.Earned
-                             && t.Status != "Cancelled")
-                    .ToListAsync();
-
-                var totalEarned = (int)earnedTxs.Sum(t => t.PointsChange);
-                if (totalEarned > 0)
-                {
-                    loyaltyClawedBack = (int)Math.Round(
-                        totalEarned * (double)(totalRefund / invoice.TotalAmount),
-                        MidpointRounding.AwayFromZero);
-                    if (loyaltyClawedBack > 0)
-                    {
-                        var fromPending = Math.Min(invoice.Customer.PendingLoyaltyPointsBalance, loyaltyClawedBack);
-                        invoice.Customer.PendingLoyaltyPointsBalance -= fromPending;
-                        var remainingClawback = loyaltyClawedBack - fromPending;
-                        if (remainingClawback > 0)
-                        {
-                            invoice.Customer.LoyaltyPointsBalance = Math.Max(0m, invoice.Customer.LoyaltyPointsBalance - remainingClawback);
-                        }
-
-                        _context.LoyaltyTransactions.Add(new LoyaltyTransaction
-                        {
-                            CustomerId = invoice.Customer.Id,
-                            Type = LoyaltyTransactionTypes.ReversedOnReturn,
-                            Status = "Active",
-                            PointsChange = -loyaltyClawedBack,
-                            BalanceAfter = invoice.Customer.LoyaltyPointsBalance,
-                            InvoiceId = invoice.Id,
-                            Notes = $"Clawback on return {rmaNumber}",
-                            CreatedBy = CurrentActorName,
-                            CreatedAt = now
-                        });
-                    }
-                }
-            }
-
-            // Update invoice return status
-            invoice.ReturnedAmount += totalRefund;
-            var totalSoldQty = invoice.Items.Sum(i => i.Quantity);
-            var totalReturnedAfter = existingReturns.Sum(r => r.ReturnQuantity) + returnLines.Sum(x => x.Qty);
-            invoice.ReturnStatus = totalReturnedAfter >= totalSoldQty ? "FULL_RETURN" : "PARTIAL_RETURN";
-
-            _context.AuditLogs.Add(new AuditLog
-            {
-                UserId = User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "system",
-                Username = CurrentActorName,
-                Action = "INVOICE_RETURNED",
-                EntityName = "SalesInvoice",
-                EntityId = invoice.Id.ToString(),
-                NewValues = System.Text.Json.JsonSerializer.Serialize(new
-                {
-                    rmaNumber,
-                    totalRefund,
-                    settlement,
-                    returnStatus = invoice.ReturnStatus,
-                    loyaltyClawedBack,
-                    items = returnLines.Select(x => new { x.Item.ProductId, x.Qty })
-                }),
-                Timestamp = DateTimeOffset.UtcNow
-            });
-
-            await _context.SaveChangesAsync();
-            await tx.CommitAsync();
-
-            if (_realtimePublisher != null && rmaTenantId.HasValue && rmaTenantId.Value != Guid.Empty)
-            {
-                var invIdStr = invoice.Id.ToString();
-                await _realtimePublisher.PublishTenantEventAsync(rmaTenantId.Value, RealtimeEventTypes.InventoryUpdated, invIdStr);
-                await _realtimePublisher.PublishTenantEventAsync(rmaTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invIdStr);
-                if (loyaltyClawedBack > 0m && invoice.CustomerId.HasValue)
-                {
-                    await _realtimePublisher.PublishTenantEventAsync(rmaTenantId.Value, RealtimeEventTypes.LoyaltyUpdated, invoice.CustomerId.Value.ToString());
-                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(rmaTenantId.Value, invoice.CustomerId.Value, invIdStr);
-                }
-            }
-
-            return Ok(new
-            {
-                invoiceId = invoice.Id,
-                rmaNumber,
-                returnedAmount = totalRefund,
-                returnStatus = invoice.ReturnStatus,
-                loyaltyClawedBack
-            });
-        }
-        catch (Exception ex)
-        {
-            await tx.RollbackAsync();
-            _logger.LogError(ex, "Failed to process structured return for invoice {InvoiceId}", id);
-            return StatusCode(500, new { errorCode = "ERR_RETURN_INVOICE_FAILED" });
-        }
-    }
-
-    /// <summary>
-    /// PUT /api/sales/invoices/{id}
-    /// Atomic invoice edit with stock delta validation, treasury/customer delta reconciliation, and audit log snapshot.
-    /// </summary>
-    [HttpPut("invoices/{id:guid}")]
-    [HttpPut("{id:guid}")]
-    [HasPermission(Permissions.Sales.InvoicesEdit)]
-    public async Task<IActionResult> EditSalesInvoice(Guid id, [FromBody] EditSalesInvoiceRequestDto request)
-    {
-        if (request?.Items == null || request.Items.Count == 0 || request.Items.Any(i => i.Quantity <= 0))
-            return BadRequest(new { errorCode = "ERR_INVALID_INVOICE_ITEMS" });
-
-        var invoice = await _context.SalesInvoices
-            .Include(i => i.Items)
-                .ThenInclude(item => item.Product)
-            .Include(i => i.Customer)
-            .FirstOrDefaultAsync(i => i.Id == id);
-
-        if (invoice == null)
-            return NotFound(new { errorCode = "ERR_INVOICE_NOT_FOUND" });
-
-        if (invoice.BranchId.HasValue)
-        {
-            var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
-            if (!branchAccess.Success)
-            {
-                return StatusCode(branchAccess.HttpStatusCode, new
-                {
-                    success = false,
-                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
-                    domain = branchAccess.Domain ?? "BRANCH"
-                });
-            }
-        }
-
-        if (string.Equals(invoice.ReturnStatus, "FULL_RETURN", StringComparison.OrdinalIgnoreCase))
-            return BadRequest(new { errorCode = "ERR_INVOICE_FULLY_RETURNED" });
-
-        var defaultWarehouse = await _context.Warehouses.FirstOrDefaultAsync();
-        if (defaultWarehouse == null)
-            return BadRequest(new { errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
-
-        var productIds = request.Items.Select(i => i.ProductId).Distinct().ToList();
-        var products = await _context.Products
-            .Where(p => productIds.Contains(p.Id))
-            .ToDictionaryAsync(p => p.Id);
-
-        if (products.Count != productIds.Count)
-            return BadRequest(new { errorCode = "ERR_PRODUCT_NOT_FOUND" });
-
-        var oldSnapshot = System.Text.Json.JsonSerializer.Serialize(new
-        {
-            totalAmount = invoice.TotalAmount,
-            items = invoice.Items.Select(i => new { i.ProductId, ProductName = i.Product?.Name, i.Quantity, i.UnitPrice })
-        });
-
-        var oldTotal = invoice.TotalAmount;
-        var now = DateTime.UtcNow;
-
-        await using var tx = await _context.Database.BeginTransactionAsync();
-        try
-        {
-            // 1. Reverse old stock deductions
-            foreach (var oldItem in invoice.Items)
-            {
-                var whId = oldItem.SourceWarehouseId ?? (invoice.WarehouseId != Guid.Empty ? invoice.WarehouseId : defaultWarehouse.Id);
-                var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == whId && ws.ProductId == oldItem.ProductId);
-                if (stock != null)
-                {
-                    stock.Quantity += oldItem.Quantity;
-                    stock.LastCountedAt = now;
-                }
-            }
-
-            // 2. Validate & apply new stock deductions
-            var newItems = new List<SalesInvoiceItem>();
-            decimal newSubtotal = 0m;
-
-            foreach (var reqItem in request.Items)
-            {
-                var product = products[reqItem.ProductId];
-                var existingOld = invoice.Items.FirstOrDefault(i => i.ProductId == reqItem.ProductId);
-                var whId = existingOld?.SourceWarehouseId ?? (invoice.WarehouseId != Guid.Empty ? invoice.WarehouseId : defaultWarehouse.Id);
-
-                var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == whId && ws.ProductId == reqItem.ProductId);
-
-                if (stock == null || stock.Quantity < reqItem.Quantity)
-                {
-                    await tx.RollbackAsync();
-                    return BadRequest(new { errorCode = "ERR_INSUFFICIENT_STOCK" });
-                }
-
-                stock.Quantity -= reqItem.Quantity;
-                stock.LastCountedAt = now;
-
-                var unitPrice = reqItem.UnitPrice ?? product.SellingPrice;
-                var lineTotal = unitPrice * reqItem.Quantity;
-                newSubtotal += lineTotal;
-
-                newItems.Add(new SalesInvoiceItem
-                {
-                    InvoiceId = invoice.Id,
-                    ProductId = product.Id,
-                    SourceWarehouseId = whId,
-                    Quantity = reqItem.Quantity,
-                    OriginalPrice = product.SellingPrice,
-                    UnitPrice = unitPrice,
-                    UnitCostPrice = product.CostPrice,
-                    TotalPrice = lineTotal
-                });
-            }
-
-            // Replace items
-            _context.SalesInvoiceItems.RemoveRange(invoice.Items);
-            invoice.Items = newItems;
-            invoice.Subtotal = newSubtotal;
-            invoice.TotalAmount = Math.Max(0m, newSubtotal - invoice.DiscountAmount);
-
-            var delta = invoice.TotalAmount - oldTotal;
-            if (delta != 0m)
-            {
-                var isCreditOrInstallment =
-                    string.Equals(invoice.PaymentMethod, "CREDIT", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(invoice.PaymentMethod, "INSTALLMENT", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(invoice.PaymentMethod, "CUSTOMER_ACCOUNT_DEBIT", StringComparison.OrdinalIgnoreCase);
-
-                if (isCreditOrInstallment && invoice.Customer != null)
-                {
-                    invoice.Customer.CurrentBalance = Math.Max(0m, invoice.Customer.CurrentBalance + delta);
-                    var contract = await _context.InstallmentContracts
-                        .FirstOrDefaultAsync(c => c.InvoiceId == invoice.Id);
-                    if (contract != null)
-                    {
-                        contract.TotalCashPrice = invoice.TotalAmount;
-                        contract.RemainingAmount = Math.Max(0m, contract.RemainingAmount + delta);
-                        contract.UpdatedAt = now;
-                    }
-                }
-                else
-                {
-                    var cashBox = invoice.TreasuryAccountId.HasValue
-                        ? await _context.CashBoxes.FirstOrDefaultAsync(c => c.Id == invoice.TreasuryAccountId.Value)
-                        : await _context.CashBoxes.FirstOrDefaultAsync();
-                    if (cashBox != null)
-                    {
-                        cashBox.CurrentBalance += delta;
-                        _context.TreasuryTransactions.Add(new TreasuryTransaction
-                        {
-                            BranchId = invoice.BranchId ?? cashBox.BranchId,
-                            CashBoxId = cashBox.Id,
-                            CustomerId = invoice.CustomerId,
-                            TransactionType = delta > 0 ? "RECEIPT" : "REFUND",
-                            Amount = Math.Abs(delta),
-                            BalanceAfter = cashBox.CurrentBalance,
-                            ReferenceNumber = invoice.InvoiceNumber,
-                            PartyName = invoice.CustomerName ?? invoice.Customer?.Name,
-                            Notes = $"Invoice edit delta for {invoice.InvoiceNumber}",
-                            CreatedBy = CurrentActorName,
-                            VoucherDate = DateTimeOffset.UtcNow
-                        });
-                    }
-                }
-            }
-
-            var newSnapshot = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                totalAmount = invoice.TotalAmount,
-                delta,
-                items = newItems.Select(i => new { i.ProductId, ProductName = products[i.ProductId].Name, i.Quantity, i.UnitPrice })
-            });
-
-            _context.AuditLogs.Add(new AuditLog
-            {
-                UserId = User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "system",
-                Username = CurrentActorName,
-                Action = "INVOICE_EDITED",
-                EntityName = "SalesInvoice",
-                EntityId = invoice.Id.ToString(),
-                OldValues = oldSnapshot,
-                NewValues = newSnapshot,
-                Timestamp = DateTimeOffset.UtcNow
-            });
-
-            await _context.SaveChangesAsync();
-            await tx.CommitAsync();
-
-            var editTenantId = invoice.TenantId ?? _context.CurrentTenantId;
-            if (_realtimePublisher != null && editTenantId.HasValue && editTenantId.Value != Guid.Empty)
-            {
-                var invIdStr = invoice.Id.ToString();
-                await _realtimePublisher.PublishTenantEventAsync(editTenantId.Value, RealtimeEventTypes.InventoryUpdated, invIdStr);
-                await _realtimePublisher.PublishTenantEventAsync(editTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invIdStr);
-            }
-
-            return Ok(new
-            {
-                invoiceId = invoice.Id,
-                invoiceNumber = invoice.InvoiceNumber,
-                totalAmount = invoice.TotalAmount,
-                delta
-            });
-        }
-        catch (Exception ex)
-        {
-            await tx.RollbackAsync();
-            _logger.LogError(ex, "Failed to edit invoice {InvoiceId}", id);
-            return StatusCode(500, new { errorCode = "ERR_EDIT_INVOICE_FAILED" });
-        }
+        return Ok(result.Data);
     }
 }
 
@@ -1036,6 +522,8 @@ public class ReturnableInvoiceItemDto
 public class CreateInvoiceReturnRequestDto
 {
     public string? RmaNumber { get; set; }
+    /// <summary>The invoice line returned. Required when the product is on more than one line.</summary>
+    public Guid? InvoiceItemId { get; set; }
     public Guid ProductId { get; set; }
     public string Sku { get; set; } = string.Empty;
     public string? SerialNumber { get; set; }
@@ -1084,6 +572,8 @@ public class RmaReturnResponseDto
 
 public class StructuredInvoiceReturnItemDto
 {
+    /// <summary>The invoice line returned. Required when the product is on more than one line.</summary>
+    public Guid? InvoiceItemId { get; set; }
     public Guid ProductId { get; set; }
     public int Quantity { get; set; }
 }
@@ -1091,20 +581,6 @@ public class StructuredInvoiceReturnItemDto
 public class StructuredInvoiceReturnRequestDto
 {
     public List<StructuredInvoiceReturnItemDto> Items { get; set; } = new();
-    public string? RefundSettlement { get; set; } = "CashBoxRefund"; // CashBoxRefund | CreditOrInstallmentAdjustment
-    public string? Notes { get; set; }
-}
-
-public class EditSalesInvoiceItemDto
-{
-    public Guid ProductId { get; set; }
-    public int Quantity { get; set; }
-    public decimal? UnitPrice { get; set; }
-}
-
-public class EditSalesInvoiceRequestDto
-{
-    public List<EditSalesInvoiceItemDto> Items { get; set; } = new();
     public string? Notes { get; set; }
 }
 

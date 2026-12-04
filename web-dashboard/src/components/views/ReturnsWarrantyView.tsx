@@ -266,6 +266,13 @@ export default function ReturnsWarrantyView({
     };
   };
 
+  // Server error bodies are { errorCode, domain }: look up the domain key first, then the flat one.
+  const translateServerError = (body: { errorCode?: string; domain?: string } | null): string => {
+    const code = body?.errorCode || 'ERR_UNKNOWN';
+    const flat = getTranslation(lang, `errors.${code}`, code);
+    return body?.domain ? getTranslation(lang, `errors.ERR.${body.domain}.${code}`, flat) : flat;
+  };
+
   const handleApproveRestock = async (id: string) => {
     const target = returnsList.find(r => r.id === id);
     if (!target || target.decision === 'APPROVED_RESTOCKED' || processingRmaId === id) return;
@@ -275,23 +282,24 @@ export default function ReturnsWarrantyView({
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
       const remoteId = target.backendRmaId || (uuidRegex.test(target.id) ? target.id : null);
 
-      if (remoteId) {
-        try {
-          const res = await fetch(`/api/invoices/returns/${encodeURIComponent(remoteId)}/approve`, {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ warehouseId: uuidRegex.test(target.warehouseId || '') ? target.warehouseId : null })
-          });
-          if (!res.ok) {
-            const errBody = await res.json().catch(() => null);
-            if (errBody?.errorCode === 'ERR_RETURN_QTY_EXCEEDS_SOLD' || errBody?.errorCode === 'ERR_RETURN_ALREADY_RESTOCKED') {
-              showErrorToast(errBody.message || tr('restockApprovedToast'));
-              return;
-            }
-          }
-        } catch {
-          // Local/offline mode continues cleanly below
+      // Stock and money move only on the server. A return the server does not know cannot be approved.
+      if (!remoteId) {
+        showErrorToast(getTranslation(lang, 'errors.ERR_RETURN_NOT_ON_SERVER'));
+        return;
+      }
+      try {
+        const res = await fetch(`/api/invoices/returns/${encodeURIComponent(remoteId)}/approve`, {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ warehouseId: uuidRegex.test(target.warehouseId || '') ? target.warehouseId : null })
+        });
+        if (!res.ok) {
+          showErrorToast(translateServerError(await res.json().catch(() => null)));
+          return;
         }
+      } catch {
+        showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        return;
       }
 
       const { restockedWarehouseName: resolvedWhName, reversedLoyaltyPoints } = applyLocalRestock(target);
@@ -341,24 +349,17 @@ export default function ReturnsWarrantyView({
         })
       });
 
-      if (res.ok) {
-        const created = await res.json().catch(() => null);
-        if (created?.rmaId) {
-          backendRmaId = String(created.rmaId);
-        }
-      } else if (res.status === 400 || res.status === 409) {
-        const errBody = await res.json().catch(() => null);
-        if (errBody?.errorCode === 'ERR_SERIAL_NOT_FOUND_FOR_RETURN') {
-          showErrorToast(getTranslation(lang, 'errors.ERR_SERIAL_NOT_FOUND_FOR_RETURN'));
-          return;
-        }
-        if (errBody?.errorCode === 'ERR_RETURN_QTY_EXCEEDS_SOLD') {
-          showErrorToast(errBody.message);
-          return;
-        }
+      if (!res.ok) {
+        showErrorToast(translateServerError(await res.json().catch(() => null)));
+        return;
+      }
+      const created = await res.json().catch(() => null);
+      if (created?.rmaId) {
+        backendRmaId = String(created.rmaId);
       }
     } catch {
-      // Offline / local fallback mode remains atomic via executeSalesReturnRestock
+      showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      return;
     }
 
     const shouldRestockNow = newReturn.decision === 'APPROVED_RESTOCKED';

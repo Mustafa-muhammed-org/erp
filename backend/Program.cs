@@ -847,6 +847,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("56_opening_balances.sql");
                 RunScriptSafe("57_unified_delivery_system.sql");
                 RunScriptSafe("59_branch_payment_accounts.sql");
+                RunScriptSafe("60_rma_invoice_item_link.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
