@@ -4,7 +4,8 @@ export type UserRole =
   | 'BranchManager' 
   | 'Accountant' 
   | 'Storekeeper' 
-  | 'Cashier';
+  | 'Cashier'
+  | 'Driver';
 
 export type PermissionKey =
   | 'saas.control_plane'
@@ -15,7 +16,16 @@ export type PermissionKey =
   | 'dashboard.view'
   | 'inventory.view'
   | 'inventory.manage'
+  | 'inventory.items.import'
+  | 'inventory.prices.view'
+  | 'inventory.valuation.view'
   | 'inventory.cost_price.view'
+  | 'inventory.stock.adjust'
+  | 'inventory.stock.approve_adjustment'
+  | 'inventory.categories.manage'
+  | 'inventory.receiving.manage'
+  | 'inventory.opening_balance.manage'
+  | 'warehouses.manage'
   | 'transfers.manage'
   | 'stock_counts.manage'
   | 'pos.terminal.access'
@@ -23,11 +33,23 @@ export type PermissionKey =
   | 'invoices.manage'
   | 'returns.manage'
   | 'logistics.dispatch'
+  | 'delivery.orders.view_assigned'
+  | 'delivery.orders.view_all'
+  | 'delivery.orders.assign'
+  | 'delivery.orders.update_status'
+  | 'delivery.cod.collect'
+  | 'delivery.cod.settle'
+  | 'delivery.stock.return'
+  | 'delivery.providers.manage'
   | 'purchases.manage'
   | 'customers.manage'
   | 'finance.ledger'
   | 'reports.executive'
   | 'settings.audit'
+  | 'system.users.manage'
+  | 'system.permissions.manage'
+  | 'system.audit.view'
+  | 'system.settings.manage'
   | 'quotations.manage'
   | 'pricelists.manage'
   | 'purchases.returns'
@@ -59,6 +81,19 @@ export interface CompanyFeatures {
   enablePriceLists?: boolean;
   enablePurchaseReturns?: boolean;
   enableExpenses?: boolean;
+  enablePrepSlipPrint?: boolean;
+  prepPrinterName?: string | null;
+  prepSlipPaperWidth?: '80mm' | '58mm';
+}
+
+export interface BranchSummaryOption {
+  id: string;
+  code: string;
+  name: string;
+  isMainBranch: boolean;
+  allowLinkedWarehouseSales?: boolean;
+  defaultWarehouseId?: string | null;
+  defaultCashBoxId?: string | null;
 }
 
 export interface UserProfile {
@@ -80,10 +115,18 @@ export interface UserProfile {
   businessPresetName?: string;
   features?: CompanyFeatures;
   assignedBranches?: string[];
+  allBranches?: boolean;
+  activeBranchId?: string | null;
+  assignedBranchIds?: string[];
+  assignedWarehouseIds?: string[];
+  branches?: BranchSummaryOption[];
   permissions: PermissionKey[];
+  permissionsList?: string[];
   defaultRoute: string;
   canViewCostPrice: boolean;
   isReadOnlyCatalog: boolean;
+  isSupportSession?: boolean;
+  supportAccessMode?: string;
   avatarUrl?: string;
   avatarId?: string;
   preferredLanguage?: 'ar' | 'en' | 'ku';
@@ -107,8 +150,9 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'pos.terminal.access',
       'shifts.manage',
       'invoices.manage',
-      'returns.manage',
-      'inventory.view'
+      'customers.manage',
+      'inventory.view',
+      'inventory.prices.view'
     ]
   },
 
@@ -129,9 +173,30 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.view',
       'inventory.manage',
       'transfers.manage',
+      'inventory.stock.adjust',
       'stock_counts.manage',
       'logistics.dispatch',
-      'purchases.manage'
+      'serials.manage'
+    ]
+  },
+
+  Driver: {
+    id: 'USR-DRV-01',
+    username: 'driver',
+    fullName: 'سائق التوصيل',
+    email: 'driver@zilox-suite.com',
+    role: 'Driver',
+    roleNameAr: 'سائق توصيل',
+    roleNameEn: 'Delivery Driver',
+    branchId: 'WH-01',
+    branchName: 'قسم التوصيل',
+    defaultRoute: 'Delivery & Logistics',
+    canViewCostPrice: false,
+    isReadOnlyCatalog: true,
+    permissions: [
+      'delivery.orders.view_assigned',
+      'delivery.orders.update_status',
+      'delivery.cod.collect'
     ]
   },
 
@@ -149,12 +214,21 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
     canViewCostPrice: true,
     isReadOnlyCatalog: true,
     permissions: [
+      'dashboard.view',
       'finance.ledger',
+      'expenses.manage',
+      'finance.partners.manage',
       'customers.manage',
       'reports.executive',
       'invoices.manage',
-      'shifts.manage',
-      'inventory.cost_price.view'
+      'quotations.manage',
+      'pricelists.manage',
+      'purchases.manage',
+      'purchases.returns',
+      'inventory.view',
+      'inventory.cost_price.view',
+      'serials.manage',
+      'system.audit.view'
     ]
   },
 
@@ -177,13 +251,24 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'shifts.manage',
       'invoices.manage',
       'returns.manage',
+      'customers.manage',
+      'quotations.manage',
+      'pricelists.manage',
       'inventory.view',
       'inventory.manage',
       'transfers.manage',
+      'inventory.stock.adjust',
+      'inventory.categories.manage',
+      'stock_counts.manage',
+      'serials.manage',
+      'purchases.manage',
+      'purchases.returns',
+      'finance.ledger',
+      'expenses.manage',
       'reports.executive',
       'inventory.cost_price.view',
-      'finance.partners.manage',
-      'settings.audit'
+      'system.users.manage',
+      'system.audit.view'
     ]
   },
 
@@ -228,6 +313,8 @@ export const SYSTEM_ROLES_CONFIG: Record<UserRole, UserProfile> = {
       'inventory.manage',
       'inventory.cost_price.view',
       'transfers.manage',
+      'inventory.stock.adjust',
+      'inventory.categories.manage',
       'stock_counts.manage',
       'pos.terminal.access',
       'shifts.manage',
@@ -256,6 +343,9 @@ export interface UserAccount {
   branchName: string;
   defaultWarehouseId?: string;
   assignedBranches?: string[];
+  allBranches?: boolean;
+  assignedBranchIds?: string[];
+  assignedWarehouseIds?: string[];
   tenantId?: string;
   tenantSlug?: string;
   tenantName?: string;
@@ -264,6 +354,7 @@ export interface UserAccount {
   lastLoginAt?: string;
   notes?: string;
   permissions?: string[];
+  permissionsList?: string[];
   avatarUrl?: string;
   avatarId?: string;
   preferredLanguage?: 'ar' | 'en' | 'ku';
@@ -273,8 +364,11 @@ export const DEFAULT_USER_ACCOUNTS: UserAccount[] = [];
 
 export function buildUserProfileFromAccount(account: UserAccount): UserProfile {
   const baseConfig = SYSTEM_ROLES_CONFIG[account.role] || SYSTEM_ROLES_CONFIG.Cashier;
-  const effectivePermissions = (account.permissions && account.permissions.length > 0)
-    ? (account.permissions as any[])
+  const rawAccountPerms = Array.isArray(account.permissions) && account.permissions.length > 0
+    ? account.permissions
+    : (Array.isArray(account.permissionsList) && account.permissionsList.length > 0 ? account.permissionsList : null);
+  const effectivePermissions = rawAccountPerms
+    ? (rawAccountPerms as any[])
     : baseConfig.permissions;
 
   const canViewCostPrice = effectivePermissions.includes('inventory.cost_price.view') || 

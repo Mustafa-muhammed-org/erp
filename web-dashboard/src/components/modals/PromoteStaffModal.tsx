@@ -4,6 +4,7 @@ import {
   Award,
   Zap,
   Package,
+  Truck,
   Calculator,
   Building2,
   ShieldCheck,
@@ -12,7 +13,7 @@ import {
   AlertCircle,
   Sparkles,
   ArrowRight
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   Dialog,
   DialogPortal,
@@ -24,10 +25,32 @@ import {
   DialogFooter
 } from '../ui/dialog';
 import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { Label } from '../ui/label';
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+  SelectGroup,
+  SelectLabel
+} from '../ui/select';
 import { UserAccount, UserProfile, UserRole } from '../../types/rbac';
+import { Warehouse } from '../../types/warehouse';
+import { useBranch } from '../../context/BranchContext';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
+import {
+  buildStaffLocationOptions,
+  resolveStaffScopePayload,
+  resolveStaffErrorMessage
+} from './CreateStaffModal';
 import {
   CASHIER_DEFAULT_PERMISSIONS,
   STOREKEEPER_DEFAULT_PERMISSIONS,
+  DRIVER_DEFAULT_PERMISSIONS,
   ACCOUNTANT_DEFAULT_PERMISSIONS,
   BRANCH_MANAGER_DEFAULT_PERMISSIONS
 } from '../../types/auth';
@@ -38,6 +61,7 @@ export interface PromoteStaffModalProps {
   onClose: () => void;
   targetUser: UserAccount | null;
   currentUser: UserProfile;
+  warehouses?: Warehouse[];
   lang?: 'ar' | 'en';
   showToast: (msg: string) => void;
   onPromotionSuccess: (updatedUser: UserAccount) => void;
@@ -91,6 +115,21 @@ const AVAILABLE_ROLES: RoleOption[] = [
     defaultPermissions: STOREKEEPER_DEFAULT_PERMISSIONS
   },
   {
+    role: 'Driver',
+    titleAr: 'سائق ومندوب التوصيل (COD)',
+    titleEn: 'Delivery Driver & COD Courier',
+    badgeAr: 'سائق توصيل',
+    badgeEn: 'Delivery Driver',
+    descAr: 'عرض طلبات التوصيل المسندة إليه فقط مع بيانات العميل، تحديث حالة الشحنة، وتحصيل مبالغ الدفع عند الاستلام دون كشف الأسعار.',
+    descEn: 'View assigned delivery orders only, update shipment statuses, and record COD cash collection with zero cost visibility.',
+    icon: Truck,
+    accentColor: '#7c3aed',
+    bgGradient: 'linear-gradient(135deg, rgba(124, 58, 237, 0.14), rgba(109, 40, 217, 0.2))',
+    borderColor: 'rgba(124, 58, 237, 0.4)',
+    glowColor: 'rgba(124, 58, 237, 0.2)',
+    defaultPermissions: DRIVER_DEFAULT_PERMISSIONS
+  },
+  {
     role: 'Accountant',
     titleAr: 'المحاسب المالي والخزينة',
     titleEn: 'Financial Accountant & Ledger Auditor',
@@ -127,21 +166,62 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
   onClose,
   targetUser,
   currentUser,
+  warehouses = [],
   lang = 'ar',
   showToast,
   onPromotionSuccess
 }) => {
   const isAr = lang === 'ar';
+  const t = (key: string) => getTranslation(lang, `staffManagement.${key}`);
+  const { branches } = useBranch();
+  const {
+    isCallerSuperAdmin: isScopeSuperAdmin,
+    branchOptions,
+    realWarehouseOptions,
+    defaultLocationId
+  } = React.useMemo(
+    () => buildStaffLocationOptions(branches, warehouses, currentUser, lang),
+    [branches, warehouses, currentUser, lang]
+  );
+
+  const resolveInitialLocation = React.useCallback((user: UserAccount | null) => {
+    if (!user) return defaultLocationId;
+    if (user.allBranches || user.branchId === 'ALL') return 'ALL';
+    if (user.assignedWarehouseIds && user.assignedWarehouseIds.length > 0) {
+      return user.assignedWarehouseIds[0];
+    }
+    if (user.assignedBranchIds && user.assignedBranchIds.length > 0) {
+      return user.assignedBranchIds[0];
+    }
+    if (user.branchId) {
+      const whMatch = realWarehouseOptions.find((w) => w.id === user.branchId);
+      if (whMatch) return whMatch.id;
+      const brMatch = branchOptions.find((b) => b.id === user.branchId);
+      if (brMatch) return brMatch.id;
+    }
+    return defaultLocationId;
+  }, [defaultLocationId, realWarehouseOptions, branchOptions]);
+
+  const [fullName, setFullName] = useState<string>(targetUser?.fullName || '');
+  const [phone, setPhone] = useState<string>(targetUser?.phone || '');
+  const [email, setEmail] = useState<string>(targetUser?.email || '');
   const [selectedRole, setSelectedRole] = useState<UserRole>(targetUser?.role || 'Cashier');
+  const [selectedLocationId, setSelectedLocationId] = useState<string>(() => resolveInitialLocation(targetUser));
   const [autoApplyPermissions, setAutoApplyPermissions] = useState<boolean>(true);
+  const [formError, setFormError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Sync selected role when target user changes
+  // Sync fields when target user changes
   React.useEffect(() => {
     if (targetUser) {
+      setFullName(targetUser.fullName || '');
+      setPhone(targetUser.phone || '');
+      setEmail(targetUser.email || '');
       setSelectedRole(targetUser.role);
+      setSelectedLocationId(resolveInitialLocation(targetUser));
+      setFormError('');
     }
-  }, [targetUser, isOpen]);
+  }, [targetUser, isOpen, resolveInitialLocation]);
 
   if (!isOpen || !targetUser) return null;
 
@@ -155,8 +235,17 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
     currentUser.role === 'PlatformSuperAdmin' ||
     currentUser.id === 'USR-ADMIN-01';
 
-  // Subordinates cannot promote anyone higher than themselves
+  // Subordinates cannot promote/manage non-Cashier/non-Storekeeper roles
   const canPromote = isCallerSuperAdmin || currentUser.role === 'BranchManager';
+  const currentLocationId = resolveInitialLocation(targetUser);
+  const cleanPhone = toLatinDigits(phone).trim();
+  const cleanEmail = toLatinDigits(email).trim().toLowerCase();
+  const hasAnyChanges =
+    fullName.trim() !== (targetUser.fullName || '').trim() ||
+    cleanPhone !== (targetUser.phone || '').trim() ||
+    cleanEmail !== (targetUser.email || '').trim().toLowerCase() ||
+    selectedRole !== targetUser.role ||
+    selectedLocationId !== currentLocationId;
 
   const handlePromoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,78 +256,115 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
       return;
     }
 
-    if (selectedRole === targetUser.role) {
-      showToast(isAr ? 'الموظف يشغل هذه الرتبة بالفعل، يرجى اختيار رتبة مختلفة' : 'Staff member already holds this role');
+    if (!fullName.trim()) {
+      setFormError(resolveStaffErrorMessage('ERR_STAFF_NAME_REQUIRED', lang));
       return;
     }
 
+    if (cleanPhone && !/^[0-9+\-\s()]{4,25}$/.test(cleanPhone)) {
+      setFormError(resolveStaffErrorMessage('ERR_STAFF_PHONE_INVALID', lang));
+      return;
+    }
+
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormError(resolveStaffErrorMessage('ERR_STAFF_EMAIL_INVALID', lang));
+      return;
+    }
+
+    if (!hasAnyChanges) {
+      onClose();
+      return;
+    }
+
+    setFormError('');
     setIsSubmitting(true);
 
     try {
-      // 1. Determine new permissions
-      let nextPermissions = targetUser.permissions || [];
       const roleConfig = AVAILABLE_ROLES.find(r => r.role === selectedRole);
-
-      if (autoApplyPermissions && roleConfig) {
+      const roleChanged = selectedRole !== targetUser.role;
+      let nextPermissions = targetUser.permissions || [];
+      if (roleChanged && autoApplyPermissions && roleConfig) {
         nextPermissions = roleConfig.defaultPermissions;
       }
 
-      const updatedUser: UserAccount = {
-        ...targetUser,
-        role: selectedRole,
-        permissions: nextPermissions
-      };
+      const scopePayload = resolveStaffScopePayload(
+        selectedLocationId || defaultLocationId,
+        branchOptions,
+        realWarehouseOptions,
+        lang
+      );
 
-      // 2. Persist locally to storage
-      updateUserAccount(updatedUser);
+      const token = getStoredJwtToken();
+      let updatedUser: UserAccount;
 
-      // 3. Call backend API if authenticated
-      try {
-        const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
-        if (token) {
-          await fetch(`/api/v1/users/${targetUser.id}/permissions`, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({ permissions: nextPermissions })
-          });
+      if (token) {
+        const res = await fetch(`/api/v1/users/${targetUser.id}`, {
+          method: 'PUT',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({
+            fullName: fullName.trim(),
+            email: cleanEmail,
+            phone: cleanPhone,
+            role: selectedRole,
+            branchId: scopePayload.branchId,
+            allBranches: scopePayload.allBranches,
+            assignedBranchIds: scopePayload.assignedBranchIds,
+            assignedWarehouseIds: scopePayload.assignedWarehouseIds,
+            resetPermissionsToRoleDefaults: autoApplyPermissions
+          })
+        });
+
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) {
+          setFormError(resolveStaffErrorMessage(payload || 'ERR_STAFF_UPDATE_FAILED', lang));
+          return;
         }
-      } catch {
-        // Backend failure fallback
+
+        updatedUser = {
+          ...targetUser,
+          ...payload,
+          branchName: payload?.branchName || scopePayload.resolvedBranchName
+        };
+      } else {
+        updatedUser = {
+          ...targetUser,
+          fullName: fullName.trim(),
+          email: cleanEmail,
+          phone: cleanPhone,
+          role: selectedRole,
+          branchId: scopePayload.branchId,
+          branchName: scopePayload.resolvedBranchName,
+          allBranches: scopePayload.allBranches,
+          assignedBranchIds: scopePayload.assignedBranchIds,
+          assignedWarehouseIds: scopePayload.assignedWarehouseIds,
+          permissions: nextPermissions
+        };
+        updateUserAccount(updatedUser);
       }
 
-      // 4. Update session profile if promoting current user
       if (currentUser.id === targetUser.id) {
         try {
           const rawSession = localStorage.getItem('zilox_auth_session');
           if (rawSession) {
             const parsed = JSON.parse(rawSession);
-            parsed.role = selectedRole;
-            parsed.permissions = nextPermissions;
-            parsed.canViewCostPrice = nextPermissions.includes('inventory.cost_price.view') || selectedRole === 'SuperAdmin';
+            parsed.fullName = updatedUser.fullName;
+            parsed.role = updatedUser.role;
+            parsed.branchId = updatedUser.branchId;
+            parsed.branchName = updatedUser.branchName;
+            parsed.permissions = updatedUser.permissions || nextPermissions;
+            parsed.canViewCostPrice = (updatedUser.permissions || nextPermissions).includes('inventory.cost_price.view') || updatedUser.role === 'SuperAdmin';
             localStorage.setItem('zilox_auth_session', JSON.stringify(parsed));
           }
         } catch {
-          // Ignore parse errors
+          // ignore local cache sync error
         }
       }
 
-      const promotedRoleLabel = isAr
-        ? roleConfig?.titleAr || selectedRole
-        : roleConfig?.titleEn || selectedRole;
-
-      showToast(
-        isAr
-          ? `تمت ترقية الموظف (${targetUser.fullName}) إلى [${promotedRoleLabel}] بنجاح!`
-          : `Successfully promoted ${targetUser.fullName} to [${promotedRoleLabel}]!`
-      );
-
-      onPromotionSuccess(updatedUser);
+      showToast(t('updatedSuccessToast').replace('{name}', updatedUser.fullName));
+      await onPromotionSuccess(updatedUser);
       onClose();
     } catch {
-      showToast(isAr ? 'حدث خطأ أثناء حفظ الترقية' : 'Failed to update staff role');
+      setFormError(resolveStaffErrorMessage('ERR_NETWORK', lang));
     } finally {
       setIsSubmitting(false);
     }
@@ -303,7 +429,7 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
                       fontWeight: 800,
                     }}
                   >
-                    <span>{isAr ? 'ترقية وتعديل رتبة الموظف' : 'Promote Staff & Role Assignment'}</span>
+                    <span>{t('editModalTitle')}</span>
                   </DialogTitle>
                   <DialogDescription
                     className="text-xs text-muted-foreground mt-1"
@@ -313,9 +439,7 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
                       marginTop: '0.25rem',
                     }}
                   >
-                    {isAr
-                      ? 'ترقية الموظف إلى صنف أو رتبة أعلى وتحديث مسؤوليته وحزمة صلاحياته المعتمدة'
-                      : 'Elevate staff member responsibilities, assigned role, and associated permissions package'}
+                    {t('editModalSubtitle')}
                   </DialogDescription>
                 </div>
               </div>
@@ -395,6 +519,84 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
                 backgroundColor: 'var(--background, #ffffff)',
               }}
             >
+              {formError && (
+                <div role="alert" className="flex items-center gap-2 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              {/* Basic Details + Branch/Warehouse Scope */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-2 border-b border-border/60">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-foreground/80">{t('fullNameLabel')}</Label>
+                  <Input
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={t('fullNamePlaceholder')}
+                    className="h-9 border border-border/80 bg-background text-xs font-sans"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-foreground/80">{t('branchLabel')}</Label>
+                  <Select
+                    value={selectedLocationId || defaultLocationId}
+                    onValueChange={setSelectedLocationId}
+                    disabled={!isScopeSuperAdmin && branchOptions.length <= 1 && realWarehouseOptions.length === 0}
+                  >
+                    <SelectTrigger className="h-9 border border-border/80 bg-background text-xs">
+                      <SelectValue placeholder={t('branchPlaceholder')} />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                      {isScopeSuperAdmin && (
+                        <SelectGroup>
+                          <SelectLabel>{t('scopeGeneralGroup')}</SelectLabel>
+                          <SelectItem value="ALL">{t('allBranchesOption')}</SelectItem>
+                        </SelectGroup>
+                      )}
+                      {branchOptions.length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel>{t('scopeBranchesGroup')}</SelectLabel>
+                          {branchOptions.map((opt) => (
+                            <SelectItem key={opt.id} value={opt.id}>{opt.label}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                      {realWarehouseOptions.length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel>{t('scopeRealWarehousesGroup')}</SelectLabel>
+                          {realWarehouseOptions.map((opt) => (
+                            <SelectItem key={opt.id} value={opt.id}>{opt.label}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-foreground/80">{t('phoneLabel')}</Label>
+                  <Input
+                    type="tel"
+                    dir={phone ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
+                    value={phone}
+                    onChange={(e) => setPhone(toLatinDigits(e.target.value))}
+                    placeholder={t('phonePlaceholder')}
+                    className="h-9 border border-border/80 bg-background text-xs text-start font-sans"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-foreground/80">{t('emailLabel')}</Label>
+                  <Input
+                    type="email"
+                    dir="ltr"
+                    value={email}
+                    onChange={(e) => setEmail(toLatinDigits(e.target.value))}
+                    placeholder={t('emailPlaceholder')}
+                    className="h-9 border border-border/80 bg-background text-xs text-left font-sans"
+                  />
+                </div>
+              </div>
+
               <div className="flex items-center justify-between mb-2">
                 <h4 className="text-xs font-bold text-foreground uppercase tracking-wider m-0">
                   {isAr ? 'اختر الرتبة الجديدة للترقية:' : 'Select New Staff Role / Rank:'}
@@ -406,7 +608,7 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
 
               {/* Roles Cards Grid */}
               <div className="grid grid-cols-1 gap-2.5">
-                {AVAILABLE_ROLES.map((roleOpt) => {
+                {AVAILABLE_ROLES.filter((roleOpt) => isCallerSuperAdmin || roleOpt.role === 'Cashier' || roleOpt.role === 'Storekeeper' || roleOpt.role === 'Driver').map((roleOpt) => {
                   const isSelected = selectedRole === roleOpt.role;
                   const isCurrent = targetUser.role === roleOpt.role;
                   const IconComp = roleOpt.icon;
@@ -549,8 +751,12 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
                     <ArrowRight size={13} className="rtl:rotate-180 text-primary" />
                     <span style={{ color: 'var(--primary, #0284c7)' }}>{selectedRole}</span>
                   </span>
+                ) : hasAnyChanges ? (
+                  <span className="text-primary font-semibold">
+                    {isAr ? 'جاهز لحفظ التعديلات' : 'Ready to save changes'}
+                  </span>
                 ) : (
-                  <span>{isAr ? 'لم يتم تغيير الرتبة بعد' : 'No role change selected'}</span>
+                  <span>{isAr ? 'لم يتم إجراء تغييرات بعد' : 'No changes made yet'}</span>
                 )}
               </div>
 
@@ -567,14 +773,12 @@ export const PromoteStaffModal: React.FC<PromoteStaffModalProps> = ({
 
                 <Button
                   type="submit"
-                  disabled={isSubmitting || selectedRole === targetUser.role}
+                  disabled={isSubmitting || !hasAnyChanges}
                   className="h-9 px-5 text-xs font-bold bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 flex items-center gap-1.5"
                 >
                   <Award size={14} />
                   <span>
-                    {isSubmitting
-                      ? (isAr ? 'جارٍ الترقية...' : 'Promoting...')
-                      : (isAr ? 'تأكيد الترقية وتعديل الرتبة' : 'Confirm Promotion')}
+                    {isSubmitting ? t('savingEditBtn') : t('saveEditBtn')}
                   </span>
                 </Button>
               </div>

@@ -5,6 +5,7 @@ import {
   ShoppingCart,
   ShoppingBag,
   Package,
+  Truck,
   Wallet,
   FileText,
   Search,
@@ -16,7 +17,7 @@ import {
   CheckCheck,
   Award,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   Dialog,
   DialogPortal,
@@ -36,12 +37,14 @@ import {
   PERMISSIONS_MATRIX_GROUPS,
   CASHIER_DEFAULT_PERMISSIONS,
   STOREKEEPER_DEFAULT_PERMISSIONS,
+  DRIVER_DEFAULT_PERMISSIONS,
   ACCOUNTANT_DEFAULT_PERMISSIONS,
   BRANCH_MANAGER_DEFAULT_PERMISSIONS,
   ALL_SYSTEM_PERMISSIONS,
   PermissionGroupSection
 } from '../../types/auth';
 import { updateUserAccount, getStoredUsers } from '../../services/storageService';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 
 export interface StaffPermissionsDialogProps {
   isOpen: boolean;
@@ -91,15 +94,18 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
         return ACCOUNTANT_DEFAULT_PERMISSIONS;
       case 'Storekeeper':
         return STOREKEEPER_DEFAULT_PERMISSIONS;
+      case 'Driver':
+        return DRIVER_DEFAULT_PERMISSIONS;
       case 'Cashier':
       default:
         return CASHIER_DEFAULT_PERMISSIONS;
     }
   };
 
-  // Synchronize state immediately when effectiveUser or its role/permissions change
+  // Synchronize state from server (falling back to user's saved list / role defaults)
   useEffect(() => {
-    if (!effectiveUser) return;
+    if (!effectiveUser || !isOpen) return;
+    let cancelled = false;
 
     if (effectiveUser.permissions && effectiveUser.permissions.length > 0) {
       setSelectedPermissions(new Set(effectiveUser.permissions));
@@ -107,6 +113,27 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
       setSelectedPermissions(new Set(getRoleDefaultPermissions(effectiveUser.role)));
     }
     setSearchTerm('');
+
+    const token = getStoredJwtToken();
+    if (token) {
+      fetch(`/api/v1/users/${effectiveUser.id}/permissions`, {
+        method: 'GET',
+        headers: getTenantAuthHeaders()
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (!cancelled && data && Array.isArray(data.permissions)) {
+            setSelectedPermissions(new Set(data.permissions));
+          }
+        })
+        .catch(() => {
+          // Keep resolved role/local permissions if lookup fails
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [effectiveUser?.id, effectiveUser?.role, effectiveUser?.permissions, isOpen]);
 
   // Check if target is Root Owner
@@ -191,6 +218,11 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
         return {
           label: isAr ? 'أمين المخزن' : 'Storekeeper',
           classes: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20'
+        };
+      case 'Driver':
+        return {
+          label: isAr ? 'سائق توصيل' : 'Delivery Driver',
+          classes: 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/20'
         };
       case 'Cashier':
       default:
@@ -284,7 +316,7 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
     showToast(isAr ? 'تم إلغاء تحديد كافة الصلاحيات' : 'All permissions cleared');
   };
 
-  // Save Permissions to Persistent Storage & API
+  // Save Permissions to API & Persistent Storage
   const handleSave = async () => {
     if (!effectiveUser || !canEdit) return;
 
@@ -292,38 +324,42 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
     const permissionsArray = Array.from(selectedPermissions);
 
     try {
-      // 1. Call Backend API endpoint
-      const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
-      try {
-        await fetch(`/api/v1/users/${effectiveUser.id}/permissions`, {
+      const token = getStoredJwtToken();
+      if (token) {
+        const res = await fetch(`/api/v1/users/${effectiveUser.id}/permissions`, {
           method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
+          headers: getTenantAuthHeaders(),
           body: JSON.stringify({
             permissions: permissionsArray
           })
         });
-      } catch {
-        // Fallback gracefully for offline/mock environments
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) {
+          showToast(
+            payload?.message ||
+              (isAr ? 'تعذر حفظ الصلاحيات على الخادم' : 'Failed to save permissions to server')
+          );
+          return;
+        }
       }
 
-      // 2. Persist locally to storage
+      // Persist updated list locally for active session / UI state
       const updatedUser: UserAccount = {
         ...effectiveUser,
         permissions: permissionsArray
       };
       updateUserAccount(updatedUser);
 
-      // 3. Update active session profile if updating current user
+      // Update active session profile if updating current user
       if (currentUser.id === effectiveUser.id) {
         try {
           const rawSession = localStorage.getItem('zilox_auth_session');
           if (rawSession) {
             const parsedSession = JSON.parse(rawSession);
             parsedSession.permissions = permissionsArray;
-            parsedSession.canViewCostPrice = permissionsArray.includes('inventory.cost_price.view') || effectiveUser.role === 'SuperAdmin';
+            parsedSession.canViewCostPrice =
+              permissionsArray.includes('inventory.cost_price.view') ||
+              effectiveUser.role === 'SuperAdmin';
             localStorage.setItem('zilox_auth_session', JSON.stringify(parsedSession));
           }
         } catch {
@@ -343,7 +379,7 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
 
       onClose();
     } catch {
-      showToast(isAr ? 'حدث خطأ أثناء حفظ الصلاحيات' : 'Failed to save permissions');
+      showToast(isAr ? 'حدث خطأ أثناء الاتصال لحفظ الصلاحيات' : 'Failed to save permissions');
     } finally {
       setIsSaving(false);
     }
@@ -638,6 +674,7 @@ export const StaffPermissionsDialog: React.FC<StaffPermissionsDialogProps> = ({
                           {group.key === 'sales' && <ShoppingCart size={14} />}
                           {group.key === 'purchases' && <ShoppingBag size={14} />}
                           {group.key === 'inventory' && <Package size={14} />}
+                          {group.key === 'delivery' && <Truck size={14} />}
                           {group.key === 'treasury' && <Wallet size={14} />}
                           {group.key === 'reports' && <FileText size={14} />}
                           {group.key === 'system' && <ShieldCheck size={14} />}

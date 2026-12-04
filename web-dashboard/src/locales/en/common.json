@@ -8,6 +8,9 @@
   "suppliers": "Suppliers & Purchasing",
   "customers": "Customers & Loyalty",
   "pos": "Cloud POS Terminal",
+  "loading": "Loading...",
+  "cancel": "Cancel",
+  "saving": "Saving...",
   "settings": "System Settings",
   "shifts": "Shifts & Drawer Balancing",
   "actions": {
@@ -16,6 +19,19 @@
     "delete": "Delete",
     "edit": "Edit",
     "search": "Search...",
-    "confirm": "Confirm"
+    "confirm": "Confirm",
+    "retry": "Retry",
+    "refresh": "Refresh"
+  },
+  "autoCode": {
+    "systemGenerated": "Auto-Generated",
+    "badgeFormat": "Auto-Generated — {code}",
+    "skuLabel": "Unique Item SKU",
+    "skuHint": "Assigned sequentially by the server on save",
+    "barcodeLabel": "Factory Barcode (Optional)",
+    "barcodePlaceholder": "Scan box barcode or leave blank",
+    "customerCodeLabel": "Customer Code",
+    "loyaltyCodeLabel": "Loyalty Card",
+    "warehouseCodeLabel": "Warehouse / Branch Code"
   }
 }

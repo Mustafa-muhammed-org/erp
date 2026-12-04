@@ -12,11 +12,15 @@ import {
   ArrowLeft,
   CornerDownLeft,
   Receipt
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay } from '../ui/dialog';
 import { Product, SalesInvoice } from '../../types/warehouse';
 import { UserProfile } from '../../types/rbac';
-import { getPermittedNavigation } from '../../config/navigationSchema';
+import {
+  getPermittedNavigation,
+  checkUserHasPermission,
+  resolveUserPermissions
+} from '../../config/navigationSchema';
 import { getStoredProductSerials, getStoredSalesQuotations } from '../../services/storageService';
 import { getTranslation } from '../../lib/i18n';
 import { useSettings } from '../../context/settings-context';
@@ -124,11 +128,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    // 2. Quick Actions
+    // 2. Quick Actions (strictly filtered by caller PBAC permissions)
+    const userPerms = resolveUserPermissions(currentUser);
+    const isSuper = currentUser.role === 'SuperAdmin' || currentUser.role === 'PlatformSuperAdmin';
+    const canAct = (perm: string) => isSuper || checkUserHasPermission(userPerms, perm);
+
     const quickActions: CommandItem[] = [
-      {
+      ...(canAct('sales.invoices.create') ? [{
         id: 'act-new-sale',
-        group: 'actions',
+        group: 'actions' as const,
         title: getTranslation(lang, 'ui.commandPalette.actionNewSale'),
         subtitle: getTranslation(lang, 'ui.quickOps.title'),
         icon: <Plus size={15} className="text-primary" />,
@@ -136,10 +144,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onNewSale();
           onClose();
         }
-      },
-      {
+      }] : []),
+      ...(canAct('treasury.expenses.create') ? [{
         id: 'act-new-expense',
-        group: 'actions',
+        group: 'actions' as const,
         title: getTranslation(lang, 'ui.commandPalette.actionNewExpense'),
         subtitle: getTranslation(lang, 'expenses.title'),
         icon: <Wallet size={15} className="text-amber-500" />,
@@ -147,10 +155,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onNewExpense();
           onClose();
         }
-      },
-      {
+      }] : []),
+      ...(canAct('inventory.serials.view') ? [{
         id: 'act-serial-lookup',
-        group: 'actions',
+        group: 'actions' as const,
         title: getTranslation(lang, 'ui.commandPalette.actionSerialLookup'),
         subtitle: getTranslation(lang, 'serialTracking.title'),
         icon: <Scan size={15} className="text-indigo-500" />,
@@ -158,10 +166,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onNavigate('Serial & Warranty Tracking');
           onClose();
         }
-      },
-      {
+      }] : []),
+      ...(canAct('inventory.items.create') ? [{
         id: 'act-new-item',
-        group: 'actions',
+        group: 'actions' as const,
         title: getTranslation(lang, 'ui.commandPalette.actionNewItem'),
         subtitle: getTranslation(lang, 'inventory'),
         icon: <Package size={15} className="text-emerald-500" />,
@@ -169,10 +177,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onNewProduct();
           onClose();
         }
-      },
-      {
+      }] : []),
+      ...(canAct('pos.terminal.access') ? [{
         id: 'act-pos',
-        group: 'actions',
+        group: 'actions' as const,
         title: getTranslation(lang, 'ui.commandPalette.actionPos'),
         subtitle: getTranslation(lang, 'pos'),
         icon: <Zap size={15} className="text-primary" />,
@@ -180,7 +188,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onNavigate('Cloud POS');
           onClose();
         }
-      }
+      }] : [])
     ];
 
     for (const act of quickActions) {
@@ -232,54 +240,59 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    // 4. Matching Invoices (when typing)
+    // 4. Matching Invoices & Quotations (strictly hidden for Storekeepers or users lacking view permissions)
+    const isStorekeeper = currentUser.role === 'Storekeeper';
     if (q.length >= 2) {
-      const matchingInvoices = invoices
-        .filter(
-          inv =>
-            inv.invoiceNo.toLowerCase().includes(q) ||
-            inv.customerName.toLowerCase().includes(q) ||
-            (inv.customerPhone && inv.customerPhone.includes(q))
-        )
-        .slice(0, 5);
+      if (!isStorekeeper && canAct('sales.invoices.view')) {
+        const matchingInvoices = invoices
+          .filter(
+            inv =>
+              inv.invoiceNo.toLowerCase().includes(q) ||
+              inv.customerName.toLowerCase().includes(q) ||
+              (inv.customerPhone && inv.customerPhone.includes(q))
+          )
+          .slice(0, 5);
 
-      for (const inv of matchingInvoices) {
-        list.push({
-          id: `inv-${inv.id}`,
-          group: 'invoices',
-          title: inv.invoiceNo,
-          subtitle: inv.customerName,
-          badge: formatMoney(inv.total),
-          icon: <Receipt size={15} className="text-emerald-500" />,
-          onSelect: () => {
-            onSelectInvoice(inv);
-            onClose();
-          }
-        });
+        for (const inv of matchingInvoices) {
+          list.push({
+            id: `inv-${inv.id}`,
+            group: 'invoices',
+            title: inv.invoiceNo,
+            subtitle: inv.customerName,
+            badge: formatMoney(inv.total),
+            icon: <Receipt size={15} className="text-emerald-500" />,
+            onSelect: () => {
+              onSelectInvoice(inv);
+              onClose();
+            }
+          });
+        }
       }
 
       // 5. Matching Quotations
-      const matchingQuotes = storedQuotations
-        .filter(
-          qt =>
-            qt.quotationNo.toLowerCase().includes(q) ||
-            qt.customerName.toLowerCase().includes(q)
-        )
-        .slice(0, 4);
+      if (!isStorekeeper && canAct('sales.quotations.view')) {
+        const matchingQuotes = storedQuotations
+          .filter(
+            qt =>
+              qt.quotationNo.toLowerCase().includes(q) ||
+              qt.customerName.toLowerCase().includes(q)
+          )
+          .slice(0, 4);
 
-      for (const qt of matchingQuotes) {
-        list.push({
-          id: `qt-${qt.id}`,
-          group: 'quotations',
-          title: qt.quotationNo,
-          subtitle: qt.customerName,
-          badge: formatMoney(qt.total),
-          icon: <FileText size={15} className="text-indigo-500" />,
-          onSelect: () => {
-            onNavigate('Sales Quotations');
-            onClose();
-          }
-        });
+        for (const qt of matchingQuotes) {
+          list.push({
+            id: `qt-${qt.id}`,
+            group: 'quotations',
+            title: qt.quotationNo,
+            subtitle: qt.customerName,
+            badge: formatMoney(qt.total),
+            icon: <FileText size={15} className="text-indigo-500" />,
+            onSelect: () => {
+              onNavigate('Sales Quotations');
+              onClose();
+            }
+          });
+        }
       }
 
       // 6. Matching Inventory Products

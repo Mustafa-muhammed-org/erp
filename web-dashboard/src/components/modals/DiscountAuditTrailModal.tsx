@@ -11,7 +11,7 @@ import {
   Tag,
   CheckCircle2,
   Calendar
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DiscountAuditLog } from '../../types/warehouse';
 import { formatLatinTime } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';

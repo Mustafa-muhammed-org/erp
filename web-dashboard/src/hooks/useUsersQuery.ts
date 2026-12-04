@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { UserAccount } from '../types/rbac';
 import { getStoredUsers, saveStoredUsers, getActiveTenantSlug } from '../services/storageService';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 
 export const queryClient = {
   invalidateQueries: async ({ queryKey }: { queryKey: string[] }) => {
@@ -18,7 +19,7 @@ export interface UseUsersQueryResult {
 
 /**
  * useUsersQuery - Pure API consumption hook for Staff Accounts.
- * Zero hardcoded arrays or mock names. Consumes GET /api/v1/users directly.
+ * Consumes GET /api/v1/users directly and surfaces real server errors without silent local fallbacks.
  */
 export function useUsersQuery(explicitSlug?: string): UseUsersQueryResult {
   const [data, setData] = useState<UserAccount[]>([]);
@@ -29,32 +30,37 @@ export function useUsersQuery(explicitSlug?: string): UseUsersQueryResult {
     setIsLoading(true);
     setError(null);
 
-    const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
+    const token = getStoredJwtToken();
     const tenantSlug = (explicitSlug || getActiveTenantSlug() || '').toLowerCase().trim();
 
+    if (!token) {
+      setData(getStoredUsers(tenantSlug));
+      setIsLoading(false);
+      return;
+    }
+
     try {
+      const headers = getTenantAuthHeaders();
       const response = await fetch('/api/v1/users', {
         method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(tenantSlug ? { 'X-Tenant-Slug': tenantSlug } : {})
-        }
+        headers
       });
 
-      if (response.ok) {
-        const users: UserAccount[] = await response.json();
-        setData(users);
-        saveStoredUsers(users);
-      } else {
-        // Fallback to locally persisted users created by the authenticated user
-        const local = getStoredUsers(tenantSlug);
-        setData(local);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const errCode = payload?.errorCode || 'ERR_STAFF_FETCH_FAILED';
+        throw new Error(errCode);
       }
+
+      if (!Array.isArray(payload)) {
+        throw new Error('ERR_STAFF_FETCH_FAILED');
+      }
+
+      const users: UserAccount[] = payload;
+      setData(users);
+      saveStoredUsers(users);
     } catch (err) {
-      const local = getStoredUsers(tenantSlug);
-      setData(local);
-      setError(err instanceof Error ? err : new Error('Failed to fetch staff members'));
+      setError(err instanceof Error ? err : new Error('ERR_STAFF_FETCH_FAILED'));
     } finally {
       setIsLoading(false);
     }

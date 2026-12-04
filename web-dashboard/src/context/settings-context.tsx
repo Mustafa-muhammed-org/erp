@@ -6,7 +6,7 @@ import { PaymentMethodDef, isPaymentMethodAllowedForCountry, getAllowedPaymentMe
 import { getTranslation, setLocaleCookie } from '../lib/i18n';
 import { toLatinDigits } from '../lib/formatters';
 import { initializeGlobalNumeralConverter } from '../utils/arabicNumeralConverter';
-import { getStoredLang, saveStoredLang } from '../services/storageService';
+import { getStoredLang, saveStoredLang, saveStoredLoyaltySettings } from '../services/storageService';
 import { 
   CurrencyConfig, 
   CompanyFinancialSettings, 
@@ -61,11 +61,19 @@ export interface ScaleSettings {
 
 export interface LoyaltySettings {
   isLoyaltyEnabled: boolean;
+  isRewardsCatalogEnabled?: boolean;
   profitUnitAmount: number;
   pointsEarnedPerUnit: number;
   pointsRedemptionUnit: number;
   currencyValuePerUnit: number;
   minRedeemablePoints: number;
+  publicSlug?: string;
+  appDisplayName?: string;
+  logoUrl?: string;
+  brandColorHex?: string;
+  welcomeBonusPoints?: number;
+  requirePinOnPosRedemption?: boolean;
+  installmentPointsPolicy?: 'FreezeUntilPaid' | 'NoPoints' | 'Immediate';
 }
 
 export interface UserSettings {
@@ -99,6 +107,11 @@ export interface UserSettings {
   paperWidth?: '80mm' | '58mm';
   autoPrintReceipt?: boolean;
   openCashDrawerOnCashSale?: boolean;
+  enablePrepSlipPrint?: boolean;
+  prepPrinterName?: string;
+  prepSlipPaperWidth?: '80mm' | '58mm';
+  /** Days customers may exchange/return goods (server: company features). 0 = final sale. */
+  returnPolicyDays?: number;
   // Tab 4: Profit-Based Loyalty
   loyaltySettings?: LoyaltySettings;
 }
@@ -133,7 +146,7 @@ export interface SettingsContextType {
   exchangeRate: number;
   formatMoney: (amountUsd: number, compact?: boolean) => string;
   convertFromUsd: (amountUsd: number) => number;
-  updateSetting: <K extends keyof UserSettings>(key: K, value: UserSettings[K]) => Promise<void>;
+  updateSetting: <K extends keyof UserSettings>(key: K, value: UserSettings[K], options?: { silent?: boolean }) => Promise<void>;
   updateSettings: (partial: Partial<UserSettings>) => Promise<void>;
   isSaving: boolean;
   lastSyncedAt: Date | null;
@@ -151,7 +164,7 @@ const COOKIE_PREFS_KEY = 'zilox_user_preferences';
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'ar',
-  theme: 'dark',
+  theme: 'light',
   defaultWarehouseId: 'WH-01',
   enableSoundAlerts: true,
   baseCurrency: 'IQD',
@@ -184,13 +197,20 @@ const DEFAULT_SETTINGS: UserSettings = {
   paperWidth: '80mm',
   autoPrintReceipt: true,
   openCashDrawerOnCashSale: true,
+  enablePrepSlipPrint: false,
+  prepPrinterName: '',
+  prepSlipPaperWidth: '80mm',
+  returnPolicyDays: 0,
   loyaltySettings: {
     isLoyaltyEnabled: true,
+    isRewardsCatalogEnabled: true,
     profitUnitAmount: 1000,
     pointsEarnedPerUnit: 10,
     pointsRedemptionUnit: 100,
     currencyValuePerUnit: 1000,
-    minRedeemablePoints: 500
+    minRedeemablePoints: 500,
+    brandColorHex: '#2563EB',
+    welcomeBonusPoints: 10
   }
 };
 
@@ -338,45 +358,80 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     applyDomUpdates(effectiveLanguage, effectiveTheme);
   }, [effectiveLanguage, effectiveTheme, applyDomUpdates]);
 
-  // Server Background Sync
-  const syncWithServer = async (updated: UserSettings, lang: string) => {
+  // Sync live loyalty settings from server when authenticated
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const token = localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token');
+    if (!token) return;
+    let active = true;
+    fetch('/api/loyalty/settings', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((remote) => {
+        if (!active || !remote || typeof remote.profitUnitAmount !== 'number') return;
+        const syncedLoyalty: LoyaltySettings = {
+          isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+          isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+          profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+          pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+          pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+          currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+          minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+          publicSlug: remote.publicSlug ?? undefined,
+          appDisplayName: remote.appDisplayName ?? undefined,
+          logoUrl: remote.logoUrl ?? undefined,
+          brandColorHex: remote.brandColorHex || '#2563EB',
+          welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+          requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+          installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+            ? remote.installmentPointsPolicy
+            : 'FreezeUntilPaid'
+        };
+        saveStoredLoyaltySettings(syncedLoyalty);
+        setSettings((prev) => ({
+          ...prev,
+          loyaltySettings: syncedLoyalty
+        }));
+      })
+      .catch(() => { /* ignore background sync failure on anonymous routes */ });
+
+    fetch('/api/company/settings', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((companyRes) => {
+        const feats = companyRes?.data?.features;
+        if (!active || !feats || typeof feats !== 'object') return;
+        setSettings((prev) => ({
+          ...prev,
+          enablePrepSlipPrint: Boolean(feats.enablePrepSlipPrint),
+          prepPrinterName: typeof feats.prepPrinterName === 'string' && feats.prepPrinterName.trim()
+            ? feats.prepPrinterName.trim()
+            : prev.prepPrinterName || '',
+          prepSlipPaperWidth: feats.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          returnPolicyDays: Number.isInteger(feats.returnPolicyDays) ? feats.returnPolicyDays : 0
+        }));
+      })
+      .catch(() => { /* ignore background sync failure on anonymous routes */ });
+    return () => { active = false; };
+  }, []);
+
+  // Device / Personal Preferences Confirmation
+  const syncWithServer = async (_updated: UserSettings, lang: string) => {
     setIsSaving(true);
     try {
-      const payload = {
-        locale: lang,
-        theme: updated.theme,
-        defaultWarehouseId: updated.defaultWarehouseId,
-        enableSoundAlerts: updated.enableSoundAlerts,
-        baseCurrency: updated.baseCurrency,
-        exchangeRateUsdToIqd: updated.exchangeRateUsdToIqd || 1520,
-        costValuationMethod: updated.costValuationMethod,
-        barcodeFormat: updated.barcodeFormat,
-        lowStockThreshold: updated.lowStockThreshold
-      };
-
-      // Real network call to API
-      try {
-        await fetch('/api/v1/users/me/preferences', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-      } catch (e) {
-        // Mock fallback for client environment
-        console.info('[ZiloX Engine] Background API sync dispatched:', payload);
-      }
-
-      // Smooth state transition indicator
-      await new Promise(res => setTimeout(res, 200));
+      // Browser/device preferences are already persisted in localStorage & cookies.
+      await new Promise(res => setTimeout(res, 150));
       setLastSyncedAt(new Date());
 
       toast.success(
         lang === 'ar' ? 'تم حفظ التغييرات' : 'Changes saved',
         { duration: 1500 }
       );
-    } catch (err) {
+    } catch {
       toast.error(
-        lang === 'ar' ? 'فشل مزامنة الإعدادات مع السيرفر' : 'Failed to sync settings with server'
+        lang === 'ar' ? 'فشل حفظ الإعدادات' : 'Failed to save settings'
       );
     } finally {
       setIsSaving(false);
@@ -384,7 +439,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   // Main atomic update function
-  const updateSetting = useCallback(async <K extends keyof UserSettings>(key: K, value: UserSettings[K]) => {
+  const updateSetting = useCallback(async <K extends keyof UserSettings>(
+    key: K,
+    value: UserSettings[K],
+    options?: { silent?: boolean }
+  ) => {
     // 1. Language Isolation Branch: Scoped exclusively to the current user / browser session
     if (key === 'language') {
       const newEffectiveLang: 'ar' | 'en' = (value === 'auto'
@@ -398,28 +457,22 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       setSettings(prev => ({ ...prev, language: newEffectiveLang }));
 
-      // Personal user profile sync only (Zero mutation of company/tenant settings)
-      try {
-        fetch('/api/v1/users/me/preferences', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ locale: newEffectiveLang }),
-        }).catch(() => {});
-      } catch {}
-
-      toast.success(
-        newEffectiveLang === 'ar' ? 'تم تحديث لغة العرض بنجاح' : 'Display language updated successfully',
-        { duration: 1500 }
-      );
+      if (!options?.silent) {
+        toast.success(
+          newEffectiveLang === 'ar' ? 'تم تحديث لغة العرض بنجاح' : 'Display language updated successfully',
+          { duration: 1500 }
+        );
+      }
       return;
     }
 
-    const updated: UserSettings = {
-      ...settings,
-      [key]: value
-    };
-
-    setSettings(updated);
+    let nextSnapshot: UserSettings | null = null;
+    setSettings(prev => {
+      const updated: UserSettings = { ...prev, [key]: value };
+      nextSnapshot = updated;
+      return updated;
+    });
+    const updated: UserSettings = nextSnapshot ?? { ...settings, [key]: value };
 
     // Compute new effective values
     let newEffectiveLang: string = effectiveLanguage;
@@ -442,8 +495,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       console.error('LocalStorage write error:', e);
     }
 
-    // 2. Background Server-Side Database Sync (Layer 2)
-    await syncWithServer(updated, newEffectiveLang);
+    // 2. Background Server-Side Database Sync (Layer 2) — skipped for silent server hydration
+    if (!options?.silent) {
+      await syncWithServer(updated, newEffectiveLang);
+    }
   }, [settings, effectiveLanguage, effectiveTheme, applyDomUpdates]);
 
   const updateSettings = useCallback(async (partial: Partial<UserSettings>) => {
@@ -518,19 +573,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return Number((num * rate).toFixed(decimals));
   }, [settings.baseCurrency, exchangeRate, currentCurrencyMeta]);
 
-  const formatMoney = useCallback((amount: number, compact: boolean = false): string => {
+  const formatMoney = useCallback((amount: number, _compact: boolean = false): string => {
     const num = Number(amount) || 0;
     const sym = isAr ? currentCurrencyMeta.symbolAr : currentCurrencyMeta.symbolEn;
     const decimals = getCurrencyDecimals(settings.baseCurrency);
-
-    if (compact) {
-      if (Math.abs(num) >= 1_000_000) {
-        return `${(num / 1_000_000).toFixed(decimals === 0 ? 1 : 2)}M ${sym}`;
-      }
-      if (Math.abs(num) >= 1_000) {
-        return `${(num / 1_000).toFixed(decimals === 0 ? 0 : 1)}k ${sym}`;
-      }
-    }
 
     const formatted = toLatinDigits(
       num.toLocaleString('en-US', {
@@ -627,13 +673,9 @@ const fallbackContextValue: SettingsContextType = {
   currencySymbol: defaultFinancialSettings.baseCurrency.symbol,
   currencyLabel: `${defaultFinancialSettings.baseCurrency.code} (${defaultFinancialSettings.baseCurrency.symbol})`,
   exchangeRate: DEFAULT_SETTINGS.exchangeRateUsdToIqd || 1520,
-  formatMoney: (val: number, compact: boolean = false) => {
+  formatMoney: (val: number, _compact: boolean = false) => {
     const num = Number(val) || 0;
     const sym = defaultFinancialSettings.baseCurrency.symbol;
-    if (compact) {
-      if (Math.abs(num) >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M ${sym}`;
-      if (Math.abs(num) >= 1_000) return `${(num / 1_000).toFixed(1)}k ${sym}`;
-    }
     const decimals = defaultFinancialSettings.baseCurrency.decimals;
     return `${toLatinDigits(num.toLocaleString('en-US', { numberingSystem: 'latn', minimumFractionDigits: decimals, maximumFractionDigits: decimals }))} ${sym}`;
   },

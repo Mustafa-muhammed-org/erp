@@ -85,6 +85,7 @@ export interface PublicLoyaltyCardData {
   loyaltyCardToken: string;
   loyaltyPointsBalance: number;
   isLoyaltyEnabled: boolean;
+  isRewardsCatalogEnabled?: boolean;
   recentTransactions: PublicLoyaltyTransaction[];
   activeVouchers: PublicLoyaltyVoucher[];
   rewards: PublicLoyaltyReward[];

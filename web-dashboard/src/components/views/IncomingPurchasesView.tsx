@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { 
   ShoppingBag, Plus, Search, CheckCircle2, Clock, 
   Receipt, Building2, Printer, Eye, X, Filter, Sparkles, RotateCcw, Wallet, AlertCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { PurchaseInvoice, PurchaseInvoiceItem } from '../../types/purchases';
 import { TransactionDetail } from '../TransactionModal';
@@ -15,7 +15,9 @@ import {
 import {
   fetchPurchaseBills,
   cancelPurchaseBill,
-  formatPurchaseErrorMessage
+  formatPurchaseErrorMessage,
+  getAuthToken,
+  isUuid
 } from '../../services/purchasesService';
 import CreatePurchaseInvoiceForm, { InitialPurchaseInvoicePrefill } from '../purchases/CreatePurchaseInvoiceForm';
 import PurchaseOcrUploadModal, { OcrReviewSessionData } from '../purchases/PurchaseOcrUploadModal';
@@ -23,6 +25,8 @@ import PurchaseOcrReviewWorkspace from '../purchases/PurchaseOcrReviewWorkspace'
 import PrintBarcodeLabelsModal from '../modals/PrintBarcodeLabelsModal';
 import { getStoredPurchaseOrders, saveStoredPurchaseOrders } from '../../services/storageService';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getTranslation } from '../../lib/i18n';
 
@@ -49,6 +53,7 @@ export default function IncomingPurchasesView({
 }: IncomingPurchasesViewProps) {
   const isAr = lang === 'ar';
   const { tenantCountryCode, settings, currencySymbol, formatMoney } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const isIraqTenant = (tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ');
   const isIqd = (settings?.baseCurrency === 'IQD');
   const effectiveSymbol = currencySymbol || (isIqd ? (isAr ? 'د.ع' : 'IQD') : '$');
@@ -78,7 +83,12 @@ export default function IncomingPurchasesView({
     }
   };
 
-  const [invoices, setInvoices] = useState<PurchaseInvoice[]>(() => getStoredPurchaseInvoices());
+  const [invoices, setInvoices] = useState<PurchaseInvoice[]>(() => {
+    const stored = getStoredPurchaseInvoices();
+    return getAuthToken() ? stored.filter(inv => isUuid(inv.id)) : stored;
+  });
+  const [isLoadingBills, setIsLoadingBills] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(() => !!prefillFromPO);
   const [isOcrModalOpen, setIsOcrModalOpen] = useState(false);
   const [ocrReviewSession, setOcrReviewSession] = useState<OcrReviewSessionData | null>(null);
@@ -90,9 +100,25 @@ export default function IncomingPurchasesView({
   const [isCancelling, setIsCancelling] = useState(false);
 
   const loadBills = useCallback(async () => {
-    const bills = await fetchPurchaseBills();
-    setInvoices(bills);
-  }, []);
+    setInvoices([]);
+    setSelectedInvoice(null);
+    setCancelTarget(null);
+    if (isAllBranchesMode) {
+      setIsLoadingBills(false);
+      setLoadError(null);
+      return;
+    }
+    setIsLoadingBills(true);
+    setLoadError(null);
+    try {
+      const bills = await fetchPurchaseBills();
+      setInvoices(bills);
+    } catch (err: any) {
+      setLoadError(formatPurchaseErrorMessage(err, lang));
+    } finally {
+      setIsLoadingBills(false);
+    }
+  }, [lang, activeBranchId, isAllBranchesMode]);
 
   useEffect(() => {
     loadBills();
@@ -130,10 +156,14 @@ export default function IncomingPurchasesView({
   };
 
   const handleInvoiceCreated = (result: PurchaseInvoiceTransactionResult, sourcePoId?: string) => {
-    setInvoices(prev => [result.invoice, ...prev]);
-    if (updateProductsState) updateProductsState(result.updatedProducts);
-    if (updateTransactionsState) updateTransactionsState(prev => [...result.createdTransactions, ...prev]);
-    
+    setInvoices(prev => [result.invoice, ...prev.filter(it => it.id !== result.invoice.id)]);
+    if (result.invoice.receivingStatus !== 'PENDING_RECEIPT') {
+      if (updateProductsState) updateProductsState(result.updatedProducts);
+      if (updateTransactionsState) updateTransactionsState(prev => [...result.createdTransactions, ...prev]);
+    } else if (updateProductsState) {
+      updateProductsState(result.updatedProducts);
+    }
+
     // Auto-update PO status to RECEIVED_POSTED
     if (sourcePoId) {
       const storedPOs = getStoredPurchaseOrders();
@@ -146,9 +176,13 @@ export default function IncomingPurchasesView({
     setActivePrefill(null);
     if (onClearPrefill) onClearPrefill();
 
-    showToast(isAr 
-      ? `تم حفظ واعتماد قائمة المشتريات رقم ${result.invoice.billNumber} وتوريد البضاعة للمخزن بنجاح!` 
-      : `Purchase Bill ${result.invoice.billNumber} posted and stock updated!`);
+    showToast(
+      result.invoice.receivingStatus === 'PENDING_RECEIPT'
+        ? getTranslation(lang, 'purchasesModule.postedPendingReceiptToast').replace('{billNumber}', result.invoice.billNumber)
+        : (isAr
+            ? `تم حفظ واعتماد قائمة المشتريات رقم ${result.invoice.billNumber} وتوريد البضاعة للمخزن بنجاح!`
+            : `Purchase Bill ${result.invoice.billNumber} posted and stock updated!`)
+    );
   };
 
   // Filtered List
@@ -211,6 +245,14 @@ export default function IncomingPurchasesView({
         }}
         onCancel={closeOcrReview}
       />
+    );
+  }
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="w-full px-6 py-4" dir={isAr ? 'rtl' : 'ltr'}>
+        <BranchRequiredNotice lang={lang} />
+      </div>
     );
   }
 
@@ -289,6 +331,23 @@ export default function IncomingPurchasesView({
           setOcrReviewSession(session);
         }}
       />
+
+      {loadError && (
+        <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs font-semibold flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadBills()}
+            disabled={isLoadingBills}
+            className="px-3 py-1.5 rounded-lg border border-destructive/30 bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            {getTranslation(lang, 'purchasesModule.retryLoadBtn')}
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards (Full Width Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 w-full">
@@ -470,6 +529,22 @@ export default function IncomingPurchasesView({
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}`}>
                               {badge.label}
                             </span>
+                            {inv.status !== 'CANCELLED' && inv.receivingStatus === 'PENDING_RECEIPT' && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+                                {getTranslation(lang, 'purchasesModule.badgePendingReceipt')}
+                              </span>
+                            )}
+                            {inv.status !== 'CANCELLED' && inv.receivingStatus === 'RECEIVED' && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                                {getTranslation(lang, 'purchasesModule.badgeReceivedStock')}
+                              </span>
+                            )}
+                            {(inv.receivingStatus === 'RECEIVED_WITH_DISCREPANCY' || inv.hasReceivingDiscrepancy) && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60">
+                                <AlertCircle className="w-3 h-3" />
+                                <span>{getTranslation(lang, 'purchasesModule.badgeDiscrepancy')}</span>
+                              </span>
+                            )}
                             {inv.status === 'CANCELLED' && (
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-muted text-muted-foreground border border-border">
                                 {getTranslation(lang, 'purchasesModule.badgeCancelled')}

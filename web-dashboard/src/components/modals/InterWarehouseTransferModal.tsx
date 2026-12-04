@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, ArrowLeftRight, CheckCircle2, AlertCircle, Info, Barcode, Loader2 } from 'lucide-react';
+import { X, ArrowLeftRight, CheckCircle2, AlertCircle, Info, Barcode, Loader2, ChevronDown } from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { getStoredWarehouses, getStoredProductSerials, saveStoredProductSerials } from '../../services/storageService';
 import { getAuthToken, isUuid } from '../../services/purchasesService';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
 
 interface AvailableSerialOption {
@@ -376,44 +377,50 @@ export default function InterWarehouseTransferModal({
               <label className="block text-xs font-semibold text-foreground">
                 {getTranslation(lang, 'inventory.transfer.fromWarehouseLabel')} <span className="text-destructive">*</span>
               </label>
-              <select
-                value={fromWhId}
-                onChange={e => setFromWhId(e.target.value)}
-                disabled={activeWarehouses.length === 0}
-                className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-medium outline-none focus:border-primary cursor-pointer"
-              >
-                {activeWarehouses.length === 0 ? (
-                  <option value="">{getTranslation(lang, 'inventory.transfer.noWarehousesOption')}</option>
-                ) : (
-                  activeWarehouses.map(w => (
-                    <option key={w.id} value={w.id}>
-                      {isAr ? w.nameAr : (w.nameEn || w.nameAr)}
-                    </option>
-                  ))
-                )}
-              </select>
+              <div className="relative">
+                <select
+                  value={fromWhId}
+                  onChange={e => setFromWhId(e.target.value)}
+                  disabled={activeWarehouses.length === 0}
+                  className="appearance-none h-9 w-full ps-3 pe-8 rounded-lg border border-border bg-background text-foreground text-xs font-medium outline-none focus:border-primary cursor-pointer"
+                >
+                  {activeWarehouses.length === 0 ? (
+                    <option value="">{getTranslation(lang, 'inventory.transfer.noWarehousesOption')}</option>
+                  ) : (
+                    activeWarehouses.map(w => (
+                      <option key={w.id} value={w.id}>
+                        {isAr ? w.nameAr : (w.nameEn || w.nameAr)}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+              </div>
             </div>
 
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-foreground">
                 {getTranslation(lang, 'inventory.transfer.toWarehouseLabel')} <span className="text-destructive">*</span>
               </label>
-              <select
-                value={toWhId}
-                onChange={e => setToWhId(e.target.value)}
-                disabled={destinationWarehouses.length === 0}
-                className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-medium outline-none focus:border-primary cursor-pointer disabled:opacity-50"
-              >
-                {destinationWarehouses.length === 0 ? (
-                  <option value="">{getTranslation(lang, 'inventory.transfer.noDestinationOption')}</option>
-                ) : (
-                  destinationWarehouses.map(w => (
-                    <option key={w.id} value={w.id}>
-                      {isAr ? w.nameAr : (w.nameEn || w.nameAr)}
-                    </option>
-                  ))
-                )}
-              </select>
+              <div className="relative">
+                <select
+                  value={toWhId}
+                  onChange={e => setToWhId(e.target.value)}
+                  disabled={destinationWarehouses.length === 0}
+                  className="appearance-none h-9 w-full ps-3 pe-8 rounded-lg border border-border bg-background text-foreground text-xs font-medium outline-none focus:border-primary cursor-pointer disabled:opacity-50"
+                >
+                  {destinationWarehouses.length === 0 ? (
+                    <option value="">{getTranslation(lang, 'inventory.transfer.noDestinationOption')}</option>
+                  ) : (
+                    destinationWarehouses.map(w => (
+                      <option key={w.id} value={w.id}>
+                        {isAr ? w.nameAr : (w.nameEn || w.nameAr)}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+              </div>
             </div>
           </div>
 
@@ -425,30 +432,38 @@ export default function InterWarehouseTransferModal({
               </label>
               {selectedProduct && (
                 <span
-                  className={`text-[11px] font-mono tabular-nums font-bold px-2 py-0.5 rounded-md border ${
+                  className={`text-[11px] tracking-normal font-bold px-2.5 py-0.5 rounded-md border inline-flex items-center gap-1 ${
                     sourceAvailableStock > 0
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
                       : 'bg-destructive/10 text-destructive border-destructive/20'
                   }`}
                 >
-                  {getTranslation(lang, 'inventory.transfer.sourceStockBadge').replace('{qty}', String(sourceAvailableStock))}
+                  <span>
+                    {getTranslation(lang, 'inventory.transfer.sourceStockBadge').replace('{qty}', '').trim()}
+                  </span>
+                  <span dir="ltr" className="inline-block tabular-nums">
+                    {toLatinDigits(sourceAvailableStock)}
+                  </span>
                 </span>
               )}
             </div>
-            <select
-              value={selectedProductId}
-              onChange={e => setSelectedProductId(e.target.value)}
-              className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-medium outline-none focus:border-primary cursor-pointer"
-            >
-              {physicalProducts.map(p => {
-                const whStock = getProductSourceStock(p);
-                return (
-                  <option key={p.id} value={p.id}>
-                    {p.sku} - {isAr ? p.nameAr : (p.nameEn || p.nameAr)} ({getTranslation(lang, 'inventory.transfer.sourceStockShort')}: {whStock})
-                  </option>
-                );
-              })}
-            </select>
+            <div className="relative">
+              <select
+                value={selectedProductId}
+                onChange={e => setSelectedProductId(e.target.value)}
+                className="appearance-none h-9 w-full ps-3 pe-8 rounded-lg border border-border bg-background text-foreground text-xs font-medium outline-none focus:border-primary cursor-pointer"
+              >
+                {physicalProducts.map(p => {
+                  const whStock = getProductSourceStock(p);
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.sku} - {isAr ? p.nameAr : (p.nameEn || p.nameAr)} ({getTranslation(lang, 'inventory.transfer.sourceStockShort')}: {whStock})
+                    </option>
+                  );
+                })}
+              </select>
+              <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+            </div>
           </div>
 
           {/* Quantity and Unit */}
@@ -557,12 +572,20 @@ export default function InterWarehouseTransferModal({
                 {getTranslation(lang, 'inventory.transfer.referenceLabel')}
               </label>
               <div
-                dir="ltr"
-                className="h-9 w-full px-3 rounded-lg border border-border bg-muted/60 text-muted-foreground font-mono tabular-nums text-xs flex items-center justify-between"
+                className="h-9 w-full px-3 rounded-lg border border-border bg-muted/60 text-muted-foreground tracking-normal text-xs flex items-center gap-1.5 overflow-hidden"
               >
-                <span className="truncate">
-                  {generatedRef || getTranslation(lang, 'inventory.transfer.autoGeneratedRef')}
-                </span>
+                {generatedRef ? (
+                  <span dir="ltr" className="truncate font-semibold tabular-nums text-foreground">
+                    {toLatinDigits(generatedRef)}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <span className="tracking-normal">{getTranslation(lang, 'inventory.transfer.autoGeneratedRef')}</span>
+                    <span dir="ltr" className="inline-block tabular-nums">
+                      {getTranslation(lang, 'inventory.transfer.autoGeneratedRefCode')}
+                    </span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -574,7 +597,7 @@ export default function InterWarehouseTransferModal({
               onClick={onClose}
               className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer"
             >
-              {getTranslation(lang, 'actions.cancel')}
+              {getTranslation(lang, 'common.actions.cancel')}
             </button>
             <button
               type="submit"

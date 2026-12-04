@@ -51,7 +51,7 @@ export function ModalBackdropPortal({
   return (
     <DialogPortal>
       <div
-        className={`modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 overflow-y-auto ${className}`}
+        className={`modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4 overflow-y-auto ${className}`}
         style={{
           position: 'fixed',
           inset: 0,
@@ -83,7 +83,7 @@ export function DialogOverlay({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={`fixed inset-0 z-[99998] bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 ${className}`}
+      className={`fixed inset-0 z-[99998] bg-black/55 backdrop-blur-sm ${className}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -93,9 +93,9 @@ export function DialogOverlay({
         bottom: 0,
         width: '100vw',
         height: '100vh',
-        backgroundColor: 'rgba(0, 0, 0, 0.85)',
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
+        backgroundColor: 'rgba(9, 9, 11, 0.55)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
         zIndex: 99998,
         ...style,
       }}
@@ -133,15 +133,15 @@ export function DialogContent({
       }}
     >
       <div
-        className={`w-full max-w-lg bg-card text-foreground border border-border shadow-2xl rounded-2xl pointer-events-auto my-auto animate-in fade-in zoom-in-95 duration-200 ${className}`}
+        className={`w-full max-w-lg bg-card text-foreground border border-border shadow-2xl rounded-[22px] pointer-events-auto my-auto animate-soft-zoom ${className}`}
         style={{
           width: '100%',
           maxWidth: '30rem',
           backgroundColor: 'var(--card)',
           color: 'var(--foreground)',
           border: '1px solid var(--border)',
-          borderRadius: '0.75rem',
-          boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.6)',
+          borderRadius: '22px',
+          boxShadow: 'var(--shadow-elevated)',
           padding: '1.5rem',
           boxSizing: 'border-box',
           maxHeight: 'calc(100vh - 3rem)',
@@ -169,7 +169,7 @@ export function DialogHeader({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={`flex flex-col space-y-1.5 text-center sm:text-right border-b border-border pb-3 mb-3.5 ${className}`}
+      className={`flex flex-col space-y-1.5 text-center sm:text-start border-b border-border pb-3 mb-3.5 ${className}`}
       {...props}
     >
       {children}
@@ -220,7 +220,7 @@ export function DialogFooter({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={`flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2 pt-4 border-t border-border mt-4 ${className}`}
+      className={`flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-4 border-t border-border mt-4 ${className}`}
       {...props}
     >
       {children}

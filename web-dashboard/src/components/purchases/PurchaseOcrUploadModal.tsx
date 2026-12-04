@@ -7,7 +7,7 @@ import {
   AlertTriangle,
   FileText,
   Loader2
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { getStoredSuppliers } from '../../services/storageService';
 import { getTranslation } from '../../lib/i18n';

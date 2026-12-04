@@ -7,6 +7,13 @@ public enum SubscriptionPlan
     Enterprise = 3
 }
 
+public enum PlanTier
+{
+    Starter = 1,
+    Business = 2,
+    Enterprise = 3
+}
+
 public enum BillingCycle
 {
     Monthly = 1,
@@ -16,7 +23,7 @@ public enum BillingCycle
 
 public static class PlanFeatureKeys
 {
-    // Starter Plan Features (Enabled for Starter, Pro, Enterprise)
+    // Starter Plan Features (Enabled for Starter, Business/Pro, Enterprise)
     public const string Pos = "Pos";
     public const string Shifts = "Shifts";
     public const string CashAndCreditSales = "CashAndCreditSales";
@@ -30,27 +37,48 @@ public static class PlanFeatureKeys
     public const string SecurityAndCostMasking = "SecurityAndCostMasking";
     public const string BasicReports = "BasicReports";
     public const string CashRounding250 = "CashRounding250";
+    public const string CreditLimits = "CreditLimits";
 
-    // Pro Plan Features (Locked in Starter; Enabled for Pro, Enterprise)
+    // Business (Pro) Plan Features (Locked in Starter; Enabled for Business/Pro, Enterprise)
+    public const string AutoShifts = "AutoShifts";
+    public const string AiInvoiceScanner = "AiInvoiceScanner";
+    public const string AiExecutiveAdvisor = "AiExecutiveAdvisor";
+    public const string FloorPlan2D = "FloorPlan2D";
+    public const string ShelvesOrganizer = "ShelvesOrganizer";
+    public const string SerialTracking = "SerialTracking";
+    public const string MaintenanceWorkshop = "MaintenanceWorkshop";
     public const string Installments = "Installments";
-    public const string VolumePricingAndBundles = "VolumePricingAndBundles";
+    public const string WhatsAppSharing = "WhatsAppSharing";
     public const string Quotations = "Quotations";
-    public const string PartnersAndProfitShare = "PartnersAndProfitShare";
+    public const string VolumePricingAndBundles = "VolumePricingAndBundles";
     public const string LoyaltyPoints = "LoyaltyPoints";
     public const string MultiCurrency = "MultiCurrency";
     public const string MultipleBanksAndCashboxes = "MultipleBanksAndCashboxes";
-    public const string ShelvesOrganizer = "ShelvesOrganizer";
-    public const string SerialTracking = "SerialTracking";
-    public const string AiExecutiveAdvisor = "AiExecutiveAdvisor";
-    public const string WarehouseTransfers = "WarehouseTransfers";
-    public const string SelfServiceBackup = "SelfServiceBackup";
-    public const string AuditLog = "AuditLog";
+    public const string Variants = "Variants";
+    public const string ExpiryDates = "ExpiryDates";
+    public const string BarcodeScales = "BarcodeScales";
 
-    // Enterprise Plan Features (Locked in Starter & Pro; Enabled ONLY for Enterprise)
+    // Enterprise Plan Features (Enabled ONLY for Enterprise — 100% Unlocked)
+    public const string MultiWarehouse = "MultiWarehouse";
+    public const string WarehouseTransfers = "WarehouseTransfers";
     public const string MultiBranch = "MultiBranch";
+    public const string PartnersAndProfitShare = "PartnersAndProfitShare";
+    public const string SalesRepCommissions = "SalesRepCommissions";
+    public const string AuditLog = "AuditLog";
     public const string PurchaseOrders = "PurchaseOrders";
     public const string DispatchOrders = "DispatchOrders";
     public const string OfficialExportReports = "OfficialExportReports";
+    public const string SelfServiceBackup = "SelfServiceBackup";
+
+    // Canonical Feature Key Aliases (normalized by IPlanEntitlementResolver)
+    public const string Warehouse2DLayout = "Warehouse2DLayout";
+    public const string CustomerLoyalty = "CustomerLoyalty";
+    public const string LoyaltyPushNotifications = "LoyaltyPushNotifications";
+    public const string InstallmentSales = "InstallmentSales";
+    public const string PartnerProfitSharing = "PartnerProfitSharing";
+    public const string FullAuditLog = "FullAuditLog";
+    public const string AdvancedReports = "AdvancedReports";
+    public const string ThermalAndA4Printing = "ThermalAndA4Printing";
 
     public static readonly string[] AllKeys =
     {
@@ -67,23 +95,34 @@ public static class PlanFeatureKeys
         SecurityAndCostMasking,
         BasicReports,
         CashRounding250,
+        CreditLimits,
+        AutoShifts,
+        AiInvoiceScanner,
+        AiExecutiveAdvisor,
+        FloorPlan2D,
+        ShelvesOrganizer,
+        SerialTracking,
+        MaintenanceWorkshop,
         Installments,
-        VolumePricingAndBundles,
+        WhatsAppSharing,
         Quotations,
-        PartnersAndProfitShare,
+        VolumePricingAndBundles,
         LoyaltyPoints,
         MultiCurrency,
         MultipleBanksAndCashboxes,
-        ShelvesOrganizer,
-        SerialTracking,
-        AiExecutiveAdvisor,
+        Variants,
+        ExpiryDates,
+        BarcodeScales,
+        MultiWarehouse,
         WarehouseTransfers,
-        SelfServiceBackup,
-        AuditLog,
         MultiBranch,
+        PartnersAndProfitShare,
+        SalesRepCommissions,
+        AuditLog,
         PurchaseOrders,
         DispatchOrders,
-        OfficialExportReports
+        OfficialExportReports,
+        SelfServiceBackup
     };
 }
 
@@ -92,6 +131,18 @@ public sealed record PlanQuotasDto(
     int? MaxWarehouses,
     int? MaxUsers,
     int MonthlyAiRequests
+);
+
+public sealed record AuthQuotasDto(
+    int MaxBranches,
+    int MaxUsers,
+    int MaxWarehouses
+);
+
+public sealed record AuthEntitlementsDto(
+    string PlanTier,
+    Dictionary<string, bool> Features,
+    AuthQuotasDto Quotas
 );
 
 public class TenantSubscriptionUsageDto
@@ -142,3 +193,31 @@ public sealed record FeatureCheckResult(
     string CurrentPlan,
     string RequiredPlan
 );
+
+public sealed record FeatureEntitlementItemDto(
+    bool Entitled,
+    bool Enabled,
+    string RequiredPlan
+);
+
+public class TenantEntitlementsDto
+{
+    public Guid TenantId { get; set; }
+    public string PlanTier { get; set; } = "Business";
+    public string Plan { get; set; } = nameof(SubscriptionPlan.Pro);
+    public SubscriptionPlan PlanType { get; set; } = SubscriptionPlan.Pro;
+    public string BillingCycle { get; set; } = nameof(ERP.Warehouse.Api.Models.BillingCycle.Monthly);
+    public DateTime? ExpiresAt { get; set; }
+    public bool IsExpired { get; set; }
+    public int? MaxUsers { get; set; }
+    public int? MaxWarehouses { get; set; }
+    public int? MaxBranches { get; set; }
+    public int MonthlyAiRequests { get; set; }
+    public TenantSubscriptionUsageDto Usage { get; set; } = new();
+    public Dictionary<string, FeatureEntitlementItemDto> Features { get; set; } = new();
+}
+
+public class UpdateUiVisibilityRequestDto
+{
+    public Dictionary<string, bool> Visibility { get; set; } = new();
+}

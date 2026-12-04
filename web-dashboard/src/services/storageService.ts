@@ -1,8 +1,9 @@
-import { Product, SalesInvoice, Warehouse, WarehouseDispatchOrder, DispenseMode, InstallmentContract, InstallmentScheduleItem, InstallmentStats, InstallmentStatus, InstallmentScheduleStatus } from '../types/warehouse';
+import { Product, SalesInvoice, Warehouse, WarehouseStockBreakdown, WarehouseDispatchOrder, DispenseMode, InstallmentContract, InstallmentScheduleItem, InstallmentStats, InstallmentStatus, InstallmentScheduleStatus } from '../types/warehouse';
 import { TransactionDetail } from '../components/TransactionModal';
 import { localizeCategory, localizeUnit, localizeWarehouse } from '../lib/localeHelpers';
 import { parseDateSafely } from '../utils/dateFormatter';
 import { formatLatinDateTime, formatLatinNumber, formatLatinTime, toLatinDigits } from '../lib/formatters';
+import { disposeZiloxRealtimeConnection } from '../context/ZiloxRealtimeContext';
 import { UserAccount, DEFAULT_USER_ACCOUNTS, UserProfile, UserRole } from '../types/rbac';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchaseJournalEntry } from '../types/purchases';
 import { 
@@ -37,11 +38,49 @@ export function getActiveTenantSlug(): string {
   return 'default';
 }
 
+const BRANCH_SCOPED_STORAGE_KEYS = new Set<string>([
+  'products',
+  'invoices',
+  'purchase_invoices',
+  'transactions',
+  'warehouses',
+  'selected_warehouse',
+  'active_shift',
+  'shifts_history',
+  'pos_last_terminal',
+  'treasury_accounts',
+  'treasury_vouchers',
+  'rma_list',
+  'po_list',
+  'dispatch_orders',
+  'stock_adjustments',
+  'expense_vouchers',
+  'purchase_returns',
+]);
+
+function getActiveBranchScopeToken(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = localStorage.getItem('zilox_active_branch_id');
+      if (raw && raw.trim()) {
+        return raw.trim().toLowerCase();
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 'default';
+}
+
 export function getScopedKey(baseName: string, explicitTenantSlug?: string): string {
   if (baseName === 'lang' || baseName === 'auth_session' || baseName === 'users') {
     return `logistock_erp_v3_${baseName}`;
   }
   const slug = (explicitTenantSlug || getActiveTenantSlug() || 'default').toLowerCase().trim();
+  if (BRANCH_SCOPED_STORAGE_KEYS.has(baseName)) {
+    const branchScope = getActiveBranchScopeToken();
+    return `zilox_tenant_${slug}_br_${branchScope}_${baseName}`;
+  }
   return `zilox_tenant_${slug}_${baseName}`;
 }
 
@@ -1085,7 +1124,7 @@ export interface PurchaseInvoiceTransactionResult {
 
 export function executePurchaseInvoiceTransaction(
   invoice: PurchaseInvoice,
-  options?: { skipTreasuryDeduction?: boolean }
+  options?: { skipTreasuryDeduction?: boolean; skipStockIncrement?: boolean }
 ): PurchaseInvoiceTransactionResult {
   // 0. Validate Treasury Balance & Deduct Cash Outflow if amountPaid > 0 (unless already deducted atomically on backend)
   const paidAmt = Number(invoice.amountPaid) || 0;
@@ -1131,11 +1170,68 @@ export function executePurchaseInvoiceTransaction(
   const updatedInvoices = [normalizedInvoice, ...currentInvoices];
   saveStoredPurchaseInvoices(updatedInvoices);
 
-  // 2. Update or create products
+  // 2. Update or create products (when skipStockIncrement is true, inventory quantities wait for Storekeeper receipt)
   const products = getStoredProducts();
   const nowStr = new Date().toISOString().split('T')[0];
   const updatedProducts = [...products];
   const newTransactions: TransactionDetail[] = [];
+
+  if (options?.skipStockIncrement) {
+    invoice.items.forEach((item, idx) => {
+      const existingIndex = updatedProducts.findIndex(
+        p => (item.productId && p.id === item.productId) ||
+             (item.sku && p.sku.toLowerCase() === item.sku.toLowerCase()) ||
+             (item.barcode && p.barcode === item.barcode)
+      );
+
+      if (existingIndex >= 0) {
+        const existing = updatedProducts[existingIndex];
+        const newSelling = (item.newSellingPrice && item.newSellingPrice > 0)
+          ? Number(item.newSellingPrice)
+          : existing.sellingPrice;
+        updatedProducts[existingIndex] = {
+          ...existing,
+          costPrice: Number(item.unitCost) || existing.costPrice,
+          sellingPrice: newSelling,
+          updatedAt: nowStr
+        };
+      } else {
+        let newProductId = item.productId || `PRD-${Date.now()}-${idx}-${Math.floor(1000 + Math.random() * 9000)}`;
+        while (updatedProducts.some(p => p.id === newProductId)) {
+          newProductId = `PRD-${Date.now()}-${idx}-${Math.floor(1000 + Math.random() * 9000)}`;
+        }
+        const unitCost = Number(item.unitCost) || 0;
+        updatedProducts.unshift({
+          id: newProductId,
+          sku: item.sku || `SKU-${Date.now().toString().slice(-4)}`,
+          barcode: item.barcode || `${Math.floor(1000000000000 + Math.random() * 9000000000000)}`,
+          nameAr: item.nameAr,
+          nameEn: item.nameEn || item.nameAr,
+          category: 'مشتريات وتوريدات',
+          categoryEn: 'Purchases & Supplies',
+          costPrice: unitCost,
+          sellingPrice: item.newSellingPrice && item.newSellingPrice > 0 ? Number(item.newSellingPrice) : Number((unitCost * 1.25).toFixed(2)),
+          unit: item.uom || 'قطعة',
+          currentStock: 0,
+          minStockAlert: 5,
+          warehouseId: invoice.warehouseId,
+          warehouseName: invoice.warehouseName,
+          requiresSerialNumber: Boolean(item.requiresSerialNumber),
+          warrantyMonths: Math.max(0, Number(item.warrantyMonths) || 0),
+          status: 'out_of_stock',
+          shelf: 'A-01',
+          updatedAt: nowStr
+        });
+      }
+    });
+
+    saveStoredProducts(updatedProducts);
+    return {
+      invoice: normalizedInvoice,
+      updatedProducts,
+      createdTransactions: []
+    };
+  }
 
   invoice.items.forEach((item, idx) => {
     const existingIndex = updatedProducts.findIndex(
@@ -2044,6 +2140,10 @@ export function getStoredAuthSession(): UserProfile | null {
   const session = safeGet<UserProfile | null>(KEYS.AUTH_SESSION, null);
   if (!session) return null;
 
+  if (!Array.isArray(session.permissions) && Array.isArray(session.permissionsList)) {
+    session.permissions = session.permissionsList as any[];
+  }
+
   // Defensive auto-healing: If session belongs to a tenant other than 'm',
   // guarantee zero cross-tenant name bleeding from old stale caches
   if (session.tenantSlug && session.tenantSlug !== 'm') {
@@ -2094,9 +2194,13 @@ export function saveStoredAuthSession(user: UserProfile | null): void {
   } else {
     localStorage.removeItem(KEYS.AUTH_SESSION);
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
+  }
 }
 
 export function clearStoredAuthSession(): void {
+  void disposeZiloxRealtimeConnection();
   if (typeof window !== 'undefined') {
     localStorage.removeItem(KEYS.AUTH_SESSION);
     localStorage.removeItem('logistock_erp_v3_auth_session');
@@ -2109,32 +2213,124 @@ export function clearStoredAuthSession(): void {
     localStorage.removeItem('token_expires_at');
     sessionStorage.removeItem('zilox_impersonating_superadmin');
     sessionStorage.clear();
+    window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
+  }
+}
+
+/**
+ * Cleanly terminates SignalR connections and clears all client-side tenant state
+ * and auth tokens on logout or account/tenant switch.
+ */
+export function resetAllClientTenantState(): void {
+  void disposeZiloxRealtimeConnection();
+  clearStoredAuthSession();
+  if (typeof window !== 'undefined') {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('zilox_tenant_') || k.startsWith('zilox_pos_drafts_'))) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      localStorage.removeItem('zilox_active_branch_id');
+    } catch {
+      console.warn('[Auth] Failed clearing tenant cache keys during client reset');
+    }
+    window.dispatchEvent(new CustomEvent('zilox_branch_changed', { detail: { branchId: null } }));
+    window.dispatchEvent(new CustomEvent('zilox_auth_changed'));
   }
 }
 
 // --- SYSTEM RESET HANDLERS ---
-export function resetToCleanSlate(): void {
-  safeSet(KEYS.PRODUCTS, []);
-  safeSet(KEYS.INVOICES, []);
-  safeSet(KEYS.PURCHASE_INVOICES, []);
-  safeSet(KEYS.TRANSACTIONS, []);
-  safeSet(KEYS.INBOUND, []);
-  safeSet(KEYS.OUTBOUND, []);
-  safeSet(KEYS.STOCK_COUNTS, []);
-  safeSet(KEYS.SUPPLIERS, []);
-  safeSet(KEYS.WAREHOUSES, []);
-  safeSet(KEYS.TREASURY_ACCOUNTS, []);
-  safeSet(KEYS.TREASURY_VOUCHERS, []);
-  safeSet(KEYS.CUSTOMERS, []);
-  safeSet(KEYS.RMA, []);
-  safeSet(KEYS.DELIVERIES, []);
-  safeSet(KEYS.TRANSFERS, []);
-  safeSet(KEYS.PO_LIST, []);
-  safeSet(KEYS.SHIFTS_HISTORY, []);
-  safeSet(KEYS.LOYALTY_TRANSACTIONS, []);
+export interface SelectiveResetOptions {
+  salesAndReturns?: boolean;
+  purchases?: boolean;
+  suppliers?: boolean;
+  treasuryAndExpenses?: boolean;
+  productsAndStock?: boolean;
+  customersAndLoyalty?: boolean;
+  partners?: boolean;
+}
 
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem(KEYS.ACTIVE_SHIFT);
+export function resetToCleanSlate(options?: SelectiveResetOptions): void {
+  const resetAll = !options;
+  const effectiveSales = resetAll || Boolean(options.salesAndReturns || options.productsAndStock || options.customersAndLoyalty);
+  const effectivePurchases = resetAll || Boolean(options.purchases || options.productsAndStock || options.suppliers);
+  const effectiveSuppliers = resetAll || Boolean(options.suppliers);
+  const effectiveTreasury = resetAll || Boolean(options.treasuryAndExpenses);
+  const effectiveProducts = resetAll || Boolean(options.productsAndStock);
+  const effectiveCustomers = resetAll || Boolean(options.customersAndLoyalty);
+  const effectivePartners = resetAll || Boolean(options.partners);
+
+  if (effectiveSales) {
+    safeSet(KEYS.INVOICES, []);
+    safeSet(KEYS.RMA, []);
+    safeSet(KEYS.SALES_QUOTATIONS, []);
+    safeSet(KEYS.INSTALLMENT_CONTRACTS, []);
+    safeSet(KEYS.DISPATCH_ORDERS, []);
+    safeSet(KEYS.DELIVERIES, []);
+    safeSet(KEYS.SHIFTS_HISTORY, []);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(KEYS.ACTIVE_SHIFT);
+    }
+  }
+
+  if (effectivePurchases) {
+    safeSet(KEYS.PURCHASE_INVOICES, []);
+    safeSet(KEYS.PURCHASE_RETURNS, []);
+    safeSet(KEYS.PO_LIST, []);
+    safeSet(KEYS.INBOUND, []);
+  }
+
+  if (effectiveSuppliers) {
+    safeSet(KEYS.SUPPLIERS, []);
+  }
+
+  if (effectiveTreasury) {
+    safeSet(KEYS.TRANSACTIONS, []);
+    safeSet(KEYS.TREASURY_VOUCHERS, []);
+    safeSet(KEYS.EXPENSE_VOUCHERS, []);
+    safeSet(KEYS.RECURRING_EXPENSES, []);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('zilox_quick_expenses');
+    }
+    const accounts = safeGet<Array<Record<string, unknown>>>(KEYS.TREASURY_ACCOUNTS, []);
+    if (Array.isArray(accounts) && accounts.length > 0) {
+      safeSet(
+        KEYS.TREASURY_ACCOUNTS,
+        accounts.map((acc) => ({
+          ...acc,
+          balance: 0,
+          currentBalance: 0,
+        }))
+      );
+    }
+  }
+
+  if (effectiveProducts) {
+    safeSet(KEYS.PRODUCTS, []);
+    safeSet(KEYS.CATEGORIES, []);
+    safeSet(KEYS.PRICE_LISTS, []);
+    safeSet(KEYS.PRODUCT_QUANTITY_TIERS, []);
+    safeSet(KEYS.PRODUCT_BUNDLES, []);
+    safeSet(KEYS.PRODUCT_SERIALS, []);
+    safeSet(KEYS.STOCK_COUNTS, []);
+    safeSet(KEYS.STOCK_ADJUSTMENTS, []);
+    safeSet(KEYS.TRANSFERS, []);
+    safeSet(KEYS.OUTBOUND, []);
+  }
+
+  if (effectiveCustomers) {
+    safeSet(KEYS.CUSTOMERS, []);
+    safeSet(KEYS.LOYALTY_TRANSACTIONS, []);
+    safeSet(KEYS.LOYALTY_VOUCHERS, []);
+  }
+
+  if (effectivePartners) {
+    safeSet(KEYS.PARTNERS, []);
+    safeSet(KEYS.PARTNER_TRANSACTIONS, []);
   }
 }
 
@@ -2820,11 +3016,19 @@ export function resolveOrCreateLocalCustomer(input: CustomerResolutionInput): Cu
 
 export interface LoyaltySettingsConfig {
   isLoyaltyEnabled: boolean;
+  isRewardsCatalogEnabled?: boolean;
   profitUnitAmount: number;
   pointsEarnedPerUnit: number;
   pointsRedemptionUnit: number;
   currencyValuePerUnit: number;
   minRedeemablePoints: number;
+  publicSlug?: string;
+  appDisplayName?: string;
+  logoUrl?: string;
+  brandColorHex?: string;
+  welcomeBonusPoints?: number;
+  requirePinOnPosRedemption?: boolean;
+  installmentPointsPolicy?: 'FreezeUntilPaid' | 'NoPoints' | 'Immediate';
 }
 
 export type LoyaltyTransactionType = 'Earned' | 'Redeemed' | 'ReversedOnReturn' | 'ManualAdjustment';
@@ -2852,7 +3056,10 @@ export const DEFAULT_LOYALTY_SETTINGS: LoyaltySettingsConfig = {
   pointsEarnedPerUnit: 10,
   pointsRedemptionUnit: 100,
   currencyValuePerUnit: 1000,
-  minRedeemablePoints: 500
+  minRedeemablePoints: 500,
+  brandColorHex: '#2563EB',
+  welcomeBonusPoints: 10,
+  requirePinOnPosRedemption: true
 };
 
 export function getStoredLoyaltySettings(): LoyaltySettingsConfig {
@@ -4310,6 +4517,52 @@ export function getBundleAvailableStock(
 /**
  * Returns physical stock for standalone items or dynamic component-derived stock for bundles.
  */
+export function getProductWarehouseStockEntry(
+  product: Product,
+  warehouseId?: string
+): WarehouseStockBreakdown | null {
+  if (!product || !warehouseId || warehouseId === 'ALL') return null;
+  if (!Array.isArray(product.warehouseStocks)) return null;
+  const target = warehouseId.trim().toLowerCase();
+  return product.warehouseStocks.find(ws => String(ws.warehouseId || '').trim().toLowerCase() === target) || null;
+}
+
+export function projectProductForWarehouse(
+  product: Product,
+  warehouseId?: string,
+  warehouseObj?: Warehouse | null
+): Product | null {
+  if (!product) return null;
+  if (!warehouseId || warehouseId === 'ALL') return product;
+
+  const targetLower = warehouseId.trim().toLowerCase();
+  if (Array.isArray(product.warehouseStocks)) {
+    const matchedWs = product.warehouseStocks.find(
+      ws => String(ws.warehouseId || '').trim().toLowerCase() === targetLower
+    );
+    if (!matchedWs) {
+      return null;
+    }
+    const qty = Math.max(0, Number(matchedWs.quantity) || 0);
+    return {
+      ...product,
+      warehouseId: String(matchedWs.warehouseId),
+      warehouseName: matchedWs.warehouseName || warehouseObj?.nameAr || product.warehouseName,
+      warehouseNameEn: warehouseObj?.nameEn || matchedWs.warehouseName || product.warehouseNameEn,
+      currentStock: qty,
+      shelf: matchedWs.shelfLocation ?? '',
+      status: qty <= 0 ? 'out_of_stock' : qty <= product.minStockAlert ? 'low' : 'available'
+    };
+  }
+
+  const directIdMatch = String(product.warehouseId || '').trim().toLowerCase() === targetLower;
+  const codeMatch = Boolean(warehouseObj?.code && String(product.warehouseId || '').trim().toLowerCase() === warehouseObj.code.trim().toLowerCase());
+  if (directIdMatch || codeMatch) {
+    return product;
+  }
+  return null;
+}
+
 export function getEffectiveProductStock(
   product: Product,
   allProducts?: Product[],
@@ -4319,6 +4572,15 @@ export function getEffectiveProductStock(
   if (!product) return 0;
   if (product.isBundle) {
     return getBundleAvailableStock(product.id, allProducts, allBundles, warehouseId);
+  }
+  if (warehouseId && warehouseId !== 'ALL') {
+    if (Array.isArray(product.warehouseStocks)) {
+      const entry = getProductWarehouseStockEntry(product, warehouseId);
+      return entry ? Math.max(0, Number(entry.quantity) || 0) : 0;
+    }
+    if (product.warehouseId && product.warehouseId.trim().toLowerCase() !== warehouseId.trim().toLowerCase()) {
+      return 0;
+    }
   }
   return Math.max(0, Number(product.currentStock) || 0);
 }

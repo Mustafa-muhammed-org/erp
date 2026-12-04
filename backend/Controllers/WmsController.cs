@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ERP.Warehouse.Api.Data;
@@ -9,6 +10,7 @@ using ERP.Warehouse.Api.Models;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/v1/wms")]
 public class WmsController : ControllerBase
@@ -29,8 +31,7 @@ public class WmsController : ControllerBase
     public async Task<ActionResult<IEnumerable<object>>> GetWarehouseRacks(string warehouseId)
     {
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value 
-                         ?? User.FindFirst("TenantId")?.Value 
-                         ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+                         ?? User.FindFirst("TenantId")?.Value;
 
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))

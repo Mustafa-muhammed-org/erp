@@ -1,90 +1,127 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Users,
   Search,
-  Filter,
-  Shield,
   ShieldCheck,
   Building2,
-  CheckCircle2,
-  LogIn,
-  MoreHorizontal,
   Power,
   KeyRound,
-  Mail,
-  Phone,
   UserCheck,
-  UserX
-} from 'lucide-react';
-import { UserAccount, UserRole } from '../../../types/rbac';
-import { Tenant, getStoredTenants } from '../../../services/tenantService';
-import { getAllStoredUsersMaster, saveStoredUsers, toggleUserStatus } from '../../../services/storageService';
-import { resolveUserAvatar } from '../../../services/avatarService';
-import RoleBadge from '../../ui/RoleBadge';
+  RefreshCw,
+  AlertTriangle,
+  X,
+  Eye,
+  EyeOff
+} from '@/components/shared/icons';
+import { toast } from 'sonner';
 import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator
-} from '../../ui/dropdown-menu';
+  Tenant,
+  GlobalPlatformUserItem,
+  fetchGlobalUsersApi,
+  resetGlobalUserPasswordApi,
+  toggleGlobalUserStatusApi
+} from '../../../services/tenantService';
+import { getAllStoredUsersMaster, toggleUserStatus } from '../../../services/storageService';
+import { getStoredJwtToken } from '../../../lib/api-client';
+import { getTranslation } from '../../../lib/i18n';
+import { formatLatinNumber, toLatinDigits } from '../../../lib/formatters';
+import { PRACTICAL_MIN_PASSWORD_LENGTH, resolveAuthErrorMessage } from '../../../lib/authValidation';
 
 interface PlatformUsersViewProps {
   lang: 'ar' | 'en';
   onImpersonateTenant: (tenant: Tenant) => void;
 }
 
-export default function PlatformUsersView({ lang, onImpersonateTenant }: PlatformUsersViewProps) {
-  const isAr = lang === 'ar';
+function formatDateYYYYMMDD(raw?: string | null): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}/${mm}/${dd}`;
+}
 
-  const tenants = useMemo(() => getStoredTenants(), []);
-  const [users, setUsers] = useState<UserAccount[]>(() => getAllStoredUsersMaster());
+export default function PlatformUsersView({ lang }: PlatformUsersViewProps) {
+  const t = (key: string) => getTranslation(lang, `superAdmin.users.${key}`);
+
+  const [users, setUsers] = useState<GlobalPlatformUserItem[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(getStoredJwtToken()));
+  const [loadError, setLoadError] = useState('');
+
   const [searchTerm, setSearchTerm] = useState('');
   const [tenantFilter, setTenantFilter] = useState('all');
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [notice, setNotice] = useState<string | null>(null);
 
-  const refreshUsers = () => {
-    setUsers(getAllStoredUsersMaster());
-  };
+  const [resetTarget, setResetTarget] = useState<GlobalPlatformUserItem | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
-  const showNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => setNotice(null), 3000);
-  };
+  const loadUsers = useCallback(async () => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      const local = getAllStoredUsersMaster().map((u) => ({
+        id: u.id,
+        fullName: u.fullName,
+        username: u.username,
+        rawUsername: u.username,
+        phone: u.phone || '',
+        email: u.email || '',
+        role: u.role,
+        tenantId: '',
+        tenantSlug: u.tenantSlug || '',
+        tenantName: u.tenantName || '',
+        branchId: u.branchId || 'WH-01',
+        isActive: u.isActive,
+        createdAt: u.createdAt || '',
+        lastLoginAt: null
+      }));
+      setUsers(local);
+      setIsLoading(false);
+      return;
+    }
 
-  const handleToggleStatus = (id: string, name: string) => {
-    const nextStatus = toggleUserStatus(id);
-    refreshUsers();
-    showNotice(
-      isAr 
-        ? `تم ${nextStatus ? 'تفعيل' : 'تعطيل'} حساب "${name}" بنجاح` 
-        : `Account "${name}" ${nextStatus ? 'activated' : 'deactivated'}`
-    );
-  };
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      const res = await fetchGlobalUsersApi();
+      setUsers(res.users);
+    } catch (err) {
+      setLoadError(resolveAuthErrorMessage(err, lang, 'ERR_LOAD_FAILED'));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [lang]);
 
-  const handleResetPassword = (id: string, name: string) => {
-    const all = getAllStoredUsersMaster();
-    const updated = all.map(u => u.id === id ? { ...u, password: '123' } : u);
-    saveStoredUsers(updated);
-    refreshUsers();
-    showNotice(
-      isAr 
-        ? `تمت إعادة تعيين كلمة مرور "${name}" إلى: 123` 
-        : `Password for "${name}" reset to: 123`
-    );
-  };
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  const uniqueTenants = useMemo(() => {
+    const map = new Map<string, string>();
+    users.forEach((u) => {
+      if (u.tenantSlug) {
+        map.set(u.tenantSlug, u.tenantName || u.tenantSlug);
+      }
+    });
+    return Array.from(map.entries());
+  }, [users]);
 
   const filteredUsers = useMemo(() => {
-    return users.filter(u => {
+    const q = searchTerm.trim().toLowerCase();
+    return users.filter((u) => {
       const matchSearch =
-        u.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        u.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (u.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (u.tenantSlug || '').toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        u.fullName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.phone.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.tenantName.toLowerCase().includes(q) ||
+        u.tenantSlug.toLowerCase().includes(q);
 
-      const matchTenant = tenantFilter === 'all' || (u.tenantSlug || '').toLowerCase() === tenantFilter.toLowerCase();
+      const matchTenant = tenantFilter === 'all' || u.tenantSlug === tenantFilter;
       const matchRole = roleFilter === 'all' || u.role === roleFilter;
       const matchStatus =
         statusFilter === 'all' ||
@@ -95,452 +132,371 @@ export default function PlatformUsersView({ lang, onImpersonateTenant }: Platfor
     });
   }, [users, searchTerm, tenantFilter, roleFilter, statusFilter]);
 
-  // Metrics
   const metrics = useMemo(() => {
     const total = users.length;
-    const admins = users.filter(u => u.role === 'SuperAdmin' || u.role === 'PlatformSuperAdmin').length;
-    const cashiers = users.filter(u => u.role === 'Cashier').length;
-    const staff = total - admins - cashiers;
-    return { total, admins, cashiers, staff };
+    const active = users.filter((u) => u.isActive).length;
+    const owners = users.filter((u) => u.role === 'SuperAdmin').length;
+    const cashiers = users.filter((u) => u.role === 'Cashier').length;
+    return { total, active, owners, cashiers };
   }, [users]);
 
+  const handleToggleStatus = async (user: GlobalPlatformUserItem) => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      toggleUserStatus(user.id);
+      toast.success(t('toasts.statusUpdated'));
+      await loadUsers();
+      return;
+    }
+
+    const res = await toggleGlobalUserStatusApi(user.id);
+    if (!res.ok) {
+      toast.error(resolveAuthErrorMessage(res.errorCode, lang));
+      return;
+    }
+    toast.success(t('toasts.statusUpdated'));
+    await loadUsers();
+  };
+
+  const [issuedResetCode, setIssuedResetCode] = useState<{ resetCode: string; username?: string } | null>(null);
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+
+    setIsSaving(true);
+    try {
+      const res = await resetGlobalUserPasswordApi(resetTarget.id);
+      if (!res.ok || !res.resetCode) {
+        toast.error(resolveAuthErrorMessage(res, lang));
+        return;
+      }
+      setIssuedResetCode({ resetCode: res.resetCode, username: res.username });
+      toast.success(getTranslation(lang, 'privacy.resetCodeIssued'));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      {/* Notice Banner */}
-      {notice && (
-        <div style={{
-          padding: '0.75rem 1rem',
-          borderRadius: '10px',
-          backgroundColor: 'rgba(16, 185, 129, 0.15)',
-          border: '1px solid rgba(16, 185, 129, 0.4)',
-          color: '#34d399',
-          fontSize: '0.85rem',
-          fontWeight: 600,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px'
-        }}>
-          <CheckCircle2 size={16} />
-          <span>{notice}</span>
-        </div>
-      )}
-
+    <div className="space-y-6">
       {/* Header */}
-      <div>
-        <h2 style={{ fontSize: '1.25rem', fontWeight: 800, margin: 0, color: '#f4f4f5' }}>
-          {isAr ? 'كافة المستخدمين وحسابات الموظفين (Platform Users & Accounts)' : 'Platform Users & Staff Accounts'}
-        </h2>
-        <p style={{ color: '#a1a1aa', fontSize: '0.85rem', margin: '4px 0 0 0' }}>
-          {isAr 
-            ? 'سجل مركزي موحد يعرض كافة الحسابات والمدراء والموظفين المسجلين عبر جميع المنشآت والشركات' 
-            : 'Central platform-wide directory of all users and staff across all tenants'}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+            {t('title')}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 m-0">
+            {t('subtitle')}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void loadUsers()}
+          disabled={isLoading}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+        >
+          <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+          <span>{getTranslation(lang, 'superAdmin.tenants.actions.refresh')}</span>
+        </button>
       </div>
 
-      {/* Metrics Row */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
-        <div style={{
-          backgroundColor: '#121215',
-          border: '1px solid rgba(63, 63, 70, 0.5)',
-          borderRadius: '12px',
-          padding: '1rem 1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}>
-          <div>
-            <span style={{ fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'إجمالي الحسابات' : 'Total Accounts'}
+      {/* 4 KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">{t('kpis.total')}</span>
+            <span className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400 flex items-center justify-center">
+              <Users size={16} />
             </span>
-            <h3 style={{ margin: '4px 0 0', fontSize: '1.5rem', fontWeight: 800, color: '#f4f4f5', fontFamily: 'monospace' }}>
-              {metrics.total}
-            </h3>
           </div>
-          <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: 'rgba(79, 70, 229, 0.15)', color: '#818cf8', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Users size={20} />
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-zinc-100 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.total)}
           </div>
         </div>
 
-        <div style={{
-          backgroundColor: '#121215',
-          border: '1px solid rgba(63, 63, 70, 0.5)',
-          borderRadius: '12px',
-          padding: '1rem 1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}>
-          <div>
-            <span style={{ fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'مدراء وسوبر أدمن' : 'Admins & Owners'}
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">{t('kpis.active')}</span>
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 flex items-center justify-center">
+              <UserCheck size={16} />
             </span>
-            <h3 style={{ margin: '4px 0 0', fontSize: '1.5rem', fontWeight: 800, color: '#38bdf8', fontFamily: 'monospace' }}>
-              {metrics.admins}
-            </h3>
           </div>
-          <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <ShieldCheck size={20} />
+          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.active)}
           </div>
         </div>
 
-        <div style={{
-          backgroundColor: '#121215',
-          border: '1px solid rgba(63, 63, 70, 0.5)',
-          borderRadius: '12px',
-          padding: '1rem 1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}>
-          <div>
-            <span style={{ fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'كاشير ونقاط بيع' : 'POS Cashiers'}
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">{t('kpis.owners')}</span>
+            <span className="w-8 h-8 rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400 flex items-center justify-center">
+              <ShieldCheck size={16} />
             </span>
-            <h3 style={{ margin: '4px 0 0', fontSize: '1.5rem', fontWeight: 800, color: '#34d399', fontFamily: 'monospace' }}>
-              {metrics.cashiers}
-            </h3>
           </div>
-          <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: 'rgba(16, 185, 129, 0.15)', color: '#34d399', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <UserCheck size={20} />
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-zinc-100 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.owners)}
           </div>
         </div>
 
-        <div style={{
-          backgroundColor: '#121215',
-          border: '1px solid rgba(63, 63, 70, 0.5)',
-          borderRadius: '12px',
-          padding: '1rem 1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}>
-          <div>
-            <span style={{ fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'أمناء مخازن ومحاسبين' : 'Warehouse & Finance'}
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">{t('kpis.cashiers')}</span>
+            <span className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400 flex items-center justify-center">
+              <Building2 size={16} />
             </span>
-            <h3 style={{ margin: '4px 0 0', fontSize: '1.5rem', fontWeight: 800, color: '#fbbf24', fontFamily: 'monospace' }}>
-              {metrics.staff}
-            </h3>
           </div>
-          <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: 'rgba(251, 191, 36, 0.15)', color: '#fbbf24', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Building2 size={20} />
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-zinc-100 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.cashiers)}
           </div>
         </div>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div style={{
-        backgroundColor: '#121215',
-        border: '1px solid rgba(63, 63, 70, 0.5)',
-        borderRadius: '14px',
-        padding: '0.85rem 1rem',
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: '0.75rem',
-        alignItems: 'center',
-        justifyContent: 'space-between'
-      }}>
-        {/* Search */}
-        <div style={{ position: 'relative', flex: '1 1 240px', minWidth: '220px' }}>
-          <Search size={15} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', [isAr ? 'right' : 'left']: '12px', color: '#71717a' }} />
+      {/* Filters */}
+      <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-3.5 flex flex-wrap items-center gap-3 shadow-2xs">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search size={15} className="absolute top-1/2 -translate-y-1/2 start-3 text-slate-400" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder={isAr ? 'بحث بالاسم، اسم المستخدم، البريد...' : 'Search by name, username, email...'}
-            style={{
-              width: '100%',
-              height: '38px',
-              paddingLeft: isAr ? '12px' : '36px',
-              paddingRight: isAr ? '36px' : '12px',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(63, 63, 70, 0.5)',
-              borderRadius: '8px',
-              color: '#f4f4f5',
-              fontSize: '0.82rem',
-              outline: 'none'
-            }}
+            placeholder={t('filters.searchPlaceholder')}
+            className="w-full h-10 ps-9 pe-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
           />
         </div>
 
-        {/* Filters */}
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {/* Tenant Filter */}
-          <select
-            value={tenantFilter}
-            onChange={(e) => setTenantFilter(e.target.value)}
-            style={{
-              height: '38px',
-              padding: '0 0.75rem',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(63, 63, 70, 0.5)',
-              borderRadius: '8px',
-              color: '#f4f4f5',
-              fontSize: '0.82rem',
-              outline: 'none'
-            }}
-          >
-            <option value="all">{isAr ? 'كافة المنشآت والشركات' : 'All Tenants'}</option>
-            {tenants.map(t => (
-              <option key={t.slug} value={t.slug}>{t.name} (@{t.slug})</option>
-            ))}
-          </select>
+        <select
+          value={tenantFilter}
+          onChange={(e) => setTenantFilter(e.target.value)}
+          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+        >
+          <option value="all">{t('filters.allTenants')}</option>
+          {uniqueTenants.map(([slug, name]) => (
+            <option key={slug} value={slug}>
+              {name} (@{slug})
+            </option>
+          ))}
+        </select>
 
-          {/* Role Filter */}
-          <select
-            value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            style={{
-              height: '38px',
-              padding: '0 0.75rem',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(63, 63, 70, 0.5)',
-              borderRadius: '8px',
-              color: '#f4f4f5',
-              fontSize: '0.82rem',
-              outline: 'none'
-            }}
-          >
-            <option value="all">{isAr ? 'كافة الأدوار والوظائف' : 'All Roles'}</option>
-            <option value="SuperAdmin">{isAr ? 'سوبر أدمن / مدير منشأة' : 'Super Admin'}</option>
-            <option value="BranchManager">{isAr ? 'مدير فرع' : 'Branch Manager'}</option>
-            <option value="Cashier">{isAr ? 'كاشير' : 'Cashier'}</option>
-            <option value="Storekeeper">{isAr ? 'أمين مخزن' : 'Storekeeper'}</option>
-            <option value="Accountant">{isAr ? 'محاسب' : 'Accountant'}</option>
-          </select>
+        <select
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+        >
+          <option value="all">{t('filters.allRoles')}</option>
+          <option value="SuperAdmin">{t('roles.SuperAdmin')}</option>
+          <option value="BranchManager">{t('roles.BranchManager')}</option>
+          <option value="Accountant">{t('roles.Accountant')}</option>
+          <option value="Storekeeper">{t('roles.Storekeeper')}</option>
+          <option value="Cashier">{t('roles.Cashier')}</option>
+        </select>
 
-          {/* Status Filter */}
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
-            style={{
-              height: '38px',
-              padding: '0 0.75rem',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(63, 63, 70, 0.5)',
-              borderRadius: '8px',
-              color: '#f4f4f5',
-              fontSize: '0.82rem',
-              outline: 'none'
-            }}
-          >
-            <option value="all">{isAr ? 'كافة الحالات' : 'All Status'}</option>
-            <option value="active">{isAr ? 'نشط' : 'Active'}</option>
-            <option value="inactive">{isAr ? 'معطل' : 'Inactive'}</option>
-          </select>
-        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as any)}
+          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+        >
+          <option value="all">{t('filters.allStatuses')}</option>
+          <option value="active">{t('filters.activeOnly')}</option>
+          <option value="inactive">{t('filters.inactiveOnly')}</option>
+        </select>
       </div>
 
-      {/* Users Table */}
-      <div style={{
-        backgroundColor: '#121215',
-        border: '1px solid rgba(63, 63, 70, 0.5)',
-        borderRadius: '16px',
-        overflow: 'hidden'
-      }}>
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: isAr ? 'right' : 'left' }}>
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 p-4 rounded-2xl border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 text-xs font-bold"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} />
+            <span>{loadError}</span>
+          </div>
+          <button type="button" onClick={() => void loadUsers()} className="underline cursor-pointer">
+            {getTranslation(lang, 'superAdmin.tenants.actions.refresh')}
+          </button>
+        </div>
+      )}
+
+      {/* Table */}
+      <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-2xs">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-start">
             <thead>
-              <tr style={{ backgroundColor: '#18181b', borderBottom: '1px solid rgba(63, 63, 70, 0.5)' }}>
-                <th style={{ padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 700 }}>
-                  {isAr ? 'المستخدم والحساب' : 'User & Identity'}
-                </th>
-                <th style={{ padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 700 }}>
-                  {isAr ? 'المنشأة التابع لها' : 'Tenant Company'}
-                </th>
-                <th style={{ padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 700 }}>
-                  {isAr ? 'الدور والصلاحية' : 'Role'}
-                </th>
-                <th style={{ padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 700 }}>
-                  {isAr ? 'البريد والهاتف' : 'Contact'}
-                </th>
-                <th style={{ padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 700 }}>
-                  {isAr ? 'الحالة' : 'Status'}
-                </th>
-                <th style={{ padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#a1a1aa', fontWeight: 700, textAlign: 'center' }}>
-                  {isAr ? 'الإجراءات' : 'Actions'}
-                </th>
+              <tr className="bg-slate-50/90 dark:bg-zinc-800/50 border-b border-slate-200 dark:border-zinc-800 text-[11px] font-bold text-slate-500 dark:text-zinc-400">
+                <th className="py-3 px-4 text-start">{t('columns.user')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.usernamePhone')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.tenant')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.role')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.status')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.lastLogin')}</th>
+                <th className="py-3 px-4 text-center">{t('columns.actions')}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 text-xs">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ padding: '3rem 1rem', textAlign: 'center', color: '#71717a' }}>
-                    <Users size={32} style={{ margin: '0 auto 8px', opacity: 0.5 }} />
-                    <p style={{ margin: 0, fontSize: '0.88rem', fontWeight: 600 }}>
-                      {isAr ? 'لم يتم العثور على أي حسابات مستخدمين مطابقة' : 'No matching users found'}
-                    </p>
+                  <td colSpan={7} className="py-12 text-center text-slate-400 dark:text-zinc-500 font-semibold">
+                    {t('labels.emptyState')}
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map(user => {
-                  const associatedTenant = tenants.find(t => t.slug.toLowerCase() === (user.tenantSlug || '').toLowerCase());
-                  const formattedUsername = user.username.includes('@') 
-                    ? user.username 
-                    : (user.tenantSlug ? `${user.username}@${user.tenantSlug}` : user.username);
+                filteredUsers.map((u) => (
+                  <tr key={u.id} className="hover:bg-slate-50/80 dark:hover:bg-zinc-800/30 transition-colors">
+                    <td className="py-3 px-4 font-bold text-slate-900 dark:text-zinc-100">
+                      {u.fullName}
+                    </td>
 
-                  return (
-                    <tr 
-                      key={user.id} 
-                      style={{ 
-                        borderBottom: '1px solid rgba(63, 63, 70, 0.3)',
-                        transition: 'background-color 0.15s'
-                      }}
-                    >
-                      {/* User & Identity */}
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <img
-                            src={resolveUserAvatar(user)}
-                            alt=""
-                            style={{ width: '36px', height: '36px', borderRadius: '50%', objectFit: 'cover', border: '1px solid rgba(63, 63, 70, 0.6)' }}
-                          />
-                          <div>
-                            <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#f4f4f5' }}>
-                              {user.fullName}
-                            </div>
-                            <div style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: '#818cf8', direction: 'ltr', display: 'inline-block' }}>
-                              {formattedUsername}
-                            </div>
-                          </div>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-800 dark:text-zinc-200" dir="ltr">
+                        {u.username}
+                      </div>
+                      {(u.phone || u.email) && (
+                        <div className="text-[11px] text-slate-400 tabular-nums" dir="ltr">
+                          {u.phone || u.email}
                         </div>
-                      </td>
+                      )}
+                    </td>
 
-                      {/* Tenant Company */}
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        {associatedTenant ? (
-                          <div>
-                            <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#f4f4f5' }}>
-                              {associatedTenant.name}
-                            </div>
-                            <span style={{ fontSize: '0.72rem', color: '#34d399', fontFamily: 'monospace' }}>
-                              @{associatedTenant.slug}
-                            </span>
-                          </div>
-                        ) : (
-                          <span style={{ fontSize: '0.78rem', color: '#a1a1aa' }}>
-                            {user.role === 'PlatformSuperAdmin' ? (isAr ? 'المنصة العامة (Control Plane)' : 'Platform Control Plane') : (user.tenantSlug ? `@${user.tenantSlug}` : '—')}
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Role */}
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <RoleBadge role={user.role} isAr={isAr} />
-                      </td>
-
-                      {/* Contact */}
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <div style={{ fontSize: '0.78rem', color: '#d4d4d8' }}>
-                          {user.email && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                              <Mail size={12} style={{ color: '#71717a' }} />
-                              <span>{user.email}</span>
-                            </div>
-                          )}
-                          {user.phone && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '2px', color: '#a1a1aa' }}>
-                              <Phone size={12} style={{ color: '#71717a' }} />
-                              <span>{user.phone}</span>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Status */}
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '2px 8px',
-                          borderRadius: '12px',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          backgroundColor: user.isActive ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                          color: user.isActive ? '#34d399' : '#f87171',
-                          border: `1px solid ${user.isActive ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`
-                        }}>
-                          <span style={{ width: '5px', height: '5px', borderRadius: '50%', backgroundColor: user.isActive ? '#10b981' : '#ef4444' }} />
-                          {user.isActive ? (isAr ? 'نشط' : 'Active') : (isAr ? 'معطل' : 'Inactive')}
+                    <td className="py-3 px-4">
+                      {u.tenantName ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700">
+                          {u.tenantName}
                         </span>
-                      </td>
+                      ) : (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800">
+                          {t('labels.platformAccount')}
+                        </span>
+                      )}
+                    </td>
 
-                      {/* Actions */}
-                      <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                          {associatedTenant && (
-                            <button
-                              type="button"
-                              onClick={() => onImpersonateTenant(associatedTenant)}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '4px 10px',
-                                borderRadius: '6px',
-                                backgroundColor: 'rgba(16, 185, 129, 0.15)',
-                                border: '1px solid rgba(16, 185, 129, 0.4)',
-                                color: '#34d399',
-                                fontSize: '0.75rem',
-                                fontWeight: 700,
-                                cursor: 'pointer'
-                              }}
-                              title={isAr ? `الدخول كمدير لمنشأة "${associatedTenant.name}"` : `Impersonate ${associatedTenant.name}`}
-                            >
-                              <LogIn size={13} />
-                              <span>{isAr ? 'دخول للمنشأة' : 'Enter'}</span>
-                            </button>
-                          )}
+                    <td className="py-3 px-4 font-semibold text-slate-700 dark:text-zinc-300">
+                      {getTranslation(lang, `superAdmin.users.roles.${u.role}`, u.role)}
+                    </td>
 
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                type="button"
-                                style={{
-                                  width: '28px',
-                                  height: '28px',
-                                  borderRadius: '6px',
-                                  backgroundColor: '#18181b',
-                                  border: '1px solid rgba(63, 63, 70, 0.5)',
-                                  color: '#a1a1aa',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                <MoreHorizontal size={14} />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-48 bg-zinc-900 border-zinc-800 text-zinc-100">
-                              <DropdownMenuItem
-                                onClick={() => handleToggleStatus(user.id, user.fullName)}
-                                className="cursor-pointer text-xs"
-                              >
-                                <Power size={13} className="me-2 text-amber-400" />
-                                {user.isActive ? (isAr ? 'تعطيل الحساب' : 'Deactivate') : (isAr ? 'تفعيل الحساب' : 'Activate')}
-                              </DropdownMenuItem>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                          u.isActive
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
+                        }`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${u.isActive ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                        <span>{u.isActive ? t('status.active') : t('status.inactive')}</span>
+                      </span>
+                    </td>
 
-                              <DropdownMenuItem
-                                onClick={() => handleResetPassword(user.id, user.fullName)}
-                                className="cursor-pointer text-xs"
-                              >
-                                <KeyRound size={13} className="me-2 text-indigo-400" />
-                                {isAr ? 'إعادة ضبط كلمة المرور (123)' : 'Reset Password (123)'}
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                    <td className="py-3 px-4 text-slate-500 dark:text-zinc-400 tabular-nums" dir="ltr">
+                      {u.lastLoginAt ? formatDateYYYYMMDD(u.lastLoginAt) : t('labels.neverLoggedIn')}
+                    </td>
+
+                    <td className="py-3 px-4">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget(u);
+                            setNewPassword('');
+                            setShowPassword(false);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 text-[11px] font-bold cursor-pointer"
+                        >
+                          <KeyRound size={12} />
+                          <span>{t('actions.resetPassword')}</span>
+                        </button>
+
+                        {u.role !== 'PlatformSuperAdmin' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleStatus(u)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              u.isActive
+                                ? 'border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400'
+                                : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50 dark:border-emerald-900 dark:text-emerald-400'
+                            }`}
+                          >
+                            <Power size={12} />
+                            <span>{u.isActive ? t('actions.disable') : t('actions.enable')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Reset User Password Modal */}
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+                {getTranslation(lang, 'privacy.issueResetTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => { setResetTarget(null); setIssuedResetCode(null); }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-zinc-400 m-0">
+              {getTranslation(lang, 'privacy.issueResetDesc').replace('{name}', resetTarget.fullName)}
+            </p>
+
+            {issuedResetCode ? (
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-center space-y-1">
+                  <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    {getTranslation(lang, 'privacy.oneTimeResetCodeLabel')}
+                  </div>
+                  <div className="text-2xl font-black font-mono tracking-widest text-emerald-900 dark:text-emerald-100 tabular-nums" dir="ltr">
+                    {issuedResetCode.resetCode}
+                  </div>
+                  <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    {getTranslation(lang, 'privacy.resetCodeValidityNote')}
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => { setResetTarget(null); setIssuedResetCode(null); }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'superAdmin.tenants.actions.cancel')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleResetPassword} className="space-y-3 text-xs">
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setResetTarget(null); setIssuedResetCode(null); }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'superAdmin.tenants.actions.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'privacy.issueResetBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

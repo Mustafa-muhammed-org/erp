@@ -2,16 +2,20 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 using Erp.Application.Sales.Commands;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [RequiresPlanFeature(PlanFeatureKeys.Installments)]
 [ApiController]
 [Route("api/installments")]
@@ -249,12 +253,16 @@ public class InstallmentsController : ControllerBase
     /// Creates a new installment contract with auto-calculated schedules.
     /// </summary>
     [HttpPost("contracts")]
+    [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<InstallmentContract>> CreateContract(
-        [FromBody] CreateInstallmentContractDto dto)
+        [FromBody] CreateInstallmentContractDto dto,
+        [FromServices] IAuditLogService? auditLogService = null,
+        [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
+        [FromServices] IRealtimeEventPublisher? realtimePublisher = null)
     {
         try
         {
-            var handler = new CreateInstallmentContractCommandHandler(_context);
+            var handler = new CreateInstallmentContractCommandHandler(_context, auditLogService, sequenceGenerator);
             var cmd = new CreateInstallmentContractCommand(
                 dto.InvoiceId,
                 dto.InvoiceNumber,
@@ -283,6 +291,15 @@ public class InstallmentsController : ControllerBase
                 });
             }
 
+            if (realtimePublisher != null && _context.CurrentTenantId.HasValue && _context.CurrentTenantId.Value != Guid.Empty)
+            {
+                await realtimePublisher.PublishTenantEventAsync(
+                    _context.CurrentTenantId.Value,
+                    RealtimeEventTypes.InvoiceOrTreasuryUpdated,
+                    result.Value!.Id.ToString(),
+                    HttpContext.RequestAborted);
+            }
+
             return CreatedAtAction(nameof(GetContractById), new { id = result.Value!.Id }, result.Value);
         }
         catch (Exception ex)
@@ -297,16 +314,40 @@ public class InstallmentsController : ControllerBase
     /// Processes payment for an installment schedule item and generates a receipt voucher.
     /// </summary>
     [HttpPost("pay")]
+    [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<InstallmentScheduleItem>> PayInstallment(
-        [FromBody] PayInstallmentItemDto dto)
+        [FromBody] PayInstallmentItemDto dto,
+        [FromServices] IPaymentAccountResolver paymentAccountResolver,
+        [FromServices] IBranchContextService branchContext,
+        [FromServices] ILoyaltyService? loyaltyService,
+        [FromServices] IAuditLogService? auditLogService = null,
+        [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
+        [FromServices] IRealtimeEventPublisher? realtimePublisher = null)
     {
+        // The money is received in the caller's current branch, so it goes to that branch's account.
+        var branchAccess = await branchContext.ResolveBranchContextAsync(requireSingleBranch: true, ct: HttpContext.RequestAborted);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+        if (!branchAccess.EffectiveBranchId.HasValue || branchAccess.EffectiveBranchId.Value == Guid.Empty)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_BRANCH_REQUIRED", domain = "BRANCH" });
+        }
+
         try
         {
-            var handler = new PayInstallmentCommandHandler(_context);
+            var handler = new PayInstallmentCommandHandler(_context, paymentAccountResolver, loyaltyService, auditLogService, sequenceGenerator);
             var cmd = new PayInstallmentCommand(
                 dto.ScheduleItemId,
                 dto.PaidAmount,
                 dto.CashierShiftId,
+                branchAccess.EffectiveBranchId.Value,
                 dto.PaymentMethod,
                 dto.Notes
             );
@@ -319,6 +360,18 @@ public class InstallmentsController : ControllerBase
                     errorCode = result.ErrorCode,
                     message = result.Errors?.FirstOrDefault()?.ErrorMessage ?? "فشل سداد القسط"
                 });
+            }
+
+            var rtTenantId = result.Value?.Contract?.TenantId ?? _context.CurrentTenantId;
+            if (realtimePublisher != null && rtTenantId.HasValue && rtTenantId.Value != Guid.Empty)
+            {
+                var itemIdStr = result.Value!.Id.ToString();
+                await realtimePublisher.PublishTenantEventAsync(rtTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, itemIdStr, HttpContext.RequestAborted);
+                if (result.Value.Contract?.Status == InstallmentContractStatus.Completed && result.Value.Contract.CustomerId != Guid.Empty)
+                {
+                    await realtimePublisher.PublishTenantEventAsync(rtTenantId.Value, RealtimeEventTypes.LoyaltyUpdated, result.Value.Contract.CustomerId.ToString(), HttpContext.RequestAborted);
+                    await realtimePublisher.PublishLoyaltyCustomerEventAsync(rtTenantId.Value, result.Value.Contract.CustomerId, itemIdStr, HttpContext.RequestAborted);
+                }
             }
 
             return Ok(result.Value);

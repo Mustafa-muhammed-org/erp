@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Users,
   UserPlus,
@@ -15,12 +15,15 @@ import {
   Loader2,
   Smile,
   Receipt,
-  Lock
-} from 'lucide-react';
+  Lock,
+  AlertCircle
+} from '@/components/shared/icons';
 import EmployeeStatementModal from '../modals/EmployeeStatementModal';
 import { UserAccount, UserRole, UserProfile } from '../../types/rbac';
 import { Warehouse } from '../../types/warehouse';
 import { getStoredWarehouses } from '../../services/storageService';
+import { syncWarehousesFromServer } from '../../services/purchasesService';
+import { getTranslation } from '../../lib/i18n';
 import { resolveUserAvatar } from '../../services/avatarService';
 import EditStaffModal from '../staff/EditStaffModal';
 import RoleBadge from '../ui/RoleBadge';
@@ -40,7 +43,7 @@ import { Avatar, AvatarImage, AvatarFallback } from '../ui/avatar';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
-import CreateStaffModal from '../modals/CreateStaffModal';
+import CreateStaffModal, { resolveStaffErrorMessage } from '../modals/CreateStaffModal';
 import StaffPermissionsDialog from '../modals/StaffPermissionsDialog';
 import PromoteStaffModal from '../modals/PromoteStaffModal';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -60,11 +63,27 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
   const { plan: tenantPlan, usage: planUsage, openUpgradeModal } = useTenantPlan();
 
   // Pure Live API Consumption via useUsersQuery (Strictly ZERO Mock Data)
-  const { data: usersList = [], isLoading, refetch } = useUsersQuery();
+  const { data: usersList = [], isLoading, error: usersLoadError, refetch } = useUsersQuery();
   const deleteStaffMutation = useDeleteStaffMutation();
   const toggleStaffStatusMutation = useToggleStaffStatusMutation();
 
-  const [warehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
+  const [warehouses, setWarehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
+
+  useEffect(() => {
+    let active = true;
+    syncWarehousesFromServer()
+      .then((synced) => {
+        if (active && synced && synced.length > 0) {
+          setWarehouses(synced);
+        }
+      })
+      .catch((err) => {
+        console.warn('Failed to sync warehouses in UsersStaffView:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterRole, setFilterRole] = useState<string>('ALL');
   const [filterBranch, setFilterBranch] = useState<string>('ALL');
@@ -127,10 +146,14 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
       return;
     }
 
-    const nextActive = await toggleStaffStatusMutation.mutateAsync(user.id);
-    showToast(nextActive 
-      ? (isAr ? `تم تفعيل حساب الموظف (${user.fullName}) بنجاح` : `Activated ${user.fullName}`)
-      : (isAr ? `تم تعطيل حساب الموظف (${user.fullName}) - لن يتمكن من تسجيل الدخول` : `Suspended ${user.fullName}`));
+    try {
+      const nextActive = await toggleStaffStatusMutation.mutateAsync(user.id);
+      showToast(nextActive 
+        ? (isAr ? `تم تفعيل حساب الموظف (${user.fullName}) بنجاح` : `Activated ${user.fullName}`)
+        : (isAr ? `تم تعطيل حساب الموظف (${user.fullName}) - لن يتمكن من تسجيل الدخول` : `Suspended ${user.fullName}`));
+    } catch (err) {
+      showToast(resolveStaffErrorMessage(err, lang));
+    }
   };
 
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
@@ -193,15 +216,19 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
     }
 
     if (confirm(isAr ? `هل أنت متأكد من حذف حساب الموظف (${user.fullName}) نهائياً؟` : `Delete account for ${user.fullName}?`)) {
-      await deleteStaffMutation.mutateAsync(user.id);
-      showToast(isAr ? `تم حذف حساب الموظف (${user.fullName}) بنجاح` : `Deleted ${user.fullName}`);
+      try {
+        await deleteStaffMutation.mutateAsync(user.id);
+        showToast(isAr ? `تم حذف حساب الموظف (${user.fullName}) بنجاح` : `Deleted ${user.fullName}`);
+      } catch (err) {
+        showToast(resolveStaffErrorMessage(err, lang));
+      }
     }
   };
 
   // Filter users with strict Branch Manager isolation
   const visibleUsers = usersList.filter(u => {
     if (currentUser.role === 'BranchManager') {
-      return u.branchId === currentUser.branchId && (u.role === 'Cashier' || u.role === 'Storekeeper');
+      return u.branchId === currentUser.branchId && (u.role === 'Cashier' || u.role === 'Storekeeper' || u.role === 'Driver');
     }
     return true;
   });
@@ -233,6 +260,8 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
       case 'Storekeeper':
         return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
+      case 'Driver':
+        return 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
       default:
         return 'bg-muted text-muted-foreground border border-border px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap';
     }
@@ -259,6 +288,8 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         return isAr ? 'أمين المخزن' : 'Storekeeper';
       case 'Cashier':
         return isAr ? 'كاشير مبيعات' : 'Cashier';
+      case 'Driver':
+        return isAr ? 'سائق توصيل' : 'Delivery Driver';
       case 'PlatformSuperAdmin':
         return isAr ? 'مدير المنصة' : 'Platform Owner';
       default:
@@ -306,6 +337,24 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
           <span>{isAr ? 'إضافة موظف جديد' : 'Add New Staff'}</span>
         </button>
       </div>
+
+      {/* Server Load Error Banner */}
+      {usersLoadError && (
+        <div role="alert" className="mb-5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/25 text-destructive text-xs font-semibold flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{resolveStaffErrorMessage(usersLoadError.message, lang)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            disabled={isLoading}
+            className="px-3 py-1.5 rounded-lg border border-destructive/30 bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            {getTranslation(lang, 'staffManagement.retryLoadBtn')}
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -380,6 +429,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
             <option value="Accountant">{isAr ? 'المحاسب المالي' : 'Accountant'}</option>
             <option value="Storekeeper">{isAr ? 'أمين المخزن' : 'Storekeeper'}</option>
             <option value="Cashier">{isAr ? 'كاشير مبيعات' : 'Cashier'}</option>
+            <option value="Driver">{isAr ? 'سائق توصيل' : 'Delivery Driver'}</option>
           </select>
 
           {/* Branch Filter */}
@@ -669,7 +719,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
                                 }}
                                 className="flex items-center justify-between p-2 rounded-lg text-xs cursor-pointer hover:bg-muted font-medium"
                               >
-                                <span>{isAr ? 'تعديل الرتبة والفرع' : 'Edit Role & Branch'}</span>
+                                <span>{isAr ? 'تعديل البيانات والرتبة والنطاق' : 'Edit Details, Role & Scope'}</span>
                                 <Edit size={14} className="text-muted-foreground" />
                               </DropdownMenuItem>
                             )}
@@ -731,12 +781,11 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         warehouses={warehouses}
         existingUsers={usersList}
         lang={lang}
+        onError={showToast}
         onUserCreated={async (created) => {
           await refetch();
           showToast(
-            isAr
-              ? `تم إنشاء حساب الموظف (${created.fullName}) بنجاح!`
-              : `Created employee account (${created.fullName}) successfully!`
+            getTranslation(lang, 'staffManagement.createdSuccessToast').replace('{name}', created.fullName)
           );
         }}
       />
@@ -839,6 +888,7 @@ export default function UsersStaffView({ currentUser, lang, showToast }: UsersSt
         }}
         targetUser={selectedUserForPromote ? (usersList.find(u => u.id === selectedUserForPromote.id) || selectedUserForPromote) : null}
         currentUser={currentUser}
+        warehouses={warehouses}
         lang={lang}
         showToast={showToast}
         onPromotionSuccess={async (updated) => {

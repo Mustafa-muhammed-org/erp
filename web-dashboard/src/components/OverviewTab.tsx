@@ -10,7 +10,7 @@ import {
   ShoppingCart,
   ArrowUpRight,
   TrendingDown
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse as WarehouseType, StockMovement } from '../types/warehouse';
 import { localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
 

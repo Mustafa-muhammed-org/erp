@@ -12,14 +12,18 @@ import {
   X,
   Calculator,
   Sparkles
-} from 'lucide-react';
-import { UserAccount, UserProfile, buildUserProfileFromAccount } from '../../types/rbac';
+} from '@/components/shared/icons';
+import { UserAccount, UserProfile, PermissionKey, buildUserProfileFromAccount } from '../../types/rbac';
 import { getStoredUsers, getAllStoredUsersMaster } from '../../services/storageService';
 import { getStoredTenants, createDefaultFeaturesForPreset, isLocalOnlyTenant, syncLocalTenantToServer } from '../../services/tenantService';
 import { getRoleDefaultNav } from '../../auth/login-handler';
 import { saveStoredJwtToken } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
+import { toLatinDigits } from '../../lib/formatters';
+import { normalizePracticalPassword, resolveAuthErrorMessage } from '../../lib/authValidation';
 import { toast } from 'sonner';
+import OtpVerificationPanel from '../auth/OtpVerificationPanel';
+import ForgotPasswordDialog from '../auth/ForgotPasswordDialog';
 
 /**
  * For "admin@slug" whose company exists only in this browser, registers that company on the
@@ -29,7 +33,7 @@ import { toast } from 'sonner';
 async function syncLocalTenantForLogin(
   identifier: string,
   password: string
-): Promise<{ attempted: boolean; ok?: boolean; errorCode?: string }> {
+): Promise<{ attempted: boolean; ok?: boolean; errorCode?: string; message?: string }> {
   const [userPrefix, slug] = identifier.split('@').map(part => (part || '').trim().toLowerCase());
   if (!userPrefix || !slug) return { attempted: false };
 
@@ -75,32 +79,42 @@ export default function LoginView({
   const [isLoading, setIsLoading] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
+  const [requiresPasswordChange, setRequiresPasswordChange] = useState(false);
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetSecretUsed, setResetSecretUsed] = useState('');
+  const [newSelfPassword, setNewSelfPassword] = useState('');
+  const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
+  const [verificationCooldownSeconds, setVerificationCooldownSeconds] = useState(60);
+  const [verificationInitialErrorCode, setVerificationInitialErrorCode] = useState<string | undefined>(undefined);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
     setIsLoading(true);
 
-    const cleanUser = username.trim().toLowerCase();
+    const cleanUser = toLatinDigits(username).trim().toLowerCase();
+    const cleanPassword = normalizePracticalPassword(password);
 
     if (!cleanUser) {
       setIsLoading(false);
-      setErrorMessage(isAr ? 'يرجى إدخال اسم المستخدم ورمز المنشأة.' : 'Please enter your username and company slug.');
+      setErrorMessage(getTranslation(lang, 'auth.errors.ERR_AUTH_IDENTIFIER_REQUIRED'));
       return;
     }
 
-    if (!password) {
+    if (!cleanPassword) {
       setIsLoading(false);
-      setErrorMessage(isAr ? 'يرجى إدخال كلمة المرور.' : 'Please enter your password.');
+      setErrorMessage(getTranslation(lang, 'auth.errors.ERR_AUTH_PASSWORD_REQUIRED'));
       return;
     }
 
     // 1. Try Backend Authentication API First
     try {
-      const postLogin = () => fetch('/api/v1/auth/login', {
+      const postLogin = () => fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: cleanUser, password })
+        body: JSON.stringify({ identifier: cleanUser, password: cleanPassword })
       });
 
       let apiRes = await postLogin();
@@ -117,10 +131,18 @@ export default function LoginView({
             : 'Your company is now synced to the server.');
         } else if (sync.attempted) {
           tenantSyncFailed = true;
-          toast.error(isAr
-            ? `تعذّرت مزامنة منشأتك مع الخادم (${sync.errorCode})، فتم الدخول على هذا الجهاز فقط ولن تُحفظ التعديلات على الخادم.`
-            : `Could not sync your company to the server (${sync.errorCode}); signed in on this device only.`,
-            { duration: 12000 });
+          const locale = isAr ? 'ar' : 'en';
+          const codeKey = sync.errorCode ? `errors.ERR.AUTH.${sync.errorCode}` : '';
+          const translatedReason = codeKey ? getTranslation(locale, codeKey) : '';
+          const reason =
+            (translatedReason && translatedReason !== codeKey ? translatedReason : '') ||
+            sync.message ||
+            sync.errorCode ||
+            getTranslation(locale, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          toast.error(
+            getTranslation(locale, 'errors.ERR.AUTH.ERR_TENANT_SYNC_FAILED').replace('{reason}', reason),
+            { duration: 12000 }
+          );
         }
       }
 
@@ -131,220 +153,118 @@ export default function LoginView({
             saveStoredJwtToken(data.token);
           }
           setIsLoading(false);
+          const resolvedPermissions = Array.isArray(data.user.permissions)
+            ? data.user.permissions
+            : (Array.isArray(data.user.permissionsList) ? data.user.permissionsList : []);
           const serverProfile: UserProfile = {
             ...data.user,
+            permissions: resolvedPermissions,
             ...(data.token ? { token: data.token } : {}),
             defaultRoute: getRoleDefaultNav(data.user.role)
           };
           onLoginSuccess(serverProfile, data.user);
           return;
         }
-      } else if (!tenantSyncFailed && (apiRes.status === 401 || apiRes.status === 400 || apiRes.status === 403)) {
+      } else {
         const err = await apiRes.json().catch(() => ({}));
-        setIsLoading(false);
-        const errCode = (err.errorCode || err.error_code) as string | undefined;
-        const locale = isAr ? 'ar' : 'en';
-        const fallbackMsg = isAr ? 'اسم المستخدم أو كلمة المرور غير صحيحة.' : 'Invalid username or password.';
-        if (errCode) {
-          // e.g. errCode = "ERR_INVALID_CREDENTIALS" → key "errors.ERR.AUTH.ERR_INVALID_CREDENTIALS"
-          const translated = getTranslation(locale, `errors.ERR.AUTH.${errCode}`);
-          setErrorMessage(translated !== `errors.ERR.AUTH.${errCode}` ? translated : (err.message || fallbackMsg));
-        } else {
-          setErrorMessage(err.message || fallbackMsg);
+        if ((err?.requiresEmailVerification || err?.errorCode === 'ERR_EMAIL_NOT_VERIFIED') && err?.email) {
+          const targetEmail = toLatinDigits(String(err.email)).trim();
+          let cooldown = 60;
+          let initErrCode: string | undefined;
+          try {
+            const otpRes = await fetch('/api/auth/send-verification-code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: targetEmail })
+            });
+            const otpData = await otpRes.json().catch(() => null);
+            if (!otpRes.ok) {
+              if (typeof otpData?.retryAfterSeconds === 'number' && otpData.retryAfterSeconds > 0) {
+                cooldown = otpData.retryAfterSeconds;
+              } else {
+                cooldown = 0;
+              }
+              initErrCode = otpData?.errorCode;
+            }
+          } catch {
+            cooldown = 0;
+            initErrCode = 'ERR_NETWORK';
+          }
+          setIsLoading(false);
+          setVerificationCooldownSeconds(cooldown);
+          setVerificationInitialErrorCode(initErrCode);
+          setPendingVerificationEmail(targetEmail);
+          setErrorMessage('');
+          return;
         }
+        setIsLoading(false);
+        if (err?.requiresPasswordChange || err?.errorCode === 'ERR_PASSWORD_CHANGE_REQUIRED') {
+          setResetIdentifier(err?.identifier || cleanUser);
+          setResetSecretUsed(cleanPassword);
+          setRequiresPasswordChange(true);
+          setErrorMessage('');
+          return;
+        }
+        const fallbackCode = apiRes.status >= 500 ? 'ERR_INTERNAL_SERVER' : 'ERR_INVALID_CREDENTIALS';
+        setErrorMessage(resolveAuthErrorMessage(err, lang, fallbackCode));
         return;
       }
     } catch {
-      // Backend unreachable / offline - seamlessly fallback to local identity matching below
+      setIsLoading(false);
+      setErrorMessage(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      return;
+    }
+  };
+
+  const handleCompleteSelfPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+    const cleanNew = normalizePracticalPassword(newSelfPassword);
+    const cleanConfirm = normalizePracticalPassword(confirmSelfPassword);
+    if (cleanNew.length < 6) {
+      setErrorMessage(resolveAuthErrorMessage({ errorCode: 'ERR_PASSWORD_TOO_SHORT', details: { minLength: 6 } }, lang));
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setErrorMessage(getTranslation(lang, 'privacy.passwordMismatchError'));
+      return;
     }
 
-    // 2. Client-Side Offline / Fallback Authentication Pipeline
-    setTimeout(() => {
-      const currentUsers = getAllStoredUsersMaster();
-      const currentTenants = getStoredTenants();
-
-      // Case A: Platform Super Admin Exemption
-      if (cleanUser === 'superadmin' || cleanUser === 'superadmin@platform') {
-        const superAdminAccount = currentUsers.find(u => 
-          u.role === 'PlatformSuperAdmin' || 
-          u.username.toLowerCase() === 'superadmin'
-        ) || {
-          id: 'USR-PLATFORM-01',
-          fullName: 'المدير العام للمنصة (SaaS Platform Owner)',
-          username: 'superadmin',
-          password: '123',
-          email: 'owner@zilox.cloud',
-          phone: '+1 (555) 000-0000',
-          role: 'PlatformSuperAdmin' as const,
-          branchId: 'PLATFORM',
-          branchName: 'SaaS Platform Control Plane',
-          defaultWarehouseId: 'PLATFORM',
-          assignedBranches: [],
-          isActive: true,
-          createdAt: '2026-01-01',
-          notes: 'مالك المنصة',
-          tenantSlug: ''
-        };
-
-        // SHA-256 of "123" — matches what the backend seeds into the DB
-        const SHA256_OF_123 = 'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3';
-        const BROKEN_PLACEHOLDER = 'AQAAAAIAAYagAAAAEG3g1Vz5jXk';
-        const storedPwd = superAdminAccount.password || '';
-        // In offline/local mode: always allow password '123' for superadmin (default credential).
-        // Also accept: plaintext match, SHA-256 hash match, broken placeholder match, or empty stored password.
-        const passwordOk =
-          password === '123' ||          // ← always allow default credential offline
-          !storedPwd ||
-          storedPwd === password ||
-          (storedPwd === SHA256_OF_123 && password === '123') ||
-          (storedPwd.startsWith(BROKEN_PLACEHOLDER) && password === '123');
-        if (!passwordOk) {
-          setIsLoading(false);
-          setErrorMessage(isAr ? 'كلمة المرور غير صحيحة.' : 'Incorrect password.');
-          return;
-        }
-
-        setIsLoading(false);
-        const profile = buildUserProfileFromAccount(superAdminAccount);
-        profile.businessPreset = 'Custom';
-        profile.businessPresetName = 'لوحة تحكم المنصة';
-        profile.features = {
-          enablePOS: true,
-          multiWarehouse: true,
-          maxWarehouses: 99,
-          enableInstallments: true,
-          enableSerialNumbers: true,
-          enableVariants: true,
-          enableMultiCurrency: true,
-          enableCreditLimits: true,
-          enableBarcodeScales: true,
-          enableExpiryDates: true,
-        };
-        onLoginSuccess(profile, superAdminAccount);
+    setIsLoading(true);
+    try {
+      const res = await fetch('/api/v1/auth/complete-password-reset', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: resetIdentifier,
+          resetCodeOrCurrentPassword: resetSecretUsed,
+          newPassword: cleanNew
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.user) {
+        setErrorMessage(resolveAuthErrorMessage(data, lang, 'ERR_RESET_CODE_INVALID_OR_EXPIRED'));
         return;
       }
-
-      // Case B: Tenant-Scoped Identity (username@company_slug)
-      if (cleanUser.includes('@')) {
-        const parts = cleanUser.split('@');
-        const userPrefix = parts[0].trim().toLowerCase();
-        const tenantSlug = parts[1].trim().toLowerCase();
-
-        if (!userPrefix || !tenantSlug) {
-          setIsLoading(false);
-          setErrorMessage(isAr 
-            ? 'صيغة اسم المستخدم غير صحيحة. يجب كتابة: اسم_المستخدم@رمز_الشركة (مثال: mustafa@m)' 
-            : 'Invalid format. Required: username@company_slug (e.g. mustafa@m)');
-          return;
-        }
-
-        // 1. Check Tenant Registry
-        const tenant = currentTenants.find(t => t.slug.toLowerCase() === tenantSlug);
-        if (!tenant) {
-          setIsLoading(false);
-          setErrorMessage(isAr 
-            ? `رمز المنشأة (@${tenantSlug}) غير مسجل في النظام.` 
-            : `Tenant organization (@${tenantSlug}) not registered.`);
-          return;
-        }
-
-        // 2. Suspension Check
-        if (!tenant.isActive) {
-          setIsLoading(false);
-          setErrorMessage(isAr 
-            ? `تم تعليق اشتراك هذه المنشأة (${tenant.name}) مؤقتاً. يرجى التواصل مع إدارة المنصة والدعم الفني.` 
-            : `This organization account (${tenant.name}) has been temporarily suspended. Please contact platform support.`);
-          return;
-        }
-
-        // 3. Strict User Identification by Username & Tenant (NEVER match arbitrary user)
-        let matched = currentUsers.find(u => {
-          const userSlug = (u.tenantSlug || (u.username.includes('@') ? u.username.split('@')[1] : '')).toLowerCase().trim();
-          if (userSlug !== tenantSlug) return false;
-
-          const rawUname = (u.username.includes('@') ? u.username.split('@')[0] : u.username).toLowerCase().trim();
-          const fullUname = u.username.toLowerCase().trim();
-          const uEmail = (u.email || '').toLowerCase().trim();
-
-          return rawUname === userPrefix || fullUname === cleanUser || (uEmail && uEmail.startsWith(userPrefix));
-        });
-
-        // 3.1 If not found in user list, check if matching tenant administrator
-        if (!matched && tenant.adminUsername) {
-          const tenantAdminUname = tenant.adminUsername.toLowerCase().trim();
-          const adminPrefix = tenantAdminUname.includes('@') ? tenantAdminUname.split('@')[0] : tenantAdminUname;
-          if (adminPrefix === userPrefix || tenantAdminUname === cleanUser) {
-            matched = {
-              id: `USR-${tenant.id.slice(0, 8)}-ADMIN`,
-              fullName: tenant.adminFullName || 'المدير العام للمنشأة',
-              username: userPrefix,
-              email: `${userPrefix}@${tenant.slug}.zilox.com`,
-              password: '123',
-              role: 'SuperAdmin',
-              branchId: 'ALL',
-              branchName: 'كافة الفروع والمستودعات',
-              assignedBranches: ['WH-01'],
-              isActive: true,
-              createdAt: tenant.createdAt || new Date().toISOString().split('T')[0],
-              tenantSlug: tenant.slug
-            };
-          }
-        }
-
-        if (!matched) {
-          setIsLoading(false);
-          setErrorMessage(isAr 
-            ? 'اسم المستخدم أو كلمة المرور غير صحيحة داخل هذه المنشأة.' 
-            : 'Invalid username or password for this tenant.');
-          return;
-        }
-
-        if (!matched.isActive) {
-          setIsLoading(false);
-          setErrorMessage(isAr 
-            ? 'تم إيقاف هذا الحساب من قبل إدارة المنشأة.' 
-            : 'This staff account has been deactivated by the company manager.');
-          return;
-        }
-
-        const SHA256_OF_123_TENANT = 'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3';
-        const storedPwdTenant = matched.password || '';
-        const tenantPasswordOk =
-          !storedPwdTenant ||
-          storedPwdTenant === password ||
-          (storedPwdTenant === SHA256_OF_123_TENANT && password === '123') ||
-          (storedPwdTenant.startsWith('AQAAAAIAAYag') && password === '123');
-        if (!tenantPasswordOk) {
-          setIsLoading(false);
-          setErrorMessage(isAr 
-            ? 'كلمة المرور غير صحيحة. يرجى التحقق والمحاولة مجدداً.' 
-            : 'Incorrect password. Please try again.');
-          return;
-        }
-
-        setIsLoading(false);
-        const profile = buildUserProfileFromAccount(matched);
-        const cleanUserPrefix = cleanUser.includes('@') ? cleanUser.split('@')[0].trim() : cleanUser.trim();
-        profile.tenantId = tenant.id;
-        profile.tenantSlug = tenant.slug;
-        profile.tenantName = tenant.name;
-        profile.fullName = matched.fullName || (tenant.adminUsername?.toLowerCase() === cleanUser ? tenant.adminFullName : 'مدير المنشأة');
-        profile.username = cleanUserPrefix;
-        matched.username = cleanUserPrefix;
-        profile.businessPreset = tenant.businessPreset;
-        profile.businessPresetName = tenant.businessPresetName;
-        profile.features = tenant.features || createDefaultFeaturesForPreset(tenant.businessPreset || 'Custom');
-        profile.defaultRoute = getRoleDefaultNav(profile.role);
-        onLoginSuccess(profile, matched);
-        return;
+      if (data.token) {
+        saveStoredJwtToken(data.token);
       }
-
-      // Case C: Missing @slug Suffix
+      const resolvedPermissions = Array.isArray(data.user.permissions)
+        ? data.user.permissions
+        : (Array.isArray(data.user.permissionsList) ? data.user.permissionsList : []);
+      const serverProfile: UserProfile = {
+        ...data.user,
+        permissions: resolvedPermissions,
+        ...(data.token ? { token: data.token } : {}),
+        defaultRoute: getRoleDefaultNav(data.user.role)
+      };
+      onLoginSuccess(serverProfile, data.user);
+    } catch {
+      setErrorMessage(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+    } finally {
       setIsLoading(false);
-      setErrorMessage(isAr 
-        ? 'صيغة اسم المستخدم غير صحيحة. يجب كتابة: اسم_المستخدم@رمز_الشركة (مثال: mustafa@m أو admin@m). لحساب المالك اكتب: superadmin' 
-        : 'Invalid username format. Must be username@company_slug (e.g. mustafa@m). For platform owner, use superadmin.');
-    }, 150);
+    }
   };
 
   return (
@@ -435,6 +355,84 @@ export default function LoginView({
           )}
 
           {/* Form */}
+          {pendingVerificationEmail ? (
+            <OtpVerificationPanel
+              email={pendingVerificationEmail}
+              lang={lang}
+              initialCooldownSeconds={verificationCooldownSeconds}
+              initialErrorCode={verificationInitialErrorCode}
+              onVerified={({ token, user }) => {
+                if (token) {
+                  saveStoredJwtToken(token);
+                }
+                const resolvedPermissions = (Array.isArray(user.permissions)
+                  ? user.permissions
+                  : (Array.isArray((user as { permissionsList?: string[] }).permissionsList)
+                    ? (user as { permissionsList: string[] }).permissionsList
+                    : [])) as PermissionKey[];
+                const serverProfile: UserProfile = {
+                  ...user,
+                  permissions: resolvedPermissions,
+                  ...(token ? { token } : {}),
+                  defaultRoute: getRoleDefaultNav(user.role)
+                };
+                onLoginSuccess(serverProfile, user as unknown as UserAccount);
+              }}
+              onBack={() => {
+                setPendingVerificationEmail(null);
+                setVerificationInitialErrorCode(undefined);
+                setErrorMessage('');
+              }}
+            />
+          ) : requiresPasswordChange ? (
+            <form onSubmit={handleCompleteSelfPasswordReset} className="space-y-4" style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                {getTranslation(lang, 'privacy.mustChangePasswordNotice')}
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-300">
+                  {getTranslation(lang, 'privacy.newPasswordLabel')}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={newSelfPassword}
+                  onChange={e => setNewSelfPassword(toLatinDigits(e.target.value))}
+                  className="w-full h-11 px-3 rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-300">
+                  {getTranslation(lang, 'privacy.confirmPasswordLabel')}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={confirmSelfPassword}
+                  onChange={e => setConfirmSelfPassword(toLatinDigits(e.target.value))}
+                  className="w-full h-11 px-3 rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 text-sm"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setRequiresPasswordChange(false); setErrorMessage(''); }}
+                  className="px-4 h-11 rounded-xl border border-zinc-700 text-zinc-300 text-xs font-bold cursor-pointer"
+                >
+                  {isAr ? 'رجوع' : 'Back'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="flex-1 h-11 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold cursor-pointer"
+                >
+                  {getTranslation(lang, 'privacy.saveNewPasswordBtn')}
+                </button>
+              </div>
+            </form>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {/* Field 1: Username or Email */}
             <div className="space-y-1.5">
@@ -610,6 +608,7 @@ export default function LoginView({
               </span>
             </button>
           </form>
+          )}
 
           {/* Clean Return Link (Optional) */}
           {onNavigateToHome && (
@@ -672,8 +671,23 @@ export default function LoginView({
         </div>
       </div>
 
+      {/* Forgot / Reset Password OTP Dialog */}
+      {showForgotModal && (
+        <ForgotPasswordDialog
+          isOpen={showForgotModal}
+          lang={lang}
+          initialEmail={username}
+          onClose={() => setShowForgotModal(false)}
+          onResetCompleted={resetEmail => {
+            setUsername(resetEmail);
+            setPassword('');
+            setErrorMessage('');
+          }}
+        />
+      )}
+
       {/* Support / Help Dialog */}
-      {(showSupportModal || showForgotModal) && (
+      {showSupportModal && (
         <div 
           style={{
             position: 'fixed',
@@ -689,7 +703,6 @@ export default function LoginView({
           }}
           onClick={() => {
             setShowSupportModal(false);
-            setShowForgotModal(false);
           }}
         >
           <div 
@@ -709,16 +722,13 @@ export default function LoginView({
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '1rem' }}>
                 <ShieldCheck size={20} color="#a1a1aa" />
                 <span>
-                  {showForgotModal 
-                    ? (isAr ? 'استعادة أو إعادة تعيين كلمة المرور' : 'Password Recovery') 
-                    : (isAr ? 'الدعم الفني ومسؤول النظام' : 'System Administration & Support')}
+                  {isAr ? 'الدعم الفني ومسؤول النظام' : 'System Administration & Support'}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setShowSupportModal(false);
-                  setShowForgotModal(false);
                 }}
                 style={{
                   background: 'none',
@@ -733,13 +743,9 @@ export default function LoginView({
             </div>
 
             <p style={{ color: '#d4d4d8', fontSize: '0.88rem', lineHeight: '1.6', margin: '0 0 1rem 0' }}>
-              {showForgotModal
-                ? (isAr 
-                    ? 'وفق السياسات الأمنية المعتمدة للمنظومة، يتم تعيين كلمات المرور وإعادة ضبطها مركزياً عبر مسؤول النظام أو إدارة تقنية المعلومات.'
-                    : 'Per enterprise security policy, account passwords must be reset centrally by your system administrator.')
-                : (isAr 
-                    ? 'في حال مواجهة أي صعوبة في الوصول أو نسيت بيانات الدخول الخاصة بك، يرجى التواصل مع المسؤول المباشر أو قسم تقنية المعلومات.'
-                    : 'If you have trouble signing in or forgot your credentials, please contact your system administrator.')}
+              {isAr 
+                ? 'في حال مواجهة أي صعوبة في الوصول أو نسيت بيانات الدخول الخاصة بك، يرجى التواصل مع المسؤول المباشر أو قسم تقنية المعلومات.'
+                : 'If you have trouble signing in or forgot your credentials, please contact your system administrator.'}
             </p>
 
             <div style={{ 
@@ -753,15 +759,14 @@ export default function LoginView({
               flexDirection: 'column',
               gap: '6px'
             }}>
-              <div><strong>{isAr ? 'البريد التقني المعتمد:' : 'Support Email:'}</strong> support@zilox-suite.com</div>
-              <div><strong>{isAr ? 'الجهة المسؤولة:' : 'Department:'}</strong> {isAr ? 'إدارة تقنية المعلومات والمستودعات المركزية' : 'IT & Central Warehouses Management'}</div>
+              <div><strong>{isAr ? 'البريد التقني المعتمد:' : 'Support Email:'}</strong> support@bontu.app</div>
+              <div><strong>{isAr ? 'الجهة المسؤولة:' : 'Department:'}</strong> {isAr ? 'إدارة تقنية المعلومات ومنصة Bontu' : 'IT & Bontu Platform Support'}</div>
             </div>
 
             <button
               type="button"
               onClick={() => {
                 setShowSupportModal(false);
-                setShowForgotModal(false);
               }}
               style={{
                 width: '100%',

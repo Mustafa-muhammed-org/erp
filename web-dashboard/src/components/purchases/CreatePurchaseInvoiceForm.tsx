@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Building2, Calendar, FileText, CheckCircle2, 
   ArrowRight, Scale, AlertCircle, Plus, X, Sparkles, Receipt, Wallet
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchasePaymentTerm, PurchasePaymentType, PurchaseJournalEntry } from '../../types/purchases';
 import { 
@@ -89,6 +89,18 @@ export default function CreatePurchaseInvoiceForm({
   const [destinationWarehouseId, setDestinationWarehouseId] = useState<string>(
     () => initialData?.destinationWarehouseId || warehouses[0]?.id || 'WH-01'
   );
+
+  useEffect(() => {
+    if (!warehouses || warehouses.length === 0) return;
+    const matched = warehouses.find(
+      w => w.id === destinationWarehouseId || (w.code || '').toLowerCase() === destinationWarehouseId.toLowerCase()
+    );
+    if (matched && matched.id !== destinationWarehouseId) {
+      setDestinationWarehouseId(matched.id);
+    } else if (!matched && warehouses[0]?.id) {
+      setDestinationWarehouseId(warehouses[0].id);
+    }
+  }, [warehouses, destinationWarehouseId]);
   const [paymentTerms, setPaymentTerms] = useState<PurchasePaymentTerm>('cash');
   const [invoiceNotes, setInvoiceNotes] = useState(() => initialData?.notes || '');
 
@@ -584,7 +596,7 @@ export default function CreatePurchaseInvoiceForm({
             className="px-5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold transition-all shadow-sm cursor-pointer disabled:opacity-50 flex items-center gap-2 h-9"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>{isSubmitting ? (isAr ? 'جاري التوريد...' : 'Posting...') : (isAr ? 'اعتماد وتوريد المخزون فوراً' : 'Post & Receive Goods')}</span>
+            <span>{isSubmitting ? (isAr ? 'جاري التوريد...' : 'Posting...') : (isAr ? 'حفظ الفاتورة وإرسالها للاستلام المخزني' : 'Post Bill & Queue Warehouse Receipt')}</span>
           </button>
         </div>
       </div>
@@ -695,10 +707,16 @@ export default function CreatePurchaseInvoiceForm({
               className="h-10 w-full px-3 rounded-xl border border-border/80 bg-background text-foreground text-xs font-medium outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all cursor-pointer shadow-2xs"
             >
               {warehouses.map(wh => {
-                const whName = isAr ? wh.nameAr : (wh.nameEn || (wh.id === 'WH-01' ? 'Main Warehouse' : wh.nameAr));
+                const whName = isAr ? wh.nameAr : (wh.nameEn || wh.nameAr);
+                const typeTag = getTranslation(
+                  isAr ? 'ar' : 'en',
+                  (wh.isStoreInternal || wh.locationType === 'StoreInternal')
+                    ? 'branches.storeInternalBadge'
+                    : 'branches.realWarehouseBadge'
+                );
                 return (
                   <option key={wh.id} value={wh.id}>
-                    ({wh.code || wh.id}) {whName}
+                    ({wh.code || wh.id}) {whName} — [{typeTag}]
                   </option>
                 );
               })}

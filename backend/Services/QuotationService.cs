@@ -17,11 +17,22 @@ public class QuotationService : IQuotationService
 {
     private readonly AppDbContext _context;
     private readonly ILogger<QuotationService> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IPaymentAccountResolver _paymentAccountResolver;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
-    public QuotationService(AppDbContext context, ILogger<QuotationService> logger)
+    public QuotationService(
+        AppDbContext context,
+        ILogger<QuotationService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IPaymentAccountResolver paymentAccountResolver,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _paymentAccountResolver = paymentAccountResolver;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<List<SalesQuotationDto>> GetQuotationsAsync(Guid? customerId, string? status, DateTime? fromDate, DateTime? toDate)
@@ -240,6 +251,32 @@ public class QuotationService : IQuotationService
                 return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
             }
 
+            // Payment method and the branch account that receives it are checked before any write.
+            // Conversion has no installment plan and no delivery, so only cash-like methods and credit apply.
+            var tenantId = quotation.TenantId ?? _context.CurrentTenantId;
+            if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_TENANT_REQUIRED", "AUTH");
+            }
+            var invoiceBranchId = targetWarehouse.OwnerBranchId ?? targetWarehouse.BranchId;
+            if (!invoiceBranchId.HasValue || invoiceBranchId.Value == Guid.Empty)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_BRANCH_REQUIRED", "BRANCH");
+            }
+            var methodNorm = await _paymentAccountResolver.NormalizeAndAuthorizeAsync(request.PaymentMethod, tenantId.Value, allowCod: false);
+            bool isCreditSale = methodNorm == SalePaymentMethods.Credit;
+            if (!isCreditSale && !SalePaymentMethods.TreasuryMethods.Contains(methodNorm))
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_PAYMENT_METHOD_NOT_SUPPORTED", "PAYMENT");
+            }
+            if (!isCreditSale)
+            {
+                await _paymentAccountResolver.EnsureConfiguredAsync(tenantId.Value, invoiceBranchId.Value, methodNorm);
+            }
+
             // 1. Stock ATP Verification (handles Product Bundles via components)
             foreach (var item in quotation.Items)
             {
@@ -297,29 +334,95 @@ public class QuotationService : IQuotationService
             }
 
             // 2. Create Sales Invoice
-            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{new Random().Next(1000, 9999)}";
+            var invoiceNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Invoice);
             var dispenseMode = string.IsNullOrWhiteSpace(request.DispenseMode) ? "IN_STORE" : request.DispenseMode.ToUpper();
             var isWarehouseDispatch = dispenseMode == "WAREHOUSE_DISPATCH";
 
             var invoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
+                BranchId = invoiceBranchId,
                 WarehouseId = targetWarehouseId,
                 DispenseMode = dispenseMode,
                 FulfillmentStatus = isWarehouseDispatch ? "PENDING_DISPATCH" : "FULFILLED",
+                CustomerId = quotation.CustomerId,
+                CustomerName = quotation.CustomerName,
                 CashierId = cashierId ?? "System",
                 CashierName = cashierName ?? quotation.SalespersonName ?? "Cashier",
                 Subtotal = quotation.Subtotal,
                 TaxAmount = quotation.TaxAmount,
                 DiscountAmount = quotation.DiscountAmount,
                 TotalAmount = quotation.TotalAmount,
-                PaymentStatus = "PAID",
-                PaymentMethod = request.PaymentMethod?.ToUpper() ?? "CASH",
+                PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
+                PaymentMethod = methodNorm,
                 CreatedAt = DateTime.UtcNow
             };
 
             _context.SalesInvoices.Add(invoice);
             await _context.SaveChangesAsync(); // Commit invoice ID
+
+            if (isCreditSale)
+            {
+                if (!quotation.CustomerId.HasValue || quotation.CustomerId.Value == Guid.Empty)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_CUSTOMER_REQUIRED_FOR_CREDIT", "SALES");
+                }
+                var customer = await _context.Customers
+                    .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {quotation.CustomerId.Value} FOR UPDATE")
+                    .FirstOrDefaultAsync();
+                if (customer == null)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_CUSTOMER_NOT_FOUND", "SALES");
+                }
+                if (customer.CreditLimit > 0m && customer.CurrentBalance + invoice.TotalAmount > customer.CreditLimit)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<ConvertQuotationResponseDto>.Fail("ERR_CREDIT_LIMIT_EXCEEDED", "SALES");
+                }
+                customer.CurrentBalance = Math.Round(customer.CurrentBalance + invoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                customer.UpdatedAt = DateTime.UtcNow;
+
+                _context.CustomerLedgers.Add(new CustomerLedger
+                {
+                    TenantId = quotation.TenantId,
+                    CustomerId = customer.Id,
+                    TransactionType = CustomerLedgerTransactionTypes.CreditSale,
+                    ReferenceId = invoice.Id,
+                    ReferenceNumber = invoice.InvoiceNumber,
+                    Debit = invoice.TotalAmount,
+                    Credit = 0m,
+                    RunningBalance = customer.CurrentBalance,
+                    Notes = $"تحويل عرض سعر {quotation.QuotationNumber} إلى فاتورة آجلة {invoice.InvoiceNumber}",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else if (invoice.TotalAmount > 0m)
+            {
+                // The account comes only from the branch configuration; a missing one rolls back the conversion.
+                var cashBox = await _paymentAccountResolver.ResolveAndLockAsync(tenantId.Value, invoiceBranchId.Value, methodNorm);
+                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + invoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = DateTime.UtcNow;
+                invoice.TreasuryAccountId = cashBox.Id;
+
+                _context.TreasuryTransactions.Add(new TreasuryTransaction
+                {
+                    TenantId = quotation.TenantId,
+                    BranchId = invoiceBranchId,
+                    CashBoxId = cashBox.Id,
+                    CustomerId = quotation.CustomerId,
+                    TransactionType = "RECEIPT",
+                    Amount = invoice.TotalAmount,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = invoice.InvoiceNumber,
+                    PartyName = quotation.CustomerName,
+                    VoucherDate = DateTimeOffset.UtcNow,
+                    Notes = $"تحويل عرض سعر {quotation.QuotationNumber} ({methodNorm})",
+                    CreatedBy = invoice.CashierName,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+            }
 
             // 3. Process Stock & Line Items
             var invoiceItems = new List<SalesInvoiceItem>();
@@ -478,6 +581,13 @@ public class QuotationService : IQuotationService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                var invIdStr = invoice.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InventoryUpdated, invIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invIdStr);
+            }
+
             var response = new ConvertQuotationResponseDto(
                 InvoiceId: invoice.Id,
                 InvoiceNumber: invoice.InvoiceNumber,
@@ -487,6 +597,11 @@ public class QuotationService : IQuotationService
             );
 
             return ApiResponse<ConvertQuotationResponseDto>.Ok(response);
+        }
+        catch (PaymentAccountException ex)
+        {
+            await transaction.RollbackAsync();
+            return ApiResponse<ConvertQuotationResponseDto>.Fail(ex.ErrorCode, "PAYMENT");
         }
         catch (Exception ex)
         {

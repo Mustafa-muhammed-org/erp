@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   Building2, 
@@ -12,7 +12,7 @@ import {
   Plus,
   Package,
   Snowflake
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Warehouse, WarehouseStorageType } from '../../types/warehouse';
 import { 
   GLOBAL_COUNTRIES, 
@@ -20,13 +20,16 @@ import {
   getStatesForCountry
 } from '../../data/globalLocations';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
 import { getTranslation } from '../../lib/i18n';
+import { fetchNextSequencePreviews } from '../../services/sequenceService';
+import { toLatinDigits } from '../../lib/formatters';
 
 export interface AddWarehouseModalProps {
   lang: 'en' | 'ar';
   isOpen: boolean;
   onClose: () => void;
-  onAddWarehouse: (data: any) => void;
+  onAddWarehouse: (data: any) => Promise<boolean | void> | boolean | void;
   initialCountryCode?: string;
   totalWarehousesCount?: number;
 }
@@ -36,21 +39,24 @@ export default function AddWarehouseModal({
   isOpen,
   onClose,
   onAddWarehouse,
-  initialCountryCode,
-  totalWarehousesCount = 1
+  initialCountryCode
 }: AddWarehouseModalProps) {
-  if (!isOpen) return null;
-  const isAr = lang === 'ar';
+  const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
+  const isAr = localeKey === 'ar';
   const { settings } = useSettings();
+  const { branches, activeBranchId, isAllBranchesMode } = useBranch();
 
   const resolvedCountryCode = initialCountryCode || settings.tenantCountryCode || 'IQ';
   const initialCountry = getCountryByCode(resolvedCountryCode) || GLOBAL_COUNTRIES[0];
   const [countryCode, setCountryCode] = useState<string>(initialCountry.code || 'IQ');
   const defaultStates = getStatesForCountry(countryCode);
   const [state, setState] = useState<string>(defaultStates[0] ? (isAr ? defaultStates[0].nameAr : defaultStates[0].nameEn) : '');
-  
+  const [warehousePreviewCode, setWarehousePreviewCode] = useState('WH-AUTO');
+  const [linkedBranchIds, setLinkedBranchIds] = useState<string[]>([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
   const [form, setForm] = useState({
-    code: '',
+    type: 'WAREHOUSE' as const,
     nameAr: '',
     nameEn: '',
     city: defaultStates[0] ? (isAr ? defaultStates[0].nameAr : defaultStates[0].nameEn) : '',
@@ -64,6 +70,25 @@ export default function AddWarehouseModal({
     capacity: 15000,
     status: 'active' as 'active' | 'maintenance'
   });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setLinkedBranchIds(!isAllBranchesMode && activeBranchId ? [activeBranchId] : []);
+    let cancelled = false;
+    fetchNextSequencePreviews()
+      .then((previews) => {
+        if (cancelled) return;
+        if (previews.Warehouse) setWarehousePreviewCode(previews.Warehouse);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeBranchId, isAllBranchesMode]);
+
+  if (!isOpen) return null;
+
+  const activeAutoCode = warehousePreviewCode;
 
   const availableStates = getStatesForCountry(countryCode);
 
@@ -84,39 +109,46 @@ export default function AddWarehouseModal({
     }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!form.nameAr.trim()) {
-      alert(isAr ? 'يرجى إدخال اسم المستودع بالعربية' : 'Please enter warehouse name');
       return;
     }
 
     const countryObj = getCountryByCode(countryCode);
-    const autoCode = form.code.trim() || `WH-${countryObj.code}-${String(totalWarehousesCount + 1).padStart(2, '0')}`;
     const isCold = form.storageType === 'ColdStorage';
 
-    onAddWarehouse({
-      code: autoCode.toUpperCase(),
-      nameAr: form.nameAr.trim(),
-      nameEn: form.nameEn.trim() || form.nameAr.trim(),
-      country: countryObj.nameAr,
-      countryCode: countryObj.code,
-      state: state,
-      city: form.city.trim() || state,
-      address: form.address.trim(),
-      postalCode: form.postalCode.trim(),
-      timezone: form.timezone,
-      currency: form.currency,
-      storageType: form.storageType,
-      storageTypeLabelAr: getTranslation('ar', `ui.warehouses.${isCold ? 'storageTypeCold' : 'storageTypeStandard'}`),
-      storageTypeLabelEn: getTranslation('en', `ui.warehouses.${isCold ? 'storageTypeCold' : 'storageTypeStandard'}`),
-      manager: form.manager.trim() || (isAr ? 'مدير العمليات' : 'Operations Manager'),
-      phone: form.phone.trim(),
-      capacity: Number(form.capacity) || 10000,
-      status: form.status
-    });
+    setIsSubmitting(true);
+    try {
+      const result = await onAddWarehouse({
+        type: form.type,
+        nameAr: form.nameAr.trim(),
+        nameEn: form.nameEn.trim() || form.nameAr.trim(),
+        country: countryObj.nameAr,
+        countryCode: countryObj.code,
+        state: state,
+        city: form.city.trim() || state,
+        address: form.address.trim(),
+        postalCode: form.postalCode.trim(),
+        timezone: form.timezone,
+        currency: form.currency,
+        storageType: form.storageType,
+        storageTypeLabelAr: getTranslation('ar', `ui.warehouses.${isCold ? 'storageTypeCold' : 'storageTypeStandard'}`),
+        storageTypeLabelEn: getTranslation('en', `ui.warehouses.${isCold ? 'storageTypeCold' : 'storageTypeStandard'}`),
+        manager: form.manager.trim() || (isAr ? 'مدير العمليات' : 'Operations Manager'),
+        phone: toLatinDigits(form.phone).trim(),
+        capacity: Number(form.capacity) || 10000,
+        status: form.status,
+        linkedBranchIds
+      });
 
-    onClose();
+      if (result !== false) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return createPortal(
@@ -185,15 +217,18 @@ export default function AddWarehouseModal({
                   />
                 </div>
                 <div className="goods-input-group">
-                  <label>{isAr ? 'كود المستودع (تلقائي إن ترك فارغاً)' : 'Warehouse Code'}</label>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                    <label style={{ margin: 0 }}>{getTranslation(localeKey, 'common.autoCode.warehouseCodeLabel')}</label>
+                    <span className="text-[11px] font-bold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25 rounded px-2 py-0.5">
+                      {getTranslation(localeKey, 'branches.realWarehouseBadge')}
+                    </span>
+                  </div>
                   <input
                     type="text"
-                    className="goods-text-input"
-                    value={form.code}
-                    onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
-                    placeholder="WH-01"
+                    readOnly
                     dir="ltr"
-                    style={{ fontFamily: 'monospace', fontWeight: 600 }}
+                    value={getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', activeAutoCode)}
+                    className="goods-text-input font-semibold bg-muted/50 cursor-default tabular-nums"
                   />
                 </div>
               </div>
@@ -398,6 +433,43 @@ export default function AddWarehouseModal({
               </div>
             </div>
 
+            {branches.length > 0 && (
+              <div className="goods-form-section">
+                <div className="goods-section-header">
+                  <Building2 size={16} />
+                  <span>{getTranslation(localeKey, 'branches.linkedBranchesCheckLabel')}</span>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {branches.map((b) => {
+                    const checked = linkedBranchIds.includes(b.id);
+                    return (
+                      <label
+                        key={b.id}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-primary/10 border-primary/40 text-primary'
+                            : 'bg-background border-border text-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setLinkedBranchIds((prev) =>
+                              prev.includes(b.id) ? prev.filter((id) => id !== b.id) : [...prev, b.id]
+                            )
+                          }
+                          className="rounded border-border"
+                        />
+                        <span dir="ltr" className="font-mono text-[10px] opacity-80">{b.code}</span>
+                        <span>{b.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
           </div>
 
           {/* Footer Actions */}
@@ -418,10 +490,11 @@ export default function AddWarehouseModal({
             </button>
             <button
               type="submit"
-              className="btn-modal-submit"
+              disabled={isSubmitting}
+              className="btn-modal-submit disabled:opacity-60"
             >
               <Check size={16} />
-              <span>{isAr ? 'تسجيل المستودع الآن' : 'Save Warehouse'}</span>
+              <span>{isSubmitting ? getTranslation(localeKey, 'common.saving') : (isAr ? 'تسجيل المستودع الآن' : 'Save Warehouse')}</span>
             </button>
           </div>
         </form>

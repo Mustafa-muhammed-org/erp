@@ -1,13 +1,17 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/[controller]")]
 [Route("api/purchases")]
@@ -17,22 +21,41 @@ public class PurchaseBillsController : ControllerBase
     private readonly AppDbContext _context;
     private readonly IInvoiceOcrService _invoiceOcrService;
     private readonly ILogger<PurchaseBillsController> _logger;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public PurchaseBillsController(
         AppDbContext context,
         IInvoiceOcrService invoiceOcrService,
-        ILogger<PurchaseBillsController> logger)
+        ILogger<PurchaseBillsController> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _invoiceOcrService = invoiceOcrService;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
+        _realtimePublisher = realtimePublisher;
     }
 
-    private string CurrentActorName =>
-        User.FindFirst(ClaimTypes.Name)?.Value
-        ?? User.FindFirst("username")?.Value
-        ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-        ?? "System";
+    private string CurrentActorName
+    {
+        get
+        {
+            var fullName = User.FindFirst("full_name")?.Value?.Trim();
+            if (!string.IsNullOrWhiteSpace(fullName))
+            {
+                return fullName;
+            }
+            return User.FindFirst(ClaimTypes.Name)?.Value
+                ?? User.FindFirst("username")?.Value
+                ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? "System";
+        }
+    }
 
     /// <summary>
     /// POST /api/purchases/extract-from-image
@@ -40,6 +63,7 @@ public class PurchaseBillsController : ControllerBase
     /// NEVER mutates inventory or supplier balances.
     /// </summary>
     [HttpPost("extract-from-image")]
+    [HasPermission(Permissions.Purchases.BillsCreate)]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<IActionResult> ExtractFromImage(
         IFormFile? file,
@@ -84,12 +108,42 @@ public class PurchaseBillsController : ControllerBase
     /// Get purchase bills list with supplier, warehouse, treasury cashbox, and items summary.
     /// </summary>
     [HttpGet]
-    public async Task<ActionResult<IEnumerable<object>>> GetPurchaseBills()
+    [HasPermission(Permissions.Purchases.BillsView)]
+    public async Task<ActionResult<IEnumerable<object>>> GetPurchaseBills([FromQuery] Guid? branchId = null)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var tenantId = _context.CurrentTenantId;
-        var bills = await _context.PurchaseBills
+        var query = _context.PurchaseBills
             .AsNoTracking()
-            .Where(b => !tenantId.HasValue || b.TenantId == tenantId.Value)
+            .Where(b => !tenantId.HasValue || b.TenantId == tenantId.Value);
+
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var filterBranchId = branchAccess.EffectiveBranchId.Value;
+            query = query.Where(b => b.BranchId == filterBranchId);
+        }
+        else if (!branchAccess.AllBranchesAllowed)
+        {
+            var allowedIds = branchAccess.AllowedBranchIds;
+            query = query.Where(b => b.BranchId.HasValue && allowedIds.Contains(b.BranchId.Value));
+        }
+
+        var branchNames = await _context.Branches
+            .AsNoTracking()
+            .Where(br => !tenantId.HasValue || br.TenantId == tenantId.Value)
+            .ToDictionaryAsync(br => br.Id, br => br.Name);
+
+        var bills = await query
             .Include(b => b.Supplier)
             .Include(b => b.TargetWarehouse)
             .Include(b => b.CashAccount)
@@ -99,6 +153,8 @@ public class PurchaseBillsController : ControllerBase
             {
                 b.Id,
                 b.BillNumber,
+                b.BranchId,
+                BranchName = b.BranchId.HasValue ? branchNames.GetValueOrDefault(b.BranchId.Value, string.Empty) : string.Empty,
                 b.SupplierRefNo,
                 b.InvoiceDate,
                 SupplierId = b.SupplierId,
@@ -119,6 +175,9 @@ public class PurchaseBillsController : ControllerBase
                 CashAccountCode = b.CashAccount != null ? b.CashAccount.Code : null,
                 b.TreasuryAccountId,
                 b.BillStatus,
+                b.ReceivingStatus,
+                b.GoodsReceiptId,
+                b.HasReceivingDiscrepancy,
                 b.CancelledAt,
                 b.CancelReason,
                 b.Notes,
@@ -155,6 +214,7 @@ public class PurchaseBillsController : ControllerBase
     /// 6. Post Supplier Ledger & Accounts Payable for RemainingAmount
     /// </summary>
     [HttpPost]
+    [HasPermission(Permissions.Purchases.BillsCreate)]
     public async Task<IActionResult> CreateAndPostPurchaseBill([FromBody] CreatePurchaseBillDto dto)
     {
         if (dto.Items == null || dto.Items.Count == 0)
@@ -287,7 +347,7 @@ public class PurchaseBillsController : ControllerBase
                     {
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
-                        Code = $"SUP-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(100, 999)}",
+                        Code = $"SUP-{DateTime.UtcNow:yyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
                         CompanyName = trimmedSup,
                         ContactPerson = trimmedSup,
                         Phone = dto.NewSupplierPhone?.Trim(),
@@ -306,15 +366,70 @@ public class PurchaseBillsController : ControllerBase
                 return NotFound(new { errorCode = "ERR_SUPPLIER_NOT_FOUND" });
             }
 
-            var warehouse = await _context.Warehouses
-                .FirstOrDefaultAsync(w =>
-                    w.Id == dto.TargetWarehouseId &&
-                    w.IsActive &&
-                    (!tenantId.HasValue || w.TenantId == tenantId.Value));
+            ERP.Warehouse.Api.Models.Warehouse? warehouse = null;
+            if (dto.TargetWarehouseId.HasValue && dto.TargetWarehouseId.Value != Guid.Empty)
+            {
+                warehouse = await _context.Warehouses
+                    .FirstOrDefaultAsync(w =>
+                        w.Id == dto.TargetWarehouseId.Value &&
+                        w.IsActive &&
+                        (!tenantId.HasValue || w.TenantId == tenantId.Value));
+            }
+            else if (!string.IsNullOrWhiteSpace(dto.TargetWarehouseCode))
+            {
+                var whCodeLower = dto.TargetWarehouseCode.Trim().ToLowerInvariant();
+                warehouse = await _context.Warehouses
+                    .FirstOrDefaultAsync(w =>
+                        w.Code.ToLower() == whCodeLower &&
+                        w.IsActive &&
+                        (!tenantId.HasValue || w.TenantId == tenantId.Value));
+
+                if (warehouse == null && tenantId.HasValue && whCodeLower == "wh-01")
+                {
+                    var fallbackAccess = await _branchContext.ResolveBranchContextAsync(dto.BranchId, requireSingleBranch: false);
+                    if (fallbackAccess.Success && fallbackAccess.EffectiveBranchId.HasValue)
+                    {
+                        var scopeFallback = await _branchContext.ResolveAccessibleWarehousesAsync(
+                            fallbackAccess.TenantId,
+                            fallbackAccess.EffectiveBranchId.Value);
+                        if (scopeFallback.InternalWarehouseId.HasValue)
+                        {
+                            warehouse = await _context.Warehouses
+                                .IgnoreQueryFilters()
+                                .FirstOrDefaultAsync(w => w.Id == scopeFallback.InternalWarehouseId.Value && w.IsActive);
+                        }
+                    }
+                }
+            }
             if (warehouse == null)
             {
                 await transaction.RollbackAsync();
                 return BadRequest(new { errorCode = "INVALID_WAREHOUSE" });
+            }
+
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(dto.BranchId ?? warehouse.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+            var resolvedBranchId = branchAccess.EffectiveBranchId.Value;
+
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, resolvedBranchId);
+            if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id))
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                    domain = "BRANCH"
+                });
             }
 
             // Validate & Lock Treasury CashBox BEFORE mutating stock or ledgers when PaidAmount > 0
@@ -368,13 +483,14 @@ public class PurchaseBillsController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
+                BranchId = resolvedBranchId,
                 BillNumber = billNumber,
                 SupplierId = supplier.Id,
                 SupplierRefNo = dto.SupplierRefNo.Trim(),
                 InvoiceDate = dto.InvoiceDate.Kind == DateTimeKind.Unspecified
                     ? DateTime.SpecifyKind(dto.InvoiceDate, DateTimeKind.Utc)
                     : dto.InvoiceDate.ToUniversalTime(),
-                TargetWarehouseId = dto.TargetWarehouseId,
+                TargetWarehouseId = warehouse.Id,
                 PaymentType = normalizedPaymentType,
                 PaymentTerms = normalizedPaymentType.ToUpperInvariant(),
                 Subtotal = Math.Round(dto.Subtotal, 4, MidpointRounding.AwayFromZero),
@@ -387,11 +503,39 @@ public class PurchaseBillsController : ControllerBase
                 CashAccountId = selectedCashBox?.Id,
                 TreasuryAccountId = selectedCashBox?.Id.ToString(),
                 BillStatus = "POSTED",
+                ReceivingStatus = PurchaseReceivingStatuses.PendingReceipt,
+                HasReceivingDiscrepancy = false,
                 Notes = dto.Notes,
                 CreatedAt = DateTime.UtcNow
             };
 
+            var effectiveGrnTenantId = branchAccess.TenantId != Guid.Empty ? branchAccess.TenantId : (tenantId ?? Guid.Empty);
+            var receiptNumber = effectiveGrnTenantId != Guid.Empty
+                ? await _sequenceGenerator.NextCodeAsync(effectiveGrnTenantId, SequenceEntityType.GoodsReceipt)
+                : $"GRN-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+
+            var goodsReceipt = new GoodsReceiptOrder
+            {
+                Id = Guid.NewGuid(),
+                TenantId = effectiveGrnTenantId != Guid.Empty ? effectiveGrnTenantId : tenantId,
+                BranchId = resolvedBranchId,
+                WarehouseId = warehouse.Id,
+                PurchaseBillId = purchaseBill.Id,
+                ReceiptNumber = receiptNumber,
+                SourceType = "PURCHASE_BILL",
+                SourceReference = purchaseBill.BillNumber,
+                SupplierName = supplier.CompanyName,
+                Status = GoodsReceiptStatuses.PendingReceipt,
+                HasDiscrepancy = false,
+                Notes = dto.Notes,
+                CreatedByName = actorName,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            };
+            purchaseBill.GoodsReceiptId = goodsReceipt.Id;
+
             _context.PurchaseBills.Add(purchaseBill);
+            _context.GoodsReceiptOrders.Add(goodsReceipt);
 
             // Process Each Line Item
             foreach (var itemDto in dto.Items)
@@ -456,15 +600,19 @@ public class PurchaseBillsController : ControllerBase
                         catId = cat.Id;
                     }
 
+                    var resolvedSku = !string.IsNullOrWhiteSpace(itemDto.Sku)
+                        ? itemDto.Sku.Trim().ToUpperInvariant()
+                        : (tenantId.HasValue && tenantId.Value != Guid.Empty
+                            ? await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.Product)
+                            : throw new InvalidOperationException("ERR_TENANT_REQUIRED"));
+
                     targetProduct = new Product
                     {
                         Id = Guid.NewGuid(),
                         TenantId = tenantId,
-                        Sku = string.IsNullOrWhiteSpace(itemDto.Sku)
-                            ? $"SKU-{DateTime.UtcNow.Ticks.ToString()[^5..]}"
-                            : itemDto.Sku.Trim(),
+                        Sku = resolvedSku,
                         Barcode = string.IsNullOrWhiteSpace(itemDto.Barcode)
-                            ? $"{Random.Shared.NextInt64(1000000000000, 9999999999999)}"
+                            ? null
                             : itemDto.Barcode.Trim(),
                         Name = itemDto.Name.Trim(),
                         CategoryId = catId,
@@ -533,73 +681,7 @@ public class PurchaseBillsController : ControllerBase
                 };
                 _context.PurchaseBillItems.Add(billItem);
 
-                // Stock Movement & Inventory Balance Update (Inbound_Purchase)
-                var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == dto.TargetWarehouseId && ws.ProductId == targetProduct.Id);
-
-                if (stock == null)
-                {
-                    stock = new WarehouseStock
-                    {
-                        TenantId = tenantId,
-                        WarehouseId = dto.TargetWarehouseId,
-                        ProductId = targetProduct.Id,
-                        Quantity = effectiveQty,
-                        LastCountedAt = DateTime.UtcNow
-                    };
-                    _context.WarehouseStocks.Add(stock);
-                }
-                else
-                {
-                    stock.Quantity += effectiveQty;
-                    stock.LastCountedAt = DateTime.UtcNow;
-                }
-
-                var stockMovement = new StockMovement
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    MovementNumber = $"MOV-IN-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
-                    MovementType = "Inbound_Purchase",
-                    FromWarehouseId = null,
-                    ToWarehouseId = dto.TargetWarehouseId,
-                    ReferenceNumber = purchaseBill.BillNumber,
-                    Notes = $"{purchaseBill.BillNumber} | {dto.SupplierRefNo.Trim()} | {supplier.CompanyName}",
-                    CreatedBy = actorName,
-                    MovementDate = DateTime.UtcNow
-                };
-                _context.StockMovements.Add(stockMovement);
-
-                var movementItem = new StockMovementItem
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    MovementId = stockMovement.Id,
-                    ProductId = targetProduct.Id,
-                    Quantity = effectiveQty,
-                    UnitCost = roundedUnitCost
-                };
-                _context.StockMovementItems.Add(movementItem);
-
-                // FIFO Cost Batching
-                var fifoBatch = new FifoCostBatch
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    ProductId = targetProduct.Id,
-                    WarehouseId = dto.TargetWarehouseId,
-                    PurchaseBillId = purchaseBill.Id,
-                    BatchReference = purchaseBill.BillNumber,
-                    BatchDate = purchaseBill.InvoiceDate,
-                    InitialQuantity = effectiveQty,
-                    RemainingQuantity = effectiveQty,
-                    UnitCost = roundedUnitCost,
-                    IsExhausted = false,
-                    CreatedAt = DateTime.UtcNow
-                };
-                _context.FifoCostBatches.Add(fifoBatch);
-
-                // Serial / IMEI Lifecycle Registration for Serialized Products
+                // Validate optional pre-entered serials early without activating stock until Storekeeper receipt confirmation
                 var rawSerials = (itemDto.SerialNumbers ?? new List<string>())
                     .Where(sn => !string.IsNullOrWhiteSpace(sn))
                     .Select(sn => sn.Trim())
@@ -634,31 +716,31 @@ public class PurchaseBillsController : ControllerBase
                             conflictingSerials = duplicates
                         });
                     }
-
-                    var effectiveWarrantyMonths = Math.Max(0, itemDto.WarrantyMonths ?? targetProduct.WarrantyMonths);
-                    foreach (var sn in rawSerials)
-                    {
-                        _context.ProductSerials.Add(new ProductSerial
-                        {
-                            TenantId = tenantId,
-                            SerialNumber = sn,
-                            ProductId = targetProduct.Id,
-                            WarehouseId = dto.TargetWarehouseId,
-                            Status = "InStock",
-                            PurchaseBillId = purchaseBill.Id,
-                            PurchaseBillItemId = billItem.Id,
-                            SupplierId = supplier.Id,
-                            SupplierName = supplier.CompanyName,
-                            PurchaseDate = purchaseBill.InvoiceDate,
-                            UnitCost = roundedUnitCost,
-                            WarrantyMonths = effectiveWarrantyMonths,
-                            WarrantyStartDate = null,
-                            WarrantyEndDate = null,
-                            CreatedAt = DateTime.UtcNow,
-                            UpdatedAt = DateTime.UtcNow
-                        });
-                    }
                 }
+
+                var existingShelf = await _context.WarehouseStocks
+                    .AsNoTracking()
+                    .Where(ws => ws.WarehouseId == warehouse.Id && ws.ProductId == targetProduct.Id)
+                    .Select(ws => ws.ShelfLocation)
+                    .FirstOrDefaultAsync();
+
+                var effectiveWarrantyMonths = Math.Max(0, itemDto.WarrantyMonths ?? targetProduct.WarrantyMonths);
+                _context.GoodsReceiptOrderItems.Add(new GoodsReceiptOrderItem
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = effectiveGrnTenantId != Guid.Empty ? effectiveGrnTenantId : tenantId,
+                    GoodsReceiptOrderId = goodsReceipt.Id,
+                    PurchaseBillItemId = billItem.Id,
+                    ProductId = targetProduct.Id,
+                    OrderedQuantity = effectiveQty,
+                    ReceivedQuantity = null,
+                    DiscrepancyQuantity = 0.0000m,
+                    UnitCost = roundedUnitCost,
+                    ShelfLocation = string.IsNullOrWhiteSpace(existingShelf) ? null : existingShelf.Trim(),
+                    SerialNumbersJson = rawSerials.Count > 0 ? JsonSerializer.Serialize(rawSerials) : null,
+                    RequiresSerialNumber = targetProduct.RequiresSerialNumber,
+                    WarrantyMonths = effectiveWarrantyMonths
+                });
             }
 
             // Record Treasury Outflow Ledger Entry when PaidAmount > 0
@@ -667,6 +749,7 @@ public class PurchaseBillsController : ControllerBase
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     TenantId = tenantId,
+                    BranchId = resolvedBranchId,
                     CashBoxId = selectedCashBox.Id,
                     PurchaseBillId = purchaseBill.Id,
                     SupplierId = supplier.Id,
@@ -753,6 +836,13 @@ public class PurchaseBillsController : ControllerBase
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
+            if (_realtimePublisher != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                var billIdStr = purchaseBill.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InventoryUpdated, billIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(tenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, billIdStr);
+            }
+
             _logger.LogInformation(
                 "Posted purchase bill {BillNumber} ({PaymentType}) for supplier {SupplierName}: Net={NetTotal}, Paid={PaidAmount}, Remaining={RemainingAmount}",
                 purchaseBill.BillNumber, purchaseBill.PaymentType, supplier.CompanyName, netTotal, paidAmount, remainingAmount);
@@ -762,6 +852,9 @@ public class PurchaseBillsController : ControllerBase
                 success = true,
                 billId = purchaseBill.Id,
                 billNumber = purchaseBill.BillNumber,
+                receivingStatus = purchaseBill.ReceivingStatus,
+                goodsReceiptId = goodsReceipt.Id,
+                goodsReceiptNumber = goodsReceipt.ReceiptNumber,
                 paymentType = purchaseBill.PaymentType,
                 netTotal = purchaseBill.NetTotal,
                 paidAmount = purchaseBill.PaidAmount,
@@ -795,6 +888,7 @@ public class PurchaseBillsController : ControllerBase
     /// </summary>
     [HttpPost("{id:guid}/cancel")]
     [HttpPost("{id:guid}/void")]
+    [HasPermission(Permissions.Purchases.BillsDelete)]
     public async Task<IActionResult> CancelPurchaseBill(Guid id, [FromBody] CancelPurchaseBillDto? request)
     {
         var tenantId = _context.CurrentTenantId;
@@ -816,10 +910,33 @@ public class PurchaseBillsController : ControllerBase
                 return NotFound(new { errorCode = "ERR_PURCHASE_BILL_NOT_FOUND" });
             }
 
+            if (bill.BranchId.HasValue)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(bill.BranchId, requireSingleBranch: false);
+                if (!branchAccess.Success)
+                {
+                    await transaction.RollbackAsync();
+                    return StatusCode(branchAccess.HttpStatusCode, new
+                    {
+                        success = false,
+                        errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                        domain = branchAccess.Domain ?? "BRANCH"
+                    });
+                }
+            }
+
             if (string.Equals(bill.BillStatus, "CANCELLED", StringComparison.OrdinalIgnoreCase))
             {
                 await transaction.RollbackAsync();
                 return BadRequest(new { errorCode = "ERR_PURCHASE_ALREADY_CANCELLED" });
+            }
+
+            var hasLinkedReturn = await _context.PurchaseReturns
+                .AnyAsync(r => r.OriginalBillId == bill.Id && r.Status != "CANCELLED");
+            if (hasLinkedReturn)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new { errorCode = "ERR_PURCHASE_HAS_LINKED_DOCUMENTS" });
             }
 
             // Ensure no serials from this purchase bill have already been sold
@@ -833,69 +950,113 @@ public class PurchaseBillsController : ControllerBase
                 return BadRequest(new { errorCode = "ERR_SERIAL_ALREADY_SOLD" });
             }
 
-            // 1. Reverse Inventory Quantities, Stock Movements & FIFO Batches
-            var reversalMovement = new StockMovement
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenantId,
-                MovementNumber = $"MOV-VOID-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
-                MovementType = "Purchase_Cancellation",
-                FromWarehouseId = bill.TargetWarehouseId,
-                ToWarehouseId = null,
-                ReferenceNumber = bill.BillNumber,
-                Notes = reason ?? bill.BillNumber,
-                CreatedBy = actorName,
-                MovementDate = DateTime.UtcNow
-            };
-            _context.StockMovements.Add(reversalMovement);
+            var linkedReceipt = await _context.GoodsReceiptOrders
+                .Include(gr => gr.Items)
+                .FirstOrDefaultAsync(gr =>
+                    (gr.PurchaseBillId == bill.Id || (bill.GoodsReceiptId.HasValue && gr.Id == bill.GoodsReceiptId.Value))
+                    && (!tenantId.HasValue || gr.TenantId == tenantId.Value));
 
-            foreach (var item in bill.Items)
+            if (string.Equals(bill.ReceivingStatus, PurchaseReceivingStatuses.PendingReceipt, StringComparison.OrdinalIgnoreCase))
             {
-                var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == bill.TargetWarehouseId && ws.ProductId == item.ProductId);
-
-                if (stock == null || stock.Quantity < item.Quantity)
+                if (linkedReceipt != null && !string.Equals(linkedReceipt.Status, GoodsReceiptStatuses.Cancelled, StringComparison.OrdinalIgnoreCase))
                 {
-                    await transaction.RollbackAsync();
-                    return BadRequest(new { errorCode = "ERR_INSUFFICIENT_STOCK_FOR_VOID" });
+                    linkedReceipt.Status = GoodsReceiptStatuses.Cancelled;
+                    linkedReceipt.UpdatedAtUtc = DateTime.UtcNow;
                 }
+                bill.ReceivingStatus = PurchaseReceivingStatuses.Cancelled;
+            }
+            else
+            {
+                // 1. Reverse Inventory Quantities, Stock Movements & FIFO Batches (using actual received quantities if tracked)
+                var receivedByItemId = linkedReceipt?.Items
+                    .Where(i => i.PurchaseBillItemId.HasValue)
+                    .ToDictionary(i => i.PurchaseBillItemId!.Value, i => (int)Math.Round(i.ReceivedQuantity ?? i.OrderedQuantity, MidpointRounding.AwayFromZero))
+                    ?? new Dictionary<Guid, int>();
 
-                stock.Quantity -= item.Quantity;
-                stock.LastCountedAt = DateTime.UtcNow;
-
-                _context.StockMovementItems.Add(new StockMovementItem
+                var reversalMovement = new StockMovement
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
-                    MovementId = reversalMovement.Id,
-                    ProductId = item.ProductId,
-                    Quantity = item.Quantity,
-                    UnitCost = item.UnitCost
-                });
+                    BranchId = bill.BranchId,
+                    MovementNumber = $"MOV-VOID-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                    MovementType = "Purchase_Cancellation",
+                    FromWarehouseId = bill.TargetWarehouseId,
+                    ToWarehouseId = null,
+                    ReferenceNumber = bill.BillNumber,
+                    Notes = reason ?? bill.BillNumber,
+                    CreatedBy = actorName,
+                    MovementDate = DateTime.UtcNow
+                };
 
-                var fifoBatches = await _context.FifoCostBatches
-                    .Where(fb => fb.PurchaseBillId == bill.Id && fb.ProductId == item.ProductId)
-                    .ToListAsync();
-
-                var remainingToDeduct = item.Quantity;
-                foreach (var batch in fifoBatches)
+                bool anyReversedMovement = false;
+                foreach (var item in bill.Items.OrderBy(i => i.ProductId))
                 {
-                    if (remainingToDeduct <= 0) break;
-                    var deduct = Math.Min(batch.RemainingQuantity, remainingToDeduct);
-                    batch.RemainingQuantity -= deduct;
-                    if (batch.RemainingQuantity <= 0)
-                    {
-                        batch.RemainingQuantity = 0;
-                        batch.IsExhausted = true;
-                    }
-                    remainingToDeduct -= deduct;
-                }
-            }
+                    var qtyToReverse = receivedByItemId.TryGetValue(item.Id, out var actualRec) ? actualRec : item.Quantity;
+                    if (qtyToReverse <= 0) continue;
 
-            foreach (var serial in billSerials)
-            {
-                serial.Status = "Returned";
-                serial.UpdatedAt = DateTime.UtcNow;
+                    var stock = await _context.WarehouseStocks
+                        .FromSqlInterpolated($@"
+                            SELECT * FROM warehouse_stock
+                            WHERE warehouse_id = {bill.TargetWarehouseId} AND product_id = {item.ProductId}
+                            FOR UPDATE")
+                        .FirstOrDefaultAsync();
+
+                    if (stock == null || stock.Quantity < qtyToReverse)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { errorCode = "ERR_INSUFFICIENT_STOCK_FOR_VOID" });
+                    }
+
+                    stock.Quantity -= qtyToReverse;
+                    stock.LastCountedAt = DateTime.UtcNow;
+                    anyReversedMovement = true;
+
+                    _context.StockMovementItems.Add(new StockMovementItem
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        MovementId = reversalMovement.Id,
+                        ProductId = item.ProductId,
+                        Quantity = qtyToReverse,
+                        UnitCost = item.UnitCost
+                    });
+
+                    var fifoBatches = await _context.FifoCostBatches
+                        .Where(fb => fb.PurchaseBillId == bill.Id && fb.ProductId == item.ProductId)
+                        .ToListAsync();
+
+                    var remainingToDeduct = qtyToReverse;
+                    foreach (var batch in fifoBatches)
+                    {
+                        if (remainingToDeduct <= 0) break;
+                        var deduct = Math.Min(batch.RemainingQuantity, remainingToDeduct);
+                        batch.RemainingQuantity -= deduct;
+                        if (batch.RemainingQuantity <= 0)
+                        {
+                            batch.RemainingQuantity = 0;
+                            batch.IsExhausted = true;
+                        }
+                        remainingToDeduct -= deduct;
+                    }
+                }
+
+                if (anyReversedMovement)
+                {
+                    _context.StockMovements.Add(reversalMovement);
+                }
+
+                foreach (var serial in billSerials)
+                {
+                    serial.Status = "Returned";
+                    serial.UpdatedAt = DateTime.UtcNow;
+                }
+
+                if (linkedReceipt != null)
+                {
+                    linkedReceipt.Status = GoodsReceiptStatuses.Cancelled;
+                    linkedReceipt.UpdatedAtUtc = DateTime.UtcNow;
+                }
+                bill.ReceivingStatus = PurchaseReceivingStatuses.Cancelled;
             }
 
             // 2. Reduce Supplier Balance by RemainingAmount
@@ -948,6 +1109,7 @@ public class PurchaseBillsController : ControllerBase
                     _context.TreasuryTransactions.Add(new TreasuryTransaction
                     {
                         TenantId = tenantId,
+                        BranchId = bill.BranchId ?? refundedCashBox.BranchId,
                         CashBoxId = refundedCashBox.Id,
                         PurchaseBillId = bill.Id,
                         SupplierId = bill.SupplierId,
@@ -995,6 +1157,14 @@ public class PurchaseBillsController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            var cancelTenantId = bill.TenantId ?? tenantId;
+            if (_realtimePublisher != null && cancelTenantId.HasValue && cancelTenantId.Value != Guid.Empty)
+            {
+                var billIdStr = bill.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(cancelTenantId.Value, RealtimeEventTypes.InventoryUpdated, billIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(cancelTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, billIdStr);
+            }
 
             return Ok(new
             {

@@ -7,21 +7,27 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Domain.Entities;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/v1/employees")]
 public class EmployeesController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly IAuditLogService _auditLogService;
 
-    public EmployeesController(AppDbContext context)
+    public EmployeesController(AppDbContext context, IAuditLogService auditLogService)
     {
         _context = context;
+        _auditLogService = auditLogService;
     }
 
     /// <summary>
@@ -29,6 +35,7 @@ public class EmployeesController : ControllerBase
     /// Calculates employee statement of account with opening balance, running balance, and period filters.
     /// </summary>
     [HttpGet("{employeeId}/statement")]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult<EmployeeStatementDto>> GetStatement(
         [FromRoute] Guid employeeId,
         [FromQuery] string? filterType,
@@ -153,6 +160,7 @@ public class EmployeesController : ControllerBase
     /// Records a new financial transaction (Debit or Credit) on an employee ledger.
     /// </summary>
     [HttpPost("{employeeId}/transactions")]
+    [HasPermission(Permissions.System.UsersManage)]
     public async Task<ActionResult<EmployeeFinancialTransaction>> CreateTransaction(
         [FromRoute] Guid employeeId,
         [FromBody] CreateEmployeeTransactionDto dto,
@@ -181,6 +189,23 @@ public class EmployeesController : ControllerBase
         };
 
         _context.EmployeeFinancialTransactions.Add(entity);
+        _auditLogService.QueueLog(
+            action: "EMPLOYEE_FINANCIAL_TX",
+            entityName: "employee_financial_transactions",
+            entityId: employeeId.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                employeeName,
+                transactionType = entity.TransactionType,
+                referenceNumber = entity.ReferenceNumber,
+                debit = entity.Debit,
+                credit = entity.Credit,
+                currency = entity.Currency,
+                description = entity.Description
+            },
+            tenantIdOverride: tenantId);
+
         await _context.SaveChangesAsync(ct);
 
         return Ok(entity);

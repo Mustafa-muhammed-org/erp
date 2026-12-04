@@ -29,7 +29,6 @@ class ApiClient {
         if (token != null && token.isNotEmpty) {
           options.headers['Authorization'] = 'Bearer $token';
         }
-        options.headers['X-Tenant-ID'] = prefs.getString('tenant_id') ?? 'TENANT-001';
         options.headers['X-Idempotency-Key'] = const Uuid().v4();
         return handler.next(options);
       },
@@ -57,31 +56,25 @@ class ApiClient {
   }
 
   Future<List<ProductItem>> getProducts() async {
-    try {
-      final response = await dio.get('/api/v1/inventory/products');
-      if (response.statusCode == 200 && response.data is List) {
-        final list = (response.data as List).map((x) => ProductItem.fromJson(x)).toList();
-        await _cacheProductsLocally(list);
-        return list;
-      }
-    } catch (e) {
-      print('[ApiClient] Failed to fetch remote products, using local cache: $e');
+    final response = await dio.get('/api/pos/products');
+    if (response.statusCode == 200 && response.data is List) {
+      return (response.data as List).map((x) => ProductItem.fromJson(x)).toList();
     }
-    return _getCachedProducts();
+    throw Exception('ERR_PRODUCTS_FETCH_FAILED');
   }
 
   Future<Map<String, dynamic>> checkoutSale(Map<String, dynamic> saleData) async {
     try {
-      final response = await dio.post('/api/v1/pos/checkout', data: saleData);
+      final response = await dio.post('/api/pos/checkout', data: saleData);
       if (response.statusCode == 200 || response.statusCode == 201) {
         return {'success': true, 'data': response.data};
       }
-    } catch (e) {
-      print('[ApiClient] Remote checkout failed, queuing offline: $e');
-      await _queueOfflineSale(saleData);
-      return {'success': true, 'offline': true, 'message': 'تم تسجيل الفاتورة محلياً وسيتم مزامنتها عند توفر الاتصال'};
+      return {'success': false, 'message': 'فشل إتمام العملية'};
+    } on DioException catch (e) {
+      final body = e.response?.data;
+      final msg = body is Map ? (body['message'] ?? body['errorCode'] ?? 'فشل الاتصال بالخادم') : 'فشل الاتصال بالخادم';
+      return {'success': false, 'message': msg.toString()};
     }
-    return {'success': false, 'message': 'فشل إتمام العملية'};
   }
 
   Future<void> _cacheProductsLocally(List<ProductItem> products) async {

@@ -67,12 +67,43 @@ public static class Permissions
         public const string ItemsCreate = "inventory.items.create";
         public const string ItemsEdit = "inventory.items.edit";
         public const string ItemsDelete = "inventory.items.delete";
+        public const string BulkImport = "inventory.items.import";
+        public const string PricesView = "inventory.prices.view";
+        public const string ViewPrices = PricesView;
+        public const string ValuationView = "inventory.valuation.view";
+        public const string ViewValuation = ValuationView;
         public const string CostPriceView = "inventory.cost_price.view";
+        public const string ViewCost = CostPriceView;
         public const string TransfersManage = "inventory.transfers.manage";
+        public const string StockAdjust = "inventory.stock.adjust";
+        public const string ApproveAdjustment = "inventory.stock.approve_adjustment";
+        public const string CategoriesManage = "inventory.categories.manage";
         public const string StockCountsManage = "inventory.stock_counts.manage";
         public const string WarehousesManage = "inventory.warehouses.manage";
+        public const string ReceivingManage = "inventory.receiving.manage";
+        public const string OpeningBalanceManage = "inventory.opening_balance.manage";
         public const string SerialsView = "inventory.serials.view";
         public const string SerialsManage = "inventory.serials.manage";
+    }
+
+    public static class Warehouses
+    {
+        public const string Manage = "warehouses.manage";
+    }
+
+    // =========================================================================
+    // 4b. Unified Delivery & Logistics
+    // =========================================================================
+    public static class Delivery
+    {
+        public const string OrdersViewAssigned = "delivery.orders.view_assigned";
+        public const string OrdersViewAll = "delivery.orders.view_all";
+        public const string OrdersAssign = "delivery.orders.assign";
+        public const string OrdersUpdateStatus = "delivery.orders.update_status";
+        public const string CodCollect = "delivery.cod.collect";
+        public const string CodSettle = "delivery.cod.settle";
+        public const string StockReturn = "delivery.stock.return";
+        public const string ProvidersManage = "delivery.providers.manage";
     }
 
     // =========================================================================
@@ -128,7 +159,7 @@ public static class Permissions
     public const string ShiftsManage = "pos.shifts.manage";
     public const string InvoicesManage = "sales.invoices.create";
     public const string ReturnsManage = "sales.returns.manage";
-    public const string LogisticsDispatch = "inventory.transfers.manage";
+    public const string LogisticsDispatch = Delivery.OrdersViewAssigned;
     public const string PurchasesManage = "purchases.bills.create";
     public const string CustomersManage = "sales.customers.manage";
     public const string FinanceLedger = "treasury.accounts.view";
@@ -179,12 +210,30 @@ public static class Permissions
             Inventory.ItemsCreate,
             Inventory.ItemsEdit,
             Inventory.ItemsDelete,
+            Inventory.BulkImport,
+            Inventory.PricesView,
+            Inventory.ValuationView,
             Inventory.CostPriceView,
             Inventory.TransfersManage,
+            Inventory.StockAdjust,
+            Inventory.ApproveAdjustment,
+            Inventory.CategoriesManage,
             Inventory.StockCountsManage,
             Inventory.WarehousesManage,
+            Inventory.ReceivingManage,
+            Inventory.OpeningBalanceManage,
+            Warehouses.Manage,
             Inventory.SerialsView,
             Inventory.SerialsManage,
+
+            Delivery.OrdersViewAssigned,
+            Delivery.OrdersViewAll,
+            Delivery.OrdersAssign,
+            Delivery.OrdersUpdateStatus,
+            Delivery.CodCollect,
+            Delivery.CodSettle,
+            Delivery.StockReturn,
+            Delivery.ProvidersManage,
 
             Treasury.AccountsView,
             Treasury.VouchersManage,
@@ -210,6 +259,24 @@ public static class Permissions
         };
     }
 
+    public static IReadOnlyList<string> GetDefaultsByRoleName(string? roleName) =>
+        (roleName ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "platformsuperadmin" or "superadmin" or "owner" => GetAll(),
+            "branchmanager" => GetBranchManagerDefaults(),
+            "accountant" => GetAccountantDefaults(),
+            "storekeeper" => GetStorekeeperDefaults(),
+            "driver" => GetDriverDefaults(),
+            _ => GetCashierDefaults()
+        };
+
+    public static IReadOnlyList<string> GetDriverDefaults() => new List<string>
+    {
+        Delivery.OrdersViewAssigned,
+        Delivery.OrdersUpdateStatus,
+        Delivery.CodCollect
+    };
+
     /// <summary>
     /// Standard Default Presets for rapid role assignment.
     /// </summary>
@@ -220,36 +287,61 @@ public static class Permissions
         POS.DiscountApply,
         Sales.InvoicesView,
         Sales.InvoicesCreate,
-        Sales.ReturnsManage,
-        Inventory.ItemsView
+        Sales.CustomersManage,
+        Inventory.ItemsView,
+        Inventory.PricesView,
+        Delivery.OrdersViewAll,
+        Delivery.OrdersAssign
     };
 
     public static IReadOnlyList<string> GetStorekeeperDefaults() => new List<string>
     {
         Inventory.ItemsView,
-        Inventory.ItemsCreate,
-        Inventory.ItemsEdit,
         Inventory.TransfersManage,
+        Inventory.StockAdjust,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
-        Purchases.BillsView,
-        Purchases.BillsCreate
+        Inventory.ReceivingManage,
+        Inventory.SerialsView,
+        Inventory.SerialsManage,
+        Delivery.OrdersViewAll,
+        Delivery.StockReturn
     };
 
     public static IReadOnlyList<string> GetAccountantDefaults() => new List<string>
     {
         System.DashboardView,
         Sales.InvoicesView,
+        Sales.CustomersManage,
+        Sales.QuotationsView,
+        Sales.PriceListsView,
         Purchases.BillsView,
+        Purchases.BillsCreate,
+        Purchases.BillsEdit,
+        Purchases.SuppliersManage,
+        Purchases.ReturnsView,
+        Purchases.ReturnsApprove,
         Inventory.ItemsView,
+        Inventory.PricesView,
+        Inventory.ValuationView,
         Inventory.CostPriceView,
+        Inventory.SerialsView,
         Treasury.AccountsView,
         Treasury.VouchersManage,
-        Treasury.PartnersManage,
+        Treasury.CashBoxesManage,
         Treasury.DebtsView,
+        Treasury.ExpensesView,
+        Treasury.ExpensesCreate,
+        Treasury.ExpensesEdit,
+        Treasury.ExpensesApprove,
+        Treasury.PartnersManage,
+        Delivery.OrdersViewAll,
+        Delivery.CodSettle,
         Reports.ExecutiveView,
         Reports.SalesReports,
-        Reports.FinancialReports
+        Reports.InventoryReports,
+        Reports.FinancialReports,
+        System.AuditLogView
     };
 
     public static IReadOnlyList<string> GetBranchManagerDefaults() => new List<string>
@@ -259,27 +351,60 @@ public static class Permissions
         POS.ShiftsManage,
         POS.DiscountApply,
         POS.PriceOverride,
+        POS.DrawerOpen,
         Sales.InvoicesView,
         Sales.InvoicesCreate,
         Sales.InvoicesEdit,
         Sales.ReturnsManage,
         Sales.CustomersManage,
+        Sales.QuotationsView,
+        Sales.QuotationsCreate,
+        Sales.QuotationsEdit,
+        Sales.QuotationsApprove,
+        Sales.QuotationsConvert,
+        Sales.PriceListsView,
+        Sales.PriceListsManage,
         Purchases.BillsView,
         Purchases.BillsCreate,
+        Purchases.BillsEdit,
         Purchases.OrdersManage,
         Purchases.SuppliersManage,
+        Purchases.ReturnsView,
+        Purchases.ReturnsCreate,
+        Purchases.ReturnsApprove,
         Inventory.ItemsView,
         Inventory.ItemsCreate,
         Inventory.ItemsEdit,
+        Inventory.PricesView,
+        Inventory.ValuationView,
         Inventory.CostPriceView,
         Inventory.TransfersManage,
+        Inventory.StockAdjust,
+        Inventory.CategoriesManage,
         Inventory.StockCountsManage,
         Inventory.WarehousesManage,
+        Inventory.ReceivingManage,
+        Inventory.SerialsView,
+        Inventory.SerialsManage,
+        Delivery.OrdersViewAssigned,
+        Delivery.OrdersViewAll,
+        Delivery.OrdersAssign,
+        Delivery.OrdersUpdateStatus,
+        Delivery.CodCollect,
+        Delivery.CodSettle,
+        Delivery.StockReturn,
         Treasury.AccountsView,
         Treasury.VouchersManage,
-        Treasury.PartnersManage,
+        Treasury.DebtsView,
+        Treasury.ExpensesView,
+        Treasury.ExpensesCreate,
+        Treasury.ExpensesEdit,
+        Treasury.ExpensesApprove,
         Reports.ExecutiveView,
         Reports.SalesReports,
-        Reports.InventoryReports
+        Reports.InventoryReports,
+        Reports.FinancialReports,
+        System.UsersManage,
+        System.AuditLogView
     };
 }

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   FileText, Download, TrendingUp, Bot, Sparkles, ShieldAlert, 
   Clock, CheckCircle2, Lock, RefreshCw
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getStockForecastAnalytics, StockForecastPayload } from '../../services/aiService';
 import { getStoredAuthSession, getStoredProducts } from '../../services/storageService';
 import { getStoredTenants } from '../../services/tenantService';

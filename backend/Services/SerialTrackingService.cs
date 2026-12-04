@@ -25,11 +25,16 @@ public class SerialTrackingService : ISerialTrackingService
 
     private readonly AppDbContext _context;
     private readonly ILogger<SerialTrackingService> _logger;
+    private readonly IBranchContextService? _branchContext;
 
-    public SerialTrackingService(AppDbContext context, ILogger<SerialTrackingService> logger)
+    public SerialTrackingService(
+        AppDbContext context,
+        ILogger<SerialTrackingService> logger,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
+        _branchContext = branchContext;
     }
 
     public async Task<List<ProductSerialDto>> GetSerialsAsync(string? query, Guid? productId, Guid? warehouseId, string? status, int limit = 100)
@@ -160,6 +165,27 @@ public class SerialTrackingService : ISerialTrackingService
             return new PosSerialScanResponseDto(false, false, normalized, "ERR_SERIAL_NOT_FOUND", null, null);
         }
 
+        HashSet<Guid>? accessibleWhIds = null;
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return new PosSerialScanResponseDto(true, false, s.SerialNumber, branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED", null, null);
+            }
+
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId.Value);
+            var sellableWhIds = scope.AllowLinkedWarehouseSales
+                ? scope.AccessibleWarehouseIds
+                : (scope.InternalWarehouseId.HasValue ? new HashSet<Guid> { scope.InternalWarehouseId.Value } : new HashSet<Guid>());
+
+            if (!sellableWhIds.Contains(s.WarehouseId))
+            {
+                return new PosSerialScanResponseDto(true, false, s.SerialNumber, "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", null, null);
+            }
+            accessibleWhIds = sellableWhIds;
+        }
+
         var serialDto = MapToDto(s);
         if (string.Equals(s.Status, "Sold", StringComparison.OrdinalIgnoreCase))
         {
@@ -171,7 +197,10 @@ public class SerialTrackingService : ISerialTrackingService
             return new PosSerialScanResponseDto(true, false, s.SerialNumber, "ERR_SERIAL_NOT_AVAILABLE_FOR_SALE", serialDto, null);
         }
 
-        var availableStock = s.Product.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity));
+        var availableStock = (accessibleWhIds != null
+                ? s.Product.WarehouseStocks.Where(ws => accessibleWhIds.Contains(ws.WarehouseId))
+                : s.Product.WarehouseStocks)
+            .Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity));
         var posProd = new PosProductDto
         {
             Id = s.Product.Id,

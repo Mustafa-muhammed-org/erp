@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { toast } from 'sonner';
+import { getTranslation } from '../../lib/i18n';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { fetchNextSequencePreviews } from '../../services/sequenceService';
+import { toLatinDigits } from '../../lib/formatters';
 import { 
   X, 
   UserPlus, 
@@ -13,18 +18,13 @@ import {
   Award, 
   Hash, 
   FileText 
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { useSettings } from '../../context/settings-context';
-import {
-  generateLocalCardToken,
-  generateLocalMemberCode,
-  getStoredCustomers,
-  normalizeLoyaltyPhone
-} from '../../services/storageService';
+import { normalizeLoyaltyPhone } from '../../services/storageService';
 
 export interface CustomerData {
   id: string;
@@ -46,20 +46,23 @@ interface NewCustomerModalProps {
   onClose: () => void;
   lang?: 'en' | 'ar';
   onSubmit: (customer: CustomerData) => void;
+  onOpenExistingCustomer?: (customer: CustomerData) => void;
 }
 
 export default function NewCustomerModal({
   isOpen,
   onClose,
   lang = 'ar',
-  onSubmit
+  onSubmit,
+  onOpenExistingCustomer
 }: NewCustomerModalProps) {
-  if (!isOpen) return null;
-  const isAr = lang === 'ar';
+  const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
+  const isAr = localeKey === 'ar';
   const { financialSettings } = useSettings();
   const effectiveCurrencySymbol = financialSettings.baseCurrency.symbol;
 
-  const [customerCode, setCustomerCode] = useState(() => `CUST-${Math.floor(1000 + Math.random() * 9000)}`);
+  const [autoCustomerCode, setAutoCustomerCode] = useState('CUS-1001');
+  const [autoLoyaltyCode, setAutoLoyaltyCode] = useState('LOY-1001');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
@@ -68,42 +71,116 @@ export default function NewCustomerModal({
   const [loyaltyTier, setLoyaltyTier] = useState<'BRONZE' | 'SILVER' | 'GOLD' | 'PLATINUM'>('BRONZE');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
+  const [duplicateCustomer, setDuplicateCustomer] = useState<CustomerData | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
     setFormError('');
+    setDuplicateCustomer(null);
+    fetchNextSequencePreviews()
+      .then((previews) => {
+        if (cancelled) return;
+        if (previews.Customer) setAutoCustomerCode(previews.Customer);
+        if (previews.LoyaltyCard) setAutoLoyaltyCode(previews.LoyaltyCard);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const mapServerCustomer = (raw: any): CustomerData => {
+    const pts = Number(raw?.loyaltyPointsBalance ?? 0) || 0;
+    return {
+      id: String(raw?.id || ''),
+      code: toLatinDigits(String(raw?.code || '')),
+      name: String(raw?.name || ''),
+      phone: String(raw?.phone || ''),
+      normalizedPhone: String(raw?.normalizedPhone || ''),
+      city: city.trim(),
+      creditLimit: Number(raw?.creditLimit ?? 0) || 0,
+      currentBalance: Number(raw?.currentBalance ?? 0) || 0,
+      loyaltyTier: pts >= 5000 ? 'PLATINUM' : pts >= 2000 ? 'GOLD' : pts >= 500 ? 'SILVER' : 'BRONZE',
+      loyaltyPoints: pts,
+      loyaltyMemberCode: toLatinDigits(String(raw?.loyaltyMemberCode || '')),
+      loyaltyCardToken: String(raw?.loyaltyCardToken || '')
+    };
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setFormError('');
+    setDuplicateCustomer(null);
 
     if (!name.trim()) {
-      setFormError(isAr ? 'يرجى إدخال اسم العميل' : 'Customer name is required');
-      return;
-    }
-    if (!phone.trim()) {
-      setFormError(isAr ? 'يرجى إدخال رقم الهاتف' : 'Phone number is required');
+      setFormError(getTranslation(localeKey, 'errors.ERR.COMMON.ERR_CUSTOMER_NAME_REQUIRED'));
       return;
     }
 
-    const existing = getStoredCustomers();
-    const usedCodes = new Set<string>(
-      existing.map(c => String(c?.loyaltyMemberCode || '').toUpperCase()).filter(Boolean)
-    );
-    const trimmedPhone = phone.trim();
+    const trimmedPhone = toLatinDigits(phone).trim();
+    setIsSubmitting(true);
 
-    const newCustomer: CustomerData = {
-      id: `CUST-${Date.now()}`,
-      code: customerCode.trim() || `CUST-${Math.floor(1000 + Math.random() * 9000)}`,
-      name: name.trim(),
-      phone: trimmedPhone,
-      normalizedPhone: normalizeLoyaltyPhone(trimmedPhone),
-      city: city.trim(),
-      creditLimit: Math.max(0, Number(creditLimit) || 0),
-      currentBalance: Math.max(0, Number(currentBalance) || 0),
-      loyaltyTier,
-      loyaltyPoints: 0,
-      loyaltyMemberCode: generateLocalMemberCode(usedCodes),
-      loyaltyCardToken: generateLocalCardToken()
-    };
+    try {
+      const token = getStoredJwtToken();
+      const res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : getTenantAuthHeaders())
+        },
+        body: JSON.stringify({
+          name: name.trim(),
+          phone: trimmedPhone || null,
+          creditLimit: Math.max(0, Number(creditLimit) || 0),
+          loyaltyPointsBalance: 0
+        })
+      });
 
-    onSubmit(newCustomer);
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.id) {
+        const domain = body?.domain || 'COMMON';
+        const code = body?.errorCode || 'ERR_UNKNOWN';
+        const msg = getTranslation(
+          localeKey,
+          `errors.ERR.${domain}.${code}`,
+          getTranslation(localeKey, `errors.${code}`, getTranslation(localeKey, 'errors.ERR.COMMON.ERR_UNKNOWN'))
+        );
+        if (body?.existingCustomer?.id) {
+          setDuplicateCustomer(mapServerCustomer(body.existingCustomer));
+        }
+        setFormError(msg);
+        toast.error(msg);
+        return;
+      }
+
+      const newCustomer: CustomerData = {
+        id: String(body.id),
+        code: toLatinDigits(String(body.code || autoCustomerCode)),
+        name: String(body.name || name.trim()),
+        phone: String(body.phone || trimmedPhone),
+        normalizedPhone: String(body.normalizedPhone || (trimmedPhone ? normalizeLoyaltyPhone(trimmedPhone) : '')),
+        city: city.trim(),
+        creditLimit: Number(body.creditLimit ?? creditLimit) || 0,
+        currentBalance: Number(body.currentBalance ?? currentBalance) || 0,
+        loyaltyTier,
+        loyaltyPoints: Number(body.loyaltyPointsBalance ?? 0) || 0,
+        loyaltyMemberCode: toLatinDigits(String(body.loyaltyMemberCode || autoLoyaltyCode)),
+        loyaltyCardToken: String(body.loyaltyCardToken || '')
+      };
+
+      onSubmit(newCustomer);
+    } catch {
+      const netMsg = getTranslation(localeKey, 'errors.ERR.COMMON.ERR_NETWORK');
+      setFormError(netMsg);
+      toast.error(netMsg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -134,8 +211,8 @@ export default function NewCustomerModal({
                 <h3 className="text-base font-bold text-foreground m-0 leading-tight">
                   {isAr ? 'فتح حساب عميل جديد' : 'Register New Customer Account'}
                 </h3>
-                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
-                  {customerCode}
+                <span dir="ltr" className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary border border-primary/20 tabular-nums">
+                  {getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', autoCustomerCode)}
                 </span>
               </div>
               <p className="text-xs text-muted-foreground m-0 mt-0.5 leading-normal">
@@ -163,11 +240,41 @@ export default function NewCustomerModal({
           {/* Hidden decoy to absorb browser autofill */}
           <input type="text" style={{ position: 'absolute', opacity: 0, height: 0, width: 0, pointerEvents: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="new-password" />
           <div className="p-5 overflow-y-auto max-h-[calc(92vh-125px)] space-y-3.5">
-            {/* Error Banner */}
+            {/* Error Banner with Duplicate Customer Quick Action */}
             {formError && (
-              <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-medium">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{formError}</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-medium">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold">{formError}</div>
+                    {duplicateCustomer && (
+                      <div className="text-[11px] text-foreground/80 flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold">{duplicateCustomer.name}</span>
+                        {duplicateCustomer.code && (
+                          <span dir="ltr" className="px-1.5 py-0.5 rounded bg-muted text-foreground font-mono text-[10px]">
+                            {duplicateCustomer.code}
+                          </span>
+                        )}
+                        {duplicateCustomer.phone && (
+                          <span dir="ltr" className="text-muted-foreground font-mono">
+                            {duplicateCustomer.phone}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {duplicateCustomer && onOpenExistingCustomer && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onOpenExistingCustomer(duplicateCustomer)}
+                    className="h-8 px-3 text-xs font-bold border-primary/40 text-primary bg-background hover:bg-primary/10 shrink-0"
+                  >
+                    {getTranslation(localeKey, 'customers.openExistingProfileBtn')}
+                  </Button>
+                )}
               </div>
             )}
 
@@ -207,15 +314,17 @@ export default function NewCustomerModal({
 
                     {/* Phone Number */}
                     <div className="space-y-1">
-                      <span className="text-[11px] font-semibold text-foreground/80 block">
-                        {isAr ? 'رقم الهاتف' : 'Phone Number'} *
+                      <span className="text-[11px] font-semibold text-foreground/80 flex items-center justify-between">
+                        <span>{isAr ? 'رقم الهاتف' : 'Phone Number'}</span>
+                        <span className="text-[10px] font-normal text-muted-foreground">
+                          {getTranslation(localeKey, 'customers.phoneOptionalHint')}
+                        </span>
                       </span>
                       <div className="relative">
                         <Input
                           name="crm_dispatch_contact_seq"
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
-                          required
                           readOnly
                           onFocus={(e) => e.target.removeAttribute('readonly')}
                           autoComplete="one-time-code"
@@ -284,23 +393,26 @@ export default function NewCustomerModal({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* Customer Code */}
+                    {/* Auto-Generated Customer & Loyalty Code (Read-Only) */}
                     <div className="space-y-1 sm:col-span-2">
                       <span className="text-[11px] font-semibold text-foreground/80 flex items-center justify-between">
-                        <span>{isAr ? 'كود الحساب' : 'Customer Code'} *</span>
-                        <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-normal">
-                          {isAr ? 'معرّف فريد' : 'Auto Generated'}
+                        <span>{getTranslation(localeKey, 'common.autoCode.customerCodeLabel')}</span>
+                        <span className="text-[10px] text-primary font-semibold">
+                          {getTranslation(localeKey, 'common.autoCode.systemGenerated')}
                         </span>
                       </span>
                       <div className="relative">
                         <Input
-                          value={customerCode}
-                          onChange={(e) => setCustomerCode(e.target.value)}
-                          required
-                          autoComplete="new-password"
-                          className="font-mono font-bold tracking-wider h-9 bg-muted/40 border-border/80 text-foreground px-2.5 text-xs"
+                          value={getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', autoCustomerCode)}
+                          readOnly
+                          dir="ltr"
+                          className="font-semibold tracking-wider h-9 bg-muted/40 border-border/80 text-foreground px-2.5 text-xs cursor-default tabular-nums"
                         />
                         <Hash className="w-3.5 h-3.5 absolute end-2.5 top-2.5 text-muted-foreground pointer-events-none" />
+                      </div>
+                      <div className="text-[10px] text-muted-foreground flex items-center justify-between pt-0.5">
+                        <span>{getTranslation(localeKey, 'common.autoCode.loyaltyCodeLabel')}</span>
+                        <span dir="ltr" className="font-semibold text-foreground tabular-nums">{autoLoyaltyCode}</span>
                       </div>
                     </div>
 
@@ -404,10 +516,11 @@ export default function NewCustomerModal({
 
             <Button
               type="submit"
-              className="h-9 px-5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm flex items-center gap-2"
+              disabled={isSubmitting}
+              className="h-9 px-5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm flex items-center gap-2 disabled:opacity-60"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>{isAr ? 'حفظ وتثبيت العميل' : 'Save Customer'}</span>
+              <span>{isSubmitting ? getTranslation(localeKey, 'common.saving') : (isAr ? 'حفظ وتثبيت العميل' : 'Save Customer')}</span>
             </Button>
           </div>
         </form>

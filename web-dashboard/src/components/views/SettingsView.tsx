@@ -1,6 +1,9 @@
 import React, { useState, useRef } from 'react';
+import LoyaltyWhiteLabelBrandingPanel from '../LoyaltyWhiteLabelBrandingPanel';
+import { Switch } from '../ui/switch';
 import {
   Settings,
+  Percent,
   Building2,
   DollarSign,
   Printer,
@@ -22,6 +25,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Lock,
+  Crown,
   Sun,
   Moon,
   Monitor,
@@ -40,7 +44,7 @@ import {
   Sparkles,
   DatabaseBackup,
   ShieldCheck
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   useSettings,
   SupportedLanguage,
@@ -53,15 +57,23 @@ import {
   LoyaltySettings,
 } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
+import { PlanFeatureKey } from '../../types/subscription';
 import { formatLatinDateTime } from '../../lib/formatters';
-import { getTenantAuthHeaders } from '../../lib/api-client';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import {
+  getInstalledPrintersNative,
+  isDesktopApp,
+  testPrinterNative,
+} from '../../services/desktopBridgeService';
 import { getAuthToken } from '../../services/purchasesService';
+import ShiftAutomationSettingsCard from '../settings/ShiftAutomationSettingsCard';
 import {
   DEFAULT_LOYALTY_SETTINGS,
   getStoredLoyaltySettings,
   saveStoredLoyaltySettings,
   getStoredWarehouses,
   resetToCleanSlate,
+  SelectiveResetOptions,
   getStoredProducts,
   saveStoredProducts,
   getStoredInvoices,
@@ -82,6 +94,11 @@ import { updateTenantFeatures } from '../../services/tenantService';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { toast } from 'sonner';
+import TenantPrivacyCard from './TenantPrivacyCard';
+import BranchesManagementView from './BranchesManagementView';
+import PersonalAccountSettingsPanel from '../settings/PersonalAccountSettingsPanel';
+import { UserProfile } from '../../types/rbac';
+import { checkUserHasPermission, resolveUserPermissions } from '../../config/navigationSchema';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -242,19 +259,33 @@ function StatusBadge({
 
 // ─── Tab IDs ──────────────────────────────────────────────────────────────────
 
-type TabId = 'company_identity' | 'financial_currency' | 'pos_hardware' | 'loyalty_program' | 'active_modules' | 'backup_restore';
+type TabId = 'company_identity' | 'branches' | 'financial_currency' | 'pos_hardware' | 'loyalty_program' | 'active_modules' | 'backup_restore';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
 interface SettingsViewProps {
   lang?: 'en' | 'ar';
   warehouses?: WarehouseType[];
+  currentUser?: UserProfile | null;
+  mode?: 'personal' | 'system';
 }
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function SettingsView({ warehouses: propWarehouses }: SettingsViewProps) {
+export default function SettingsView({
+  lang: propLang,
+  warehouses: propWarehouses,
+  currentUser: propCurrentUser,
+  mode = 'system',
+}: SettingsViewProps) {
   const { settings, effectiveLanguage, isAr, updateSetting, isSaving } = useSettings();
+  const effectiveUser = propCurrentUser ?? getStoredAuthSession();
+  const isSuperUser =
+    effectiveUser?.role === 'SuperAdmin' || effectiveUser?.role === 'PlatformSuperAdmin';
+  const canManageSystemSettings =
+    isSuperUser ||
+    checkUserHasPermission(resolveUserPermissions(effectiveUser), 'system.settings.manage');
+  const isPersonalMode = mode === 'personal' || !canManageSystemSettings;
 
   const warehouses =
     propWarehouses && propWarehouses.length > 0 ? propWarehouses : getStoredWarehouses();
@@ -276,6 +307,18 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   // ── Danger zone state ─────────────────────────────────────────────────────
   const [isDangerModalOpen, setIsDangerModalOpen] = useState(false);
   const [confirmKeyword, setConfirmKeyword] = useState('');
+  const [resetOwnerPassword, setResetOwnerPassword] = useState('');
+  const [isResettingData, setIsResettingData] = useState(false);
+  const [resetErrorMsg, setResetErrorMsg] = useState('');
+  const [resetSelection, setResetSelection] = useState<SelectiveResetOptions>({
+    salesAndReturns: false,
+    purchases: false,
+    suppliers: false,
+    treasuryAndExpenses: false,
+    productsAndStock: false,
+    customersAndLoyalty: false,
+    partners: false,
+  });
 
   // ── Scale test state ──────────────────────────────────────────────────────
   const [testScaleBarcode, setTestScaleBarcode] = useState('2100105012503');
@@ -285,21 +328,34 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   // ── Feature flags & Subscription Plan ─────────────────────────────────────
+  const [installedPrinters, setInstalledPrinters] = useState<string[]>([]);
+  const [isLoadingPrinters, setIsLoadingPrinters] = useState(false);
   const { isFeatureEnabled } = useTenantFeatures();
-  const { plan: activePlan, canAccess, openUpgradeModal } = useTenantPlan();
-  const settingsLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
-  const proPillLabel = getTranslation(settingsLang, 'ui.plans.pillPro');
+  const {
+    plan: activePlan,
+    canAccess,
+    isEntitled,
+    isFeatureVisible,
+    toggleFeatureVisibility,
+    getRequiredPlan,
+    openUpgradeModal,
+  } = useTenantPlan();
+  const [togglingModuleKey, setTogglingModuleKey] = useState<string | null>(null);
+  const settingsLang: 'ar' | 'en' = propLang || (isAr ? 'ar' : 'en');
+  const proPillLabel = getTranslation(settingsLang, 'plans.tiers.Business.shortName');
+  const enterprisePillLabel = getTranslation(settingsLang, 'plans.tiers.Enterprise.shortName');
   const activePlanLabel =
     activePlan === 'Starter'
-      ? getTranslation(settingsLang, 'ui.plans.pillStarter')
+      ? getTranslation(settingsLang, 'plans.tiers.Starter.shortName')
       : activePlan === 'Enterprise'
-      ? getTranslation(settingsLang, 'ui.plans.pillEnterprise')
+      ? enterprisePillLabel
       : proPillLabel;
   // Barcode scales are enabled/available across all subscription plans and presets
   const isScaleAllowedBySuperAdmin = true;
 
-  // Auto-heal / ensure barcode scales are unlocked in active session
+  // Auto-heal / ensure barcode scales are unlocked in active session (System Admins only)
   React.useEffect(() => {
+    if (!canManageSystemSettings || isPersonalMode) return;
     try {
       const currentSession = getStoredAuthSession();
       if (currentSession) {
@@ -366,6 +422,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
+    if (!canManageSystemSettings || isPersonalMode) return;
     if (!canAccess('SelfServiceBackup')) return;
     const token = getAuthToken();
     if (!token) return;
@@ -386,30 +443,134 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
   }, [canAccess]);
 
   React.useEffect(() => {
+    if (!canManageSystemSettings || isPersonalMode) return;
     const token = typeof window !== 'undefined'
       ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
       : null;
     if (!token) return;
-    fetch('/api/loyalty/settings', {
+    let active = true;
+
+    const syncLoyaltySettingsFromServer = () => {
+      fetch('/api/loyalty/settings', {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then((remote) => {
+          if (!active) return;
+          if (remote && typeof remote.profitUnitAmount === 'number') {
+            const synced: LoyaltySettings = {
+              isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+              isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+              profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+              pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+              pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+              currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+              minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+              publicSlug: remote.publicSlug ?? undefined,
+              appDisplayName: remote.appDisplayName ?? undefined,
+              logoUrl: remote.logoUrl ?? undefined,
+              brandColorHex: remote.brandColorHex || '#2563EB',
+              welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+              requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+              installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+                ? remote.installmentPointsPolicy
+                : 'FreezeUntilPaid'
+            };
+            setLoyaltyForm(synced);
+            saveStoredLoyaltySettings(synced);
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncLoyaltySettingsFromServer();
+
+    fetch('/api/tenant/tax-settings', {
       headers: { Authorization: `Bearer ${token}` }
     })
-      .then(res => (res.ok ? res.json() : null))
-      .then((remote) => {
-        if (remote && typeof remote.profitUnitAmount === 'number') {
-          const synced: LoyaltySettings = {
-            isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
-            profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
-            pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
-            pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
-            currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
-            minRedeemablePoints: Number(remote.minRedeemablePoints) || 500
-          };
-          setLoyaltyForm(synced);
-          saveStoredLoyaltySettings(synced);
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((json) => {
+        if (!active) return;
+        const remote = json?.data ?? json;
+        if (remote && typeof remote.isTaxEnabled === 'boolean') {
+          setLocalSettings(prev => ({
+            ...prev,
+            isTaxEnabled: Boolean(remote.isTaxEnabled),
+            taxRate: Number(remote.taxRate ?? 0)
+          }));
+          updateSetting('isTaxEnabled', Boolean(remote.isTaxEnabled), { silent: true });
+          updateSetting('taxRate', Number(remote.taxRate ?? 0), { silent: true });
         }
       })
       .catch(() => {});
+
+    window.addEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    return () => {
+      active = false;
+      window.removeEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    };
   }, []);
+
+  const [isTogglingLoyalty, setIsTogglingLoyalty] = useState(false);
+
+  const handleToggleLoyaltySwitch = async (patch: { isEnabled?: boolean; isRewardsCatalogEnabled?: boolean }) => {
+    if (isTogglingLoyalty) return;
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+      : null;
+    if (!token) return;
+    const previousForm = loyaltyForm;
+    const optimisticForm: LoyaltySettings = {
+      ...loyaltyForm,
+      isLoyaltyEnabled: patch.isEnabled !== undefined ? patch.isEnabled : loyaltyForm.isLoyaltyEnabled,
+      isRewardsCatalogEnabled: patch.isRewardsCatalogEnabled !== undefined
+        ? patch.isRewardsCatalogEnabled
+        : (loyaltyForm.isRewardsCatalogEnabled ?? true),
+    };
+    setLoyaltyForm(optimisticForm);
+    saveStoredLoyaltySettings(optimisticForm);
+    setIsTogglingLoyalty(true);
+    const uiLang = effectiveLanguage === 'en' ? 'en' : 'ar';
+    try {
+      const res = await fetch('/api/loyalty/settings/toggle', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(patch)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setLoyaltyForm(previousForm);
+        saveStoredLoyaltySettings(previousForm);
+        const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
+        toast.error(getTranslation(uiLang, `errors.ERR.LOYALTY.${code}`, getTranslation(uiLang, `errors.${code}`, code)));
+        return;
+      }
+      const remote = json?.data ?? json;
+      const updated: LoyaltySettings = {
+        ...loyaltyForm,
+        isLoyaltyEnabled: remote?.isLoyaltyEnabled !== undefined ? Boolean(remote.isLoyaltyEnabled) : optimisticForm.isLoyaltyEnabled,
+        isRewardsCatalogEnabled: remote?.isRewardsCatalogEnabled !== undefined
+          ? Boolean(remote.isRewardsCatalogEnabled)
+          : optimisticForm.isRewardsCatalogEnabled,
+      };
+      setLoyaltyForm(updated);
+      saveStoredLoyaltySettings(updated);
+      await updateSetting('loyaltySettings', updated, { silent: true });
+      toast.success(getTranslation(uiLang, 'loyalty.toggle.toggleSaved'));
+    } catch {
+      setLoyaltyForm(previousForm);
+      saveStoredLoyaltySettings(previousForm);
+      toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsTogglingLoyalty(false);
+    }
+  };
 
   const handleSaveLoyaltySettings = async () => {
     if (
@@ -424,25 +585,48 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     }
 
     setIsSavingLoyalty(true);
+    const uiLang = effectiveLanguage === 'en' ? 'en' : 'ar';
     try {
-      saveStoredLoyaltySettings(loyaltyForm);
-      await updateSetting('loyaltySettings', loyaltyForm);
-
       const token = typeof window !== 'undefined'
         ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
         : null;
+
+      let savedSettings = loyaltyForm;
       if (token) {
-        await fetch('/api/loyalty/settings', {
+        const res = await fetch('/api/loyalty/settings', {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`
           },
           body: JSON.stringify(loyaltyForm)
-        }).catch(() => {});
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          const code = json?.errorCode || 'ERR_LOYALTY_SETTINGS_UPDATE_FAILED';
+          toast.error(getTranslation(uiLang, `errors.${code}`) || getTranslation(uiLang, 'ui.loyalty.invalidConfigError'));
+          return;
+        }
+        if (json && typeof json.profitUnitAmount === 'number') {
+          savedSettings = {
+            ...loyaltyForm,
+            isLoyaltyEnabled: json.isLoyaltyEnabled !== undefined ? Boolean(json.isLoyaltyEnabled) : loyaltyForm.isLoyaltyEnabled,
+            isRewardsCatalogEnabled: json.isRewardsCatalogEnabled !== undefined ? Boolean(json.isRewardsCatalogEnabled) : (loyaltyForm.isRewardsCatalogEnabled ?? true),
+            publicSlug: json.publicSlug ?? loyaltyForm.publicSlug,
+            appDisplayName: json.appDisplayName ?? loyaltyForm.appDisplayName,
+            logoUrl: json.logoUrl ?? loyaltyForm.logoUrl,
+            brandColorHex: json.brandColorHex || loyaltyForm.brandColorHex || '#2563EB',
+            welcomeBonusPoints: typeof json.welcomeBonusPoints === 'number' ? json.welcomeBonusPoints : loyaltyForm.welcomeBonusPoints
+          };
+          setLoyaltyForm(savedSettings);
+        }
       }
 
-      toast.success(getTranslation(effectiveLanguage === 'en' ? 'en' : 'ar', 'ui.loyalty.saveSuccessToast'));
+      saveStoredLoyaltySettings(savedSettings);
+      await updateSetting('loyaltySettings', savedSettings, { silent: true });
+      toast.success(getTranslation(uiLang, 'ui.loyalty.saveSuccessToast'));
+    } catch {
+      toast.error(getTranslation(uiLang, 'errors.ERR_NETWORK_ERROR'));
     } finally {
       setIsSavingLoyalty(false);
     }
@@ -450,11 +634,85 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
+  const loadInstalledPrinters = React.useCallback(async () => {
+    if (!isDesktopApp()) {
+      setInstalledPrinters([]);
+      return;
+    }
+    setIsLoadingPrinters(true);
+    try {
+      const list = await getInstalledPrintersNative();
+      setInstalledPrinters(Array.isArray(list) ? list : []);
+    } catch {
+      setInstalledPrinters([]);
+    } finally {
+      setIsLoadingPrinters(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (activeTab === 'pos_hardware') {
+      loadInstalledPrinters();
+    }
+  }, [activeTab, loadInstalledPrinters]);
+
   const handleSaveAll = async () => {
+    const prepFieldsChanged =
+      Boolean(localSettings.enablePrepSlipPrint) !== Boolean(settings.enablePrepSlipPrint) ||
+      (localSettings.prepPrinterName || '') !== (settings.prepPrinterName || '') ||
+      (localSettings.prepSlipPaperWidth || '80mm') !== (settings.prepSlipPaperWidth || '80mm');
+    const returnPolicyDays = Number(localSettings.returnPolicyDays ?? 0);
+    const returnDaysChanged = returnPolicyDays !== Number(settings.returnPolicyDays ?? 0);
+
+    if (returnDaysChanged && (!Number.isInteger(returnPolicyDays) || returnPolicyDays < 0 || returnPolicyDays > 365)) {
+      toast.error(getTranslation(settingsLang, 'invoiceSheet.settings.returnDaysInvalid'));
+      return;
+    }
+
+    if ((prepFieldsChanged || returnDaysChanged) && canManageSystemSettings && !isPersonalMode && getStoredJwtToken()) {
+      const prepRes = await fetch('/api/company/settings', {
+        method: 'PUT',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
+          prepPrinterName: (localSettings.prepPrinterName || '').trim(),
+          prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          returnPolicyDays,
+        }),
+      }).catch(() => null);
+
+      if (!prepRes || !prepRes.ok) {
+        toast.error(getTranslation(settingsLang, returnDaysChanged && !prepFieldsChanged ? 'invoiceSheet.settings.saveFailed' : 'prepSlip.saveFailed'));
+        return;
+      }
+
+      const currentSession = getStoredAuthSession();
+      if (currentSession) {
+        currentSession.features = {
+          ...(currentSession.features || {}),
+          enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
+          prepPrinterName: (localSettings.prepPrinterName || '').trim() || null,
+          prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          returnPolicyDays,
+        } as any;
+        saveStoredAuthSession(currentSession);
+        safeSet(KEYS.AUTH_SESSION, currentSession);
+      }
+      window.dispatchEvent(
+        new CustomEvent('zilox_features_updated', {
+          detail: {
+            enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
+            prepPrinterName: (localSettings.prepPrinterName || '').trim() || null,
+            prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          },
+        })
+      );
+    }
+
     // Persist all localSettings fields that differ from saved settings
     for (const key of Object.keys(localSettings) as (keyof typeof localSettings)[]) {
       if (JSON.stringify(localSettings[key]) !== JSON.stringify(settings[key])) {
-        await updateSetting(key as any, localSettings[key]);
+        await updateSetting(key as any, localSettings[key], { silent: true });
       }
     }
     window.dispatchEvent(
@@ -531,7 +789,9 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       window.dispatchEvent(new StorageEvent('storage', { key: KEYS.AUTH_SESSION }));
     }
 
-    toast.success(isAr ? 'تم تحديث إعدادات الميزان' : 'Scale settings updated');
+    toast.success(
+      getTranslation(settingsLang, 'common.saving', isAr ? 'تم اختبار الباركود بنجاح' : 'Done')
+    );
   };
 
   const handleToggleSerialModule = async (nextVal: boolean) => {
@@ -688,9 +948,165 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     updateSetting('secondaryCurrencies', updatedList);
   };
 
-  const handleExecuteCleanSlate = () => {
-    resetToCleanSlate();
-    window.location.reload();
+  const resetUiLang: 'ar' | 'en' = isAr ? 'ar' : 'en';
+
+  const effectiveResetSelection: SelectiveResetOptions = {
+    salesAndReturns: Boolean(
+      resetSelection.salesAndReturns ||
+      resetSelection.productsAndStock ||
+      resetSelection.customersAndLoyalty
+    ),
+    purchases: Boolean(
+      resetSelection.purchases ||
+      resetSelection.productsAndStock ||
+      resetSelection.suppliers
+    ),
+    suppliers: Boolean(resetSelection.suppliers),
+    treasuryAndExpenses: Boolean(resetSelection.treasuryAndExpenses),
+    productsAndStock: Boolean(resetSelection.productsAndStock),
+    customersAndLoyalty: Boolean(resetSelection.customersAndLoyalty),
+    partners: Boolean(resetSelection.partners),
+  };
+
+  const anyResetModuleSelected = Boolean(
+    effectiveResetSelection.salesAndReturns ||
+    effectiveResetSelection.purchases ||
+    effectiveResetSelection.suppliers ||
+    effectiveResetSelection.treasuryAndExpenses ||
+    effectiveResetSelection.productsAndStock ||
+    effectiveResetSelection.customersAndLoyalty ||
+    effectiveResetSelection.partners
+  );
+
+  const allResetModulesSelected = Boolean(
+    effectiveResetSelection.salesAndReturns &&
+    effectiveResetSelection.purchases &&
+    effectiveResetSelection.suppliers &&
+    effectiveResetSelection.treasuryAndExpenses &&
+    effectiveResetSelection.productsAndStock &&
+    effectiveResetSelection.customersAndLoyalty &&
+    effectiveResetSelection.partners
+  );
+
+  const handleOpenDangerModal = () => {
+    setConfirmKeyword('');
+    setResetOwnerPassword('');
+    setResetErrorMsg('');
+    setResetSelection({
+      salesAndReturns: false,
+      purchases: false,
+      suppliers: false,
+      treasuryAndExpenses: false,
+      productsAndStock: false,
+      customersAndLoyalty: false,
+      partners: false,
+    });
+    setIsDangerModalOpen(true);
+  };
+
+  const handleToggleAllResetModules = () => {
+    const nextValue = !allResetModulesSelected;
+    setResetSelection({
+      salesAndReturns: nextValue,
+      purchases: nextValue,
+      suppliers: nextValue,
+      treasuryAndExpenses: nextValue,
+      productsAndStock: nextValue,
+      customersAndLoyalty: nextValue,
+      partners: nextValue,
+    });
+    setResetErrorMsg('');
+  };
+
+  const resolveResetErrorMessage = (code?: string | null): string => {
+    if (!code) {
+      return getTranslation(resetUiLang, 'errors.ERR.SYSTEM.ERR_TENANT_RESET_FAILED');
+    }
+    return getTranslation(
+      resetUiLang,
+      `errors.ERR.SYSTEM.${code}`,
+      getTranslation(
+        resetUiLang,
+        `errors.ERR.AUTH.${code}`,
+        getTranslation(
+          resetUiLang,
+          `errors.ERR.PRIVACY.${code}`,
+          getTranslation(
+            resetUiLang,
+            `errors.ERR.SECURITY.${code}`,
+            getTranslation(resetUiLang, `errors.${code}`, code)
+          )
+        )
+      )
+    );
+  };
+
+  const handleExecuteCleanSlate = async () => {
+    if (isResettingData) return;
+    if (!anyResetModuleSelected) {
+      setResetErrorMsg(resolveResetErrorMessage('ERR_RESET_SELECTION_EMPTY'));
+      return;
+    }
+    if (!resetOwnerPassword.trim()) {
+      setResetErrorMsg(resolveResetErrorMessage('ERR_AUTH_PASSWORD_REQUIRED'));
+      return;
+    }
+    if (!getStoredJwtToken()) {
+      setResetErrorMsg(resolveResetErrorMessage('ERR_UNAUTHORIZED'));
+      return;
+    }
+
+    setIsResettingData(true);
+    setResetErrorMsg('');
+
+    try {
+      const headers = {
+        ...getTenantAuthHeaders(),
+        'Content-Type': 'application/json',
+      };
+      const res = await fetch('/api/company/reset-data', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          salesAndReturns: Boolean(effectiveResetSelection.salesAndReturns),
+          purchases: Boolean(effectiveResetSelection.purchases),
+          suppliers: Boolean(effectiveResetSelection.suppliers),
+          treasuryAndExpenses: Boolean(effectiveResetSelection.treasuryAndExpenses),
+          productsAndStock: Boolean(effectiveResetSelection.productsAndStock),
+          customersAndLoyalty: Boolean(effectiveResetSelection.customersAndLoyalty),
+          partners: Boolean(effectiveResetSelection.partners),
+          ownerPassword: resetOwnerPassword,
+        }),
+      });
+
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        const inferredCode =
+          json?.errorCode ||
+          (res.status === 401
+            ? 'ERR_UNAUTHORIZED'
+            : res.status === 403
+              ? 'ERR_FORBIDDEN_ACTION'
+              : null);
+        const baseMsg = resolveResetErrorMessage(inferredCode);
+        const step = json?.metadata?.step ? String(json.metadata.step) : `HTTP_${res.status}`;
+        const sqlState = json?.metadata?.sqlState ? String(json.metadata.sqlState) : '';
+        const table = json?.metadata?.table ? String(json.metadata.table) : '';
+        const constraint = json?.metadata?.constraint ? String(json.metadata.constraint) : '';
+        const diagParts = [step, sqlState, table, constraint].filter(Boolean);
+        setResetErrorMsg(diagParts.length > 0 ? `${baseMsg} [${diagParts.join(' | ')}]` : baseMsg);
+        return;
+      }
+
+      resetToCleanSlate(effectiveResetSelection);
+      toast.success(getTranslation(resetUiLang, 'dangerZone.resetSuccessToast'));
+      setIsDangerModalOpen(false);
+      window.location.reload();
+    } catch {
+      setResetErrorMsg(getTranslation(resetUiLang, 'errors.ERR_NETWORK_ERROR'));
+    } finally {
+      setIsResettingData(false);
+    }
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -905,6 +1321,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
     labelAr: string;
     labelEn: string;
     locked?: boolean;
+    pillLabel?: string;
     onLockedClick?: () => void;
   }[] = [
     {
@@ -914,11 +1331,18 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       labelEn: 'Identity & Invoices',
     },
     {
+      id: 'branches',
+      icon: <Building2 className="w-4 h-4" />,
+      labelAr: getTranslation('ar', 'branches.tabTitle'),
+      labelEn: getTranslation('en', 'branches.tabTitle'),
+    },
+    {
       id: 'financial_currency',
       icon: <DollarSign className="w-4 h-4" />,
       labelAr: 'المالية والعملات',
       labelEn: 'Finance & Currencies',
       locked: !canAccess('MultiCurrency'),
+      pillLabel: proPillLabel,
     },
     {
       id: 'pos_hardware',
@@ -932,15 +1356,14 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       labelAr: getTranslation('ar', 'ui.loyalty.tabTitle'),
       labelEn: getTranslation('en', 'ui.loyalty.tabTitle'),
       locked: !canAccess('LoyaltyPoints'),
-      onLockedClick: () => openUpgradeModal('Pro', 'LoyaltyPoints'),
+      pillLabel: proPillLabel,
+      onLockedClick: () => openUpgradeModal('Pro', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'LoyaltyPoints'),
     },
     {
       id: 'active_modules',
       icon: <Puzzle className="w-4 h-4" />,
       labelAr: getTranslation('ar', 'serialTracking.additionalFeaturesTab'),
       labelEn: getTranslation('en', 'serialTracking.additionalFeaturesTab'),
-      locked: !canAccess('SerialTracking'),
-      onLockedClick: () => openUpgradeModal('Pro', 'SerialTracking'),
     },
     {
       id: 'backup_restore',
@@ -948,11 +1371,22 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
       labelAr: getTranslation('ar', 'backup.tabLabel'),
       labelEn: getTranslation('en', 'backup.tabLabel'),
       locked: !canAccess('SelfServiceBackup'),
-      onLockedClick: () => openUpgradeModal('Pro', 'SelfServiceBackup'),
+      pillLabel: enterprisePillLabel,
+      onLockedClick: () => openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'SelfServiceBackup'),
     },
   ];
 
   // ── Render ─────────────────────────────────────────────────────────────────
+
+  if (isPersonalMode && effectiveUser) {
+    return (
+      <PersonalAccountSettingsPanel
+        user={effectiveUser}
+        lang={settingsLang}
+        unauthorizedSystemNotice={mode === 'system' && !canManageSystemSettings}
+      />
+    );
+  }
 
   return (
     <div className="max-w-5xl mx-auto w-full pb-24">
@@ -1033,7 +1467,7 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               {tab.locked && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-muted text-muted-foreground border border-border">
                   <Lock className="w-2.5 h-2.5" />
-                  <span>{proPillLabel}</span>
+                  <span>{tab.pillLabel || proPillLabel}</span>
                 </span>
               )}
             </button>
@@ -1169,6 +1603,23 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                   placeholder={isAr ? 'نص التذييل على الوصل...' : 'Receipt footer text...'}
                 />
               </FieldRow>
+              <FieldRow label={getTranslation(settingsLang, 'invoiceSheet.settings.returnDaysLabel')}>
+                <div className="space-y-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    step={1}
+                    inputMode="numeric"
+                    dir="ltr"
+                    disabled={!canManageSystemSettings || isPersonalMode}
+                    className={INPUT_CLS}
+                    value={String(localSettings.returnPolicyDays ?? 0)}
+                    onChange={(e) => setLocal('returnPolicyDays', e.target.value === '' ? 0 : Number(e.target.value))}
+                  />
+                  <p className="text-xs text-muted-foreground">{getTranslation(settingsLang, 'invoiceSheet.settings.returnDaysHint')}</p>
+                </div>
+              </FieldRow>
             </div>
 
             {/* Language & Theme (instant sync, not isDirty) */}
@@ -1260,6 +1711,8 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             </div>
           </SectionCard>
 
+          <TenantPrivacyCard lang={isAr ? 'ar' : 'en'} />
+
           {/* Danger Zone */}
           <div className="bg-red-50/40 dark:bg-red-950/10 rounded-xl border border-red-200/60 dark:border-red-800/30 p-5 space-y-4">
             <div className="flex items-center gap-2.5 pb-3.5 border-b border-red-200/40 dark:border-red-800/20">
@@ -1273,21 +1726,19 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             <div className="flex items-center justify-between flex-wrap gap-3">
               <div>
                 <p className="text-sm font-semibold text-red-800 dark:text-red-400">
-                  {isAr ? 'إعادة ضبط المنظومة وتصفير البيانات' : 'System Reset & Data Wipe'}
+                  {getTranslation(resetUiLang, 'dangerZone.sectionTitle')}
                 </p>
                 <p className="text-xs text-red-600/80 dark:text-red-500/80 mt-0.5">
-                  {isAr
-                    ? 'إجراء لا رجعة فيه يؤدي إلى حذف كافة الأصناف، الفواتير، والحركات.'
-                    : 'Irreversible action that wipes all products, invoices, and transactions.'}
+                  {getTranslation(resetUiLang, 'dangerZone.sectionDesc')}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => { setConfirmKeyword(''); setIsDangerModalOpen(true); }}
+                onClick={handleOpenDangerModal}
                 className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
-                <span>{isAr ? 'إعادة ضبط المنظومة بالكامل' : 'Wipe & Reset System'}</span>
+                <span>{getTranslation(resetUiLang, 'dangerZone.openModalBtn')}</span>
               </button>
             </div>
           </div>
@@ -1573,6 +2024,87 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               />
             </div>
           </SectionCard>
+
+          {/* Card — VAT / Tax Settings */}
+          <SectionCard
+            icon={<Percent className="w-4 h-4" />}
+            title={isAr ? 'إعدادات الضريبة (VAT)' : 'Tax / VAT Settings'}
+          >
+            <div className="space-y-3">
+              <SwitchRow
+                title={isAr ? 'تفعيل ضريبة القيمة المضافة على المبيعات' : 'Enable Sales Tax / VAT'}
+                description={
+                  isAr
+                    ? 'عند التفعيل يتم احتساب نسبة الضريبة المحددة تلقائياً على فواتير نقاط البيع والمبيعات'
+                    : 'When enabled, the configured tax rate is automatically applied to POS and sales invoices'
+                }
+                checked={Boolean(localSettings.isTaxEnabled)}
+                onToggle={() => {
+                  const nextEnabled = !localSettings.isTaxEnabled;
+                  const nextRate = nextEnabled && (!localSettings.taxRate || localSettings.taxRate <= 0) ? 5 : (localSettings.taxRate ?? 0);
+                  setLocal('isTaxEnabled', nextEnabled);
+                  setLocal('taxRate', nextRate);
+                }}
+                isAr={isAr}
+              />
+
+              {localSettings.isTaxEnabled && (
+                <FieldRow label={isAr ? 'نسبة الضريبة (%)' : 'Tax Rate (%)'}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    className={INPUT_CLS}
+                    value={localSettings.taxRate ?? 0}
+                    onChange={(e) => setLocal('taxRate', Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                  />
+                </FieldRow>
+              )}
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const token = typeof window !== 'undefined'
+                      ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token'))
+                      : null;
+                    const payload = {
+                      isTaxEnabled: Boolean(localSettings.isTaxEnabled),
+                      taxRate: Boolean(localSettings.isTaxEnabled) ? Number(localSettings.taxRate ?? 0) : 0
+                    };
+                    if (token) {
+                      try {
+                        const res = await fetch('/api/tenant/tax-settings', {
+                          method: 'PUT',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${token}`
+                          },
+                          body: JSON.stringify(payload)
+                        });
+                        if (!res.ok) {
+                          const errJson = await res.json().catch(() => null);
+                          const code = errJson?.errorCode;
+                          toast.error(code ? getTranslation(isAr ? 'ar' : 'en', `errors.${code}`) : (isAr ? 'تعذر حفظ إعدادات الضريبة' : 'Failed to save tax settings'));
+                          return;
+                        }
+                      } catch {
+                        toast.error(getTranslation(isAr ? 'ar' : 'en', 'errors.ERR_NETWORK_ERROR'));
+                        return;
+                      }
+                    }
+                    updateSetting('isTaxEnabled', payload.isTaxEnabled);
+                    updateSetting('taxRate', payload.taxRate);
+                    toast.success(isAr ? 'تم حفظ إعدادات الضريبة بنجاح' : 'Tax settings saved successfully');
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
+                >
+                  {isAr ? 'حفظ إعدادات الضريبة' : 'Save Tax Settings'}
+                </button>
+              </div>
+            </div>
+          </SectionCard>
         </div>
       )}
 
@@ -1639,6 +2171,100 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
             </div>
           </SectionCard>
 
+          {/* Card B2 — Optional Commercial Warehouse / Prep Slip Auto-Printing */}
+          <SectionCard
+            icon={<Printer className="w-4 h-4" />}
+            title={getTranslation(settingsLang, 'prepSlip.settingsCardTitle')}
+          >
+            <div className="space-y-4">
+              <SwitchRow
+                title={getTranslation(settingsLang, 'prepSlip.enableToggleTitle')}
+                description={getTranslation(settingsLang, 'prepSlip.enableToggleDesc')}
+                checked={Boolean(localSettings.enablePrepSlipPrint)}
+                onToggle={() => setLocal('enablePrepSlipPrint', !localSettings.enablePrepSlipPrint)}
+                isAr={isAr}
+              />
+
+              {Boolean(localSettings.enablePrepSlipPrint) && (
+                <div className="space-y-3 pt-2 border-t border-border/60">
+                  <FieldRow label={getTranslation(settingsLang, 'prepSlip.printerSelectLabel')}>
+                    <div className="flex items-center gap-2">
+                      {installedPrinters.length > 0 ? (
+                        <select
+                          className={INPUT_CLS}
+                          value={localSettings.prepPrinterName || ''}
+                          onChange={(e) => setLocal('prepPrinterName', e.target.value)}
+                        >
+                          <option value="">
+                            {getTranslation(settingsLang, 'prepSlip.printerDefaultOption')}
+                          </option>
+                          {installedPrinters.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          className={INPUT_CLS}
+                          value={localSettings.prepPrinterName || ''}
+                          onChange={(e) => setLocal('prepPrinterName', e.target.value)}
+                          placeholder={getTranslation(settingsLang, 'prepSlip.printerManualPlaceholder')}
+                        />
+                      )}
+                      {isDesktopApp() && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={loadInstalledPrinters}
+                            disabled={isLoadingPrinters}
+                            className="h-10 px-3 rounded-lg border border-border bg-background hover:bg-muted text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            {getTranslation(settingsLang, 'prepSlip.refreshPrintersBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const msg = await testPrinterNative(localSettings.prepPrinterName || undefined);
+                              if (msg.startsWith('OK')) {
+                                toast.success(msg);
+                              } else {
+                                toast.error(msg);
+                              }
+                            }}
+                            className="h-10 px-3 rounded-lg border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            {getTranslation(settingsLang, 'prepSlip.testPrintBtn')}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </FieldRow>
+
+                  <FieldRow label={getTranslation(settingsLang, 'prepSlip.paperWidthLabel')}>
+                    <div className="flex gap-2">
+                      {(['80mm', '58mm'] as const).map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => setLocal('prepSlipPaperWidth', w)}
+                          className={`flex-1 h-10 rounded-lg border text-sm font-semibold transition-all cursor-pointer ${
+                            (localSettings.prepSlipPaperWidth || '80mm') === w
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {w}
+                        </button>
+                      ))}
+                    </div>
+                  </FieldRow>
+                </div>
+              )}
+            </div>
+          </SectionCard>
+
           {/* Card C — Cash Drawer */}
           <SectionCard
             icon={<Banknote className="w-4 h-4" />}
@@ -1658,6 +2284,12 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               isAr={isAr}
             />
           </SectionCard>
+
+          {/* Card C2 — Dual-Mode Cashier Shifts & Automation */}
+          <ShiftAutomationSettingsCard
+            lang={isAr ? 'ar' : 'en'}
+            currencyCode={localSettings.baseCurrency || 'IQD'}
+          />
 
           {/* Card D — Electronic Scales */}
           <SectionCard
@@ -1890,6 +2522,74 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
 
         return (
           <div className="space-y-5">
+            {/* Master Loyalty & Rewards Status Card */}
+            <div className="rounded-2xl border border-border bg-card p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-bold text-foreground m-0">
+                        {getTranslation(uiLang, 'loyalty.toggle.headerTitle')}
+                      </h3>
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                          loyaltyForm.isLoyaltyEnabled
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                            : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                        }`}
+                      >
+                        {loyaltyForm.isLoyaltyEnabled
+                          ? getTranslation(uiLang, 'loyalty.toggle.statusEnabled')
+                          : getTranslation(uiLang, 'loyalty.toggle.statusPaused')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground m-0 mt-0.5">
+                      {getTranslation(uiLang, 'loyalty.toggle.masterDesc')}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    {getTranslation(uiLang, 'loyalty.toggle.masterLabel')}
+                  </span>
+                  <Switch
+                    checked={loyaltyForm.isLoyaltyEnabled}
+                    disabled={isTogglingLoyalty}
+                    onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isEnabled: checked })}
+                    aria-label={getTranslation(uiLang, 'loyalty.toggle.masterLabel')}
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-border/70 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-foreground m-0">
+                    {getTranslation(uiLang, 'loyalty.toggle.catalogLabel')}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground m-0 mt-0.5">
+                    {getTranslation(uiLang, 'loyalty.toggle.catalogDesc')}
+                  </p>
+                </div>
+                <Switch
+                  checked={loyaltyForm.isRewardsCatalogEnabled !== false}
+                  disabled={isTogglingLoyalty || !loyaltyForm.isLoyaltyEnabled}
+                  onCheckedChange={(checked) => void handleToggleLoyaltySwitch({ isRewardsCatalogEnabled: checked })}
+                  aria-label={getTranslation(uiLang, 'loyalty.toggle.catalogLabel')}
+                />
+              </div>
+
+              {!loyaltyForm.isLoyaltyEnabled && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{getTranslation(uiLang, 'loyalty.toggle.pausedBanner')}</span>
+                </div>
+              )}
+            </div>
+
+            <div className={!loyaltyForm.isLoyaltyEnabled ? 'opacity-60 pointer-events-none select-none transition-opacity' : 'transition-opacity'}>
             <SectionCard
               icon={<Award className="w-4 h-4" />}
               title={lTr('sectionTitle')}
@@ -1899,12 +2599,31 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
               </p>
 
               <SwitchRow
-                title={lTr('enabledLabel')}
-                description={lTr('enabledDesc')}
-                checked={loyaltyForm.isLoyaltyEnabled}
-                onToggle={() => setLoyaltyForm(prev => ({ ...prev, isLoyaltyEnabled: !prev.isLoyaltyEnabled }))}
+                title={lTr('requirePinOnPosLabel')}
+                description={lTr('requirePinOnPosDesc')}
+                checked={loyaltyForm.requirePinOnPosRedemption !== false}
+                onToggle={() => setLoyaltyForm(prev => ({ ...prev, requirePinOnPosRedemption: prev.requirePinOnPosRedemption === false }))}
                 isAr={isAr}
               />
+
+              <div className="p-3.5 rounded-xl border border-border bg-muted/30 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-foreground m-0">{lTr('installmentPointsPolicyLabel')}</p>
+                  <p className="text-[11px] text-muted-foreground m-0 mt-0.5">{lTr('installmentPointsPolicyDesc')}</p>
+                </div>
+                <select
+                  value={loyaltyForm.installmentPointsPolicy || 'FreezeUntilPaid'}
+                  onChange={(e) => setLoyaltyForm(prev => ({
+                    ...prev,
+                    installmentPointsPolicy: e.target.value as 'FreezeUntilPaid' | 'NoPoints' | 'Immediate'
+                  }))}
+                  className="h-9 px-3 rounded-lg border border-border bg-background text-xs font-semibold text-foreground"
+                >
+                  <option value="FreezeUntilPaid">{lTr('policyFreezeUntilPaid')}</option>
+                  <option value="NoPoints">{lTr('policyNoPoints')}</option>
+                  <option value="Immediate">{lTr('policyImmediate')}</option>
+                </select>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-3">
@@ -1991,6 +2710,14 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                 </p>
               </div>
 
+              {/* White-Label Customer App Branding & QR Poster */}
+              <LoyaltyWhiteLabelBrandingPanel
+                lang={uiLang}
+                storeName={settings.organizationName || 'Store'}
+                loyaltyForm={loyaltyForm}
+                onChange={setLoyaltyForm}
+              />
+
               <div className="flex justify-end pt-1">
                 <button
                   type="button"
@@ -2003,148 +2730,190 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
                 </button>
               </div>
             </SectionCard>
+            </div>
           </div>
         );
       })()}
 
-      {/* ── TAB 5: Active Modules ─────────────────────────────────────────── */}
-      {activeTab === 'active_modules' && (
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            {isAr
-              ? 'الوحدات والميزات المفعلة لهذه المنشأة وفق خطة الاشتراك.'
-              : 'Modules and features enabled for this tenant based on the subscription plan.'}
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {(
-              [
-                {
-                  key: 'enablePOS',
-                  icon: <ShoppingCart className="w-4 h-4" />,
-                  ar: 'نقطة البيع السريعة',
-                  en: 'Point of Sale (POS)',
-                  descAr: 'واجهة البيع السريع للكاشير وإدارة الطلبات',
-                  descEn: 'Fast cashier POS interface and order management',
-                },
-                {
-                  key: 'multiWarehouse',
-                  icon: <Warehouse className="w-4 h-4" />,
-                  ar: 'تعدد المستودعات والفروع',
-                  en: 'Multi-Warehouse & Branches',
-                  descAr: 'إدارة مستودعات وفروع متعددة ضمن نفس المنظومة',
-                  descEn: 'Manage multiple warehouses and branches in one system',
-                },
-                {
-                  key: 'enableInstallments',
-                  icon: <CalendarDays className="w-4 h-4" />,
-                  ar: 'الأقساط والتسهيلات',
-                  en: 'Installments & Financing',
-                  descAr: 'قبول الدفع بالتقسيط وإدارة خطط التسهيلات',
-                  descEn: 'Accept installment payments and manage financing plans',
-                },
-                {
-                  key: 'enableSerialNumbers',
-                  icon: <Hash className="w-4 h-4" />,
-                  ar: getTranslation('ar', 'serialTracking.enableModuleTitle'),
-                  en: getTranslation('en', 'serialTracking.enableModuleTitle'),
-                  descAr: getTranslation('ar', 'serialTracking.enableModuleDesc'),
-                  descEn: getTranslation('en', 'serialTracking.enableModuleDesc'),
-                  interactive: true,
-                },
-                {
-                  key: 'enableVariants',
-                  icon: <Layers className="w-4 h-4" />,
-                  ar: 'متغيرات ومقاسات الأصناف',
-                  en: 'Item Variants & Sizes',
-                  descAr: 'دعم المقاسات والألوان وكل متغيرات الأصناف',
-                  descEn: 'Support sizes, colors, and all item variant attributes',
-                },
-                {
-                  key: 'enableMultiCurrency',
-                  icon: <Coins className="w-4 h-4" />,
-                  ar: 'تعدد العملات وأسعار الصرف',
-                  en: 'Multi-Currency & Exchange Rates',
-                  descAr: 'تسجيل المعاملات بعملات متعددة مع أسعار صرف مخصصة',
-                  descEn: 'Record transactions in multiple currencies with custom rates',
-                },
-                {
-                  key: 'enableCreditLimits',
-                  icon: <CreditCard className="w-4 h-4" />,
-                  ar: 'حدود الائتمان والديون',
-                  en: 'Credit Limits & Debt Management',
-                  descAr: 'ضبط حدود الائتمان وإدارة ديون العملاء',
-                  descEn: 'Set credit limits and manage customer debt tracking',
-                },
-                {
-                  key: 'enableBarcodeScales',
-                  icon: <Scale className="w-4 h-4" />,
-                  ar: 'الموازين الإلكترونية والباركود',
-                  en: 'Electronic Scales & Barcode',
-                  descAr: 'دعم موازين الوزن والملصقات الباركودية التلقائية',
-                  descEn: 'Support weighing scales with automatic barcode label printing',
-                },
-                {
-                  key: 'enableExpiryDates',
-                  icon: <CalendarClock className="w-4 h-4" />,
-                  ar: 'تتبع تواريخ الانتهاء',
-                  en: 'Expiry Date Tracking',
-                  descAr: 'تتبع تواريخ انتهاء صلاحية المنتجات وتنبيهات الانتهاء',
-                  descEn: 'Track product expiry dates with automatic expiry alerts',
-                },
-              ] as const
-            ).map((module) => {
-              const isEnabled = isFeatureEnabled(module.key as any);
-              const isLocked = !isEnabled;
-              const isInteractiveSerial = (module as any).interactive && module.key === 'enableSerialNumbers';
-              return (
-                <div
-                  key={module.key}
-                  className="flex items-center justify-between p-4 rounded-xl border border-border bg-card shadow-sm"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                      {module.icon}
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-foreground leading-snug">
-                        {isAr ? module.ar : module.en}
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        {isAr ? module.descAr : module.descEn}
-                      </p>
-                    </div>
+      {/* ── TAB 5: Active Modules & Store Customization ──────────────────────── */}
+      {activeTab === 'active_modules' && (() => {
+        const moduleCatalog: {
+          planKey: PlanFeatureKey;
+          icon: React.ReactNode;
+        }[] = [
+          { planKey: 'Pos', icon: <ShoppingCart className="w-4 h-4" /> },
+          { planKey: 'Shifts', icon: <CalendarDays className="w-4 h-4" /> },
+          { planKey: 'CreditLimits', icon: <CreditCard className="w-4 h-4" /> },
+          { planKey: 'AutoShifts', icon: <CalendarClock className="w-4 h-4" /> },
+          { planKey: 'AiInvoiceScanner', icon: <Sparkles className="w-4 h-4" /> },
+          { planKey: 'FloorPlan2D', icon: <Warehouse className="w-4 h-4" /> },
+          { planKey: 'SerialTracking', icon: <Hash className="w-4 h-4" /> },
+          { planKey: 'MaintenanceWorkshop', icon: <Settings className="w-4 h-4" /> },
+          { planKey: 'Installments', icon: <CalendarDays className="w-4 h-4" /> },
+          { planKey: 'WhatsAppSharing', icon: <Bell className="w-4 h-4" /> },
+          { planKey: 'Quotations', icon: <Receipt className="w-4 h-4" /> },
+          { planKey: 'VolumePricingAndBundles', icon: <DollarSign className="w-4 h-4" /> },
+          { planKey: 'LoyaltyPoints', icon: <Award className="w-4 h-4" /> },
+          { planKey: 'MultiCurrency', icon: <Coins className="w-4 h-4" /> },
+          { planKey: 'MultipleBanksAndCashboxes', icon: <Banknote className="w-4 h-4" /> },
+          { planKey: 'Variants', icon: <Layers className="w-4 h-4" /> },
+          { planKey: 'ExpiryDates', icon: <CalendarClock className="w-4 h-4" /> },
+          { planKey: 'BarcodeScales', icon: <Scale className="w-4 h-4" /> },
+          { planKey: 'MultiWarehouse', icon: <Warehouse className="w-4 h-4" /> },
+          { planKey: 'WarehouseTransfers', icon: <ArrowLeftRight className="w-4 h-4" /> },
+          { planKey: 'MultiBranch', icon: <Building2 className="w-4 h-4" /> },
+          { planKey: 'PartnersAndProfitShare', icon: <DollarSign className="w-4 h-4" /> },
+          { planKey: 'SalesRepCommissions', icon: <Award className="w-4 h-4" /> },
+          { planKey: 'AuditLog', icon: <ShieldCheck className="w-4 h-4" /> },
+          { planKey: 'PurchaseOrders', icon: <Receipt className="w-4 h-4" /> },
+          { planKey: 'DispatchOrders', icon: <Warehouse className="w-4 h-4" /> },
+          { planKey: 'SelfServiceBackup', icon: <DatabaseBackup className="w-4 h-4" /> },
+        ];
+
+        const handleToggleModuleVisibility = async (planKey: PlanFeatureKey, nextVisible: boolean) => {
+          setTogglingModuleKey(planKey);
+          try {
+            const res = await toggleFeatureVisibility(planKey, nextVisible);
+            if (!res.ok) {
+              if (res.errorCode === 'ERR_PLAN_FEATURE_LOCKED') {
+                openUpgradeModal(getRequiredPlan(planKey), 'ERR_PLAN_FEATURE_LOCKED', undefined, planKey);
+              }
+              toast.error(
+                getTranslation(
+                  settingsLang,
+                  `errors.ERR.SUBSCRIPTION.${res.errorCode || 'ERR_UNKNOWN'}`,
+                  getTranslation(settingsLang, 'features.customization.saveFailed')
+                )
+              );
+              return;
+            }
+            toast.success(getTranslation(settingsLang, 'features.customization.savedPreference'));
+          } finally {
+            setTogglingModuleKey(null);
+          }
+        };
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col gap-1">
+              <h3 className="text-base font-bold text-foreground m-0">
+                {getTranslation(settingsLang, 'features.customization.sectionTitle')}
+              </h3>
+              <p className="text-sm text-muted-foreground m-0">
+                {getTranslation(settingsLang, 'features.customization.sectionSubtitle')}
+              </p>
+            </div>
+
+            {activePlan === 'Enterprise' && (
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200">
+                <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                <div className="space-y-0.5">
+                  <div className="text-sm font-bold">
+                    {getTranslation(settingsLang, 'features.customization.enterpriseBannerTitle')}
                   </div>
-                  <div className="ms-3 shrink-0 flex items-center gap-2.5">
-                    {isInteractiveSerial ? (
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={isEnabled}
-                        onClick={() => handleToggleSerialModule(!isEnabled)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                          isEnabled ? 'bg-primary' : 'bg-muted-foreground/30'
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
-                            isEnabled
-                              ? isAr
-                                ? '-translate-x-5'
-                                : 'translate-x-5'
-                              : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                    ) : (
-                      <StatusBadge enabled={isEnabled} locked={isLocked} isAr={isAr} />
-                    )}
+                  <div className="text-xs opacity-90">
+                    {getTranslation(settingsLang, 'features.customization.enterpriseBannerDesc')}
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {moduleCatalog.map((mod) => {
+                const entitled = isEntitled(mod.planKey);
+                const visible = isFeatureVisible(mod.planKey);
+                const reqPlan = getRequiredPlan(mod.planKey);
+                const tierName =
+                  reqPlan === 'Enterprise'
+                    ? getTranslation(settingsLang, 'plans.tiers.Enterprise.shortName')
+                    : reqPlan === 'Pro'
+                      ? getTranslation(settingsLang, 'plans.tiers.Business.shortName')
+                      : getTranslation(settingsLang, 'plans.tiers.Starter.shortName');
+                const isBusy = togglingModuleKey === mod.planKey;
+
+                return (
+                  <div
+                    key={mod.planKey}
+                    data-feature-key={mod.planKey}
+                    data-entitled={String(entitled)}
+                    className={`flex items-center justify-between p-4 rounded-xl border bg-card shadow-sm transition-colors ${
+                      entitled ? 'border-border' : 'border-border/60 bg-muted/20'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                          entitled
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {mod.icon}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-semibold text-foreground leading-snug m-0">
+                            {getTranslation(settingsLang, `features.items.${mod.planKey}.title`)}
+                          </p>
+                          {!entitled && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>{tierName}</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5 m-0">
+                          {getTranslation(settingsLang, `features.items.${mod.planKey}.description`)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ms-3 shrink-0 flex items-center gap-2.5">
+                      {entitled ? (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={visible}
+                          disabled={isBusy}
+                          title={getTranslation(
+                            settingsLang,
+                            visible ? 'features.customization.visibleInUi' : 'features.customization.hiddenInUi'
+                          )}
+                          onClick={() => handleToggleModuleVisibility(mod.planKey, !visible)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
+                            visible ? 'bg-primary' : 'bg-muted-foreground/30'
+                          }`}
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                              visible
+                                ? isAr
+                                  ? '-translate-x-5'
+                                  : 'translate-x-5'
+                                : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openUpgradeModal(reqPlan, 'ERR_PLAN_FEATURE_LOCKED', undefined, mod.planKey)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-colors cursor-pointer"
+                        >
+                          <Crown className="w-3.5 h-3.5" />
+                          <span>{getTranslation(settingsLang, 'plans.badges.upgrade')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ── TAB 6: Self-Service Backup & Restore ──────────────────────────── */}
       {activeTab === 'backup_restore' && (
@@ -2339,6 +3108,11 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
         </div>
       )}
 
+      {/* ── TAB 1B: Branches Management ──────────────────────────────────── */}
+      {activeTab === 'branches' && (
+        <BranchesManagementView lang={isAr ? 'ar' : 'en'} />
+      )}
+
       {/* ── isDirty Sticky Action Bar ─────────────────────────────────────── */}
       {isDirty && (
         <div className="fixed bottom-0 start-0 end-0 z-50 border-t border-border bg-card/95 backdrop-blur-sm px-6 py-3 flex items-center justify-between gap-4 shadow-lg">
@@ -2398,152 +3172,238 @@ export default function SettingsView({ warehouses: propWarehouses }: SettingsVie
           }}
         >
           <div
-            style={{
-              background: 'var(--card)',
-              borderRadius: '14px',
-              maxWidth: '480px',
-              width: '100%',
-              padding: '24px',
-              boxShadow: 'var(--shadow-elevated)',
-              border: '1px solid var(--badge-red-border)',
-            }}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-card border border-red-300/70 dark:border-red-800/60 p-6 shadow-2xl space-y-4"
           >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: '14px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div
-                  style={{
-                    width: '38px',
-                    height: '38px',
-                    borderRadius: '10px',
-                    background: 'var(--badge-red-bg)',
-                    color: 'var(--badge-red-fg)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <AlertTriangle size={20} />
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
                 </div>
-                <h3
-                  style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: 'var(--badge-red-fg)' }}
-                >
-                  {isAr ? 'تأكيد تصفير المنظومة بالكامل' : 'Confirm System Wipe'}
-                </h3>
+                <div>
+                  <h3 className="m-0 text-base font-bold text-red-700 dark:text-red-400">
+                    {getTranslation(resetUiLang, 'dangerZone.modalTitle')}
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {getTranslation(resetUiLang, 'dangerZone.modalSubtitle')}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
+                disabled={isResettingData}
                 onClick={() => setIsDangerModalOpen(false)}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--muted-foreground)',
-                  cursor: 'pointer',
-                }}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50"
               >
-                <X size={18} />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p
-              style={{
-                fontSize: '0.85rem',
-                color: 'var(--muted-foreground)',
-                lineHeight: 1.5,
-                margin: '0 0 16px',
-              }}
-            >
-              {isAr
-                ? 'تحذير أمني: هذا الإجراء سيقوم بحذف جميع الأصناف، الفواتير، الحركات المخزنية، ودفاتر الموردين فوراً ولا يمكن التراجع عنه بأي وسيلة.'
-                : 'Security Warning: This action will permanently erase all inventory items, invoices, movements, and ledgers.'}
-            </p>
-
-            <div style={{ marginBottom: '18px' }}>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '0.82rem',
-                  fontWeight: 600,
-                  color: 'var(--foreground)',
-                  marginBottom: '6px',
-                }}
-              >
-                {isAr
-                  ? 'لتأكيد الحذف النهائي، اكتب كلمة "تأكيد" في الحقل أدناه:'
-                  : 'To confirm final deletion, type "CONFIRM" below:'}
-              </label>
-              <input
-                type="text"
-                value={confirmKeyword}
-                onChange={(e) => setConfirmKeyword(e.target.value)}
-                placeholder={isAr ? 'اكتب "تأكيد"' : 'Type "CONFIRM"'}
-                style={{
-                  width: '100%',
-                  height: '40px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--background)',
-                  padding: '0 12px',
-                  fontSize: '13px',
-                  color: 'var(--foreground)',
-                  fontWeight: 600,
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-muted/60 border border-border">
+              <span className="text-xs font-semibold text-foreground">
+                {getTranslation(resetUiLang, 'dangerZone.selectModulesTitle')}
+              </span>
               <button
                 type="button"
-                onClick={() => setIsDangerModalOpen(false)}
-                style={{
-                  padding: '9px 16px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--card)',
-                  color: 'var(--foreground)',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
+                disabled={isResettingData}
+                onClick={handleToggleAllResetModules}
+                className="text-xs font-semibold text-primary hover:underline disabled:opacity-50"
               >
-                {isAr ? 'إلغاء' : 'Cancel'}
+                {allResetModulesSelected
+                  ? getTranslation(resetUiLang, 'dangerZone.clearAllBtn')
+                  : getTranslation(resetUiLang, 'dangerZone.selectAllBtn')}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {(
+                [
+                  {
+                    key: 'salesAndReturns',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.salesAndReturns.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.salesAndReturns.desc'),
+                    checked: Boolean(effectiveResetSelection.salesAndReturns),
+                    lockedByCascade: Boolean(
+                      resetSelection.productsAndStock || resetSelection.customersAndLoyalty
+                    ),
+                    cascadeHint: getTranslation(
+                      resetUiLang,
+                      'dangerZone.modules.salesAndReturns.cascadeHint'
+                    ),
+                  },
+                  {
+                    key: 'purchases',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.purchases.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.purchases.desc'),
+                    checked: Boolean(effectiveResetSelection.purchases),
+                    lockedByCascade: Boolean(
+                      resetSelection.productsAndStock || resetSelection.suppliers
+                    ),
+                    cascadeHint: getTranslation(
+                      resetUiLang,
+                      'dangerZone.modules.purchases.cascadeHint'
+                    ),
+                  },
+                  {
+                    key: 'suppliers',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.suppliers.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.suppliers.desc'),
+                    checked: Boolean(effectiveResetSelection.suppliers),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'treasuryAndExpenses',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.treasuryAndExpenses.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.treasuryAndExpenses.desc'),
+                    checked: Boolean(effectiveResetSelection.treasuryAndExpenses),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'productsAndStock',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.productsAndStock.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.productsAndStock.desc'),
+                    checked: Boolean(effectiveResetSelection.productsAndStock),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'customersAndLoyalty',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.customersAndLoyalty.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.customersAndLoyalty.desc'),
+                    checked: Boolean(effectiveResetSelection.customersAndLoyalty),
+                    lockedByCascade: false,
+                  },
+                  {
+                    key: 'partners',
+                    title: getTranslation(resetUiLang, 'dangerZone.modules.partners.title'),
+                    desc: getTranslation(resetUiLang, 'dangerZone.modules.partners.desc'),
+                    checked: Boolean(effectiveResetSelection.partners),
+                    lockedByCascade: false,
+                  },
+                ] as Array<{
+                  key: keyof SelectiveResetOptions;
+                  title: string;
+                  desc: string;
+                  checked: boolean;
+                  lockedByCascade: boolean;
+                  cascadeHint?: string;
+                }>
+              ).map((mod) => (
+                <label
+                  key={mod.key}
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border transition-colors ${
+                    mod.checked
+                      ? 'border-red-400/70 bg-red-50/60 dark:border-red-700/60 dark:bg-red-950/25'
+                      : 'border-border bg-background hover:bg-muted/40'
+                  } ${mod.lockedByCascade || isResettingData ? 'cursor-not-allowed opacity-90' : 'cursor-pointer'}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={mod.checked}
+                    disabled={mod.lockedByCascade || isResettingData}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      setResetSelection((prev) => ({
+                        ...prev,
+                        [mod.key]: nextChecked,
+                      }));
+                      setResetErrorMsg('');
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-border accent-red-600"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-foreground">{mod.title}</span>
+                      {mod.lockedByCascade && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          {mod.cascadeHint}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground m-0">
+                      {mod.desc}
+                    </p>
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              {getTranslation(resetUiLang, 'dangerZone.preservedNote')}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1.5">
+                  {getTranslation(resetUiLang, 'dangerZone.ownerPasswordLabel')}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={resetOwnerPassword}
+                  disabled={isResettingData}
+                  onChange={(e) => {
+                    setResetOwnerPassword(e.target.value);
+                    setResetErrorMsg('');
+                  }}
+                  placeholder={getTranslation(resetUiLang, 'dangerZone.ownerPasswordPlaceholder')}
+                  className={INPUT_CLS}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1.5">
+                  {getTranslation(resetUiLang, 'dangerZone.confirmKeywordLabel')}
+                </label>
+                <input
+                  type="text"
+                  value={confirmKeyword}
+                  disabled={isResettingData}
+                  onChange={(e) => {
+                    setConfirmKeyword(e.target.value);
+                    setResetErrorMsg('');
+                  }}
+                  placeholder={getTranslation(resetUiLang, 'dangerZone.confirmKeywordPlaceholder')}
+                  className={INPUT_CLS}
+                />
+              </div>
+            </div>
+
+            {resetErrorMsg && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{resetErrorMsg}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-border">
+              <button
+                type="button"
+                disabled={isResettingData}
+                onClick={() => setIsDangerModalOpen(false)}
+                className="h-9 px-4 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted transition-colors disabled:opacity-50"
+              >
+                {getTranslation(resetUiLang, 'common.cancel')}
               </button>
 
               <button
                 type="button"
                 disabled={
-                  confirmKeyword.trim() !== (isAr ? 'تأكيد' : 'CONFIRM') &&
-                  confirmKeyword.trim() !== 'تأكيد'
+                  isResettingData ||
+                  !anyResetModuleSelected ||
+                  !resetOwnerPassword.trim() ||
+                  (confirmKeyword.trim() !== 'تأكيد' && confirmKeyword.trim() !== 'CONFIRM')
                 }
                 onClick={handleExecuteCleanSlate}
-                style={{
-                  padding: '9px 18px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background:
-                    confirmKeyword.trim() === (isAr ? 'تأكيد' : 'CONFIRM') ||
-                    confirmKeyword.trim() === 'تأكيد'
-                      ? '#dc2626'
-                      : '#fca5a5',
-                  color: '#ffffff',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor:
-                    confirmKeyword.trim() === (isAr ? 'تأكيد' : 'CONFIRM') ||
-                    confirmKeyword.trim() === 'تأكيد'
-                      ? 'pointer'
-                      : 'not-allowed',
-                  transition: 'all 0.15s ease',
-                }}
+                className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-red-300 dark:disabled:bg-red-950/60 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors"
               >
-                {isAr ? 'نعم، قم بتصفير المنظومة' : 'Yes, Wipe Everything'}
+                {isResettingData && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isResettingData
+                    ? getTranslation(resetUiLang, 'dangerZone.resettingBtn')
+                    : getTranslation(resetUiLang, 'dangerZone.executeResetBtn')}
+                </span>
               </button>
             </div>
           </div>

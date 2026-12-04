@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { X, Printer, Truck, CheckCircle2, ShieldCheck, MapPin, Calendar, User, Phone, Package, FileText } from 'lucide-react';
+import { X, Printer, Truck, CheckCircle2, ShieldCheck, MapPin, Calendar, User, Phone, Package, FileText } from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { TransferRecord } from '../views/TransfersView';

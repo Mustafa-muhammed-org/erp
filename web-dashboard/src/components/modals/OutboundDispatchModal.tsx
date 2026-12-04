@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, ArrowUpFromLine, Truck, CheckCircle2 } from 'lucide-react';
+import { X, ArrowUpFromLine, Truck, CheckCircle2 } from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { localizeUnit, localizeWarehouse } from '../../lib/localeHelpers';
 import { getStoredWarehouses } from '../../services/storageService';

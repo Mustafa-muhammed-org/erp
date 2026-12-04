@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   LayoutGrid,
   Package,
-  Warehouse as WarehouseIcon,
   ArrowDownToLine,
   ArrowUpFromLine,
   Calculator,
@@ -16,8 +15,8 @@ import {
   ChevronRight,
   AlertTriangle,
   Send,
-  Boxes,
   Globe,
+  Menu,
   Plus,
   CheckCircle2,
   LogOut,
@@ -29,7 +28,6 @@ import {
   EyeOff,
   Copy,
   Check,
-  ShoppingCart,
   ArrowLeftRight,
   Truck,
   Clock,
@@ -47,11 +45,19 @@ import {
   Building2,
   TrendingUp,
   Command
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { SettingsProvider, useSettings } from './context/settings-context';
 import { getTranslation } from './lib/i18n';
 import { toLatinDigits, formatLatinNumber } from './lib/formatters';
-import { getStoredJwtToken, getTenantAuthHeaders, saveStoredJwtToken } from './lib/api-client';
+import {
+  getStoredJwtToken,
+  getTenantAuthHeaders,
+  isJwtExpiringSoon,
+  isJwtSupportSession,
+  logoutRemoteSession,
+  saveStoredJwtToken,
+  silentRefreshSession,
+} from './lib/api-client';
 import CommandPaletteModal from './components/modals/CommandPaletteModal';
 import MiniSparkline from './components/ui/MiniSparkline';
 import { parseDateSafely } from './utils/dateFormatter';
@@ -68,6 +74,7 @@ import { fetchDashboardSummary, DashboardSummaryResponse } from './services/part
 import { useTenantFeatures } from './hooks/useAuth';
 import { usePermissions } from './hooks/usePermissions';
 import { TenantPlanProvider } from './context/TenantPlanContext';
+import { ZiloxRealtimeProvider, useZiloxRealtime } from './context/ZiloxRealtimeContext';
 import { useTenantPlan } from './hooks/useTenantPlan';
 import SubscriptionUpgradeModal from './components/modals/SubscriptionUpgradeModal';
 import TransactionModal, { TransactionDetail } from './components/TransactionModal';
@@ -85,6 +92,7 @@ import EditWarehouseModal from './components/modals/EditWarehouseModal';
 import QuickExpenseModal from './components/modals/QuickExpenseModal';
 import { QuickOperationsBar } from './components/QuickOperationsBar';
 import InventoryView from './components/views/InventoryView';
+import OpeningBalanceView from './components/views/OpeningBalanceView';
 import ForbiddenView from './components/views/ForbiddenView';
 import InvoicesView from './components/views/InvoicesView';
 import SalesInvoicesView from './components/views/SalesInvoicesView';
@@ -96,7 +104,14 @@ import PricingCalculatorView from './components/views/PricingCalculatorView';
 import SelfServiceRegisterView from './components/views/SelfServiceRegisterView';
 import UsersStaffView from './components/views/UsersStaffView';
 import { UserRole, UserProfile, UserAccount, SYSTEM_ROLES_CONFIG, buildUserProfileFromAccount } from './types/rbac';
-import { getPermittedNavigation, isRouteAllowed, NAVIGATION_GROUPS } from './config/navigationSchema';
+import {
+  checkUserHasPermission,
+  getPermittedNavigation,
+  isRouteAllowed,
+  resolveNavIdFromPath,
+  resolvePathFromNavId,
+  resolveUserPermissions
+} from './config/navigationSchema';
 import InvoiceDetailsModal from './components/modals/InvoiceDetailsModal';
 import CreateInvoiceModal from './components/modals/CreateInvoiceModal';
 import WarehousesRacksView from './components/views/WarehousesRacksView';
@@ -109,6 +124,13 @@ import ReportsView from './components/views/ReportsView';
 import SettingsView from './components/views/SettingsView';
 import AuditLogView from './components/views/AuditLogView';
 import TransfersView from './components/views/TransfersView';
+import BranchesManagementView from './components/views/BranchesManagementView';
+import { BranchProvider, useBranch } from './context/BranchContext';
+import { BranchSwitcher } from './components/layout/BranchSwitcher';
+import { BranchComparisonPanel } from './components/dashboard/BranchComparisonPanel';
+import DashboardScopeBar from './components/dashboard/DashboardScopeBar';
+import KpiCard from './components/dashboard/KpiCard';
+import { MarginRing, SplitBar } from './components/dashboard/KpiVisuals';
 import PosTerminalView from './components/views/PosTerminalView';
 import ShiftsView from './components/views/ShiftsView';
 import ReturnsWarrantyView from './components/views/ReturnsWarrantyView';
@@ -124,6 +146,7 @@ import PriceListsView from './components/views/PriceListsView';
 import PurchaseReturnsView from './components/views/PurchaseReturnsView';
 import SerialTrackingView from './components/views/SerialTrackingView';
 import PublicLoyaltyCardPage from './components/views/PublicLoyaltyCardPage';
+import PublicStoreLoyaltyPortal from './components/views/PublicStoreLoyaltyPortal';
 import SaasAdminLayout, { SaasAdminTab } from './layouts/SaasAdminLayout';
 import TenantsManagementView from './components/views/superadmin/TenantsManagementView';
 import PlatformUsersView from './components/views/superadmin/PlatformUsersView';
@@ -148,7 +171,9 @@ import {
   getStoredAuthSession,
   saveStoredAuthSession,
   clearStoredAuthSession,
+  resetAllClientTenantState,
   getStoredWarehouses,
+  saveStoredWarehouses,
   createWarehouse,
   updateWarehouse,
   deleteWarehouse,
@@ -172,13 +197,16 @@ import {
   recordLocalAuditLog
 } from './services/storageService';
 import { syncWarehouseToServer, warehouseApiRef, WarehouseSyncResult } from './services/warehouseSync';
+import { syncWarehousesFromServer } from './services/purchasesService';
 import './App.css';
 
 const DATE_RANGE_OPTIONS = [
   { id: 'today', key: 'ui.dashboard.periodToday' },
   { id: 'week', key: 'ui.dashboard.periodWeek' },
   { id: 'month', key: 'ui.dashboard.periodMonth' },
-  { id: 'all', key: 'ui.dashboard.periodAll' }
+  { id: 'last_month', key: 'ui.dashboard.periodLastMonth' },
+  { id: 'year', key: 'ui.dashboard.periodYear' },
+  { id: 'custom', key: 'ui.dashboard.periodCustom' }
 ];
 
 const NAV_TITLES: Record<string, { ar: string; en: string }> = {
@@ -201,17 +229,20 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
   'Serial & Warranty Tracking': { ar: 'الأرقام التسلسلية والضمان', en: 'Serial & Warranty Tracking' },
   'Transfers & In-Transit': { ar: 'المناقلات المخزنية', en: 'Stock Transfers' },
   'Stock Counts': { ar: 'الجرد والتسويات', en: 'Audits & Adjustments' },
+  'Opening Balance': { ar: 'الرصيد الافتتاحي', en: 'Opening Balance' },
   'Warehouses & Racks': { ar: 'المستودعات والرفوف', en: 'Warehouses & Racks' },
   'Finance & Treasury': { ar: 'الصناديق والبنوك', en: 'Cash & Banks' },
   'Operational Expenses': { ar: 'المصروفات التشغيلية', en: 'Operational Expenses' },
   'Finance Vouchers': { ar: 'سندات القبض والصرف', en: 'Receipt & Payment Vouchers' },
   'Partners & Profit Sharing': { ar: 'الشركاء وتوزيع الأرباح', en: 'Partners & Profit Sharing' },
   'Reports': { ar: 'التقارير', en: 'Reports' },
+  'Branches Management': { ar: 'إدارة الفروع', en: 'Branches Management' },
   'Users & Staff': { ar: 'المستخدمون والصلاحيات', en: 'Users & Permissions' },
   'Audit Log': { ar: 'سجل التدقيق والرقابة', en: 'Audit Log' },
-  'Settings': { ar: 'الإعدادات العامة', en: 'General Settings' },
+  'Settings': { ar: 'إعدادات المنظومة', en: 'System Settings' },
+  'My Settings': { ar: 'إعدادات حسابي', en: 'My Account Settings' },
   'Delivery & Logistics': { ar: 'الشحن والتوصيل', en: 'Delivery & Logistics' },
-  'Inbound (Goods In)': { ar: 'الوارد ومذكرات الاستلام', en: 'Inbound Shipments' },
+  'Inbound (Goods In)': { ar: 'استلام البضائع الواردة', en: 'Inbound Goods Receipt' },
   'Outbound (Goods Out)': { ar: 'المنصرف وأذونات الصرف', en: 'Outbound Dispatch' },
   'Dispatch Queue': { ar: 'أوامر التجهيز والصرف', en: 'Dispatch Orders' }
 };
@@ -219,6 +250,19 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
 function getPublicCardTokenFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
   const match = window.location.pathname.match(/^\/card\/([^/?#]+)\/?$/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+function getPublicPortalSlugFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/l\/([^/?#]+)\/?$/i);
   if (match && match[1]) {
     try {
       return decodeURIComponent(match[1]);
@@ -258,16 +302,12 @@ function parseRegisterParamsFromUrl() {
 
 function DashboardApp() {
   const { effectiveLanguage, updateSetting, isAr, settings, formatMoney, currencySymbol, currencyLabel, effectiveTheme, setTheme, setLocale } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const lang: 'ar' | 'en' = effectiveLanguage === 'ar' ? 'ar' : 'en';
   const [activeNav, setActiveNav] = useState<string>(() => {
     if (typeof window !== 'undefined') {
-      const currentPath = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
-      if (currentPath !== '/' && currentPath !== '/dashboard') {
-        for (const group of NAVIGATION_GROUPS) {
-          const matchedItem = group.items.find(it => it.path.toLowerCase() === currentPath);
-          if (matchedItem) return matchedItem.id;
-        }
-      }
+      const matchedNav = resolveNavIdFromPath(window.location.pathname);
+      if (matchedNav) return matchedNav;
     }
     const session = getStoredAuthSession();
     if (session) {
@@ -283,16 +323,24 @@ function DashboardApp() {
     return resolution.wasInvalidFallback ? 'ALL' : resolution.activeWarehouseId;
   });
   const [selectedDateRangeId, setSelectedDateRangeId] = useState<string>('today');
+  const [customDateFrom, setCustomDateFrom] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [customDateTo, setCustomDateTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [searchTerm, setSearchTerm] = useState('');
   const [expensesInitialTab, setExpensesInitialTab] = useState<'VOUCHERS' | 'RECURRING'>('VOUCHERS');
   const [dueRecurringExpenses, setDueRecurringExpenses] = useState<RecurringExpenseRule[]>([]);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [localInventoryNonce, setLocalInventoryNonce] = useState(0);
   const { isFeatureEnabled } = useTenantFeatures();
-  const { plan: tenantPlan, canAccess, usage: planUsage, openUpgradeModal } = useTenantPlan();
-  const isSerialModuleEnabled = isFeatureEnabled('enableSerialNumbers') && canAccess('SerialTracking');
-  const isInstallmentsEnabled = isFeatureEnabled('enableInstallments') && canAccess('Installments');
+  const { plan: tenantPlan, canAccess, isFeatureVisible, usage: planUsage, openUpgradeModal } = useTenantPlan();
+  const { inventoryVersion, financeVersion } = useZiloxRealtime();
+  const isSerialModuleEnabled = isFeatureVisible('SerialTracking');
+  const isInstallmentsEnabled = isFeatureVisible('Installments');
 
   // Public Routes (Landing Page, Pricing Calculator, Self-Service Onboarding, Login, Digital Loyalty Wallet)
+  const [publicPortalSlug] = useState<string | null>(() => getPublicPortalSlugFromUrl());
   const [publicCardToken, setPublicCardToken] = useState<string | null>(() => getPublicCardTokenFromUrl());
   const [publicRoute, setPublicRoute] = useState<'landing' | 'login' | 'pricing' | 'register'>(() => getInitialPublicRoute());
   const [registerParams, setRegisterParams] = useState<any>(() => parseRegisterParamsFromUrl());
@@ -338,9 +386,14 @@ function DashboardApp() {
   useEffect(() => {
     const syncSession = () => {
       const fresh = getStoredAuthSession();
-      setCurrentUser(fresh);
+      setCurrentUser((prev) => {
+        if (!prev && !fresh) return prev;
+        if (prev && fresh && JSON.stringify(prev) === JSON.stringify(fresh)) return prev;
+        return fresh;
+      });
     };
     window.addEventListener('storage', syncSession);
+    window.addEventListener('zilox_auth_changed', syncSession);
     window.addEventListener('zilox_query_invalidate', syncSession);
     window.addEventListener('zilox_features_updated', syncSession);
     const syncProducts = () => {
@@ -349,6 +402,7 @@ function DashboardApp() {
     window.addEventListener('zilox_products_updated', syncProducts);
     return () => {
       window.removeEventListener('storage', syncSession);
+      window.removeEventListener('zilox_auth_changed', syncSession);
       window.removeEventListener('zilox_query_invalidate', syncSession);
       window.removeEventListener('zilox_features_updated', syncSession);
       window.removeEventListener('zilox_products_updated', syncProducts);
@@ -356,6 +410,7 @@ function DashboardApp() {
   }, []);
 
   // Guard role routes: Prevent Cashier / Storekeeper from ever getting stuck on /dashboard
+  // and redirect unauthorized direct visits to Company Settings into Personal Settings with notice.
   useEffect(() => {
     if (currentUser) {
       const safeLanding = getRoleDefaultNav(currentUser.role);
@@ -363,18 +418,35 @@ function DashboardApp() {
         setActiveNav(safeLanding);
       }
 
-      // Feature Flags Route Guard: Auto redirect if current screen's module is disabled
-      if (currentUser.features) {
-        if ((activeNav === 'Cloud POS' || activeNav === 'Shifts & Cash Drawer') && currentUser.features.enablePOS === false) {
+      const isSuperUser = currentUser.role === 'SuperAdmin' || currentUser.role === 'PlatformSuperAdmin';
+      const canManageSystemSettings =
+        isSuperUser || checkUserHasPermission(resolveUserPermissions(currentUser), 'system.settings.manage');
+
+      if (!canManageSystemSettings && activeNav === 'Settings') {
+        setActiveNav('My Settings');
+        showToast(getTranslation(lang, 'mySettings.unauthorizedSystemRedirect'));
+        return;
+      }
+
+      if (activeNav !== 'My Settings' && !isRouteAllowed(currentUser, activeNav)) {
+        setActiveNav(safeLanding);
+        return;
+      }
+
+      // Feature Flags Route Guard: Auto redirect if current screen's module is not entitled on lower tiers
+      if (tenantPlan !== 'Enterprise' && currentUser.role !== 'PlatformSuperAdmin') {
+        if ((activeNav === 'Cloud POS' || activeNav === 'Shifts & Cash Drawer') && currentUser.features?.enablePOS === false) {
           setActiveNav('Sales Invoices');
-        } else if (activeNav === 'Installments' && currentUser.features.enableInstallments === false) {
+        } else if (activeNav === 'Installments' && !canAccess('Installments')) {
           setActiveNav('Sales Invoices');
-        } else if ((activeNav === 'Transfers & In-Transit' || activeNav === 'Warehouses & Racks' || activeNav === 'Dispatch Queue') && currentUser.features.multiWarehouse === false) {
+        } else if (activeNav === 'Transfers & In-Transit' && !canAccess('WarehouseTransfers')) {
+          setActiveNav('Inventory & Items');
+        } else if (activeNav === 'Dispatch Queue' && !canAccess('DispatchOrders')) {
           setActiveNav('Inventory & Items');
         }
 
-        if (currentUser.features.enableMultiCurrency === false && settings.multiCurrencyEnabled) {
-          updateSetting('multiCurrencyEnabled', false);
+        if (!canAccess('MultiCurrency') && settings.multiCurrencyEnabled) {
+          updateSetting('multiCurrencyEnabled', false, { silent: true });
         }
       }
     }
@@ -395,30 +467,77 @@ function DashboardApp() {
   }, [currentUser]);
 
   useEffect(() => {
-    const onRequireRelogin = () => {
-      handleLogout();
+    const onRequireRelogin = (e: Event) => {
+      const code = (e as CustomEvent<{ errorCode?: string }>)?.detail?.errorCode || 'ERR_UNAUTHORIZED';
+      handleLogout(code);
     };
     window.addEventListener('zilox_require_relogin', onRequireRelogin);
     return () => window.removeEventListener('zilox_require_relogin', onRequireRelogin);
   }, []);
 
-  const handleLogout = () => {
-    clearStoredAuthSession();
-    sessionStorage.removeItem('zilox_impersonating_superadmin');
-    setImpersonatingSuperAdminProfile(null);
-    setCurrentUser(null);
-    setActiveNav('Dashboard');
-    // Flush in-memory tenant data to eliminate cross-tenant bleeding
+  useEffect(() => {
+    if (!currentUser || currentUser.isSupportSession) return;
+    const timer = window.setInterval(() => {
+      const token = getStoredJwtToken();
+      if (!token || isJwtSupportSession(token)) return;
+      if (isJwtExpiringSoon(token, 20 * 60 * 1000)) {
+        void silentRefreshSession();
+      }
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [currentUser]);
+
+  const purgeTenantLocalCaches = () => {
     setProducts([]);
     setInvoices([]);
     setTransactions([]);
     setWarehouses([]);
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('zilox_tenant_')) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+    } catch {
+      // ignore storage access issues
+    }
+  };
+
+  const handleLogout = (reasonCode?: unknown) => {
+    const code = typeof reasonCode === 'string' && reasonCode ? reasonCode : '';
+    if (!code) {
+      void logoutRemoteSession();
+    }
+    resetAllClientTenantState();
+    sessionStorage.removeItem('zilox_impersonating_superadmin_token');
+    setImpersonatingSuperAdminProfile(null);
+    setCurrentUser(null);
+    setActiveNav('Dashboard');
+    purgeTenantLocalCaches();
     setSelectedWarehouseId('ALL');
     navigateToPublic('login');
+
+    if (code) {
+      const msg =
+        (code === 'ERR_ACCOUNT_DISABLED' || code === 'ERR_ACCOUNT_INACTIVE' || code === 'ERR_TENANT_SUSPENDED'
+          ? getTranslation(lang, 'auth.errors.accountDisabled', '')
+          : '') ||
+        getTranslation(lang, `errors.ERR.AUTH.${code}`, '') ||
+        getTranslation(lang, `errors.ERR.SECURITY.${code}`, '') ||
+        getTranslation(lang, `errors.ERR.PRIVACY.${code}`, '') ||
+        getTranslation(lang, 'auth.errors.sessionRevoked', '') ||
+        getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED');
+      showToast(msg);
+      return;
+    }
+
     showToast(isAr ? 'تم تسجيل الخروج بنجاح' : 'Signed out successfully');
   };
 
-  const handleImpersonateTenant = async (tenant: Tenant) => {
+  const handleImpersonateTenant = async (tenant: Tenant, supportCode?: string): Promise<boolean> => {
     const allUsers: UserAccount[] = getAllStoredUsersMaster();
     const cleanSlug = tenant.slug.toLowerCase();
     let tenantUser = allUsers.find((u: UserAccount) => u.tenantSlug?.toLowerCase() === cleanSlug && (u.role === 'SuperAdmin' || u.role === 'BranchManager'))
@@ -456,85 +575,90 @@ function DashboardApp() {
 
       if (currentUser?.role === 'PlatformSuperAdmin') {
         sessionStorage.setItem('zilox_impersonating_superadmin', JSON.stringify(currentUser));
+        const currentAdminToken =
+          localStorage.getItem('zilox_auth_token') ||
+          localStorage.getItem('logistock_erp_jwt_token') ||
+          localStorage.getItem('token') ||
+          '';
+        if (currentAdminToken) {
+          sessionStorage.setItem('zilox_impersonating_superadmin_token', currentAdminToken);
+        }
         setImpersonatingSuperAdminProfile(currentUser);
       }
 
-      // Issue a live tenant-scoped JWT from backend when SuperAdmin impersonates
+      // Issue a live 30-minute Read-Only Support JWT from backend (Zero-Trust Consent Gate)
       try {
-        const res = await fetch(`/api/v1/auth/superadmin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
+        let res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenant.id)}/support-session`, {
           method: 'POST',
-          headers: getTenantAuthHeaders()
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({ supportCode: supportCode || '' })
         });
-        if (res.ok) {
-          const data = await res.json().catch(() => null);
-          const issuedToken = data?.token || data?.Token;
-          if (issuedToken) {
-            saveStoredJwtToken(issuedToken);
-            profile.token = issuedToken;
-          }
-          if (data?.user?.tenantId) profile.tenantId = data.user.tenantId;
+        if (res.status === 404) {
+          res = await fetch(`/api/v1/auth/superadmin/tenants/${encodeURIComponent(tenant.id)}/impersonate`, {
+            method: 'POST',
+            headers: getTenantAuthHeaders(),
+            body: JSON.stringify({ supportCode: supportCode || '' })
+          });
         }
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          const code = data?.errorCode || 'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED';
+          const translated = getTranslation(lang, `errors.ERR.PRIVACY.${code}`, '')
+            || getTranslation(lang, `errors.ERR.AUTH.${code}`, '')
+            || getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          showToast(translated);
+          return false;
+        }
+        const issuedToken = data?.token || data?.Token;
+        if (issuedToken) {
+          saveStoredJwtToken(issuedToken);
+          profile.token = issuedToken;
+        }
+        if (data?.user?.tenantId) profile.tenantId = data.user.tenantId;
+        profile.isSupportSession = true;
+        profile.supportAccessMode = data?.accessMode || 'ReadOnly';
       } catch {
-        // Fallback smoothly when backend is unreachable
+        showToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        return false;
       }
 
-      setProducts([]);
-      setInvoices([]);
-      setTransactions([]);
-      setWarehouses([]);
-
+      purgeTenantLocalCaches();
       setCurrentUser(profile);
       saveStoredAuthSession(profile);
-      // Reload isolated data for the impersonated tenant
-      setProducts(getStoredProducts());
-      setInvoices(getStoredInvoices());
-      setTransactions(getStoredTransactions());
-      setWarehouses(getStoredWarehouses());
       setActiveNav(profile.defaultRoute || 'Dashboard');
-      showToast(isAr 
-        ? `تم الدخول كعميل (Impersonation): مدير منشأة "${tenant.name}"` 
-        : `Impersonating: Admin of "${tenant.name}"`);
+      showToast(getTranslation(lang, 'superAdmin.impersonation.enteredToast').replace('{name}', tenant.name));
+      return true;
     } else {
-      showToast(isAr ? 'لا يوجد حساب مدير مسجل لهذه المنشأة' : 'No admin found for this tenant');
+      showToast(getTranslation(lang, 'superAdmin.errors.ERR_USER_NOT_FOUND'));
+      return false;
     }
   };
 
   const handleReturnToPlatformSuperAdmin = () => {
     if (impersonatingSuperAdminProfile) {
-      setProducts([]);
-      setInvoices([]);
-      setTransactions([]);
-      setWarehouses([]);
+      purgeTenantLocalCaches();
+
+      const originalToken = sessionStorage.getItem('zilox_impersonating_superadmin_token');
+      if (originalToken) {
+        saveStoredJwtToken(originalToken);
+      }
+      sessionStorage.removeItem('zilox_impersonating_superadmin_token');
+      sessionStorage.removeItem('zilox_impersonating_superadmin');
 
       setCurrentUser(impersonatingSuperAdminProfile);
       saveStoredAuthSession(impersonatingSuperAdminProfile);
-      sessionStorage.removeItem('zilox_impersonating_superadmin');
       setImpersonatingSuperAdminProfile(null);
-      // Reload isolated data for platform superadmin
-      setProducts(getStoredProducts());
-      setInvoices(getStoredInvoices());
-      setTransactions(getStoredTransactions());
-      setWarehouses(getStoredWarehouses());
       setSaasAdminTab('tenants');
-      showToast(isAr ? 'تمت العودة إلى لوحة تحكم مالك المنصة (SaaS Super Admin)' : 'Returned to Platform Super Admin');
+      showToast(getTranslation(lang, 'superAdmin.impersonation.returnedToast'));
     }
   };
 
   const handleLoginSuccess = (profile: UserProfile, account: UserAccount) => {
-    // Purge memory state immediately to guarantee zero bleeding across login sessions
-    setProducts([]);
-    setInvoices([]);
-    setTransactions([]);
-    setWarehouses([]);
+    // Purge all tenant caches immediately to guarantee zero bleeding across login sessions
+    purgeTenantLocalCaches();
 
     setCurrentUser(profile);
     saveStoredAuthSession(profile);
-
-    // Reload isolated data for the new tenant
-    setProducts(getStoredProducts());
-    setInvoices(getStoredInvoices());
-    setTransactions(getStoredTransactions());
-    setWarehouses(getStoredWarehouses());
     const assignedWh = profile.defaultWarehouseId || profile.branchId;
     if (assignedWh && assignedWh !== 'ALL' && assignedWh !== 'PLATFORM') {
       setSelectedWarehouseId(assignedWh);
@@ -552,7 +676,7 @@ function DashboardApp() {
 
   
   // Mutually Exclusive Dropdown & Popover State
-  type ActiveMenu = 'warehouse' | 'date' | 'notifications' | 'profile' | null;
+  type ActiveMenu = 'branch' | 'warehouse' | 'date' | 'notifications' | 'profile' | null;
   const [activeMenu, setActiveMenu] = useState<ActiveMenu>(null);
 
   const toggleMenu = (menu: ActiveMenu) => {
@@ -568,6 +692,7 @@ function DashboardApp() {
   const [selectedProductForModal, setSelectedProductForModal] = useState<Product | null>(null);
   const [adjustingProductForModal, setAdjustingProductForModal] = useState<Product | null>(null);
   const [selectedInvoiceForModal, setSelectedInvoiceForModal] = useState<SalesInvoice | null>(null);
+  const [editingPosInvoice, setEditingPosInvoice] = useState<SalesInvoice | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scannerInitialBarcode, setScannerInitialBarcode] = useState('');
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
@@ -593,6 +718,9 @@ function DashboardApp() {
     }
   });
 
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
+  const closeMobileNav = useCallback(() => setIsMobileNavOpen(false), []);
+
   const handleToggleSidebarCollapse = () => {
     setIsSidebarCollapsed(prev => {
       const next = !prev;
@@ -605,39 +733,23 @@ function DashboardApp() {
     });
   };
 
-  // Collapsible Sidebar Groups State (Only POS & Inventory expanded by default)
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    pos: true,
-    sales: false,
-    purchases: false,
-    warehouse: true,
-    finance: false,
-    system: false
-  });
-
-  const toggleGroup = (key: string) => {
-    setExpandedGroups(prev => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  // Auto-expand matching parent group when navigating
   useEffect(() => {
-    if (['Cloud POS', 'Shifts & Cash Drawer'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, pos: true }));
-    } else if (['Invoices & Billing', 'Sales Invoices', 'Create Invoice', 'Installments', 'Returns & Warranty', 'Customers & Loyalty', 'Sales Quotations', 'Price Lists & Promotions'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, sales: true }));
-    } else if (['Purchases & POs', 'Purchase Orders', 'Suppliers', 'Purchase Returns'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, purchases: true }));
-    } else if (['Inventory & Items', 'Transfers & In-Transit', 'Stock Counts', 'Warehouses & Racks', 'Dispatch Queue', 'Serial & Warranty Tracking'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, warehouse: true }));
-    } else if (['Finance & Treasury', 'Finance Vouchers', 'Operational Expenses', 'Partners & Profit Sharing'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, finance: true }));
-    } else if (['Reports', 'Users & Staff', 'Audit Log', 'Settings'].includes(activeNav)) {
-      setExpandedGroups(prev => ({ ...prev, system: true }));
-    }
     if (activeNav !== 'Operational Expenses') {
       setExpensesInitialTab('VOUCHERS');
     }
   }, [activeNav]);
+
+  // Keep browser URL synced with active authenticated screen so Cmd+Shift+R stays on the current page
+  useEffect(() => {
+    if (typeof window === 'undefined' || publicCardToken || !currentUser || currentUser.role === 'PlatformSuperAdmin') {
+      return;
+    }
+    const targetPath = resolvePathFromNavId(activeNav);
+    const currentPath = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    if (currentPath !== targetPath.toLowerCase()) {
+      window.history.replaceState({ nav: activeNav }, '', targetPath);
+    }
+  }, [activeNav, currentUser, publicCardToken]);
 
   // Auto-close open menu on click outside or on Escape key
   useEffect(() => {
@@ -684,16 +796,135 @@ function DashboardApp() {
   const [transactions, setTransactions] = useState<TransactionDetail[]>(() => getStoredTransactions());
   const [warehouses, setWarehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
 
-  // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated
+  // Synchronously purge branch-scoped caches when active branch changes so Branch A data never flashes in Branch B
+  const prevBranchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevBranchRef.current !== null && prevBranchRef.current !== activeBranchId) {
+      setInvoices([]);
+      setTransactions([]);
+      setWarehouses([]);
+      setDashboardSummary(null);
+      setSelectedWarehouseId('ALL');
+      clearStoredSelectedWarehouseId();
+      setProducts((prev) =>
+        prev.map((p) => ({
+          ...p,
+          currentStock: 0,
+          internalStock: 0,
+          linkedStock: 0,
+          sellableStock: 0,
+          warehouseId: '',
+          warehouseName: '',
+        }))
+      );
+    }
+    prevBranchRef.current = activeBranchId;
+  }, [activeBranchId]);
+
+  // Sync Sales Invoices from PostgreSQL backend on login and when opening Invoices view
+  useEffect(() => {
+    const token = getStoredJwtToken();
+    if (!currentUser || !token) return;
+    const canViewInvoices =
+      currentUser.role === 'SuperAdmin' ||
+      currentUser.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'sales.invoices.view');
+    if (!canViewInvoices) {
+      return;
+    }
+    if (
+      activeNav !== 'Sales Invoices' &&
+      activeNav !== 'Invoices & Billing' &&
+      activeNav !== 'Dashboard'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/invoices?limit=200', { headers: getTenantAuthHeaders() })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const mapped: SalesInvoice[] = rows.map((r: any) => {
+          const pm = String(r.paymentMethod || 'CASH').toLowerCase();
+          const ps = String(r.paymentStatus || 'PAID').toUpperCase();
+          const status: SalesInvoice['status'] =
+            ps === 'REFUNDED' || r.returnStatus === 'FULL_RETURN'
+              ? 'refunded'
+              : ps === 'CREDIT' || pm === 'credit' || pm === 'installment'
+              ? 'credit'
+              : ps === 'PENDING'
+              ? 'pending'
+              : 'paid';
+          return {
+            id: String(r.id),
+            invoiceNo: String(r.invoiceNumber || r.id),
+            customerId: r.customerId ? String(r.customerId) : undefined,
+            customerName: r.customerName || (lang === 'ar' ? 'عميل نقدي' : 'Walk-in Customer'),
+            customerPhone: r.customerPhone || undefined,
+            warehouseName: r.warehouseName || '',
+            items: Array.isArray(r.items)
+              ? r.items.map((it: any) => ({
+                  productId: String(it.productId),
+                  sku: it.sku || '',
+                  nameAr: it.productName || '',
+                  nameEn: it.productName || '',
+                  quantity: Number(it.quantity || 0),
+                  unit: 'pcs',
+                  unitPrice: Number(it.unitPrice || 0),
+                  total: Number(it.totalPrice ?? (Number(it.unitPrice || 0) * Number(it.quantity || 0))),
+                }))
+              : [],
+            itemsCount: Number(r.itemsCount || (Array.isArray(r.items) ? r.items.length : 0)),
+            subtotal: Number(r.subtotal ?? r.totalAmount ?? 0),
+            tax: Number(r.taxAmount ?? 0),
+            discount: Number(r.discountAmount ?? 0),
+            total: Number(r.totalAmount ?? 0),
+            paymentMethod: pm as SalesInvoice['paymentMethod'],
+            shiftId: r.shiftId || null,
+            sourceModule: r.source === 'StandardInvoice' ? 'STANDARD_INVOICE' : 'POS',
+            dispenseMode: r.dispenseMode || 'IN_STORE',
+            fulfillmentStatus: r.fulfillmentStatus || 'FULFILLED',
+            returnStatus: r.returnStatus || 'NONE',
+            returnedAmount: Number(r.returnedAmount || 0),
+            status,
+            date: r.createdAt || new Date().toISOString(),
+            createdBy: r.cashierName || 'System',
+          };
+        });
+        setInvoices(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setInvoices([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, activeNav, lang, financeVersion, activeBranchId]);
+
+  const isWarehouseScopedUser = Boolean(
+    currentUser && currentUser.role === 'Storekeeper' && !currentUser.allBranches
+  );
+  const canSelectAllWarehouses = warehouses.length > 1 && !isWarehouseScopedUser;
+
+  // Guard: Automatically clear and fallback if selected warehouse was deleted or deactivated,
+  // or if a single-warehouse/isolated user currently points at 'ALL'.
   useEffect(() => {
     if (selectedWarehouseId !== 'ALL') {
       const isStillActive = warehouses.some(w => w.id === selectedWarehouseId && (w as any).isActive !== false && w.status !== 'maintenance');
       if (!isStillActive) {
         clearStoredSelectedWarehouseId();
-        setSelectedWarehouseId('ALL');
+        const fallbackId = !canSelectAllWarehouses && warehouses.length > 0 ? warehouses[0].id : 'ALL';
+        setSelectedWarehouseId(fallbackId);
       }
+    } else if (!canSelectAllWarehouses && warehouses.length > 0) {
+      setSelectedWarehouseId(warehouses[0].id);
     }
-  }, [warehouses, selectedWarehouseId]);
+  }, [warehouses, selectedWarehouseId, canSelectAllWarehouses]);
 
   const [editingWarehouseId, setEditingWarehouseId] = useState<string | null>(null);
   const editingWarehouse = useMemo(() => warehouses.find(w => w.id === editingWarehouseId) || null, [warehouses, editingWarehouseId]);
@@ -707,18 +938,29 @@ function DashboardApp() {
   };
 
   // Dynamic Warehouse Filter Options including newly created warehouses
-  const warehouseFilterOptions = useMemo(() => [
-    { id: 'ALL', ar: 'جميع المستودعات والفروع', en: 'All Warehouses & Hubs' },
-    ...warehouses.map(w => ({
+  const warehouseFilterOptions = useMemo(() => {
+    const items = warehouses.map(w => ({
       id: w.id,
       ar: localizeWarehouse(w.nameAr || w.id, 'ar'),
       en: localizeWarehouse(w.nameEn || w.nameAr || w.id, 'en')
-    }))
-  ], [warehouses]);
+    }));
+    if (!canSelectAllWarehouses) {
+      return items;
+    }
+    return [
+      {
+        id: 'ALL',
+        ar: getTranslation('ar', 'branches.allAccessibleWarehouses'),
+        en: getTranslation('en', 'branches.allAccessibleWarehouses')
+      },
+      ...items
+    ];
+  }, [warehouses, canSelectAllWarehouses]);
 
   // Warehouse CRUD Handlers
   const handleCreateWarehouse = async (data: {
-    code: string;
+    code?: string;
+    type?: 'WAREHOUSE' | 'BRANCH' | 'STORE';
     nameAr: string;
     nameEn?: string;
     city: string;
@@ -728,25 +970,95 @@ function DashboardApp() {
     managerEn?: string;
     phone: string;
     capacity: number;
+    storageType?: string;
     status?: 'active' | 'maintenance';
-  }) => {
+    linkedBranchIds?: string[];
+  }): Promise<boolean> => {
+    const canManageWhStructure =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'warehouses.manage');
+    if (!canManageWhStructure) {
+      toast.error(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+      return false;
+    }
+
     if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
       openUpgradeModal(
-        tenantPlan === 'Starter' ? 'Pro' : 'Enterprise',
+        'Enterprise',
         'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
         { current: warehouses.length, max: planUsage.maxWarehouses }
       );
-      return;
+      return false;
     }
+
     try {
-      const newWh = createWarehouse(data);
-      setWarehouses(getStoredWarehouses());
+      const res = await fetch('/api/v1/warehouses', {
+        method: 'POST',
+        headers: {
+          ...getTenantAuthHeaders(),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          name: data.nameAr.trim(),
+          location: data.cityAr || data.city || null,
+          managerName: data.manager?.trim() || null,
+          contactPhone: data.phone?.trim() || null,
+          storageType: data.storageType || 'Standard',
+          type: 'WAREHOUSE',
+          totalCapacity: Number(data.capacity) || 10000,
+          linkedBranchIds: Array.isArray(data.linkedBranchIds) ? data.linkedBranchIds : undefined
+        })
+      });
+
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.id) {
+        const domain = body?.domain || 'INVENTORY';
+        const code = body?.errorCode || 'ERR_UNKNOWN';
+        const errMsg = getTranslation(
+          lang,
+          `errors.ERR.${domain}.${code}`,
+          getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')
+        );
+        toast.error(errMsg);
+        return false;
+      }
+
+      const createdWh: Warehouse = {
+        id: String(body.id),
+        code: String(body.code || ''),
+        type: 'WAREHOUSE',
+        isStoreInternal: false,
+        locationType: 'RealWarehouse',
+        linkedBranchIds: Array.isArray(body.linkedBranchIds)
+          ? body.linkedBranchIds.map(String)
+          : (Array.isArray(data.linkedBranchIds) ? data.linkedBranchIds : []),
+        nameAr: String(body.name || data.nameAr.trim()),
+        nameEn: data.nameEn?.trim() || String(body.name || data.nameAr.trim()),
+        city: data.city?.trim() || '',
+        cityAr: data.cityAr || data.city || '',
+        cityEn: data.cityEn || data.city || '',
+        manager: data.manager?.trim() || '',
+        managerEn: data.managerEn || data.manager || '',
+        phone: data.phone?.trim() || '',
+        storageType: (body.storageType as any) || (data.storageType === 'ColdStorage' ? 'ColdStorage' : 'Standard'),
+        capacity: Number(data.capacity) || 10000,
+        occupied: 0,
+        itemsCount: 0,
+        status: data.status || 'active'
+      };
+
+      const updatedList = [...warehouses, createdWh];
+      setWarehouses(updatedList);
+      saveStoredWarehouses(updatedList);
+      window.dispatchEvent(new CustomEvent('zilox_branches_mutated'));
       showToast(isAr
-        ? `تم تسجيل المستودع بنجاح: ${newWh.nameAr} (${newWh.code})`
-        : `Warehouse registered: ${newWh.nameAr} (${newWh.code})`);
-      reportWarehouseSync(await syncWarehouseToServer(newWh));
-    } catch (err: any) {
-      showToast(`${err?.message || 'Error registering warehouse'}`);
+        ? `تم تسجيل المستودع بنجاح: ${createdWh.nameAr} (${createdWh.code})`
+        : `Warehouse registered: ${createdWh.nameAr} (${createdWh.code})`);
+      return true;
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      return false;
     }
   };
 
@@ -759,6 +1071,14 @@ function DashboardApp() {
   };
 
   const handleUpdateWarehouse = async (id: string, updates: Partial<Warehouse>) => {
+    const canManageWhStructure =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'warehouses.manage');
+    if (!canManageWhStructure) {
+      toast.error(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+      return;
+    }
     try {
       const previous = warehouses.find(w => w.id === id);
       const updated = updateWarehouse(id, updates);
@@ -773,6 +1093,14 @@ function DashboardApp() {
   };
 
   const handleDeleteWarehouse = (id: string) => {
+    const canManageWhStructure =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'warehouses.manage');
+    if (!canManageWhStructure) {
+      toast.error(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_FORBIDDEN_PERMISSION_DENIED'));
+      return;
+    }
     try {
       const res = deleteWarehouse(id);
       if (res.success) {
@@ -830,14 +1158,15 @@ function DashboardApp() {
 
     fetch('/api/inventory/movements?limit=150', { headers })
       .then(res => (res.ok ? res.json() : null))
-      .then((rows: any[]) => {
-        if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+      .then((rows: any[] | null) => {
+        if (cancelled || !Array.isArray(rows)) return;
         const dbMovements: TransactionDetail[] = rows.map(r => ({
           id: String(r.movementNumber || r.id),
           movementNumber: r.movementNumber ? String(r.movementNumber) : undefined,
           sku: String(r.sku || ''),
           productName: String(r.productName || ''),
           type: (r.type as TransactionDetail['type']) || 'Inbound',
+          rawType: r.rawType ? String(r.rawType) : undefined,
           qty: Number(r.qty) || 0,
           unit: String(r.unit || 'قطعة'),
           unitCost: Number(r.unitCost) || 0,
@@ -853,24 +1182,120 @@ function DashboardApp() {
           referenceNo: r.referenceNo ? String(r.referenceNo) : undefined
         }));
 
-        setTransactions(prev => {
-          // Merge backend rows with any un-synced local movements, deduplicated by id/movementNumber, sorted newest-first
-          const byId = new Map<string, TransactionDetail>();
-          for (const item of prev) byId.set(item.id, item);
-          for (const dbItem of dbMovements) byId.set(dbItem.id, dbItem);
-          return Array.from(byId.values()).sort((a, b) => {
-            const ta = parseDateSafely(a.movementDate || a.createdAt || a.date || a.timestamp)?.getTime() || 0;
-            const tb = parseDateSafely(b.movementDate || b.createdAt || b.date || b.timestamp)?.getTime() || 0;
-            return tb - ta;
-          });
-        });
+        // Strictly replace with server rows for the active tenant (never merge stale local rows)
+        setTransactions(dbMovements.sort((a, b) => {
+          const ta = parseDateSafely(a.movementDate || a.createdAt || a.date || a.timestamp)?.getTime() || 0;
+          const tb = parseDateSafely(b.movementDate || b.createdAt || b.date || b.timestamp)?.getTime() || 0;
+          return tb - ta;
+        }));
       })
-      .catch(() => {});
+      .catch(err => {
+        console.warn('[Movements sync]', err);
+      });
+
+    const canReadProductCost =
+      currentUser?.role === 'SuperAdmin' ||
+      currentUser?.role === 'PlatformSuperAdmin' ||
+      checkUserHasPermission(resolveUserPermissions(currentUser), 'inventory.cost_price.view');
+    fetch(`/api/products${canReadProductCost ? '?includeCost=true' : ''}`, { headers })
+      .then(res => (res.ok ? res.json() : null))
+      .then((rows: any[] | null) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const mappedProducts: Product[] = rows.map(p => {
+          const resolvedStock = Number(p.totalQuantity ?? p.TotalQuantity ?? p.totalStock ?? p.currentStock ?? 0);
+          const minLevel = Number(p.minStockLevel ?? 5);
+          return {
+          id: String(p.id),
+          sku: String(p.sku || ''),
+          barcode: String(p.barcode || ''),
+          nameAr: String(p.name || ''),
+          nameEn: String(p.name || ''),
+          category: String(p.categoryName || p.category?.name || 'General'),
+          categoryEn: String(p.categoryName || p.category?.name || 'General'),
+          costPrice: Number(p.costPrice) || 0,
+          sellingPrice: Number(p.sellingPrice) || 0,
+          minSellingPrice: Number(p.minSellingPrice) || 0,
+          unit: String(p.unitOfMeasure || 'قطعة'),
+          unitEn: String(p.unitOfMeasure || 'Piece'),
+          currentStock: resolvedStock,
+          internalStock: p.internalStock !== undefined ? Number(p.internalStock) : undefined,
+          linkedStock: p.linkedStock !== undefined ? Number(p.linkedStock) : undefined,
+          sellableStock: p.sellableStock !== undefined ? Number(p.sellableStock) : undefined,
+          minStockAlert: minLevel,
+          warehouseId: String(p.warehouseId || ''),
+          warehouseName: String(p.warehouseName || ''),
+          warehouseNameEn: String(p.warehouseName || ''),
+          warehouseStocks: Array.isArray(p.warehouseStocks)
+            ? p.warehouseStocks.map((ws: any) => ({
+                warehouseId: String(ws.warehouseId || ''),
+                warehouseName: ws.warehouseName ? String(ws.warehouseName) : undefined,
+                quantity: Number(ws.quantity) || 0,
+                reservedQuantity: Number(ws.reservedQuantity) || 0,
+                availableQuantity: Number(ws.availableQuantity ?? ws.quantity) || 0,
+                shelfId: ws.shelfId ? String(ws.shelfId) : null,
+                shelfLocation: ws.shelfLocation ? String(ws.shelfLocation) : null
+              }))
+            : undefined,
+          status: (resolvedStock <= 0 ? 'out_of_stock' : resolvedStock <= minLevel ? 'low' : 'available'),
+          shelf: p.shelfLocation ? String(p.shelfLocation) : '',
+          requiresSerialNumber: Boolean(p.requiresSerialNumber),
+          warrantyMonths: Number(p.warrantyMonths) || 0,
+          updatedAt: String(p.updatedAt || new Date().toISOString().slice(0, 10)),
+        };
+        });
+        setProducts(mappedProducts);
+      })
+      .catch(err => {
+        console.warn('[Products sync]', err);
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [currentUser?.username, settings.tenantCountryCode]);
+  }, [currentUser?.username, settings.tenantCountryCode, inventoryVersion, localInventoryNonce, activeBranchId]);
+
+  // Synchronize warehouses with server UUIDs so purchases, shelves, and inventory operations reference real DB rows
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    const token = getStoredJwtToken();
+    if (!token) return;
+
+    const runSync = () => {
+      syncWarehousesFromServer()
+        .then(synced => {
+          if (cancelled || !synced) return;
+          const explicitIds = Array.isArray(currentUser.assignedWarehouseIds)
+            ? currentUser.assignedWarehouseIds.filter(Boolean).map(id => String(id).toLowerCase())
+            : [];
+          const scopedList = (!currentUser.allBranches && explicitIds.length > 0)
+            ? synced.filter(w => explicitIds.includes(w.id.toLowerCase()))
+            : synced;
+          setWarehouses(scopedList);
+          const forceSingleSelection =
+            scopedList.length <= 1 || (currentUser.role === 'Storekeeper' && !currentUser.allBranches);
+          setSelectedWarehouseId(prev => {
+            if (prev === 'ALL') {
+              return forceSingleSelection && scopedList.length > 0 ? scopedList[0].id : prev;
+            }
+            const match = scopedList.find(w => w.id === prev || w.code.toLowerCase() === prev.toLowerCase());
+            if (match) return match.id;
+            return forceSingleSelection && scopedList.length > 0 ? scopedList[0].id : 'ALL';
+          });
+        })
+        .catch(err => {
+          console.warn('[Warehouses sync]', err);
+        });
+    };
+
+    runSync();
+    window.addEventListener('zilox_branches_mutated', runSync);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('zilox_branches_mutated', runSync);
+    };
+  }, [currentUser?.username, activeBranchId]);
 
   useEffect(() => {
     saveStoredLang(lang);
@@ -982,18 +1407,111 @@ function DashboardApp() {
       : `Received & saved ${qtyToAdd} ${matchedUnit} into warehouse under (${poRef})!`);
   };
 
-  const handleCreateInvoice = (newInvoice: SalesInvoice) => {
-    // 1. Resolve authentic operator from invoice or logged in user session (strictly prevent 'Mustafa Operations' fallback)
-    const effectiveOperator = newInvoice.operator?.trim() 
-      || currentUser?.fullName?.trim() 
-      || currentUser?.username?.trim() 
+  const handleCreateInvoice = async (newInvoice: SalesInvoice): Promise<boolean> => {
+    if (!hasPermission('sales.invoices.create')) {
+      toast.error(getTranslation(lang, 'ui.salesInvoiceForm.forbiddenCreate'));
+      return false;
+    }
+
+    // 1. Resolve authentic operator from invoice or logged in user session
+    const effectiveOperator = newInvoice.operator?.trim()
+      || currentUser?.fullName?.trim()
+      || currentUser?.username?.trim()
       || (isAr ? 'أمين الصندوق' : 'Cashier');
 
     // Strictly bind Standard Sales Invoice to the current active open shift
     const liveShift = getStoredActiveShift();
     if (!liveShift || liveShift.status !== 'ACTIVE') {
-      showToast(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
-      return;
+      toast.error(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
+      return false;
+    }
+
+    const token = getStoredJwtToken();
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const isWarehouseDispatch = newInvoice.dispenseMode === 'WAREHOUSE_DISPATCH';
+    const matchedWh =
+      warehouses.find((w) => w.id === (newInvoice.targetWarehouseId || newInvoice.warehouseId)) ||
+      warehouses.find((w) => w.nameAr === newInvoice.warehouseName || w.nameEn === newInvoice.warehouseName);
+
+    const requestWarehouseId =
+      (newInvoice.warehouseId && uuidRegex.test(newInvoice.warehouseId) ? newInvoice.warehouseId : null) ||
+      (matchedWh && uuidRegex.test(matchedWh.id) ? matchedWh.id : null);
+    const requestTargetWarehouseId = isWarehouseDispatch
+      ? ((newInvoice.targetWarehouseId && uuidRegex.test(newInvoice.targetWarehouseId) ? newInvoice.targetWarehouseId : null) ||
+         requestWarehouseId)
+      : null;
+
+    let serverInvoiceId: string | null = null;
+    let serverInvoiceNo: string | null = null;
+    let serverWarehouseName: string | null = null;
+    let serverFulfillmentStatus: SalesInvoice['fulfillmentStatus'] | null = null;
+
+    if (token && requestWarehouseId) {
+      const apiPayload = {
+        branchId:
+          (newInvoice.branchId && uuidRegex.test(newInvoice.branchId) ? newInvoice.branchId : null) ||
+          (activeBranchId && activeBranchId !== 'ALL' && uuidRegex.test(activeBranchId) ? activeBranchId : null),
+        warehouseId: requestWarehouseId,
+        targetWarehouseId: requestTargetWarehouseId,
+        dispenseMode: newInvoice.dispenseMode || 'IN_STORE',
+        fulfillmentMode: isWarehouseDispatch ? 'WarehouseDispatch' : 'InStore',
+        customerId: uuidRegex.test(newInvoice.customerId || '') ? newInvoice.customerId : null,
+        customerName: newInvoice.customerName || null,
+        shiftId: newInvoice.shiftId || liveShift.id,
+        source: 'StandardInvoice',
+        cashierId: currentUser?.username || 'ADMIN',
+        cashierName: effectiveOperator,
+        paymentMethod: (newInvoice.paymentMethod || 'CASH').toUpperCase(),
+        invoiceDiscountAmount: Math.max(0, (Number(newInvoice.discount) || 0) - (Number(newInvoice.loyaltyDiscountAmount) || 0)),
+        redeemPoints: Number(newInvoice.loyaltyPointsRedeemed) || 0,
+        prepNotes: newInvoice.notes || null,
+        delivery: newInvoice.delivery || null,
+        items: (newInvoice.items || [])
+          .filter(it => uuidRegex.test(it.productId))
+          .map(it => ({
+            productId: it.productId,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+            pricingSource: it.baseUnitPrice !== undefined && it.unitPrice !== it.baseUnitPrice && !it.isQuantityTierApplied
+              ? 'manual_override'
+              : (it.isQuantityTierApplied ? 'volume_tier' : 'retail'),
+            discountType: 'NONE',
+            discountValue: 0
+          }))
+      };
+
+      try {
+        const apiRes = await fetch('/api/invoices', {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify(apiPayload)
+        });
+        const body = await apiRes.json().catch(() => null);
+        if (!apiRes.ok) {
+          const code = body?.errorCode || 'ERR_CREATE_STANDARD_INVOICE_FAILED';
+          const domainKey = body?.domain ? `errors.ERR.${body.domain}.${code}` : '';
+          const domainErr = domainKey ? getTranslation(lang, domainKey, '') : '';
+          const directErr = getTranslation(lang, `errors.${code}`, '');
+          const authErr = getTranslation(lang, `auth.errors.${code}`, '');
+          const branchErr = getTranslation(lang, `errors.ERR.BRANCH.${code}`, '');
+          const errMsg =
+            (domainErr && domainErr !== domainKey ? domainErr : '') ||
+            (directErr && directErr !== `errors.${code}` ? directErr : '') ||
+            (authErr && authErr !== `auth.errors.${code}` ? authErr : '') ||
+            (branchErr && branchErr !== `errors.ERR.BRANCH.${code}` ? branchErr : '') ||
+            body?.message ||
+            getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          toast.error(errMsg);
+          return false;
+        }
+        serverInvoiceId = body?.invoiceId ? String(body.invoiceId) : null;
+        serverInvoiceNo = body?.invoiceNumber ? String(body.invoiceNumber) : null;
+        serverWarehouseName = body?.warehouseName ? String(body.warehouseName) : null;
+        serverFulfillmentStatus = body?.fulfillmentStatus === 'PENDING_DISPATCH' ? 'PENDING_DISPATCH' : 'FULFILLED';
+      } catch {
+        toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        return false;
+      }
     }
 
     const storedBundlesForLoyalty = getStoredProductBundles();
@@ -1031,6 +1549,10 @@ function DashboardApp() {
 
     const finalizedInvoice: SalesInvoice = {
       ...newInvoice,
+      id: serverInvoiceId || newInvoice.id,
+      invoiceNo: serverInvoiceNo || newInvoice.invoiceNo,
+      warehouseName: serverWarehouseName || newInvoice.warehouseName,
+      fulfillmentStatus: serverFulfillmentStatus || newInvoice.fulfillmentStatus,
       shiftId: newInvoice.shiftId || liveShift.id,
       sourceModule: 'STANDARD_INVOICE',
       loyaltyPointsEarned: loyaltyOutcome.pointsEarned,
@@ -1082,10 +1604,11 @@ function DashboardApp() {
       });
     }
 
-    const isWarehouseDispatch = finalizedInvoice.dispenseMode === 'WAREHOUSE_DISPATCH';
+    const isWarehouseDispatchMode = finalizedInvoice.dispenseMode === 'WAREHOUSE_DISPATCH';
+    const isStockDeductedImmediately = finalizedInvoice.fulfillmentStatus !== 'PENDING_DISPATCH';
 
-    // 2. Deduct stock and generate movements ONLY for direct in-store (for warehouse dispatch, stock is deducted when keeper approves dispatch)
-    if (!isWarehouseDispatch) {
+    // 2. Deduct stock and record movements immediately whenever fulfilled (including RealWarehouse invoices)
+    if (isStockDeductedImmediately) {
       const storedBundles = getStoredProductBundles();
 
       setProducts(prevProducts => {
@@ -1109,9 +1632,26 @@ function DashboardApp() {
         return prevProducts.map(p => {
           const deductQty = deductionByProductId.get(p.id);
           if (deductQty && !p.isBundle) {
-            const newStock = Math.max(0, p.currentStock - deductQty);
+            const targetWhId = requestTargetWarehouseId || requestWarehouseId || p.warehouseId;
+            const updatedStocks = Array.isArray(p.warehouseStocks)
+              ? p.warehouseStocks
+                  .map(ws =>
+                    ws.warehouseId === targetWhId
+                      ? {
+                          ...ws,
+                          quantity: Math.max(0, ws.quantity - deductQty),
+                          availableQuantity: Math.max(0, (ws.availableQuantity ?? ws.quantity) - deductQty)
+                        }
+                      : ws
+                  )
+                  .filter(ws => ws.quantity > 0)
+              : p.warehouseStocks;
+            const newStock = Array.isArray(updatedStocks)
+              ? updatedStocks.reduce((s, ws) => s + Math.max(0, Number(ws.quantity) || 0), 0)
+              : Math.max(0, p.currentStock - deductQty);
             return {
               ...p,
+              warehouseStocks: updatedStocks,
               currentStock: newStock,
               status: newStock <= 0 ? 'out_of_stock' : newStock <= p.minStockAlert ? 'low' : 'available'
             };
@@ -1119,6 +1659,10 @@ function DashboardApp() {
           return p;
         });
       });
+
+      if (token) {
+        setLocalInventoryNonce(n => n + 1);
+      }
 
       // 3. Generate atomic Outbound Stock Movements for each item (expanding bundles into physical components + COGS)
       const newTxs: TransactionDetail[] = [];
@@ -1223,53 +1767,13 @@ function DashboardApp() {
       );
     }
 
-    // Optional background API persistence for Standard Sales Invoices bound to the active Shift
-    try {
-      const token = getStoredJwtToken();
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const matchedWh = warehouses.find(
-        w => w.nameAr === finalizedInvoice.warehouseName || w.nameEn === finalizedInvoice.warehouseName
-      );
-      if (token && matchedWh && uuidRegex.test(matchedWh.id)) {
-        fetch('/api/invoices', {
-          method: 'POST',
-          headers: getTenantAuthHeaders(),
-          body: JSON.stringify({
-            warehouseId: matchedWh.id,
-            dispenseMode: finalizedInvoice.dispenseMode || 'IN_STORE',
-            customerId: uuidRegex.test(finalizedInvoice.customerId || '') ? finalizedInvoice.customerId : null,
-            customerName: finalizedInvoice.customerName || null,
-            shiftId: finalizedInvoice.shiftId,
-            source: 'StandardInvoice',
-            treasuryAccountId: uuidRegex.test(finalizedInvoice.treasuryAccountId || '') ? finalizedInvoice.treasuryAccountId : null,
-            cashierId: currentUser?.username || 'ADMIN',
-            cashierName: effectiveOperator,
-            paymentMethod: (finalizedInvoice.paymentMethod || 'CASH').toUpperCase(),
-            invoiceDiscountAmount: Math.max(0, (Number(finalizedInvoice.discount) || 0) - (Number(finalizedInvoice.loyaltyDiscountAmount) || 0)),
-            redeemPoints: Number(finalizedInvoice.loyaltyPointsRedeemed) || 0,
-            items: (finalizedInvoice.items || [])
-              .filter(it => uuidRegex.test(it.productId))
-              .map(it => ({
-                productId: it.productId,
-                quantity: it.quantity,
-                unitPrice: it.unitPrice,
-                pricingSource: it.baseUnitPrice !== undefined && it.unitPrice !== it.baseUnitPrice && !it.isQuantityTierApplied
-                  ? 'manual_override'
-                  : (it.isQuantityTierApplied ? 'volume_tier' : 'retail'),
-                discountType: 'NONE',
-                discountValue: 0
-              }))
-          })
-        }).catch(() => {});
-      }
-    } catch {}
-
     setSelectedInvoiceForModal(finalizedInvoice);
     showToast(
-      isWarehouseDispatch
+      isWarehouseDispatchMode && finalizedInvoice.fulfillmentStatus === 'PENDING_DISPATCH'
         ? (lang === 'ar' ? `تم إصدار الفاتورة رقم ${finalizedInvoice.invoiceNo} وإرسال أمر التجهيز لطابور المستودع بنجاح!` : `Invoice ${finalizedInvoice.invoiceNo} issued & queued for warehouse dispatch!`)
-        : (lang === 'ar' ? `تم إصدار الفاتورة رقم ${finalizedInvoice.invoiceNo} وصرف البضاعة بنجاح!` : `Invoice ${finalizedInvoice.invoiceNo} issued & dispensed successfully!`)
+        : (lang === 'ar' ? `تم إصدار الفاتورة رقم ${finalizedInvoice.invoiceNo} وخصم المخزون من ${finalizedInvoice.warehouseName} بنجاح!` : `Invoice ${finalizedInvoice.invoiceNo} issued & stock deducted from ${finalizedInvoice.warehouseName}!`)
     );
+    return true;
   };
 
   const handleTransferStock = (data: {
@@ -1449,19 +1953,44 @@ function DashboardApp() {
   const localDashboardMetrics = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const periodStart = selectedDateRangeId === 'today'
-      ? startOfToday
-      : selectedDateRangeId === 'week'
-      ? new Date(startOfToday.getTime() - 6 * 86400000)
-      : selectedDateRangeId === 'month'
-      ? new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
-      : null;
+    const tomorrowStart = new Date(startOfToday.getTime() + 86400000);
+    let periodStart: Date;
+    let periodEndExclusive = tomorrowStart;
+
+    if (selectedDateRangeId === 'today') {
+      periodStart = startOfToday;
+    } else if (selectedDateRangeId === 'week') {
+      periodStart = new Date(startOfToday.getTime() - 6 * 86400000);
+    } else if (selectedDateRangeId === 'last_month') {
+      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      periodStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      periodEndExclusive = thisMonthStart;
+    } else if (selectedDateRangeId === 'year') {
+      periodStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+    } else if (selectedDateRangeId === 'custom') {
+      const parsedFrom = customDateFrom ? parseDateSafely(customDateFrom) : null;
+      const parsedTo = customDateTo ? parseDateSafely(customDateTo) : null;
+      const baseFrom = parsedFrom && !isNaN(parsedFrom.getTime())
+        ? new Date(parsedFrom.getFullYear(), parsedFrom.getMonth(), parsedFrom.getDate(), 0, 0, 0, 0)
+        : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      const baseTo = parsedTo && !isNaN(parsedTo.getTime())
+        ? new Date(parsedTo.getFullYear(), parsedTo.getMonth(), parsedTo.getDate(), 0, 0, 0, 0)
+        : startOfToday;
+      if (baseFrom <= baseTo) {
+        periodStart = baseFrom;
+        periodEndExclusive = new Date(baseTo.getTime() + 86400000);
+      } else {
+        periodStart = baseTo;
+        periodEndExclusive = new Date(baseFrom.getTime() + 86400000);
+      }
+    } else {
+      periodStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    }
 
     const inPeriod = (rawDate?: string) => {
-      if (!periodStart) return true;
-      if (!rawDate) return true;
+      if (!rawDate) return false;
       const d = parseDateSafely(rawDate);
-      return d && !isNaN(d.getTime()) ? d >= periodStart : true;
+      return Boolean(d && !isNaN(d.getTime()) && d >= periodStart && d < periodEndExclusive);
     };
 
     const selectedWarehouseObj = selectedWarehouseId === 'ALL'
@@ -1527,12 +2056,17 @@ function DashboardApp() {
       overdueAmount: instStats.overdueAmount,
       installmentsRemaining: instStats.totalRemainingAmount
     };
-  }, [invoices, products, selectedDateRangeId, selectedWarehouseId]);
+  }, [invoices, products, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo]);
 
   useEffect(() => {
     let active = true;
     if (!currentUser || activeNav !== 'Dashboard') return;
-    fetchDashboardSummary(selectedDateRangeId, selectedWarehouseId)
+    fetchDashboardSummary(
+      selectedDateRangeId,
+      selectedWarehouseId,
+      selectedDateRangeId === 'custom' ? { from: customDateFrom, to: customDateTo } : undefined,
+      !isAllBranchesMode && activeBranchId ? activeBranchId : undefined
+    )
       .then(data => {
         if (active) setDashboardSummary(data);
       })
@@ -1542,7 +2076,7 @@ function DashboardApp() {
     return () => {
       active = false;
     };
-  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, invoices.length, transactions.length]);
+  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, invoices.length, transactions.length, financeVersion, inventoryVersion, activeBranchId, isAllBranchesMode]);
 
   // Dynamic Shipments & Logistics counters
   const shipmentStats = useMemo(() => {
@@ -1686,6 +2220,11 @@ function DashboardApp() {
     showToast(isAr ? `تم اعتماد تسوية ${reconciledItems.length} صنف بنجاح وتحديث الأرصدة والقيود في النظام!` : `Successfully reconciled ${reconciledItems.length} items & updated stock!`);
   };
 
+  // Public White-Label Store Loyalty Portal Route (/l/[slug]) — Strictly Standalone & Anonymous
+  if (publicPortalSlug) {
+    return <PublicStoreLoyaltyPortal slug={publicPortalSlug} />;
+  }
+
   // Public Mobile-First Customer Loyalty Wallet Route (/card/[token]) — Strictly Standalone & Anonymous
   if (publicCardToken) {
     return (
@@ -1790,44 +2329,25 @@ function DashboardApp() {
 
   return (
     <div className={`logistock-app ${lang === 'ar' ? 'rtl-layout' : ''}`}>
-      {/* Impersonation Banner */}
+      {/* Persistent Amber Impersonation Banner */}
       {impersonatingSuperAdminProfile && (
-        <div 
-          style={{
-            gridColumn: '1 / -1',
-            backgroundColor: '#0284c7',
-            color: '#ffffff',
-            padding: '0.5rem 1.5rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '0.85rem',
-            fontWeight: 700,
-            zIndex: 9999
-          }}
+        <div
+          role="status"
+          className="col-span-full bg-amber-400 dark:bg-amber-500 text-amber-950 border-b border-amber-500 px-5 py-2.5 flex items-center justify-between gap-3 text-xs font-bold z-[9999]"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span>{isAr ? 'وضع الدخول كعميل لتقديم الدعم الفني (Impersonation Mode):' : 'Impersonation Mode (Tech Support):'}</span>
-            <span style={{ backgroundColor: 'rgba(0,0,0,0.25)', padding: '2px 8px', borderRadius: '4px' }}>
-              {currentUser.tenantName || currentUser.tenantSlug || 'مؤسسة مصطفى'} (@{currentUser.tenantSlug || 'm'})
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">{getTranslation(lang, 'superAdmin.impersonation.bannerTitle')}</span>
+            <span className="px-2 py-0.5 rounded-md bg-amber-950/15 text-amber-950 font-extrabold shrink-0" dir="ltr">
+              {currentUser.tenantName || currentUser.tenantSlug} (@{currentUser.tenantSlug})
             </span>
           </div>
 
           <button
             type="button"
             onClick={handleReturnToPlatformSuperAdmin}
-            style={{
-              backgroundColor: '#ffffff',
-              color: '#0369a1',
-              border: 'none',
-              borderRadius: '6px',
-              padding: '0.35rem 0.85rem',
-              fontSize: '0.8rem',
-              fontWeight: 800,
-              cursor: 'pointer'
-            }}
+            className="px-3 py-1 rounded-lg bg-amber-950 text-amber-50 hover:bg-amber-900 text-xs font-bold transition-colors cursor-pointer shrink-0"
           >
-            {isAr ? '← إنهاء الجلسة والعودة للوحة المالك' : '← Exit to SaaS Super Admin'}
+            {getTranslation(lang, 'superAdmin.impersonation.returnBtn')}
           </button>
         </div>
       )}
@@ -1840,24 +2360,32 @@ function DashboardApp() {
         </div>
       )}
 
-      {/* Global Unified Topbar Header - Executive SaaS Command Bar & Controls */}
-      <header className="topbar bg-card text-foreground border-border">
-        {/* Brand Section */}
-        <div
-          className="topbar-brand"
-          onClick={() => setActiveNav('Dashboard')}
-          style={{ cursor: 'pointer' }}
-          title={getTranslation(lang, 'ui.header.backToDashboard')}
-        >
-          <div className="brand-cube-icon">
-            <Boxes size={20} strokeWidth={1.9} className="cube-svg" />
-          </div>
-          <span className="brand-name">
-            {currentUser?.tenantName?.trim() || getTranslation(lang, 'ui.brand.name')}
-          </span>
-        </div>
+      {/* App shell: brand-gradient icon rail + module panel, then header and content (Inbex layout) */}
+      <div className="app-shell">
+        <AppSidebar
+          activeNav={activeNav}
+          setActiveNav={setActiveNav}
+          currentUser={currentUser}
+          lang={lang}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebarCollapse}
+          isMobileOpen={isMobileNavOpen}
+          onMobileClose={closeMobileNav}
+        />
 
-        <div className="topbar-divider" />
+        <div className="app-column">
+      {/* Global Unified Topbar Header - Executive SaaS Command Bar & Controls */}
+      <header className="topbar text-foreground">
+        <button
+          type="button"
+          className="topbar-menu-btn"
+          onClick={() => setIsMobileNavOpen(true)}
+          aria-label={getTranslation(lang, 'ui.header.openNavigation')}
+          aria-expanded={isMobileNavOpen}
+          aria-controls="app-sidebar"
+        >
+          <Menu size={18} />
+        </button>
 
         <div className="topbar-title-block">
           <h1 className="page-title">
@@ -1865,49 +2393,32 @@ function DashboardApp() {
               ? getTranslation(lang, 'ui.header.dashboardTitle')
               : (NAV_TITLES[activeNav] ? (isAr ? NAV_TITLES[activeNav].ar : NAV_TITLES[activeNav].en) : activeNav)}
           </h1>
-          <p className="page-subtitle">
-            {getTranslation(lang, 'ui.header.dashboardSubtitle')}
-          </p>
         </div>
 
           <div className="topbar-center">
-            {/* Interactive Warehouse Dropdown */}
-            <div className="dropdown-container">
-              <div
-                className="dropdown-pill"
-                onClick={() => toggleMenu('warehouse')}
-              >
-                <span className="truncate max-w-[160px]">
-                  {selectedWarehouseId === 'ALL'
-                    ? getTranslation(lang, 'ui.header.warehouseAll')
-                    : <span dir="auto">{localizeWarehouse(warehouses.find(w => w.id === selectedWarehouseId)?.nameAr || selectedWarehouseId, lang)}</span>}
-                </span>
-                <ChevronDown size={14} className="chevron-muted shrink-0" />
-              </div>
-
-              {activeMenu === 'warehouse' && (
-                <div className="dropdown-menu-floating glass-panel fade-in">
-                  {warehouseFilterOptions.map((wh) => (
-                    <div
-                      key={wh.id}
-                      className={`dropdown-menu-item ${selectedWarehouseId === wh.id ? 'selected' : ''}`}
-                      onClick={() => {
-                        setSelectedWarehouseId(wh.id);
-                        saveStoredSelectedWarehouseId(wh.id);
-                        closeMenu();
-                        showToast(
-                          `${getTranslation(lang, 'ui.header.filteredBy')}: ${
-                            wh.id === 'ALL' ? getTranslation(lang, 'ui.header.warehouseAll') : wh.ar
-                          }`
-                        );
-                      }}
-                    >
-                      {wh.id === 'ALL' ? getTranslation(lang, 'ui.header.warehouseAll') : <span dir="auto">{wh.ar}</span>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            {/* Global Multi-Branch Switcher (Static assigned warehouse badge for single-scope Storekeepers) */}
+            <BranchSwitcher
+              lang={lang}
+              isOpen={activeMenu === 'branch'}
+              onToggle={() => toggleMenu('branch')}
+              onSelectBranch={(_branchId, label) => {
+                closeMenu();
+                showToast(`${getTranslation(lang, 'header.switchedBranchToast')}: ${label}`);
+              }}
+              canManageBranches={currentUser.role === 'SuperAdmin' || (currentUser.permissions || []).includes('system.settings.manage')}
+              onOpenBranchesSettings={() => {
+                closeMenu();
+                setActiveNav('Branches Management');
+              }}
+              assignedWarehouseLabel={
+                (warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0])
+                  ? (isAr
+                      ? (warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0]).nameAr
+                      : ((warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0]).nameEn ||
+                          (warehouses.find(w => w.id === selectedWarehouseId) || warehouses[0]).nameAr))
+                  : currentUser.branchName
+              }
+            />
 
             {/* Executive Cmd+K Command Bar Trigger */}
             <button
@@ -2055,21 +2566,10 @@ function DashboardApp() {
           </div>
         </header>
 
-        {/* Workspace Area: Collapsible Sidebar + Scrollable Main Content */}
+        {/* Scrollable Main Content */}
         <div className="app-workspace">
-          <AppSidebar
-            activeNav={activeNav}
-            setActiveNav={setActiveNav}
-            currentUser={currentUser}
-            lang={lang}
-            expandedGroups={expandedGroups}
-            onToggleGroup={toggleGroup}
-            isCollapsed={isSidebarCollapsed}
-            onToggleCollapse={handleToggleSidebarCollapse}
-          />
-
           {/* Main Content Viewport */}
-          <main className="main-content">
+          <main className="main-content view-soft-zoom" key={activeNav}>
             {/* Dynamic Route Guard: Strict RBAC Permission Check */}
         {!isRouteAllowed(currentUser, activeNav) ? (
           <ForbiddenView
@@ -2102,78 +2602,8 @@ function DashboardApp() {
               const activePeriodLabel = getTranslation(lang, activePeriodOpt.key);
 
               return (
-          <div className="dashboard-tab-content fade-in space-y-5">
-            {/* Global Dashboard Period & Warehouse Filter Header */}
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border rounded-2xl px-4 py-3"
-              style={{ boxShadow: 'var(--shadow-card)' }}
-            >
-              {/* Segmented Period Filter (Today / Week / Month / All) */}
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-muted border border-border">
-                {DATE_RANGE_OPTIONS.map((opt) => {
-                  const isActive = selectedDateRangeId === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setSelectedDateRangeId(opt.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer border-0 ${
-                        isActive
-                          ? 'bg-card text-foreground font-bold shadow-xs'
-                          : 'bg-transparent text-muted-foreground hover:text-foreground font-medium'
-                      }`}
-                    >
-                      {getTranslation(lang, opt.key)}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Warehouse Filter */}
-              <div className="flex items-center gap-2">
-                <WarehouseIcon size={15} className="text-muted-foreground shrink-0" />
-                <select
-                  value={selectedWarehouseId}
-                  onChange={(e) => {
-                    setSelectedWarehouseId(e.target.value);
-                    saveStoredSelectedWarehouseId(e.target.value);
-                  }}
-                  className="h-9 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground focus:outline-none focus:border-primary cursor-pointer"
-                >
-                  {warehouseFilterOptions.map((wh) => (
-                    <option key={wh.id} value={wh.id}>
-                      {wh.id === 'ALL' ? getTranslation(lang, 'ui.header.warehouseAll') : (isAr ? wh.ar : wh.en)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Dashboard Quick Operations Bar */}
-            <QuickOperationsBar
-              onPos={() => setActiveNav('Cloud POS')}
-              onInboundReceipt={() => setActiveNav('Purchases & POs')}
-              onNewProduct={() => {
-                setAddProductModalMode('new_product');
-                setIsAddProductOpen(true);
-              }}
-              onQuickExpense={() => setIsQuickExpenseOpen(true)}
-              onTransfer={() => {
-                if (!canAccess('WarehouseTransfers')) {
-                  openUpgradeModal('Pro', 'WarehouseTransfers');
-                  return;
-                }
-                setIsTransferModalOpen(true);
-              }}
-              onSerialLookup={isSerialModuleEnabled ? () => {
-                setSerialLookupQuery('');
-                setActiveNav('Serial & Warranty Tracking');
-              } : undefined}
-              isAr={isAr}
-              lang={lang}
-            />
-
-            {/* Operational & System Alerts (Due Recurring Fixed Bills) */}
+          <div className="dashboard-tab-content space-y-6">
+            {/* Operational & System Alerts (Due Recurring Fixed Bills) — only rendered when something is due */}
             <DashboardSystemAlertsPanel
               lang={lang}
               dueRecurringExpenses={dueRecurringExpenses}
@@ -2184,110 +2614,115 @@ function DashboardApp() {
               }}
             />
 
-            {/* Row 1: Executive Business KPI Cards (Full Localized Numbers) */}
-            <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewProfits ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}>
-              {/* KPI 1: Period Sales */}
-              <div
-                className="kpi-card clickable"
+            {/* Greeting, then the period and warehouse that scope every figure below */}
+            <DashboardScopeBar
+              lang={lang}
+              userName={currentUser?.fullName?.trim() || currentUser?.username?.trim() || ''}
+              periodOptions={DATE_RANGE_OPTIONS}
+              selectedPeriodId={selectedDateRangeId}
+              onPeriodChange={setSelectedDateRangeId}
+              customDateFrom={customDateFrom}
+              customDateTo={customDateTo}
+              onCustomDateFromChange={setCustomDateFrom}
+              onCustomDateToChange={setCustomDateTo}
+              warehouseOptions={warehouseFilterOptions.map((wh) => ({
+                id: wh.id,
+                label: wh.id === 'ALL' ? getTranslation(lang, 'branches.allAccessibleWarehouses') : (isAr ? wh.ar : wh.en),
+              }))}
+              selectedWarehouseId={selectedWarehouseId}
+              onWarehouseChange={(id) => {
+                setSelectedWarehouseId(id);
+                saveStoredSelectedWarehouseId(id);
+              }}
+            />
+
+            {/* Key figures: period sales leads in Electric Indigo, the rest are calm tiles */}
+            <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${canViewProfits ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
+              <KpiCard
+                variant="lead"
+                icon={Receipt}
+                label={`${getTranslation(lang, 'ui.dashboard.periodSales')} · ${activePeriodLabel}`}
                 onClick={() => setActiveNav('Sales Invoices')}
-                title={getTranslation(lang, 'ui.dashboard.periodSales')}
-              >
-                <div className="kpi-card-header">
-                  <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.periodSales')}</span>
-                  <span className="kpi-trend-pill indigo">
-                    <ShoppingCart size={12} />
-                    <span>{activePeriodLabel}</span>
-                  </span>
-                </div>
-                <div className="kpi-main-number tabular-nums m-0">
-                  {formatMoney(effectivePeriodSales)}
-                </div>
-                <div className="kpi-card-footer text-muted mt-1">
+                value={formatMoney(effectivePeriodSales)}
+                footer={
                   <span className="tabular-nums">
                     {formatLatinNumber(effectiveInvoicesCount)} {getTranslation(lang, 'ui.dashboard.invoiceUnit')}
                   </span>
-                </div>
-              </div>
+                }
+              />
 
-              {/* KPI 2: Net Profit (Profit/Cost permission only) */}
+              {/* Net Profit (Profit/Cost permission only) */}
               {canViewProfits && (
-                <div
-                  className="kpi-card kpi-card-green clickable"
+                <KpiCard
+                  icon={TrendingUp}
+                  tone={effectiveNetProfit >= 0 ? 'emerald' : 'rose'}
+                  label={getTranslation(lang, 'ui.dashboard.netProfit')}
                   onClick={() => {
                     if (!canAccess('PartnersAndProfitShare')) {
-                      openUpgradeModal('Pro', 'PartnersAndProfitShare');
+                      openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'PartnersAndProfitShare');
                       return;
                     }
                     setActiveNav('Partners & Profit Sharing');
                   }}
-                  title={getTranslation(lang, 'ui.dashboard.netProfit')}
-                >
-                  <div className="kpi-card-header">
-                    <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.netProfit')}</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`kpi-trend-pill ${effectiveNetProfit >= 0 ? 'positive' : 'warning'}`}>
-                        <TrendingUp size={11} />
-                        <span>{activePeriodLabel}</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-toggle-eye"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowValuation(!showValuation);
-                        }}
-                        title={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
-                      >
-                        {showValuation ? <Eye size={14} /> : <EyeOff size={14} />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className={`kpi-main-number tabular-nums m-0 ${effectiveNetProfit < 0 ? 'text-destructive' : ''}`}>
-                    {showValuation ? (
+                  headerAction={
+                    <button
+                      type="button"
+                      className="btn-toggle-eye"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowValuation(!showValuation);
+                      }}
+                      title={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
+                      aria-label={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
+                    >
+                      {showValuation ? <Eye size={14} /> : <EyeOff size={14} />}
+                    </button>
+                  }
+                  valueClassName={effectiveNetProfit < 0 ? 'text-destructive' : undefined}
+                  value={
+                    showValuation ? (
                       formatMoney(effectiveNetProfit)
                     ) : (
                       <span className="confidential-masked">
                         •••••••• <span className="confidential-tag">{getTranslation(lang, 'ui.dashboard.confidential')}</span>
                       </span>
-                    )}
-                  </div>
-                  <div className="kpi-card-footer text-muted mt-1">
-                    <span>{getTranslation(lang, 'ui.dashboard.netProfitFormula')}</span>
-                  </div>
-                </div>
+                    )
+                  }
+                  visual={
+                    showValuation ? (
+                      <MarginRing
+                        ratio={effectivePeriodSales > 0 ? effectiveNetProfit / effectivePeriodSales : null}
+                        ariaLabel={getTranslation(lang, 'ui.dashboard.profitMargin')}
+                      />
+                    ) : undefined
+                  }
+                />
               )}
 
-              {/* KPI 3: Treasury Balance */}
-              <div
-                className="kpi-card clickable"
+              {/* Treasury Balance */}
+              <KpiCard
+                icon={Wallet}
+                tone="sky"
+                label={getTranslation(lang, 'ui.dashboard.treasuryBalance')}
                 onClick={() => setActiveNav('Finance & Treasury')}
-                title={getTranslation(lang, 'ui.dashboard.treasuryBalance')}
-              >
-                <div className="kpi-card-header">
-                  <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.treasuryBalance')}</span>
-                  <span className="kpi-trend-pill positive">
-                    <Wallet size={12} />
-                    <span>{getTranslation(lang, 'ui.dashboard.trendLive')}</span>
-                  </span>
-                </div>
-                <div className="kpi-main-number tabular-nums m-0">
-                  {formatMoney(effectiveTreasuryTotal)}
-                </div>
-                <div className="kpi-card-footer text-muted mt-1">
-                  <span className="tabular-nums">
-                    {getTranslation(lang, 'ui.dashboard.cashBreakdown')}: {formatMoney(effectiveTreasuryCash)} • {getTranslation(lang, 'ui.dashboard.bankBreakdown')}: {formatMoney(effectiveTreasuryBank)}
-                  </span>
-                </div>
-              </div>
+                value={formatMoney(effectiveTreasuryTotal)}
+                footer={
+                  <SplitBar
+                    cash={effectiveTreasuryCash}
+                    bank={effectiveTreasuryBank}
+                    cashLabel={`${getTranslation(lang, 'ui.dashboard.cashBreakdown')}: ${formatMoney(effectiveTreasuryCash)}`}
+                    bankLabel={`${getTranslation(lang, 'ui.dashboard.bankBreakdown')}: ${formatMoney(effectiveTreasuryBank)}`}
+                  />
+                }
+              />
 
-              {/* KPI 4: Inventory Value & Low Stock */}
-              <div
-                className={`kpi-card ${effectiveLowStockCount > 0 ? 'kpi-card-orange' : ''} clickable`}
+              {/* Inventory Value & Low Stock */}
+              <KpiCard
+                icon={Package}
+                tone={effectiveLowStockCount > 0 ? 'amber' : 'primary'}
+                label={getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}
                 onClick={() => setActiveNav('Inventory & Items')}
-                title={getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}
-              >
-                <div className="kpi-card-header">
-                  <span className="kpi-card-title">{getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}</span>
+                headerAction={
                   <button
                     type="button"
                     className="btn-toggle-eye"
@@ -2300,20 +2735,21 @@ function DashboardApp() {
                       }
                     }}
                     title={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
+                    aria-label={showValuation ? getTranslation(lang, 'ui.dashboard.hideValueTitle') : getTranslation(lang, 'ui.dashboard.showValueTitle')}
                   >
                     {showValuation && canViewProfits ? <Eye size={14} /> : <EyeOff size={14} />}
                   </button>
-                </div>
-                <div className="kpi-main-number tabular-nums m-0">
-                  {showValuation && canViewProfits ? (
+                }
+                value={
+                  showValuation && canViewProfits ? (
                     formatMoney(effectiveInventoryValuation)
                   ) : (
                     <span className="confidential-masked">
                       •••••••• <span className="confidential-tag">{getTranslation(lang, 'ui.dashboard.confidential')}</span>
                     </span>
-                  )}
-                </div>
-                <div className="mt-2 flex items-center justify-between gap-2">
+                  )
+                }
+                footer={
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2323,7 +2759,7 @@ function DashboardApp() {
                         showToast(getTranslation(lang, 'ui.dashboard.openingLowStockToast'));
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums border cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums border cursor-pointer transition-colors ${
                       effectiveLowStockCount > 0
                         ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
                         : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
@@ -2343,17 +2779,42 @@ function DashboardApp() {
                       </>
                     )}
                   </button>
-                </div>
-              </div>
+                }
+              />
+
             </div>
 
-            {/* Row 2: Weekly Movement Chart + Receivables & Installments Summary */}
-            <div className="charts-row">
-              <div className="chart-box left-chart">
+              {/* Quick Operations */}
+              <QuickOperationsBar
+                onPos={() => setActiveNav('Cloud POS')}
+                onInboundReceipt={() => setActiveNav('Purchases & POs')}
+                onNewProduct={() => {
+                  setAddProductModalMode('new_product');
+                  setIsAddProductOpen(true);
+                }}
+                onQuickExpense={() => setIsQuickExpenseOpen(true)}
+                onTransfer={() => {
+                  if (!canAccess('WarehouseTransfers')) {
+                    openUpgradeModal('Enterprise', 'ERR_PLAN_FEATURE_LOCKED', undefined, 'WarehouseTransfers');
+                    return;
+                  }
+                  setIsTransferModalOpen(true);
+                }}
+                onSerialLookup={isSerialModuleEnabled ? () => {
+                  setSerialLookupQuery('');
+                  setActiveNav('Serial & Warranty Tracking');
+                } : undefined}
+                isAr={isAr}
+                lang={lang}
+              />
+
+            {/* Weekly stock flow + receivables */}
+            <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+              <div className="min-w-0 rounded-2xl border border-border shadow-2xs bg-muted/60 p-5 dark:bg-muted/50 xl:col-span-8">
                 <WeeklyStockChart lang={lang} transactions={transactions} />
               </div>
 
-              <div className="chart-box right-chart">
+              <div className="min-w-0 xl:col-span-4">
                 <DashboardReceivablesCard
                   lang={lang}
                   customerCreditTotal={effectiveReceivablesBalance}
@@ -2374,7 +2835,18 @@ function DashboardApp() {
               currentUser={currentUser}
               selectedDateRangeId={selectedDateRangeId}
               selectedWarehouseId={selectedWarehouseId}
+              customDateFrom={customDateFrom}
+              customDateTo={customDateTo}
               onNavigatePartners={() => setActiveNav('Partners & Profit Sharing')}
+            />
+
+            {/* Consolidated Side-by-Side Branch Comparison */}
+            <BranchComparisonPanel
+              lang={lang}
+              period={selectedDateRangeId}
+              customDateFrom={customDateFrom}
+              customDateTo={customDateTo}
+              refreshTrigger={invoices.length + financeVersion}
             />
 
             {/* Row 3: Recent Stock Transactions Table (9 Mandatory Columns & 1-Click Copy ID) */}
@@ -2399,6 +2871,7 @@ function DashboardApp() {
             selectedWarehouseId={selectedWarehouseId}
             onSelectWarehouse={(whId) => setSelectedWarehouseId(whId)}
             onEditWarehouse={(whId) => setEditingWarehouseId(whId)}
+            onOpenOpeningBalance={() => setActiveNav('Opening Balance')}
             warehouses={warehouses}
             onOpenAddModal={(preselectedWhId) => {
               setAddProductModalMode('new_product');
@@ -2410,6 +2883,10 @@ function DashboardApp() {
               setIsAddProductOpen(true);
             }}
             onOpenProductDetails={(prod) => setSelectedProductForModal(prod)}
+            onOpenSerialTracking={(prod) => {
+              setSerialLookupQuery(prod.sku);
+              setActiveNav('Serial & Warranty Tracking');
+            }}
             onOpenQuickTransfer={(prod) => {
               setTransferInitialProductId(prod.id);
               setIsTransferModalOpen(true);
@@ -2432,6 +2909,7 @@ function DashboardApp() {
               setProducts(updated);
               saveStoredProducts(updated);
             }}
+            onInventoryMutated={() => setLocalInventoryNonce(v => v + 1)}
           />
         )}
 
@@ -2459,19 +2937,35 @@ function DashboardApp() {
             }}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
             onOpenInvoiceDetails={(inv) => setSelectedInvoiceForModal(inv)}
+            onEditInvoice={(inv) => {
+              setEditingPosInvoice(inv);
+              setActiveNav('Cloud POS');
+            }}
+            onInvoiceReturned={(invoiceId, returnStatus, returnedAmount) => {
+              setInvoices((prev) =>
+                prev.map((i) =>
+                  i.id === invoiceId
+                    ? { ...i, returnStatus: returnStatus as SalesInvoice['returnStatus'], returnedAmount: (i.returnedAmount || 0) + returnedAmount }
+                    : i
+                )
+              );
+            }}
           />
         )}
 
-        {/* View: Create Invoice Screen */}
-        {activeNav === 'Create Invoice' && (
+        {/* View: Create Invoice Screen (strictly blocked for Storekeeper-only accounts) */}
+        {activeNav === 'Create Invoice' && hasPermission('sales.invoices.create') && (
           <CreateInvoiceView 
             products={products}
             warehouses={warehouses}
             lang={lang}
             currentUser={currentUser}
-            onInvoiceCreated={(newInvoice) => {
-              handleCreateInvoice(newInvoice);
-              setActiveNav('Sales Invoices');
+            onInvoiceCreated={async (newInvoice) => {
+              const ok = await handleCreateInvoice(newInvoice);
+              if (ok) {
+                setActiveNav('Sales Invoices');
+              }
+              return ok;
             }}
             onCancel={() => setActiveNav('Sales Invoices')}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
@@ -2494,6 +2988,15 @@ function DashboardApp() {
             lang={lang} 
             currentUser={currentUser}
             onNavigateToShifts={() => setActiveNav('Shifts & Cash Drawer')}
+            editingInvoice={editingPosInvoice}
+            onCancelEditInvoice={() => setEditingPosInvoice(null)}
+            onInvoiceUpdated={(invoiceId, newTotal) => {
+              setInvoices((prev) =>
+                prev.map((i) => (i.id === invoiceId ? { ...i, total: newTotal } : i))
+              );
+              setEditingPosInvoice(null);
+              setActiveNav('Sales Invoices');
+            }}
           />
         )}
 
@@ -2506,6 +3009,7 @@ function DashboardApp() {
         {activeNav === 'Returns & Warranty' && (
           <ReturnsWarrantyView
             lang={lang}
+            products={products}
             warehouses={warehouses}
             setProducts={setProducts}
             setTransactions={setTransactions}
@@ -2515,7 +3019,7 @@ function DashboardApp() {
 
         {/* View 9: Delivery & Logistics */}
         {activeNav === 'Delivery & Logistics' && (
-          <DeliveryLogisticsView lang={lang} />
+          <DeliveryLogisticsView lang={lang} currentUser={currentUser} showToast={showToast} />
         )}
 
         {/* View 10: Incoming Purchase Invoices (فواتير الشراء الواردة وتوريد المخزون) */}
@@ -2615,6 +3119,17 @@ function DashboardApp() {
           <SerialTrackingView lang={lang} initialSerialLookup={serialLookupQuery} />
         )}
 
+        {/* View: Opening Balance (Owner/Admin only) */}
+        {activeNav === 'Opening Balance' && (
+          <OpeningBalanceView
+            lang={lang}
+            warehouses={warehouses}
+            products={products}
+            selectedWarehouseId={selectedWarehouseId}
+            onCommitted={() => setLocalInventoryNonce(n => n + 1)}
+          />
+        )}
+
         {/* View: Warehouses & Racks */}
         {activeNav === 'Warehouses & Racks' && (
           <WarehousesRacksView 
@@ -2643,11 +3158,12 @@ function DashboardApp() {
           />
         )}
 
-        {/* View: Inbound Goods In */}
+        {/* View: Inbound Goods In (استلام البضائع الواردة - 4-Stage Blind Receiving) */}
         {activeNav === 'Inbound (Goods In)' && (
-          <InboundView 
-            lang={lang} 
-            onReceiveShipment={(id) => showToast(isAr ? `تم فحص واستلام الشحنة ${id} وترحيلها للأرصدة بنجاح!` : `Shipment ${id} inspected & received into inventory!`)} 
+          <InboundView
+            lang={lang}
+            warehouses={warehouses}
+            onReceiveShipment={(receiptNo) => showToast(getTranslation(lang, 'ui.inboundGoods.successToast').replace('{number}', receiptNo))}
             onOpenNewInbound={() => {
               setActiveNav('Purchases & POs');
             }}
@@ -2702,6 +3218,14 @@ function DashboardApp() {
           />
         )}
 
+        {/* View: Branches Management */}
+        {activeNav === 'Branches Management' && (
+          <BranchesManagementView
+            lang={lang}
+            currentUser={currentUser}
+          />
+        )}
+
         {/* View: Users & Staff Management (Manager / Admin RBAC) */}
         {activeNav === 'Users & Staff' && (
           <UsersStaffView 
@@ -2716,14 +3240,21 @@ function DashboardApp() {
           <AuditLogView lang={lang} />
         )}
 
-        {/* View 14: Settings */}
+        {/* View 14: System Settings (Admin/Owner Only) */}
         {activeNav === 'Settings' && (
-          <SettingsView lang={lang} warehouses={warehouses} />
+          <SettingsView lang={lang} warehouses={warehouses} currentUser={currentUser} mode="system" />
+        )}
+
+        {/* View 15: Personal Account Settings (All Authenticated Users including Cashiers) */}
+        {activeNav === 'My Settings' && (
+          <SettingsView lang={lang} warehouses={warehouses} currentUser={currentUser} mode="personal" />
         )}
       </>
     )}
   </main>
 </div>
+        </div>
+      </div>
 
 
       {/* Transaction Details Modal */}
@@ -2741,10 +3272,10 @@ function DashboardApp() {
         initialBarcode={scannerInitialBarcode}
         lang={lang}
         onAdjustStock={handleAdjustStock}
-        onOpenAdjustment={(prod) => {
+        onOpenAdjustment={hasPermission('inventory.stock.adjust') ? (prod) => {
           setIsScannerOpen(false);
           setAdjustingProductForModal(prod);
-        }}
+        } : undefined}
       />
 
       {/* Product Details & Printable Barcode Modal */}
@@ -2754,24 +3285,26 @@ function DashboardApp() {
         onClose={() => setSelectedProductForModal(null)}
         lang={lang}
         onAdjustStock={handleAdjustStock}
-        onOpenAdjustment={(prod) => {
+        onOpenAdjustment={hasPermission('inventory.stock.adjust') ? (prod) => {
           setSelectedProductForModal(null);
           setAdjustingProductForModal(prod);
-        }}
+        } : undefined}
       />
 
       {/* Certified Stock Adjustment Modal (Audit Compliant) */}
-      <StockAdjustmentModal
-        product={adjustingProductForModal}
-        isOpen={adjustingProductForModal !== null}
-        onClose={() => setAdjustingProductForModal(null)}
-        warehouses={warehouses}
-        lang={lang}
-        onAdjustmentSuccess={(updatedProduct) => {
-          setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
-          setAdjustingProductForModal(null);
-        }}
-      />
+      {hasPermission('inventory.stock.adjust') && (
+        <StockAdjustmentModal
+          product={adjustingProductForModal}
+          isOpen={adjustingProductForModal !== null}
+          onClose={() => setAdjustingProductForModal(null)}
+          warehouses={warehouses}
+          lang={lang}
+          onAdjustmentSuccess={(updatedProduct) => {
+            setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+            setAdjustingProductForModal(null);
+          }}
+        />
+      )}
 
       {/* Invoice Details & Printable A4 Tax Modal */}
       <InvoiceDetailsModal
@@ -2782,7 +3315,7 @@ function DashboardApp() {
       />
 
       {/* Create Sales Invoice Modal */}
-      {isCreateInvoiceOpen && (
+      {isCreateInvoiceOpen && hasPermission('sales.invoices.create') && (
         <CreateInvoiceModal
           isOpen={isCreateInvoiceOpen}
           onClose={() => setIsCreateInvoiceOpen(false)}
@@ -2908,7 +3441,13 @@ function DashboardApp() {
           setSerialLookupQuery(serial);
           setActiveNav('Serial & Warranty Tracking');
         }}
-        onNewSale={() => setIsCreateInvoiceOpen(true)}
+        onNewSale={() => {
+          if (hasPermission('sales.invoices.create')) {
+            setIsCreateInvoiceOpen(true);
+          } else {
+            showToast(getTranslation(lang, 'ui.salesInvoiceForm.forbiddenCreate'));
+          }
+        }}
         onNewExpense={() => setIsQuickExpenseOpen(true)}
         onNewProduct={() => {
           setAddProductModalMode('new_product');
@@ -2921,9 +3460,6 @@ function DashboardApp() {
         isOpen={isQuickExpenseOpen}
         onClose={() => setIsQuickExpenseOpen(false)}
         lang={lang}
-        onExpenseRecorded={() => {
-          showToast(isAr ? 'تم قيد المصروف النثري بنجاح وخصمه من الخزينة' : 'Expense recorded and deducted from cash drawer');
-        }}
       />
     </div>
   );
@@ -2933,10 +3469,14 @@ export default function App() {
   return (
     <SettingsProvider>
       <ErrorBoundary>
-        <TenantPlanProvider>
-          <DashboardApp />
-          <SubscriptionUpgradeModal />
-        </TenantPlanProvider>
+        <ZiloxRealtimeProvider>
+          <TenantPlanProvider>
+            <BranchProvider>
+              <DashboardApp />
+              <SubscriptionUpgradeModal />
+            </BranchProvider>
+          </TenantPlanProvider>
+        </ZiloxRealtimeProvider>
       </ErrorBoundary>
       <Toaster position="top-center" richColors closeButton />
     </SettingsProvider>

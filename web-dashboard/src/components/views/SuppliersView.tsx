@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Users, Phone, Mail, MapPin, Plus, Star, 
   X, Check, Building2, AlertCircle, Wallet, FileText, Banknote
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent, ModalBackdropPortal } from '../ui/dialog';
 import {
   fetchSuppliers,

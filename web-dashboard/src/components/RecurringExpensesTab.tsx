@@ -11,7 +11,7 @@ import {
   Power,
   X,
   RefreshCw
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import {
   ExpenseCategory,

@@ -1,32 +1,35 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  Package, 
-  CheckCircle2, 
-  Clock, 
-  Search, 
-  Filter, 
-  Printer, 
-  ArrowRight, 
-  Boxes, 
-  User, 
-  Building2, 
-  FileText, 
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  Package,
+  CheckCircle2,
+  Clock,
+  Search,
+  Boxes,
+  User,
+  Building2,
+  FileText,
   RefreshCw,
   MapPin,
-  Check
-} from 'lucide-react';
-import { 
-  WarehouseDispatchOrder, 
-  Product, 
-  TransactionDetail, 
-  SalesInvoice, 
-  Warehouse 
+  Check,
+  AlertCircle
+} from '@/components/shared/icons';
+import {
+  WarehouseDispatchOrder,
+  WarehouseDispatchOrderItem,
+  Product,
+  TransactionDetail,
+  SalesInvoice,
+  Warehouse
 } from '../../types/warehouse';
-import { 
-  getStoredDispatchOrders, 
-  approveDispatchOrder 
+import {
+  getStoredDispatchOrders,
+  approveDispatchOrder
 } from '../../services/storageService';
 import { formatLatinTime } from '../../lib/formatters';
+import { getStoredJwtToken, getTenantAuthHeaders, silentRefreshSession } from '../../lib/api-client';
+import { usePermissions } from '../../hooks/usePermissions';
+import { getTranslation } from '../../lib/i18n';
+import { toast } from 'sonner';
 
 interface WarehouseDispatchQueueViewProps {
   lang: 'ar' | 'en';
@@ -48,22 +51,123 @@ export default function WarehouseDispatchQueueView({
   showToast
 }: WarehouseDispatchQueueViewProps) {
   const isAr = lang === 'ar';
+  const { role, currentUser: authUser } = usePermissions();
+  const isSingleScopeLocked = (role === 'Storekeeper' && !authUser?.allBranches) || warehouses.length <= 1;
 
-  const [orders, setOrders] = useState<WarehouseDispatchOrder[]>(() => getStoredDispatchOrders());
+  const [orders, setOrders] = useState<WarehouseDispatchOrder[]>(() => (
+    getStoredJwtToken() ? [] : getStoredDispatchOrders()
+  ));
   const [activeTab, setActiveTab] = useState<'PENDING' | 'FULFILLED'>('PENDING');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedWarehouseFilter, setSelectedWarehouseFilter] = useState<string>('ALL');
+  const effectiveWarehouseFilter = (isSingleScopeLocked && warehouses.length > 0)
+    ? warehouses[0].id
+    : selectedWarehouseFilter;
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(getStoredJwtToken()));
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const refreshOrders = () => {
-    setOrders(getStoredDispatchOrders());
-  };
+  const parseSnapshotItems = useCallback((rawSnapshot: unknown): WarehouseDispatchOrderItem[] => {
+    let arr: any[] = [];
+    if (Array.isArray(rawSnapshot)) {
+      arr = rawSnapshot;
+    } else if (typeof rawSnapshot === 'string' && rawSnapshot.trim()) {
+      try {
+        const parsed = JSON.parse(rawSnapshot);
+        if (Array.isArray(parsed)) arr = parsed;
+      } catch {
+        return [];
+      }
+    }
+    return arr.map((it: any) => ({
+      productId: String(it?.productId ?? it?.ProductId ?? ''),
+      productName: String(it?.productName ?? it?.ProductName ?? ''),
+      sku: String(it?.sku ?? it?.Sku ?? ''),
+      quantity: Number(it?.quantity ?? it?.Quantity ?? 0),
+      unitPrice: 0,
+      totalPrice: 0,
+      shelfLocation: String(it?.shelfLocation ?? it?.ShelfLocation ?? 'A-01')
+    }));
+  }, []);
+
+  const refreshOrders = useCallback(async () => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      setOrders(getStoredDispatchOrders());
+      setIsLoading(false);
+      setLoadError(null);
+      return;
+    }
+
+    try {
+      const qs = effectiveWarehouseFilter && effectiveWarehouseFilter !== 'ALL'
+        ? `?status=ALL&warehouseId=${encodeURIComponent(effectiveWarehouseFilter)}`
+        : '?status=ALL';
+      const url = `/api/warehouse/dispatches/queue${qs}`;
+      let res = await fetch(url, {
+        headers: getTenantAuthHeaders()
+      });
+      let body = await res.json().catch(() => null);
+      if (res.status === 401 || (res.status === 403 && body?.errorCode === 'ERR_FORBIDDEN_PERMISSION_DENIED')) {
+        const refreshed = await silentRefreshSession();
+        if (refreshed) {
+          res = await fetch(url, {
+            headers: getTenantAuthHeaders()
+          });
+          body = await res.json().catch(() => null);
+        }
+      }
+      if (!res.ok) {
+        const code = body?.errorCode || 'ERR_DISPATCH_QUEUE_FORBIDDEN';
+        const msg = getTranslation(lang, `errors.ERR.INVENTORY.${code}`, getTranslation(lang, `errors.${code}`, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')));
+        setLoadError(msg);
+        return;
+      }
+      const list = Array.isArray(body) ? body : (Array.isArray(body?.data) ? body.data : []);
+      const mapped: WarehouseDispatchOrder[] = list.map((o: any) => ({
+        id: String(o.id),
+        invoiceId: String(o.invoiceId),
+        invoiceNumber: String(o.invoiceNumber || ''),
+        warehouseId: String(o.warehouseId || ''),
+        warehouseName: String(o.warehouseName || ''),
+        customerName: String(o.customerName || ''),
+        cashierName: String(o.cashierName || ''),
+        items: parseSnapshotItems(o.itemsSnapshot ?? o.items),
+        totalQuantity: Number(o.totalQuantity ?? 0),
+        status: String(o.status || 'PENDING').toUpperCase() === 'FULFILLED' ? 'FULFILLED' : 'PENDING',
+        notes: o.notes ? String(o.notes) : undefined,
+        createdAt: String(o.createdAt || new Date().toISOString()),
+        fulfilledAt: o.fulfilledAt ? String(o.fulfilledAt) : undefined,
+        fulfilledBy: o.fulfilledBy ? String(o.fulfilledBy) : undefined
+      }));
+      setOrders(mapped);
+      setLoadError(null);
+    } catch {
+      setLoadError(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [lang, parseSnapshotItems, effectiveWarehouseFilter]);
 
   useEffect(() => {
-    refreshOrders();
-    const timer = setInterval(refreshOrders, 5000);
-    return () => clearInterval(timer);
-  }, []);
+    const initialTimer = setTimeout(() => {
+      void refreshOrders();
+    }, 0);
+    const timer = setInterval(() => {
+      void refreshOrders();
+    }, 5000);
+    const onInventoryEvent = () => {
+      void refreshOrders();
+    };
+    window.addEventListener('zilox_realtime_inventory', onInventoryEvent);
+    window.addEventListener('zilox_auth_changed', onInventoryEvent);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(timer);
+      window.removeEventListener('zilox_realtime_inventory', onInventoryEvent);
+      window.removeEventListener('zilox_auth_changed', onInventoryEvent);
+    };
+  }, [refreshOrders]);
 
   const pendingOrders = useMemo(() => {
     return orders.filter(o => o.status === 'PENDING');
@@ -76,25 +180,57 @@ export default function WarehouseDispatchQueueView({
   const filteredOrders = useMemo(() => {
     const list = activeTab === 'PENDING' ? pendingOrders : fulfilledOrders;
     return list.filter(o => {
-      const matchesSearch = 
-        !searchQuery || 
+      const matchesSearch =
+        !searchQuery ||
         o.invoiceNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
         o.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
         (o.customerName && o.customerName.toLowerCase().includes(searchQuery.toLowerCase())) ||
         o.items.some(it => it.productName.toLowerCase().includes(searchQuery.toLowerCase()) || it.sku.toLowerCase().includes(searchQuery.toLowerCase()));
 
-      const matchesWh = selectedWarehouseFilter === 'ALL' || o.warehouseId === selectedWarehouseFilter;
+      const matchesWh = effectiveWarehouseFilter === 'ALL' || o.warehouseId === effectiveWarehouseFilter;
 
       return matchesSearch && matchesWh;
     });
-  }, [activeTab, pendingOrders, fulfilledOrders, searchQuery, selectedWarehouseFilter]);
+  }, [activeTab, pendingOrders, fulfilledOrders, searchQuery, effectiveWarehouseFilter]);
 
   const handleApprove = async (order: WarehouseDispatchOrder) => {
+    if (processingId) return;
     setProcessingId(order.id);
     const keeperName = currentUser?.fullName || currentUser?.username || (isAr ? 'أمين المستودع' : 'Warehouse Keeper');
 
     try {
-      // 1. Local atomic approve & stock deduction
+      const token = getStoredJwtToken();
+      if (token) {
+        const res = await fetch(`/api/warehouse/dispatches/${encodeURIComponent(order.id)}/approve`, {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({
+            fulfilledBy: keeperName,
+            notes: 'تم الصرف والاعتماد والتسليم للزبون'
+          })
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          const code = body?.errorCode || 'ERR_DISPATCH_APPROVAL_FAILED';
+          const errMsg =
+            getTranslation(lang, `errors.ERR.INVENTORY.${code}`, '') ||
+            getTranslation(lang, `errors.${code}`, '') ||
+            body?.message ||
+            getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+          toast.error(errMsg);
+          showToast(errMsg);
+          return;
+        }
+
+        await refreshOrders();
+        const okMsg = isAr
+          ? `تم تأكيد الصرف والتسليم لأمر التجهيز (${order.invoiceNumber}) وتثبيت خروج البضاعة مخزنياً بنجاح!`
+          : `Dispatch order (${order.invoiceNumber}) confirmed & inventory released!`;
+        toast.success(okMsg);
+        showToast(okMsg);
+        return;
+      }
+
       const result = approveDispatchOrder(order.id, keeperName);
 
       if (setProducts) {
@@ -107,26 +243,16 @@ export default function WarehouseDispatchQueueView({
         setInvoices(prev => prev.map(inv => inv.id === result.invoice?.id ? result.invoice : inv));
       }
 
-      // 2. Background sync to backend API if available
-      try {
-        fetch(`/api/warehouse/dispatches/${order.id}/approve`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fulfilledBy: keeperName,
-            notes: 'تم الصرف والاعتماد والتسليم للزبون'
-          })
-        }).catch(() => {});
-      } catch {}
-
-      refreshOrders();
+      await refreshOrders();
       showToast(
-        isAr 
-          ? `تم تأكيد الصرف والتسليم لأمر التجهيز (${order.invoiceNumber}) وتثبيت خروج البضاعة مخزنياً بنجاح!` 
+        isAr
+          ? `تم تأكيد الصرف والتسليم لأمر التجهيز (${order.invoiceNumber}) وتثبيت خروج البضاعة مخزنياً بنجاح!`
           : `Dispatch order (${order.invoiceNumber}) confirmed & inventory released!`
       );
     } catch (err: any) {
-      showToast(err.message || (isAr ? 'حدث خطأ أثناء اعتماد الصرف' : 'Failed to confirm dispatch'));
+      const msg = err?.message || getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+      toast.error(msg);
+      showToast(msg);
     } finally {
       setProcessingId(null);
     }
@@ -165,7 +291,7 @@ export default function WarehouseDispatchQueueView({
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <button
             type="button"
-            onClick={refreshOrders}
+            onClick={() => void refreshOrders()}
             className="btn-add-primary"
             style={{
               background: 'var(--card)',
@@ -181,11 +307,18 @@ export default function WarehouseDispatchQueueView({
               fontSize: '12px'
             }}
           >
-            <RefreshCw size={14} />
+            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
             <span>{isAr ? 'تحديث لحظي' : 'Refresh'}</span>
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="mb-4 px-4 py-3 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive text-xs font-semibold flex items-center gap-2">
+          <AlertCircle size={15} className="shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
 
       {/* KPI Stats Bar */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '1.25rem' }}>
@@ -303,8 +436,9 @@ export default function WarehouseDispatchQueueView({
 
           {warehouses.length > 0 && (
             <select
-              value={selectedWarehouseFilter}
+              value={effectiveWarehouseFilter}
               onChange={(e) => setSelectedWarehouseFilter(e.target.value)}
+              disabled={isSingleScopeLocked}
               style={{
                 padding: '6px 10px',
                 borderRadius: 'var(--radius)',
@@ -316,7 +450,9 @@ export default function WarehouseDispatchQueueView({
                 outline: 'none'
               }}
             >
-              <option value="ALL">{isAr ? 'جميع المستودعات' : 'All Warehouses'}</option>
+              {!isSingleScopeLocked && (
+                <option value="ALL">{isAr ? 'جميع المستودعات' : 'All Warehouses'}</option>
+              )}
               {warehouses.map(w => (
                 <option key={w.id} value={w.id}>{isAr ? w.nameAr : (w.nameEn || w.nameAr)}</option>
               ))}
@@ -336,7 +472,7 @@ export default function WarehouseDispatchQueueView({
           </h4>
           <p style={{ margin: '6px 0 0', fontSize: '13px', color: 'var(--muted-foreground)' }}>
             {activeTab === 'PENDING'
-              ? (isAr ? 'ستظهر هنا طلبات البيع من نقطة البيع POS التي اختار فيها الكاشير "طلب من المخزن"' : 'Orders chosen by cashier as "Warehouse Dispatch" will appear here')
+              ? (isAr ? 'ستظهر هنا طلبات البيع من نقطة البيع والفواتير التي تم فيها اختيار "تجهيز مستودع"' : 'Orders chosen with "Warehouse Dispatch" will appear here')
               : (isAr ? 'الطلبات المعتمدة ستظهر هنا مع تاريخ ووقت الصرف' : 'Released orders will be archived here with timestamp')}
           </p>
         </div>

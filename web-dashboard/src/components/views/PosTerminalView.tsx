@@ -38,10 +38,14 @@ import {
   Scale,
   QrCode,
   Gift
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings, ScaleSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { toLatinDigits, formatLatinNumber, formatLatinDateTime } from '../../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { fetchCurrentShiftStatus, formatShiftClockTime12h } from '../../services/shiftService';
+import { ShiftConfigurationDto, ShiftTriggerType } from '../../types/shifts';
 import { resolveLatinDigitFromKeyboardEvent } from '../../utils/arabicNumeralConverter';
 import { usePermissions } from '../../hooks/usePermissions';
 import { Product, DiscountAuditLog, Warehouse, SalesInvoice } from '../../types/warehouse';
@@ -78,15 +82,18 @@ import {
   getStoredProductBundles,
   recordLocalAuditLog,
   getEffectiveProductStock,
+  getProductWarehouseStockEntry,
   validateCartStockWithBundles,
   getMaxAllowedCartQuantity,
   getStoredCustomers,
   getStoredLoyaltySettings,
+  saveStoredLoyaltySettings,
   calculateLoyaltyCurrencyEquivalent,
   calculateProfitBasedEarnedPoints,
   resolveProductUnitCost,
   getStoredProductSerials,
-  markLocalSerialsAsSold
+  markLocalSerialsAsSold,
+  getStoredAuthSession
 } from '../../services/storageService';
 import LoyaltyCheckoutWidget from '../LoyaltyCheckoutWidget';
 import SmartCustomerCombobox from '../SmartCustomerCombobox';
@@ -97,7 +104,8 @@ import { useCategories } from '../../hooks/useCategories';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { localizeWarehouse } from '../../lib/localeHelpers';
-import { isDesktopApp, printReceiptNative } from '../../services/desktopBridgeService';
+import { isDesktopApp, printReceiptNative, printPrepSlipNative, openPrepSlipPrintWindow } from '../../services/desktopBridgeService';
+import { cn } from '@/lib/utils';
 
 interface PosTerminalViewProps {
   products: Product[];
@@ -108,6 +116,9 @@ interface PosTerminalViewProps {
   lang: 'en' | 'ar';
   currentUser?: any;
   onNavigateToShifts?: () => void;
+  editingInvoice?: SalesInvoice | null;
+  onCancelEditInvoice?: () => void;
+  onInvoiceUpdated?: (invoiceId: string, newTotal: number) => void;
 }
 
 type CartItemPricingSource = 'retail' | 'volume_tier' | 'manual_override';
@@ -196,19 +207,20 @@ export default function PosTerminalView({
   setInvoices,
   lang,
   currentUser,
-  onNavigateToShifts
+  onNavigateToShifts,
+  editingInvoice,
+  onCancelEditInvoice,
+  onInvoiceUpdated
 }: PosTerminalViewProps) {
   const isAr = lang === 'ar';
-  const { tenantCountryCode, isMethodAllowed, formatMoney, currencySymbol, exchangeRate, settings, t } = useSettings();
+  const { tenantCountryCode, isMethodAllowed, formatMoney, currencySymbol, exchangeRate, settings, updateSetting, t } = useSettings();
+  const { branches, activeBranchId, activeBranch, isAllBranchesMode, switchBranch } = useBranch();
   const { hasPermission } = usePermissions(currentUser ?? undefined);
   const canOverridePriceFloor = hasPermission('pos.price.override');
   const isIraqTenant = tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ';
 
-  // Real-time synchronization: sync products & bundles with storage
-  const products = useMemo(() => {
-    if (propProducts && propProducts.length > 0) return propProducts;
-    return getStoredProducts();
-  }, [propProducts]);
+  // Strictly use server-backed products passed from App.tsx (never fall back to localStorage demo items)
+  const products = useMemo(() => propProducts ?? [], [propProducts]);
 
   const storedBundles = useMemo(() => getStoredProductBundles(), [products]);
 
@@ -235,34 +247,63 @@ export default function PosTerminalView({
   const [isScaleModalOpen, setIsScaleModalOpen] = useState<boolean>(false);
   const [scaleTargetProduct, setScaleTargetProduct] = useState<Product | null>(null);
 
-  // Available warehouses & Active selling warehouse binding (Strict Active Filtering)
+  // Available warehouses & Active selling warehouse binding (Strict Active + Branch Linking Filtering)
   const availableWarehouses = useMemo(() => {
-    const raw = propWarehouses && propWarehouses.length > 0 ? propWarehouses : getStoredWarehouses();
-    return raw.filter(w => (w as any).isActive !== false && w.status !== 'maintenance');
-  }, [propWarehouses]);
+    const hasJwt = Boolean(getStoredJwtToken());
+    const raw = propWarehouses && propWarehouses.length > 0
+      ? propWarehouses
+      : (hasJwt ? [] : getStoredWarehouses());
+    return raw.filter((w) => {
+      if ((w as any).isActive === false || w.status === 'maintenance') return false;
+      if (activeBranch?.allowLinkedWarehouseSales) return true;
+      return w.isStoreInternal !== false || w.id === activeBranch?.defaultWarehouseId;
+    });
+  }, [propWarehouses, activeBranch?.allowLinkedWarehouseSales, activeBranch?.defaultWarehouseId]);
+
+  const preferredInternalWarehouseId = useMemo(() => {
+    const internal =
+      availableWarehouses.find((w) => w.isStoreInternal) ||
+      availableWarehouses.find((w) => w.id === activeBranch?.defaultWarehouseId) ||
+      availableWarehouses[0];
+    return internal?.id || '';
+  }, [availableWarehouses, activeBranch?.defaultWarehouseId]);
 
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(() => {
     const stored = getStoredSelectedWarehouseId();
-    const initialCandidate = stored || currentUser?.branchId;
+    const initialCandidate = stored && stored !== 'ALL' ? stored : preferredInternalWarehouseId || currentUser?.branchId;
+    if (availableWarehouses.length === 0) return '';
     const { activeWarehouseId } = validateAndResolveActiveWarehouse(availableWarehouses, initialCandidate);
     return activeWarehouseId;
   });
 
-  // Frontend Fallback Guard: When loading or available warehouses change, verify stored ID is still active
+  // Frontend Fallback Guard: Prefer internal store warehouse and ensure selected warehouse belongs to active branch
   useEffect(() => {
-    if (availableWarehouses.length === 0) return;
-    const resolution = validateAndResolveActiveWarehouse(availableWarehouses, selectedWarehouseId);
-    if (resolution.wasInvalidFallback || resolution.activeWarehouseId !== selectedWarehouseId) {
-      setSelectedWarehouseId(resolution.activeWarehouseId);
-      saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-      setPaymentToast(
-        isAr
-          ? `تنبيه رقابي: المستودع السابق لم يعد نشطاً. تم التحويل تلقائياً إلى "${resolution.activeWarehouse.nameAr}".`
-          : `Guard Notice: Previous warehouse is disabled/missing. Switched to "${resolution.activeWarehouse.nameEn || resolution.activeWarehouse.nameAr}".`
-      );
-      setTimeout(() => setPaymentToast(''), 4500);
+    if (availableWarehouses.length === 0) {
+      if (selectedWarehouseId) setSelectedWarehouseId('');
+      return;
     }
-  }, [availableWarehouses, selectedWarehouseId, isAr]);
+    const stillValid = availableWarehouses.some((w) => w.id === selectedWarehouseId);
+    if (!stillValid) {
+      const targetId = preferredInternalWarehouseId || availableWarehouses[0].id;
+      setSelectedWarehouseId(targetId);
+      saveStoredSelectedWarehouseId(targetId);
+    }
+  }, [availableWarehouses, selectedWarehouseId, preferredInternalWarehouseId]);
+
+  // Synchronous branch reset on switch so stale Branch A cart/shift/errors never appear in Branch B
+  const prevPosBranchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevPosBranchRef.current !== null && prevPosBranchRef.current !== activeBranchId) {
+      setCart([]);
+      setSearchQuery('');
+      setStockError(null);
+      setActiveShift(null);
+      const nextWh = preferredInternalWarehouseId || '';
+      setSelectedWarehouseId(nextWh);
+      if (nextWh) saveStoredSelectedWarehouseId(nextWh);
+    }
+    prevPosBranchRef.current = activeBranchId;
+  }, [activeBranchId, preferredInternalWarehouseId]);
 
   const selectedWarehouse = useMemo(() => {
     const resolution = validateAndResolveActiveWarehouse(availableWarehouses, selectedWarehouseId);
@@ -304,6 +345,9 @@ export default function PosTerminalView({
 
   // Shift & Cash Drawer Enforcement State
   const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
+  const [shiftConfig, setShiftConfig] = useState<ShiftConfigurationDto | null>(null);
+  const [shiftTrigger, setShiftTrigger] = useState<ShiftTriggerType | null>(null);
+  const [shiftBlockReason, setShiftBlockReason] = useState<string | null>(null);
   const [isOpenShiftModalOpen, setIsOpenShiftModalOpen] = useState(false);
   const [shiftTerminalId, setShiftTerminalId] = useState(isAr ? 'كاشير 1' : 'POS-01');
   const [shiftOpeningFloat, setShiftOpeningFloat] = useState<number>(0);
@@ -343,7 +387,7 @@ export default function PosTerminalView({
     }
   }, [isScaleEnabled, selectedCategory]);
 
-  // Listen for active shift updates across components & tabs
+  // Listen for active shift updates across components & tabs and sync live schedule status from server
   React.useEffect(() => {
     const handleShiftSync = () => {
       setActiveShift(getStoredActiveShift());
@@ -355,6 +399,62 @@ export default function PosTerminalView({
       window.removeEventListener('storage', handleShiftSync);
     };
   }, []);
+
+  useEffect(() => {
+    const token = getStoredJwtToken();
+    if (!token || isAllBranchesMode) {
+      if (isAllBranchesMode) setActiveShift(null);
+      return;
+    }
+
+    let cancelled = false;
+    const syncServerShiftStatus = async () => {
+      try {
+        const status = await fetchCurrentShiftStatus();
+        if (cancelled) return;
+        setShiftConfig(status.configuration);
+        setShiftBlockReason(status.blockReasonCode ?? null);
+
+        if (status.activeShift) {
+          setShiftTrigger(status.activeShift.openTrigger);
+          const mappedShift: ActiveShift = {
+            id: status.activeShift.id,
+            cashierName: status.activeShift.cashierName,
+            terminalId: status.activeShift.terminalId,
+            startTime: status.activeShift.startTime,
+            openedAt: status.activeShift.openedAt,
+            openingFloat: Number(status.activeShift.openingFloat) || 0,
+            cashSales: Number(status.activeShift.cashSales) || 0,
+            cardSales: Number(status.activeShift.cardSales) || 0,
+            zainCashSales: Number(status.activeShift.zainCashSales) || 0,
+            qiCardSales: Number(status.activeShift.qiCardSales) || 0,
+            expenses: Number(status.activeShift.pettyExpenses) || 0,
+            refunds: 0,
+            status: 'ACTIVE'
+          };
+          saveStoredActiveShift(mappedShift);
+          setActiveShift(mappedShift);
+        } else {
+          setShiftTrigger(null);
+          const existingLocal = getStoredActiveShift();
+          const isServerManaged = Boolean(existingLocal?.id && /^SH-\d{8}-/i.test(existingLocal.id));
+          if (status.configuration.shiftMode === 'Automatic' || isServerManaged) {
+            saveStoredActiveShift(null);
+            setActiveShift(null);
+          }
+        }
+      } catch {
+        // Keep current state when offline or transient fetch issue occurs
+      }
+    };
+
+    void syncServerShiftStatus();
+    const intervalId = window.setInterval(syncServerShiftStatus, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [activeBranchId, isAllBranchesMode]);
 
   const handleOpenShift = (e: React.FormEvent) => {
     e.preventDefault();
@@ -399,6 +499,11 @@ export default function PosTerminalView({
     timestamp: string;
     cashierName: string;
     warehouseName?: string;
+    branchName?: string;
+    dailyPrepNumber?: number | null;
+    dailyPrepNumberFormatted?: string | null;
+    prepNotes?: string | null;
+    prepItemMeta?: Record<string, { sku?: string; shelfLocation?: string }>;
     dispenseMode?: 'IN_STORE' | 'WAREHOUSE_DISPATCH';
     targetWarehouseName?: string;
     receiptNotice?: string;
@@ -431,6 +536,7 @@ export default function PosTerminalView({
   const [pendingCustomerVouchers, setPendingCustomerVouchers] = useState<PosVoucherLookupResult[]>([]);
   const [isManualHandoverModalOpen, setIsManualHandoverModalOpen] = useState(false);
   const [manualInitialVouchers, setManualInitialVouchers] = useState<PosVoucherLookupResult[] | undefined>(undefined);
+  const [prepNotes, setPrepNotes] = useState<string>('');
 
   // Installment POS Modal States
   const [isInstallmentModalOpen, setIsInstallmentModalOpen] = useState(false);
@@ -447,8 +553,282 @@ export default function PosTerminalView({
   const [customersList, setCustomersList] = useState<any[]>(() => getStoredCustomers());
   const [customerErrorHighlight, setCustomerErrorHighlight] = useState<boolean>(false);
   const [redeemPoints, setRedeemPoints] = useState<number>(0);
+  const [customerLoyaltyPin, setCustomerLoyaltyPin] = useState<string>('');
+  const [applyPointsPolicy, setApplyPointsPolicy] = useState<'Default' | 'FreezeUntilPaid' | 'NoPoints'>('Default');
+  const [isSavingEditInvoice, setIsSavingEditInvoice] = useState(false);
+
+  // Scoped POS Multi-Tab Drafts Persistence (zilox_pos_drafts_${tenantId}_${userId})
+  interface PosDraftTab {
+    id: string;
+    number: number;
+    cart: CartItem[];
+    selectedCustomerId?: string;
+    posCustomerName: string;
+    redeemPoints: number;
+    applyPointsPolicy: 'Default' | 'FreezeUntilPaid' | 'NoPoints';
+  }
+
+  const posDraftStorageKey = useMemo(() => {
+    const session = getStoredAuthSession();
+    const tId = currentUser?.tenantId || session?.tenantId || session?.tenantSlug || 'default';
+    const uId = currentUser?.id || currentUser?.username || session?.username || 'anon';
+    return `zilox_pos_drafts_${tId}_${uId}`;
+  }, [currentUser]);
+
+  const [draftTabs, setDraftTabs] = useState<PosDraftTab[]>(() => {
+    try {
+      const raw = localStorage.getItem(posDraftStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
+          return parsed.tabs.slice(0, 4);
+        }
+      }
+    } catch { /* ignore corrupted draft storage */ }
+    return [{
+      id: 'tab-1',
+      number: 1,
+      cart: [],
+      selectedCustomerId: undefined,
+      posCustomerName: '',
+      redeemPoints: 0,
+      applyPointsPolicy: 'Default'
+    }];
+  });
+
+  const [activeTabId, setActiveTabId] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(posDraftStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.activeTabId && Array.isArray(parsed?.tabs) && parsed.tabs.some((x: any) => x.id === parsed.activeTabId)) {
+          return parsed.activeTabId;
+        }
+      }
+    } catch { /* ignore */ }
+    return 'tab-1';
+  });
+
+  const hasHydratedDraftRef = useRef(false);
+  useEffect(() => {
+    if (hasHydratedDraftRef.current || editingInvoice) return;
+    hasHydratedDraftRef.current = true;
+    const active = draftTabs.find(t => t.id === activeTabId) || draftTabs[0];
+    if (active) {
+      setCart(active.cart || []);
+      setSelectedCustomerId(active.selectedCustomerId);
+      setPosCustomerName(active.posCustomerName || '');
+      setRedeemPoints(active.redeemPoints || 0);
+      setApplyPointsPolicy(active.applyPointsPolicy || 'Default');
+    }
+  }, [activeTabId, draftTabs, editingInvoice]);
+
+  // Reconcile any stale cached cart products (non-UUID IDs) against live server products
+  useEffect(() => {
+    if (!products || products.length === 0) return;
+    const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    setCart(prev => {
+      let changed = false;
+      const next = prev.flatMap(it => {
+        if (uuidRx.test(it.product?.id || '')) return [it];
+        changed = true;
+        const matched = products.find(p =>
+          uuidRx.test(p.id) &&
+          ((it.product?.sku && p.sku === it.product.sku) ||
+           (it.product?.nameAr && p.nameAr === it.product.nameAr))
+        );
+        return matched ? [{ ...it, product: matched }] : [];
+      });
+      return changed ? next : prev;
+    });
+  }, [products]);
+
+  useEffect(() => {
+    if (editingInvoice) return;
+    setDraftTabs(prev => {
+      const updated = prev.map(tab =>
+        tab.id === activeTabId
+          ? { ...tab, cart, selectedCustomerId, posCustomerName, redeemPoints, applyPointsPolicy }
+          : tab
+      );
+      try {
+        localStorage.setItem(posDraftStorageKey, JSON.stringify({ activeTabId, tabs: updated }));
+      } catch { /* ignore quota errors */ }
+      return updated;
+    });
+  }, [cart, selectedCustomerId, posCustomerName, redeemPoints, applyPointsPolicy, activeTabId, posDraftStorageKey, editingInvoice]);
+
+  const switchDraftTab = (targetTabId: string) => {
+    if (targetTabId === activeTabId) return;
+    const target = draftTabs.find(t => t.id === targetTabId);
+    if (!target) return;
+    setActiveTabId(targetTabId);
+    setCart(target.cart || []);
+    setSelectedCustomerId(target.selectedCustomerId);
+    setPosCustomerName(target.posCustomerName || '');
+    setRedeemPoints(target.redeemPoints || 0);
+    setApplyPointsPolicy(target.applyPointsPolicy || 'Default');
+  };
+
+  const addNewDraftTab = () => {
+    if (draftTabs.length >= 4) return;
+    const nextNum = Math.max(...draftTabs.map(t => t.number), 0) + 1;
+    const newTab: PosDraftTab = {
+      id: `tab-${Date.now()}`,
+      number: nextNum,
+      cart: [],
+      selectedCustomerId: undefined,
+      posCustomerName: '',
+      redeemPoints: 0,
+      applyPointsPolicy: 'Default'
+    };
+    setDraftTabs(prev => [...prev, newTab]);
+    setActiveTabId(newTab.id);
+    setCart([]);
+    setSelectedCustomerId(undefined);
+    setPosCustomerName('');
+    setRedeemPoints(0);
+    setApplyPointsPolicy('Default');
+  };
+
+  const closeDraftTab = (tabId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (draftTabs.length <= 1) return;
+    const remaining = draftTabs.filter(t => t.id !== tabId);
+    setDraftTabs(remaining);
+    if (activeTabId === tabId) {
+      const fallback = remaining[0];
+      setActiveTabId(fallback.id);
+      setCart(fallback.cart || []);
+      setSelectedCustomerId(fallback.selectedCustomerId);
+      setPosCustomerName(fallback.posCustomerName || '');
+      setRedeemPoints(fallback.redeemPoints || 0);
+      setApplyPointsPolicy(fallback.applyPointsPolicy || 'Default');
+    }
+  };
+
+  // Hydrate POS cart when editing an existing invoice
+  useEffect(() => {
+    if (!editingInvoice) return;
+    const mappedItems: CartItem[] = (editingInvoice.items || []).map(it => {
+      const matched = products.find(p => p.id === it.productId);
+      const productObj: Product = matched || {
+        id: it.productId,
+        sku: it.sku || '',
+        barcode: '',
+        nameAr: it.nameAr,
+        nameEn: it.nameEn || it.nameAr,
+        category: '',
+        costPrice: 0,
+        sellingPrice: it.unitPrice,
+        unit: 'pcs',
+        currentStock: it.quantity,
+        minStockAlert: 0,
+        warehouseId: '',
+        warehouseName: '',
+        status: 'available',
+        shelf: '',
+        updatedAt: new Date().toISOString()
+      };
+      return {
+        product: productObj,
+        quantity: it.quantity,
+        customPrice: it.unitPrice !== productObj.sellingPrice ? it.unitPrice : undefined
+      };
+    });
+    setCart(mappedItems);
+    setSelectedCustomerId(editingInvoice.customerId);
+    setPosCustomerName(editingInvoice.customerName || '');
+  }, [editingInvoice, products]);
+
+  const handleSaveEditedInvoice = async () => {
+    if (!editingInvoice || cart.length === 0) return;
+    setIsSavingEditInvoice(true);
+    setStockError(null);
+    try {
+      const headers = getTenantAuthHeaders();
+      const res = await fetch(`/api/sales/invoices/${editingInvoice.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          items: cart.map(it => ({
+            productId: it.product.id,
+            quantity: it.quantity,
+            unitPrice: it.customPrice ?? it.product.sellingPrice
+          }))
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errCode = data?.errorCode;
+        const msg = errCode ? getTranslation(lang, `errors.${errCode}`) : getTranslation(lang, 'posDrafts.editSaveFailed');
+        setStockError(msg);
+        showPaymentToast(msg, 4500);
+        return;
+      }
+      showPaymentToast(getTranslation(lang, 'posDrafts.editSavedSuccess'), 3500);
+      onInvoiceUpdated?.(editingInvoice.id, Number(data.totalAmount ?? 0));
+    } catch {
+      const msg = getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+      setStockError(msg);
+      showPaymentToast(msg, 4500);
+    } finally {
+      setIsSavingEditInvoice(false);
+    }
+  };
 
   const loyaltySettings = useMemo(() => settings.loyaltySettings || getStoredLoyaltySettings(), [settings.loyaltySettings]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const token = localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token');
+    if (!token) return;
+    let active = true;
+
+    const syncLoyaltySettingsFromServer = () => {
+      fetch('/api/loyalty/settings', {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((remote) => {
+          if (!active || !remote || typeof remote.profitUnitAmount !== 'number') return;
+          const synced = {
+            isLoyaltyEnabled: Boolean(remote.isLoyaltyEnabled),
+            isRewardsCatalogEnabled: remote.isRewardsCatalogEnabled !== undefined ? Boolean(remote.isRewardsCatalogEnabled) : true,
+            profitUnitAmount: Number(remote.profitUnitAmount) || 1000,
+            pointsEarnedPerUnit: Number(remote.pointsEarnedPerUnit) || 10,
+            pointsRedemptionUnit: Number(remote.pointsRedemptionUnit) || 100,
+            currencyValuePerUnit: Number(remote.currencyValuePerUnit) || 1000,
+            minRedeemablePoints: Number(remote.minRedeemablePoints) || 500,
+            publicSlug: remote.publicSlug ?? undefined,
+            appDisplayName: remote.appDisplayName ?? undefined,
+            logoUrl: remote.logoUrl ?? undefined,
+            brandColorHex: remote.brandColorHex || '#2563EB',
+            welcomeBonusPoints: typeof remote.welcomeBonusPoints === 'number' ? remote.welcomeBonusPoints : 10,
+            requirePinOnPosRedemption: remote.requirePinOnPosRedemption !== undefined ? Boolean(remote.requirePinOnPosRedemption) : true,
+            installmentPointsPolicy: (remote.installmentPointsPolicy === 'NoPoints' || remote.installmentPointsPolicy === 'Immediate')
+              ? (remote.installmentPointsPolicy as 'NoPoints' | 'Immediate')
+              : ('FreezeUntilPaid' as const)
+          };
+          saveStoredLoyaltySettings(synced);
+          void updateSetting('loyaltySettings', synced, { silent: true });
+        })
+        .catch(() => { /* ignore transient sync error */ });
+    };
+
+    syncLoyaltySettingsFromServer();
+    window.addEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    return () => {
+      active = false;
+      window.removeEventListener('zilox_realtime_loyalty', syncLoyaltySettingsFromServer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loyaltySettings.isLoyaltyEnabled && redeemPoints !== 0) {
+      setRedeemPoints(0);
+    }
+  }, [loyaltySettings.isLoyaltyEnabled, redeemPoints]);
   const selectedCustomerObj = useMemo(() => {
     if (!selectedCustomerId) return null;
     return customersList.find(c => c && c.id === selectedCustomerId) || null;
@@ -516,19 +896,27 @@ export default function PosTerminalView({
   });
 
   const filteredProducts = products.filter(p => {
-    // 1. Warehouse Binding:
-    // If selectedWarehouseId is 'ALL' or empty, display products from all warehouses!
+    // 1. Strict Per-Warehouse Binding:
+    // If a specific warehouse is active, prefer warehouseStocks breakdown; never show items missing from that warehouse
+    const wsEntry = selectedWarehouseId && selectedWarehouseId !== 'ALL'
+      ? getProductWarehouseStockEntry(p, selectedWarehouseId)
+      : null;
     const matchesWarehouse =
       !selectedWarehouseId ||
       selectedWarehouseId === 'ALL' ||
-      !p.warehouseId ||
-      p.warehouseId === 'ALL' ||
-      p.warehouseId.toLowerCase() === selectedWarehouseId.toLowerCase() ||
-      (selectedWarehouse && (
-        (p.warehouseName && p.warehouseName === selectedWarehouse.nameAr) ||
-        (p.warehouseName && p.warehouseName === selectedWarehouse.nameEn) ||
-        p.warehouseId === selectedWarehouse.code
-      ));
+      p.isBundle ||
+      (Array.isArray(p.warehouseStocks)
+        ? Boolean(wsEntry)
+        : (
+          !p.warehouseId ||
+          p.warehouseId === 'ALL' ||
+          p.warehouseId.toLowerCase() === selectedWarehouseId.toLowerCase() ||
+          (selectedWarehouse && (
+            (p.warehouseName && p.warehouseName === selectedWarehouse.nameAr) ||
+            (p.warehouseName && p.warehouseName === selectedWarehouse.nameEn) ||
+            p.warehouseId === selectedWarehouse.code
+          ))
+        ));
     if (!matchesWarehouse) return false;
 
     const selectedCatObj = categories.find(c => c.id === selectedCategory);
@@ -917,7 +1305,7 @@ export default function PosTerminalView({
     };
   }, [cart, exchangeRate, settings, isIraqTenant, currencySymbol, redeemPoints, loyaltySettings, isWalkInCustomer, products, storedBundles]);
 
-  const handleCheckout = (
+  const handleCheckout = async (
     method: 'CASH' | 'CREDIT' | 'CARD' | 'INSTALLMENT' | string,
     installmentData?: {
       downPayment: number;
@@ -931,10 +1319,18 @@ export default function PosTerminalView({
     if (cart.length === 0 || grandTotal <= 0) return;
 
     if (!activeShift) {
+      if (shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS' && !shiftConfig.allowManualOverride) {
+        showPaymentToast(
+          getTranslation(lang, 'errors.ERR.POS.ERR_OUTSIDE_SHIFT_HOURS')
+        );
+        return;
+      }
       showPaymentToast(
-        getTranslation(lang, 'ui.invoiceTreasury.errNoActiveShift')
+        getTranslation(lang, 'errors.ERR.POS.ERR_NO_ACTIVE_SHIFT', getTranslation(lang, 'ui.invoiceTreasury.errNoActiveShift'))
       );
-      setIsOpenShiftModalOpen(true);
+      if (shiftConfig?.shiftMode !== 'Automatic' || shiftConfig.allowManualOverride) {
+        setIsOpenShiftModalOpen(true);
+      }
       return;
     }
 
@@ -943,6 +1339,13 @@ export default function PosTerminalView({
       showPaymentToast(
         t('posMessages.paymentMethodRestricted', isAr ? 'وسيلة الدفع غير مدعومة في النطاق الجغرافي للمتجر' : 'Payment method restricted by region')
       );
+      return;
+    }
+
+    if (isAllBranchesMode || !activeBranchId) {
+      const msg = getTranslation(lang, 'errors.ERR.BRANCH.ERR_BRANCH_REQUIRED');
+      setStockError(msg);
+      showPaymentToast(msg, 4500);
       return;
     }
 
@@ -991,9 +1394,121 @@ export default function PosTerminalView({
     }
 
     try {
-      // 2. Execute Atomic POS Sale Transaction (Deduction or Staged Dispatch + Movement + Sales Invoice + Shift Sales + 3-Way Customer Resolution)
+      // 2. Server-First Checkout: Confirm with Backend API BEFORE mutating local state or showing receipt
+      const headers = getTenantAuthHeaders();
+      if (tenantCountryCode) headers['X-Tenant-Country'] = tenantCountryCode;
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+      const resolvedWarehouse = uuidRegex.test(selectedWarehouse?.id || '')
+        ? selectedWarehouse
+        : (availableWarehouses.find(w => uuidRegex.test(w.id)) || selectedWarehouse);
+
+      const resolvedCartItems = cart.map(it => {
+        if (uuidRegex.test(it.product.id)) return it;
+        const serverMatch = products.find(p =>
+          uuidRegex.test(p.id) &&
+          ((it.product.sku && p.sku === it.product.sku) ||
+           (it.product.nameAr && p.nameAr === it.product.nameAr))
+        );
+        return serverMatch ? { ...it, product: serverMatch } : it;
+      });
+
+      if (resolvedCartItems.some(it => !uuidRegex.test(it.product.id))) {
+        const msg = getTranslation(lang, 'errors.ERR_PRODUCT_NOT_FOUND');
+        setStockError(msg);
+        showPaymentToast(msg, 5000);
+        return;
+      }
+
+      let apiRes: Response;
+      try {
+        apiRes = await fetch('/api/pos/invoices', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            branchId: activeBranchId,
+            warehouseId: resolvedWarehouse.id,
+            dispenseMode,
+            fulfillmentMode: isWarehouseDispatch ? 'WarehouseDispatch' : 'InStore',
+            targetWarehouseId: uuidRegex.test(targetWh?.id || '') ? targetWh.id : null,
+            customerId: uuidRegex.test(selectedCustomerId || '') ? selectedCustomerId : null,
+            customerName: resolvedInputCustomerName || null,
+            shiftId: activeShift.id,
+            cashierId: activeShift.terminalId,
+            cashierName: effectiveCashierName,
+            paymentMethod: method,
+            redeemPoints: loyaltySettings.isLoyaltyEnabled ? redeemPoints : 0,
+            applyPointsPolicy,
+            customerLoyaltyPin: customerLoyaltyPin || undefined,
+            prepNotes: prepNotes.trim() || undefined,
+            items: resolvedCartItems.map(it => {
+              const resolved = resolveCartItemPricing(it);
+              const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
+                ? Math.max(0, resolved.tierRes.unitPrice - resolved.unitPrice)
+                : 0;
+              return {
+                productId: it.product.id,
+                quantity: it.quantity,
+                discountType: resolved.pricingSource === 'volume_tier'
+                  ? 'NONE'
+                  : (it.customPrice !== undefined && manualDiff > 0 ? 'FIXED' : (it.discountType || 'NONE')),
+                discountValue: resolved.pricingSource === 'volume_tier'
+                  ? 0
+                  : (it.customPrice !== undefined && manualDiff > 0 ? manualDiff : (it.discountValue || 0)),
+                unitPrice: resolved.unitPrice,
+                pricingSource: resolved.pricingSource,
+                serialNumbers: it.serialNumbers || []
+              };
+            })
+          })
+        });
+      } catch {
+        const netMsg = getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK');
+        setStockError(netMsg);
+        showPaymentToast(netMsg, 5000);
+        return;
+      }
+
+      if (!apiRes.ok) {
+        const data = await apiRes.json().catch(() => ({}));
+        if (data.errorCode === 'INVALID_WAREHOUSE') {
+          clearStoredSelectedWarehouseId();
+          const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
+          setSelectedWarehouseId(resolution.activeWarehouseId);
+          saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
+        } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
+          setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
+        }
+        const domainKey = data.errorCode && data.domain ? `errors.ERR.${data.domain}.${data.errorCode}` : '';
+        const domainTranslated = domainKey ? getTranslation(lang, domainKey, '') : '';
+        const directErr = data.errorCode ? getTranslation(lang, `errors.${data.errorCode}`, '') : '';
+        const branchKey = data.errorCode ? `errors.ERR.BRANCH.${data.errorCode}` : '';
+        const branchTranslated = branchKey ? getTranslation(lang, branchKey, '') : '';
+        const posKey = data.errorCode ? `errors.ERR.POS.${data.errorCode}` : '';
+        const posTranslated = posKey ? getTranslation(lang, posKey, '') : '';
+        const modelErrorsDetail = data.errors && typeof data.errors === 'object'
+          ? Object.entries(data.errors).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`).join(' | ')
+          : '';
+        const errMsg =
+          (domainTranslated && domainTranslated !== domainKey ? domainTranslated : '') ||
+          (directErr && directErr !== `errors.${data.errorCode}` ? directErr : '') ||
+          (branchTranslated && branchTranslated !== branchKey ? branchTranslated : '') ||
+          (posTranslated && posTranslated !== posKey ? posTranslated : '') ||
+          (data.detail ? `${data.message || ''} (${data.detail})` : '') ||
+          data.message ||
+          (data.errors ? (isAr ? `بيانات الفاتورة غير صالحة (${modelErrorsDetail || 'تأكد من وجود الأصناف والمستودع في الخادم'}).` : `Invalid invoice payload (${modelErrorsDetail}).`) : '') ||
+          getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+        setStockError(errMsg);
+        showPaymentToast(errMsg, 5000);
+        return;
+      }
+
+      const serverInvoiceData = await apiRes.json().catch(() => null);
+      const confirmedInvoiceNumber = serverInvoiceData?.invoiceNumber || invoiceNumber;
+
+      // 3. Synchronize local UI state ONLY after server confirmation
       const result = executePosSaleTransaction({
-        invoiceNumber,
+        invoiceNumber: confirmedInvoiceNumber,
         warehouseId: selectedWarehouse.id,
         warehouseName: selectedWarehouse.nameAr,
         dispenseMode,
@@ -1022,10 +1537,9 @@ export default function PosTerminalView({
         totalDiscount,
         taxAmount: tax,
         grandTotal: grandTotal + loyaltyDiscountAmount,
-        redeemPoints
+        redeemPoints: loyaltySettings.isLoyaltyEnabled ? redeemPoints : 0
       });
 
-      // 3. Instant UI State Update (Cache Invalidation & Real-time deduction)
       if (setProducts) {
         setProducts(result.updatedProducts);
       }
@@ -1050,7 +1564,7 @@ export default function PosTerminalView({
           recordLocalAuditLog({
             actionType: 'POS_PRICE_OVERRIDE',
             entityName: 'sales_invoice_items',
-            entityId: invoiceNumber,
+            entityId: confirmedInvoiceNumber,
             oldValues: {
               itemName: getProductName(item.product),
               originalPrice: catalogPrice,
@@ -1070,7 +1584,7 @@ export default function PosTerminalView({
         if (discUnit > 0) {
           newLogs.push({
             id: `AUDIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            invoiceNumber,
+            invoiceNumber: confirmedInvoiceNumber,
             productId: item.product.id,
             productSku: item.product.sku,
             productName: getProductName(item.product),
@@ -1092,7 +1606,7 @@ export default function PosTerminalView({
         recordLocalAuditLog({
           actionType: 'POS_INVOICE_DISCOUNT',
           entityName: 'sales_invoices',
-          entityId: invoiceNumber,
+          entityId: confirmedInvoiceNumber,
           oldValues: {
             subtotal,
             itemsCount: cart.length
@@ -1112,10 +1626,8 @@ export default function PosTerminalView({
         setAuditLogs(prev => [...newLogs, ...prev]);
       }
 
-      // Record Shift Sale into storage and update activeShift state
       setActiveShift(getStoredActiveShift());
 
-      // Atomically mark scanned Serials / IMEIs as Sold locally & compute warranty countdown
       const checkoutCustomerLabel = resolvedInputCustomerName || selectedCustomerObj?.nameAr || t('posMessages.defaultCustomer', isAr ? 'عميل نقدي (POS)' : 'Walk-in Customer');
       cart.forEach(it => {
         if (it.serialNumbers && it.serialNumbers.length > 0) {
@@ -1153,7 +1665,7 @@ export default function PosTerminalView({
           installmentCount: installmentData.installmentCount,
           monthlyAmount: monthly,
           startDate: new Date(firstDueDate).toISOString(),
-          notes: `عقد بيع بالتقسيط صادر من الكاشير لفاتورة #${invoiceNumber}`
+          notes: `عقد بيع بالتقسيط صادر من الكاشير لفاتورة #${confirmedInvoiceNumber}`
         });
 
         createdInstallmentDetails = {
@@ -1175,8 +1687,20 @@ export default function PosTerminalView({
           (c.id === result.invoice.customerId || c.id === selectedCustomerId)
       );
 
+      const prepItemMeta: Record<string, { sku?: string; shelfLocation?: string }> = {};
+      if (Array.isArray(serverInvoiceData?.items)) {
+        for (const sItem of serverInvoiceData.items) {
+          if (sItem?.productId) {
+            prepItemMeta[String(sItem.productId)] = {
+              sku: sItem.sku || undefined,
+              shelfLocation: sItem.shelfLocation || undefined,
+            };
+          }
+        }
+      }
+
       const orderData: CompletedOrderReceipt = {
-        orderNumber: invoiceNumber,
+        orderNumber: confirmedInvoiceNumber,
         items: [...cart],
         subtotal,
         totalDiscount,
@@ -1184,15 +1708,20 @@ export default function PosTerminalView({
         paymentMethod: method,
         timestamp: formatLatinDateTime(new Date(), isAr ? 'ar' : 'en'),
         cashierName: effectiveCashierName,
-        warehouseName: selectedWarehouse?.nameAr || selectedWarehouse?.nameEn || selectedWarehouse?.code || 'WH-01',
+        branchName: serverInvoiceData?.branchName || activeBranch?.name || undefined,
+        warehouseName: serverInvoiceData?.warehouseName || selectedWarehouse?.nameAr || selectedWarehouse?.nameEn || selectedWarehouse?.code || 'WH-01',
+        dailyPrepNumber: serverInvoiceData?.dailyPrepNumber ?? null,
+        dailyPrepNumberFormatted: serverInvoiceData?.dailyPrepNumberFormatted ?? null,
+        prepNotes: serverInvoiceData?.prepNotes ?? (prepNotes.trim() || null),
+        prepItemMeta,
         dispenseMode,
         targetWarehouseName: targetWhLabel,
         receiptNotice: isWarehouseDispatch
           ? (isAr ? 'قيد التجهيز من المخزن - يرجى مراجعة أمين المخزن للاستلام' : 'Pending Warehouse Dispatch - Please claim at warehouse')
           : (isAr ? 'مستلمة ومصروفة من المحل' : 'Dispensed and received in-store'),
-        loyaltyPointsEarned: result.loyaltyPointsEarned,
-        loyaltyPointsRedeemed: result.loyaltyPointsRedeemed,
-        loyaltyDiscountAmount: result.loyaltyDiscountAmount,
+        loyaltyPointsEarned: serverInvoiceData?.loyaltyPointsEarned ?? result.loyaltyPointsEarned,
+        loyaltyPointsRedeemed: serverInvoiceData?.loyaltyPointsRedeemed ?? result.loyaltyPointsRedeemed,
+        loyaltyDiscountAmount: serverInvoiceData?.loyaltyDiscountAmount ?? result.loyaltyDiscountAmount,
         customerInfo: matchedCustomer && matchedCustomer.loyaltyCardToken
           ? {
             id: matchedCustomer.id,
@@ -1217,12 +1746,58 @@ export default function PosTerminalView({
       setCart([]);
       setStockError(null);
       setCustomersList(latestCustomers);
-      const checkoutCustomerId = selectedCustomerId;
-      const checkoutCustomerName = resolvedInputCustomerName;
       setSelectedCustomerId(undefined);
       setPosCustomerName('');
       setRedeemPoints(0);
+      setCustomerLoyaltyPin('');
+      setPrepNotes('');
       setCustomerErrorHighlight(false);
+
+      const isPrepSlipAutoEnabled = Boolean(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint);
+      if (isPrepSlipAutoEnabled && isDesktopApp()) {
+        const prepNumberText =
+          orderData.dailyPrepNumberFormatted ||
+          (orderData.dailyPrepNumber ? `#${String(orderData.dailyPrepNumber).padStart(2, '0')}` : '');
+        const prepPayload = {
+          printerName: settings?.prepPrinterName || features?.prepPrinterName || undefined,
+          receiptType: 'WAREHOUSE_PREP_SLIP' as const,
+          paperWidth: (settings?.prepSlipPaperWidth || features?.prepSlipPaperWidth || '80mm') as '80mm' | '58mm',
+          dailyPrepNumber: prepNumberText,
+          branchName: orderData.branchName || activeBranch?.name || undefined,
+          warehouseName: isWarehouseDispatch ? targetWhLabel : (orderData.warehouseName || undefined),
+          companyName: (settings as any)?.organizationName || (settings as any)?.companyName || 'Bontu ERP',
+          invoiceNumber: toLatinDigits(confirmedInvoiceNumber),
+          invoiceDate: toLatinDigits(orderData.timestamp),
+          cashierName: effectiveCashierName,
+          customerName: checkoutCustomerLabel,
+          items: (orderData.items || []).map((it) => {
+            const meta = orderData.prepItemMeta?.[it.product.id];
+            return {
+              name: getProductName(it.product),
+              quantity: Number(it.quantity) || 1,
+              unitPrice: 0,
+              totalPrice: 0,
+              unit: it.product?.unit,
+              sku: meta?.sku || it.product?.sku,
+              shelfLocation: meta?.shelfLocation,
+            };
+          }),
+          subtotal: 0,
+          discount: 0,
+          tax: 0,
+          grandTotal: 0,
+          currency: '',
+          paymentMethod: method,
+          notes: orderData.prepNotes || undefined,
+          openDrawer: false,
+          cutPaper: true,
+        };
+        void printPrepSlipNative(prepPayload).then((res) => {
+          if (!res.printed && res.error && res.error !== 'NO_BRIDGE') {
+            showPaymentToast(getTranslation(lang, 'prepSlip.printWarning'), 4500);
+          }
+        });
+      }
       const warehouseLabel = isAr ? selectedWarehouse.nameAr : (selectedWarehouse.nameEn || selectedWarehouse.nameAr);
       showPaymentToast(
         isWarehouseDispatch
@@ -1232,65 +1807,6 @@ export default function PosTerminalView({
             : `Sale completed & stock deducted from (${warehouseLabel})!`),
         4000
       );
-
-      // 4. Background Async API Call to Backend (if online)
-      try {
-        const headers = getTenantAuthHeaders();
-        if (tenantCountryCode) headers['X-Tenant-Country'] = tenantCountryCode;
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-        if (matchedCustomer && matchedCustomer.loyaltyCardToken) {
-          syncCustomersToBackend([matchedCustomer]).catch(() => { });
-        }
-
-        fetch('/api/pos/invoices', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            warehouseId: selectedWarehouse.id,
-            dispenseMode,
-            targetWarehouseId: targetWh.id,
-            customerId: uuidRegex.test(checkoutCustomerId || '') ? checkoutCustomerId : null,
-            customerName: checkoutCustomerName || null,
-            shiftId: activeShift.id,
-            cashierId: activeShift.terminalId,
-            cashierName: effectiveCashierName,
-            paymentMethod: method,
-            redeemPoints,
-            items: cart.map(it => {
-              const resolved = resolveCartItemPricing(it);
-              const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
-                ? Math.max(0, resolved.tierRes.unitPrice - resolved.unitPrice)
-                : 0;
-              return {
-                productId: it.product.id,
-                quantity: it.quantity,
-                discountType: resolved.pricingSource === 'volume_tier'
-                  ? 'NONE'
-                  : (it.customPrice !== undefined && manualDiff > 0 ? 'FIXED' : (it.discountType || 'NONE')),
-                discountValue: resolved.pricingSource === 'volume_tier'
-                  ? 0
-                  : (it.customPrice !== undefined && manualDiff > 0 ? manualDiff : (it.discountValue || 0)),
-                unitPrice: resolved.unitPrice,
-                pricingSource: resolved.pricingSource,
-                serialNumbers: it.serialNumbers || []
-              };
-            })
-          })
-        }).then(async res => {
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            if (data.errorCode === 'INVALID_WAREHOUSE') {
-              clearStoredSelectedWarehouseId();
-              const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
-              setSelectedWarehouseId(resolution.activeWarehouseId);
-              saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-            }
-          }
-        }).catch(() => {
-          // Handled safely locally
-        });
-      } catch { }
 
     } catch (err: any) {
       if (err.message?.includes('ERR_NO_ACTIVE_SHIFT')) {
@@ -1316,7 +1832,7 @@ export default function PosTerminalView({
         const msg = getTranslation(lang, 'ui.loyalty.insufficientPointsError');
         setStockError(msg);
         showPaymentToast(msg, 4000);
-      } else if (err.message?.includes('ERR_LOYALTY_DISABLED')) {
+      } else if (err.message?.includes('ERR_LOYALTY_SYSTEM_DISABLED') || err.message?.includes('ERR_LOYALTY_DISABLED')) {
         const msg = getTranslation(lang, 'ui.loyalty.loyaltyDisabledError');
         setStockError(msg);
         showPaymentToast(msg, 4000);
@@ -1329,7 +1845,7 @@ export default function PosTerminalView({
         const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
         setSelectedWarehouseId(resolution.activeWarehouseId);
         saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-        setStockError(isAr ? 'المستودع المحدد غير موجود أو تم تعطيله. تم تحويلك تلقائياً إلى المستودع الرئيسي النشط.' : 'Selected warehouse is invalid or inactive. Switched to active main warehouse.');
+        setStockError(isAr ? 'المستودع المحدد غير موجود أو تم تعطيله. تم تحويلك تلقائياً إلى مخزون المحل النشط للفرع.' : 'Selected warehouse is invalid or inactive. Switched to the active branch internal store stock.');
         showPaymentToast(isAr ? 'المستودع غير صالح - تم اختيار المستودع النشط' : 'Invalid warehouse - switched to active warehouse', 4000);
       } else {
         setStockError(err.message || t('posMessages.transactionError', isAr ? 'حدث خطأ أثناء تنفيذ معاملة البيع وخصم المخزون' : 'Error executing sale transaction'));
@@ -1337,6 +1853,14 @@ export default function PosTerminalView({
       }
     }
   };
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in">
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in" style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
@@ -1361,30 +1885,50 @@ export default function PosTerminalView({
         </div>
       )}
 
-      {/* POS Top Bar */}
-      <div className="module-header-clean">
-        <div className="module-context-box">
-          <p className="module-context-subtitle">
-            <ShoppingCart size={15} style={{ color: 'var(--primary)' }} />
-            <span>{isAr ? 'نقطة البيع السريعة وقارئ الباركود (Blind Discount Engine)' : 'Fast Cloud POS Terminal (Blind Discount Engine)'}</span>
-          </p>
+      {/* Top Single-Branch Requirement Banner if "All Branches" mode is selected */}
+      {isAllBranchesMode && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>{getTranslation(lang, 'branches.selectSingleBranchForPos')}</span>
+          </div>
+          {branches.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {branches.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => switchBranch(b.id)}
+                  className="px-2.5 py-1 rounded-lg bg-background border border-border hover:border-primary text-foreground text-[11px] font-bold transition-colors"
+                >
+                  {b.code} — {b.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* POS Top Bar: one quiet toolbar tile */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border bg-muted/60 p-2.5 shadow-2xs dark:bg-muted/50">
+        <div className="flex min-w-0 items-center gap-2.5 ps-1">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/25 dark:text-indigo-300">
+            <ShoppingCart size={17} />
+          </span>
+          <div className="min-w-0">
+            <p className="m-0 truncate text-[13px] font-bold text-foreground">{isAr ? 'نقطة البيع السريعة وقارئ الباركود' : 'Fast Cloud POS Terminal'}</p>
+            {activeBranch && !isAllBranchesMode && (
+              <p className="m-0 truncate text-[11px] font-semibold text-muted-foreground" dir="auto">
+                {activeBranch.code} — {activeBranch.name}
+              </p>
+            )}
+          </div>
         </div>
 
-        <div className="module-actions-wrap" style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+        <div className="flex flex-wrap items-center gap-2">
           {/* Selling Warehouse Binding */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            background: 'var(--card)',
-            border: '1px solid var(--border)',
-            padding: '4px 12px',
-            borderRadius: '20px',
-            fontSize: '11px',
-            fontWeight: 700,
-            color: 'var(--foreground)'
-          }}>
-            <Building2 size={14} style={{ color: 'var(--primary)' }} />
+          <div className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card/80 px-3 text-[11px] font-bold text-foreground">
+            <Building2 size={14} className="text-primary dark:text-indigo-300" />
             <span>{isAr ? 'مستودع البيع والخصم:' : 'Sales Hub:'}</span>
             {isManagerOrAdmin && currentUser?.features?.multiWarehouse !== false ? (
               <select
@@ -1394,142 +1938,88 @@ export default function PosTerminalView({
                   setSelectedWarehouseId(newId);
                   saveStoredSelectedWarehouseId(newId);
                 }}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--primary)',
-                  fontWeight: 800,
-                  fontSize: '11px',
-                  cursor: 'pointer',
-                  outline: 'none'
-                }}
+                className="max-w-[16rem] cursor-pointer truncate border-0 bg-transparent text-[11px] font-extrabold text-primary outline-none dark:text-indigo-300"
               >
-                <option value="ALL">{isAr ? 'جميع المستودعات والفروع (الكل)' : 'All Warehouses & Hubs'}</option>
                 {availableWarehouses.map(w => (
-                  <option key={w.id} value={w.id}>{w.nameAr} ({w.code})</option>
+                  <option key={w.id} value={w.id}>
+                    {w.nameAr} ({w.code}) — [{getTranslation(lang, (w.isStoreInternal || w.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}]
+                  </option>
                 ))}
               </select>
             ) : (
-              <span style={{ color: 'var(--primary)', fontWeight: 800 }}>
-                {selectedWarehouseId === 'ALL' ? (isAr ? 'جميع المستودعات والفروع' : 'All Warehouses') : `${selectedWarehouse?.nameAr || 'المستودع الرئيسي'} (${selectedWarehouse?.code || 'WH-01'})`}
+              <span className="font-extrabold text-primary dark:text-indigo-300">
+                {selectedWarehouse ? `${selectedWarehouse.isStoreInternal ? getTranslation(lang, 'branches.internalStoreTag') : selectedWarehouse.nameAr} (${selectedWarehouse.code})` : '—'}
               </span>
             )}
           </div>
 
           {/* Active Shift Indicator & Quick Control */}
           {activeShift ? (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--badge-emerald-bg)',
-              border: '1px solid var(--badge-emerald-border)',
-              padding: '4px 10px',
-              borderRadius: '20px',
-              fontSize: '11px',
-              color: 'var(--badge-emerald-fg)',
-              fontWeight: 700
-            }}>
-              <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
-              <span>{isAr ? `وردية: ${activeShift.cashierName}` : `Shift: ${activeShift.cashierName}`}</span>
-              <span style={{ opacity: 0.85, fontSize: '10px' }}>({activeShift.terminalId})</span>
-              <span style={{ opacity: 0.85, fontSize: '10px', fontFamily: 'monospace' }}>• {activeShift.startTime}</span>
+            <div className="inline-flex h-8 items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+              {(shiftConfig?.shiftMode === 'Automatic' || shiftTrigger === 'Automatic') && shiftConfig?.autoCloseTime ? (
+                <span>
+                  {getTranslation(lang, 'shifts.pos.autoActivePill').replace('{time}', '').trim()}{' '}
+                  <span dir="ltr" className="tabular-nums">
+                    {formatShiftClockTime12h(shiftConfig.autoCloseTime)}
+                  </span>
+                </span>
+              ) : (
+                <span>{getTranslation(lang, 'shifts.pos.manualActivePill')}</span>
+              )}
+              <span className="opacity-80 text-[10px]">({activeShift.terminalId})</span>
               {onNavigateToShifts && (
                 <button
                   type="button"
                   onClick={onNavigateToShifts}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--badge-emerald-fg)',
-                    fontSize: '10px',
-                    cursor: 'pointer',
-                    padding: '0 2px',
-                    textDecoration: 'underline'
-                  }}
+                  className="text-[10px] underline hover:opacity-80 cursor-pointer bg-transparent border-0 p-0 text-current font-bold"
                 >
-                  {isAr ? 'إغلاق الوردية' : 'Close Shift'}
+                  {getTranslation(lang, 'shifts.pos.manageShiftBtn')}
                 </button>
               )}
             </div>
           ) : (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--badge-red-bg)',
-              border: '1px solid var(--badge-red-border)',
-              padding: '4px 10px',
-              borderRadius: '20px',
-              fontSize: '11px',
-              color: 'var(--badge-red-fg)',
-              fontWeight: 700
-            }}>
+            <div className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-[11px] font-bold ${
+              shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS'
+                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25'
+            }`}>
               <Lock size={12} />
-              <span>{isAr ? 'الوردية مقفلة' : 'Shift Closed'}</span>
-              <button
-                type="button"
-                onClick={() => setIsOpenShiftModalOpen(true)}
-                style={{
-                  background: '#be123c',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '4px',
-                  padding: '2px 8px',
-                  fontSize: '10px',
-                  cursor: 'pointer',
-                  fontWeight: 700
-                }}
-              >
-                {isAr ? 'فتح وردية' : 'Open'}
-              </button>
+              <span>
+                {shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS'
+                  ? getTranslation(lang, 'shifts.pos.outsideHoursPill')
+                  : getTranslation(lang, 'shifts.pos.closedPill')}
+              </span>
+              {(shiftConfig?.shiftMode !== 'Automatic' || shiftConfig.allowManualOverride) && (
+                <button
+                  type="button"
+                  onClick={() => setIsOpenShiftModalOpen(true)}
+                  className="cursor-pointer rounded-full border-0 bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
+                >
+                  {shiftConfig?.shiftMode === 'Automatic'
+                    ? getTranslation(lang, 'shifts.pos.openEarlyBtn')
+                    : getTranslation(lang, 'shifts.pos.openShiftBtn')}
+                </button>
+              )}
             </div>
           )}
 
           {/* Security & Masking Indicator Badge */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            background: 'var(--success-light)',
-            border: '1px solid var(--success-border)',
-            padding: '4px 10px',
-            borderRadius: '20px',
-            fontSize: '11px',
-            color: 'var(--success)',
-            fontWeight: 700
-          }}>
+          <div className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
             <ShieldCheck size={13} />
-            <span>{isAr ? 'حماية التكلفة مشغلة (Cost Masked)' : 'Strict Cost Masking Active'}</span>
+            <span>{isAr ? 'حماية التكلفة مفعّلة' : 'Cost Protection Active'}</span>
           </div>
 
           {/* Audit Trail Button */}
           <button
+            type="button"
             onClick={() => setShowAuditModal(true)}
-            className="filter-pill"
-            style={{
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: 700,
-              background: 'var(--primary-light)',
-              border: '1px solid var(--primary-glow)',
-              color: 'var(--primary)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: 'pointer'
-            }}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-primary/20 bg-primary/10 px-3 text-xs font-bold text-primary transition-colors hover:bg-primary/15 dark:bg-primary/25 dark:text-indigo-300"
           >
             <History size={14} />
             <span>{isAr ? 'سجل تدقيق الخصومات' : 'Discount Audit Log'}</span>
-            <span style={{
-              background: 'var(--primary)',
-              color: '#fff',
-              fontSize: '10px',
-              padding: '1px 6px',
-              borderRadius: '10px'
-            }}>
-              {auditLogs.length}
+            <span className="rounded-full bg-primary px-1.5 text-[10px] font-bold tabular-nums text-primary-foreground">
+              {formatLatinNumber(auditLogs.length)}
             </span>
           </button>
 
@@ -1540,7 +2030,7 @@ export default function PosTerminalView({
               setManualInitialVouchers(undefined);
               setIsManualHandoverModalOpen(true);
             }}
-            className="px-3 py-1.5 rounded-full border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
           >
             <Gift size={14} className="text-amber-500 shrink-0" />
             <span>{getTranslation(lang, 'ui.posLoyaltyScan.handoverToolbarBtn')}</span>
@@ -1548,18 +2038,18 @@ export default function PosTerminalView({
 
           {/* Parked Carts */}
           {parkedCarts.length > 0 && (
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <span style={{ fontSize: '12px', color: '#fbbf24', fontWeight: 700 }}>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
                 {isAr ? `معلقة (${parkedCarts.length}):` : `Parked (${parkedCarts.length}):`}
               </span>
               {parkedCarts.map((_, idx) => (
                 <button
                   key={idx}
-                  className="filter-pill"
+                  type="button"
                   onClick={() => resumeParkedCart(idx)}
-                  style={{ padding: '3px 8px', fontSize: '11px', background: 'rgba(245, 158, 11, 0.15)', border: '1px solid rgba(245, 158, 11, 0.3)', color: '#fbbf24' }}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 dark:text-amber-300"
                 >
-                  <PlayCircle size={12} style={{ display: 'inline', marginLeft: isAr ? '4px' : '0', marginRight: isAr ? '0' : '4px' }} />
+                  <PlayCircle size={12} />
                   #{idx + 1}
                 </button>
               ))}
@@ -1604,7 +2094,7 @@ export default function PosTerminalView({
         {/* Left Column: Product Catalog & Barcode Search */}
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           {/* Search & Category Filter */}
-          <div className="glass-panel" style={{ padding: '12px 16px', borderRadius: 'var(--radius)', marginBottom: '12px', display: 'flex', gap: '12px', alignItems: 'center', background: 'var(--card)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-sm)' }}>
+          <div className="mb-3 flex items-center gap-3 rounded-2xl border border-border bg-muted/60 p-3 shadow-2xs dark:bg-muted/50">
             <div className="search-bar-wrap" style={{ flex: 1 }}>
               <Barcode size={18} className="search-icon-inside" style={{ color: 'var(--primary)' }} />
               <input
@@ -1868,7 +2358,7 @@ export default function PosTerminalView({
             gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
             alignContent: 'start',
             gap: '12px',
-            paddingRight: '4px'
+            paddingInlineEnd: '4px'
           }}>
             {filteredProducts.length === 0 ? (
               <div style={{
@@ -1877,7 +2367,7 @@ export default function PosTerminalView({
                 textAlign: 'center',
                 background: 'var(--card)',
                 border: '2px dashed var(--border)',
-                borderRadius: '16px',
+                borderRadius: '1.5rem',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -1909,12 +2399,14 @@ export default function PosTerminalView({
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
-                  {(selectedWarehouseId !== 'ALL' || selectedCategory !== 'ALL' || searchQuery) && (
+                  {(selectedCategory !== 'ALL' || searchQuery || (preferredInternalWarehouseId && selectedWarehouseId !== preferredInternalWarehouseId)) && (
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedWarehouseId('ALL');
-                        saveStoredSelectedWarehouseId('ALL');
+                        if (preferredInternalWarehouseId) {
+                          setSelectedWarehouseId(preferredInternalWarehouseId);
+                          saveStoredSelectedWarehouseId(preferredInternalWarehouseId);
+                        }
                         setSelectedCategory('ALL');
                         setSearchQuery('');
                       }}
@@ -1934,7 +2426,7 @@ export default function PosTerminalView({
                       }}
                     >
                       <RotateCcw size={14} />
-                      <span>{isAr ? 'عرض كافة الأصناف من جميع المستودعات' : 'Show All Items from All Warehouses'}</span>
+                      <span>{getTranslation(lang, 'branches.resetPosFilters')}</span>
                     </button>
                   )}
                 </div>
@@ -1947,22 +2439,16 @@ export default function PosTerminalView({
                 return (
                   <div
                     key={p.id}
-                    className="pos-product-card glass-panel clickable"
+                    className={cn(
+                      'pos-product-card group flex min-h-[140px] flex-col justify-between rounded-2xl border p-3.5 shadow-2xs transition-[border-color,box-shadow] duration-150 ease-out-quint',
+                      isOutOfStock
+                        ? 'cursor-not-allowed border-dashed border-rose-500/40 bg-rose-500/5 opacity-75'
+                        : cn(
+                            'cursor-pointer bg-card hover:border-primary/40 hover:shadow-hover',
+                            p.isBundle ? 'border-violet-500/35' : 'border-border'
+                          )
+                    )}
                     onClick={() => addToCart(p)}
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: '12px',
-                      border: isOutOfStock ? '1px dashed rgba(239, 68, 68, 0.4)' : (p.isBundle ? '1px solid rgba(139, 92, 246, 0.35)' : '1px solid var(--border)'),
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      minHeight: '135px',
-                      cursor: isOutOfStock ? 'not-allowed' : 'pointer',
-                      transition: 'all 0.15s ease',
-                      background: isOutOfStock ? 'rgba(239, 68, 68, 0.05)' : 'var(--card)',
-                      opacity: isOutOfStock ? 0.75 : 1,
-                      boxShadow: 'var(--shadow-sm)'
-                    }}
                   >
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
@@ -1977,48 +2463,45 @@ export default function PosTerminalView({
                           </span>
                         )}
                       </div>
-                      <h4 style={{ fontSize: '13px', margin: '6px 0 4px 0', fontWeight: 700, color: 'var(--foreground)', lineHeight: '1.4' }}>{getProductName(p)}</h4>
+                      <h4 className="m-0 mb-1 mt-2 text-[13px] font-bold leading-snug text-foreground">{getProductName(p)}</h4>
 
                       {/* Live Stock Badge */}
-                      <div style={{ marginTop: '4px' }}>
-                        <span style={{
-                          fontSize: '10px',
-                          fontWeight: 700,
-                          color: currentAvailable > 5 ? 'var(--badge-emerald-fg)' : currentAvailable > 0 ? 'var(--badge-amber-fg)' : 'var(--badge-red-fg)',
-                          background: currentAvailable > 5 ? 'var(--badge-emerald-bg)' : currentAvailable > 0 ? 'var(--badge-amber-bg)' : 'var(--badge-red-bg)',
-                          border: `1px solid ${currentAvailable > 5 ? 'var(--badge-emerald-border)' : currentAvailable > 0 ? 'var(--badge-amber-border)' : 'var(--badge-red-border)'}`,
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          display: 'inline-block'
-                        }}>
+                      <div style={{ marginTop: '6px' }}>
+                        <span
+                          className="text-xs font-semibold tabular-nums"
+                          style={{
+                            color: currentAvailable > 5 ? 'var(--badge-emerald-fg)' : currentAvailable > 0 ? 'var(--badge-amber-fg)' : 'var(--badge-red-fg)',
+                            background: currentAvailable > 5 ? 'var(--badge-emerald-bg)' : currentAvailable > 0 ? 'var(--badge-amber-bg)' : 'var(--badge-red-bg)',
+                            border: `1px solid ${currentAvailable > 5 ? 'var(--badge-emerald-border)' : currentAvailable > 0 ? 'var(--badge-amber-border)' : 'var(--badge-red-border)'}`,
+                            padding: '3px 8px',
+                            borderRadius: '9999px',
+                            display: 'inline-block'
+                          }}
+                        >
                           {currentAvailable > 0
-                            ? `${isAr ? 'المخزون:' : 'Stock:'} ${currentAvailable} ${p.unit || ''}`
-                            : (isAr ? 'نفد من المستودع' : 'Out of stock')}
+                            ? `${isAr ? 'المخزون:' : 'Stock:'} ${toLatinDigits(currentAvailable)} ${p.unit || ''}`
+                            : (isAr ? 'نافد من المستودع' : 'Out of stock')}
                         </span>
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: '10px' }}>
                       <div>
-                        <span style={{ fontSize: '15px', fontWeight: 800, color: isOutOfStock ? 'var(--muted-foreground)' : 'var(--badge-emerald-fg)' }}>
+                        <span
+                          dir="ltr"
+                          className={cn('text-base font-extrabold tabular-nums tracking-[-0.02em]', isOutOfStock ? 'text-muted-foreground' : 'text-foreground')}
+                        >
                           {formatMoney(p.sellingPrice)}
                         </span>
                       </div>
                       <button
                         disabled={isOutOfStock}
-                        style={{
-                          background: isOutOfStock ? 'var(--muted)' : 'var(--primary)',
-                          border: 'none',
-                          color: isOutOfStock ? 'var(--muted-foreground)' : '#fff',
-                          borderRadius: '6px',
-                          width: '28px',
-                          height: '28px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: isOutOfStock ? 'not-allowed' : 'pointer',
-                          boxShadow: isOutOfStock ? 'none' : '0 2px 6px var(--primary-glow)'
-                        }}
+                        className={cn(
+                          'flex h-8 w-8 items-center justify-center rounded-xl border-0 transition-transform duration-150',
+                          isOutOfStock
+                            ? 'cursor-not-allowed bg-muted text-muted-foreground'
+                            : 'cursor-pointer bg-primary text-primary-foreground shadow-xs group-hover:scale-105'
+                        )}
                       >
                         <Plus size={16} />
                       </button>
@@ -2031,30 +2514,105 @@ export default function PosTerminalView({
         </div>
 
         {/* Right Column: Active Cart with Line Item Blind Discounts */}
-        <div className="glass-panel" style={{ borderRadius: 'var(--radius)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--card)', boxShadow: 'var(--shadow-sm)' }}>
+        <div className="flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xs">
+          {/* Edit Mode Banner */}
+          {editingInvoice && (
+            <div className="px-3.5 py-2.5 bg-blue-500/15 border-b border-blue-500/30 flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-blue-700 dark:text-blue-300">
+                {getTranslation(lang, 'posDrafts.editModeBanner').replace('{{invoiceNo}}', editingInvoice.invoiceNo)}
+              </div>
+              {onCancelEditInvoice && (
+                <button
+                  type="button"
+                  onClick={onCancelEditInvoice}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-background border border-border hover:bg-muted text-foreground cursor-pointer"
+                >
+                  {getTranslation(lang, 'posDrafts.cancelEditBtn')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Multi-Tab Draft Switcher */}
+          {!editingInvoice && (
+            <div className="px-2.5 py-1.5 border-b border-border bg-muted/30 flex items-center gap-1.5 overflow-x-auto">
+              {draftTabs.map(tab => {
+                const isActive = tab.id === activeTabId;
+                const count = tab.id === activeTabId
+                  ? cart.reduce((s, it) => s + it.quantity, 0)
+                  : (tab.cart || []).reduce((s, it) => s + it.quantity, 0);
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => switchDraftTab(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'bg-background border border-border text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span>{getTranslation(lang, 'posDrafts.tabLabel').replace('{{num}}', String(tab.number))}</span>
+                    {count > 0 && (
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-muted text-foreground'
+                      }`}>
+                        {count}
+                      </span>
+                    )}
+                    {draftTabs.length > 1 && (
+                      <span
+                        onClick={(e) => closeDraftTab(tab.id, e)}
+                        className="opacity-70 hover:opacity-100 px-0.5"
+                      >
+                        ×
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {draftTabs.length < 4 && (
+                <button
+                  type="button"
+                  onClick={addNewDraftTab}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold border border-dashed border-border text-muted-foreground hover:text-foreground hover:bg-muted/50 shrink-0 cursor-pointer"
+                >
+                  <Plus size={12} />
+                  <span>{getTranslation(lang, 'posDrafts.newTabBtn')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Cart Header */}
-          <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--muted)/40' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <ShoppingCart size={18} style={{ color: 'var(--primary)' }} />
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--foreground)' }}>{isAr ? 'سلة المبيعات' : 'Active Cart'}</h3>
-              <span style={{ background: 'var(--primary)', color: '#fff', fontSize: '11px', fontWeight: 700, padding: '2px 7px', borderRadius: '10px' }}>
-                {cart.reduce((sum, item) => sum + item.quantity, 0)}
+          <div className="flex items-center justify-between border-b border-border px-4 py-3">
+            <div className="flex items-center gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/25 dark:text-indigo-300">
+                <ShoppingCart size={16} />
+              </span>
+              <h3 className="m-0 text-[15px] font-bold text-foreground">{isAr ? 'سلة المبيعات' : 'Active Cart'}</h3>
+              <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-bold tabular-nums text-primary-foreground">
+                {formatLatinNumber(cart.reduce((sum, item) => sum + item.quantity, 0))}
               </span>
             </div>
 
             {cart.length > 0 && (
               <div style={{ display: 'flex', gap: '6px' }}>
                 <button
+                  type="button"
                   onClick={parkCurrentCart}
                   title={isAr ? 'تعليق الفاتورة' : 'Park Cart'}
-                  style={{ background: 'transparent', border: 'none', color: '#f59e0b', cursor: 'pointer' }}
+                  aria-label={isAr ? 'تعليق الفاتورة' : 'Park Cart'}
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border-0 bg-amber-500/10 text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
                 >
                   <PauseCircle size={18} />
                 </button>
                 <button
+                  type="button"
                   onClick={clearCart}
                   title={isAr ? 'تفريغ السلة' : 'Clear Cart'}
-                  style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}
+                  aria-label={isAr ? 'تفريغ السلة' : 'Clear Cart'}
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border-0 bg-rose-500/10 text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-400"
                 >
                   <Trash2 size={18} />
                 </button>
@@ -2063,7 +2621,7 @@ export default function PosTerminalView({
           </div>
 
           {/* Smart Creatable Customer Selector (Default Walk-In / Search / Auto-Create New) */}
-          <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--muted)/20' }}>
+          <div className="border-b border-border px-3.5 py-2.5">
             <SmartCustomerCombobox
               lang={lang}
               customers={customersList}
@@ -2089,11 +2647,13 @@ export default function PosTerminalView({
               appliedRedeemPoints={redeemPoints}
               appliedDiscountAmount={loyaltyDiscountAmount}
               onApplyRedeemPoints={setRedeemPoints}
+              customerLoyaltyPin={customerLoyaltyPin}
+              onCustomerLoyaltyPinChange={setCustomerLoyaltyPin}
               estimatedEarnedPoints={estimatedEarnedPoints}
               formatMoney={formatMoney}
               compact
             />
-            {!isWalkInCustomer && pendingCustomerVouchers.length > 0 && (
+            {loyaltySettings.isLoyaltyEnabled && !isWalkInCustomer && pendingCustomerVouchers.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -2121,7 +2681,7 @@ export default function PosTerminalView({
                 </span>
               </button>
             )}
-            {!isWalkInCustomer && selectedCustomerObj?.loyaltyCardToken && (
+            {loyaltySettings.isLoyaltyEnabled && !isWalkInCustomer && selectedCustomerObj?.loyaltyCardToken && (
               <button
                 type="button"
                 onClick={() => setDigitalCardCustomer(selectedCustomerObj)}
@@ -2130,6 +2690,18 @@ export default function PosTerminalView({
                 <QrCode size={13} />
                 <span>{getTranslation(lang, 'ui.digitalWallet.cardModalBtn')}</span>
               </button>
+            )}
+            {(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint || dispenseMode === 'WAREHOUSE_DISPATCH') && (
+              <div className="mt-2">
+                <input
+                  type="text"
+                  value={prepNotes}
+                  onChange={(e) => setPrepNotes(e.target.value)}
+                  placeholder={getTranslation(lang, 'prepSlip.posNotePlaceholder')}
+                  aria-label={getTranslation(lang, 'prepSlip.posNoteLabel')}
+                  className="w-full h-8 px-2.5 rounded-lg border border-border bg-background text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
             )}
           </div>
 
@@ -2463,31 +3035,25 @@ export default function PosTerminalView({
 
                       {/* Popover / Expandable Bargaining Panel for Item */}
                       {editingDiscountItemId === item.product.id && (
-                        <div style={{
-                          marginTop: '6px',
-                          padding: '10px',
-                          background: 'rgba(0,0,0,0.5)',
-                          borderRadius: '8px',
-                          border: '1px solid rgba(255,255,255,0.12)'
-                        }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                            <span style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
-                              {isAr ? 'مكاسرة وتفاوض مع الزبون (Floor Price Protection):' : 'Bargaining & Negotiated Price:'}
+                        <div className="mt-2 p-3 rounded-xl bg-muted/50 border border-border space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[11px] font-bold text-foreground">
+                              {isAr ? 'مكاسرة وتفاوض مع الزبون' : 'Negotiated Price'}
                             </span>
-                            <span style={{ fontSize: '10px', color: '#94a3b8' }}>
+                            <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
                               {isAr ? `السعر الرسمي: ${formatMoney(item.product.sellingPrice)}` : `Retail: ${formatMoney(item.product.sellingPrice)}`}
                             </span>
                           </div>
 
                           {/* Direct Price Input */}
-                          <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', alignItems: 'center' }}>
-                            <div style={{ position: 'relative', flex: 1 }}>
-                              <span style={{ position: 'absolute', left: isAr ? undefined : '8px', right: isAr ? '8px' : undefined, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', fontSize: '11px', fontWeight: 700 }}>{currencySymbol}</span>
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 flex items-center rounded-lg border border-border bg-background overflow-hidden focus-within:ring-2 focus-within:ring-primary/30">
                               <input
                                 type="number"
                                 inputMode="decimal"
+                                dir="ltr"
                                 step="0.01"
-                                placeholder={isAr ? `اكتب السعر مثلا: ${Math.round(item.product.sellingPrice * 0.9)}` : 'Enter negotiated price'}
+                                placeholder={isAr ? `${Math.round(item.product.sellingPrice * 0.9)}` : 'Price'}
                                 value={bargainInputPrice}
                                 onChange={(e) => setBargainInputPrice(toLatinDigits(e.target.value))}
                                 onKeyDown={(e) => {
@@ -2496,18 +3062,11 @@ export default function PosTerminalView({
                                     if (!isNaN(val)) handleSetItemPrice(item, val);
                                   }
                                 }}
-                                className="tabular-nums"
-                                style={{
-                                  width: '100%',
-                                  padding: isAr ? '6px 22px 6px 8px' : '6px 8px 6px 22px',
-                                  borderRadius: '6px',
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  background: 'var(--card)',
-                                  border: '1px solid var(--border)',
-                                  color: 'var(--foreground)'
-                                }}
+                                className="flex-1 min-w-0 h-8 px-2.5 bg-transparent text-xs font-mono font-bold text-foreground tabular-nums focus:outline-none"
                               />
+                              <span className="px-2.5 h-8 flex items-center bg-muted/60 border-s border-border text-[11px] font-bold text-muted-foreground shrink-0">
+                                {currencySymbol}
+                              </span>
                             </div>
                             <button
                               type="button"
@@ -2515,40 +3074,20 @@ export default function PosTerminalView({
                                 const val = parseFloat(bargainInputPrice);
                                 if (!isNaN(val)) handleSetItemPrice(item, val);
                               }}
-                              style={{
-                                padding: '6px 12px',
-                                borderRadius: '6px',
-                                background: 'var(--primary)',
-                                border: 'none',
-                                color: '#fff',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                boxShadow: '0 2px 6px var(--primary-glow)'
-                              }}
+                              className="h-8 px-3 rounded-lg bg-primary text-primary-foreground text-[11px] font-bold hover:bg-primary/90 shrink-0 cursor-pointer transition-colors"
                             >
                               {isAr ? 'تثبيت السعر' : 'Apply'}
                             </button>
                           </div>
 
                           {/* Quick Presets: 5%, 10%, 15% */}
-                          <div style={{ display: 'flex', gap: '6px', marginBottom: '6px' }}>
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             {[5, 10, 15].map(pct => (
                               <button
                                 key={pct}
                                 type="button"
                                 onClick={() => handleApplyDiscountPercent(item, pct)}
-                                style={{
-                                  flex: 1,
-                                  padding: '4px',
-                                  borderRadius: '6px',
-                                  fontSize: '11px',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  background: 'var(--primary-light)',
-                                  border: '1px solid var(--primary-glow)',
-                                  color: 'var(--primary)'
-                                }}
+                                className="flex-1 min-w-[72px] py-1.5 px-2 rounded-lg border border-border bg-background hover:bg-primary/10 hover:border-primary/40 text-foreground text-[11px] font-semibold tabular-nums cursor-pointer transition-colors"
                               >
                                 -{pct}% ({formatMoney(Math.round(item.product.sellingPrice * (1 - pct / 100)))})
                               </button>
@@ -2581,7 +3120,7 @@ export default function PosTerminalView({
           </div>
 
           {/* Cart Summary & Payment */}
-          <div style={{ padding: '14px 16px', borderTop: '1px solid var(--border)', background: 'var(--muted)/30' }}>
+          <div className="border-t border-border bg-muted/30 px-4 py-3.5">
             {(totalDiscount > 0 || loyaltyDiscountAmount > 0) && (
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--muted-foreground)', marginBottom: '4px' }}>
                 <span>{getTranslation(lang, 'posCheckout.originalSubtotal')}</span>
@@ -2619,12 +3158,13 @@ export default function PosTerminalView({
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px dashed var(--border)', paddingTop: '8px', marginBottom: '12px' }}>
-              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--foreground)' }}>{getTranslation(lang, 'posCheckout.finalTotal')}</span>
-              <div style={{ textAlign: isAr ? 'left' : 'right' }}>
-                <span className="tabular-nums" style={{ fontSize: '18px', fontWeight: 900, color: '#059669' }}>{formatMoney(grandTotal)}</span>
+            {/* Final total: the one loud surface of the POS */}
+            <div className="mb-3 mt-2 flex items-center justify-between gap-3 rounded-2xl border border-transparent bg-gradient-to-br from-primary to-indigo-800 px-4 py-3.5 text-white">
+              <span className="text-[13px] font-bold text-indigo-100">{getTranslation(lang, 'posCheckout.finalTotal')}</span>
+              <div className="text-end">
+                <span dir="ltr" className="block text-[1.65rem] font-black leading-none tracking-[-0.03em] tabular-nums">{formatMoney(grandTotal)}</span>
                 {settings.multiCurrencyEnabled && grandTotal > 0 && (
-                  <div style={{ fontSize: '11px', color: 'var(--muted-foreground)', fontWeight: 600, marginTop: '2px', fontFamily: 'monospace' }}>
+                  <div dir="ltr" className="mt-1 text-[11px] font-semibold tabular-nums text-indigo-100">
                     <span>~ {isIqdBase ? `$ ${(currentExchangeRate > 0 ? (grandTotal / currentExchangeRate).toFixed(2) : '0.00')}` : `${formatLatinNumber(Math.round(grandTotal * currentExchangeRate))} د.ع`}</span>
                   </div>
                 )}
@@ -2753,7 +3293,48 @@ export default function PosTerminalView({
                     </div>
                   )}
 
-                  {/* Symmetrical 2x2 Payment Grid: Cash [F2], Credit [F3], Installment [F4], Card [F5] */}
+                  {/* Per-invoice Installment Loyalty Points Policy */}
+                  {loyaltySettings.isLoyaltyEnabled && !editingInvoice && selectedCustomerId && !isWalkInCustomer && (
+                    <div className="mb-2.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-muted/40 border border-border">
+                      <span className="text-[11px] font-semibold text-muted-foreground">
+                        {getTranslation(lang, 'posDrafts.installmentPointsPolicyLabel')}
+                      </span>
+                      <select
+                        value={applyPointsPolicy}
+                        onChange={(e) => setApplyPointsPolicy(e.target.value as 'Default' | 'FreezeUntilPaid' | 'NoPoints')}
+                        className="h-7 rounded-md border border-border bg-background px-2 text-xs font-semibold text-foreground"
+                      >
+                        <option value="Default">{getTranslation(lang, 'posDrafts.pointsPolicyDefault')}</option>
+                        <option value="FreezeUntilPaid">{getTranslation(lang, 'posDrafts.pointsPolicyFreeze')}</option>
+                        <option value="NoPoints">{getTranslation(lang, 'posDrafts.pointsPolicyNone')}</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {editingInvoice ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={cart.length === 0 || isSavingEditInvoice}
+                        onClick={handleSaveEditedInvoice}
+                        className="flex-1 h-11 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-60 cursor-pointer"
+                      >
+                        <CheckCircle2 size={16} />
+                        <span>{isSavingEditInvoice ? getTranslation(lang, 'common.saving') : getTranslation(lang, 'posDrafts.saveEditedInvoiceBtn')}</span>
+                      </button>
+                      {onCancelEditInvoice && (
+                        <button
+                          type="button"
+                          disabled={isSavingEditInvoice}
+                          onClick={onCancelEditInvoice}
+                          className="h-11 px-4 rounded-xl font-bold text-xs border border-border bg-card hover:bg-muted text-foreground cursor-pointer"
+                        >
+                          {getTranslation(lang, 'posDrafts.cancelEditBtn')}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                  /* Symmetrical 2x2 Payment Grid: Cash [F2], Credit [F3], Installment [F4], Card [F5] */
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
@@ -2799,6 +3380,7 @@ export default function PosTerminalView({
                       <span>{getTranslation(lang, 'posCheckout.cardBtn')}</span>
                     </button>
                   </div>
+                  )}
                 </>
               );
             })()}
@@ -2822,7 +3404,7 @@ export default function PosTerminalView({
               <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: 'var(--foreground)' }}>Bontu Retail Cloud</h3>
               <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--muted-foreground)' }}>{isAr ? 'إيصال دفع إلكتروني معتمد' : 'Authorized Sales Receipt'}</p>
               <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '4px', fontSize: '11px', color: 'var(--primary)', fontFamily: 'monospace', fontWeight: 700 }}>
-                <span>#{lastCompletedOrder.orderNumber}</span>
+                <span dir="ltr" className="tabular-nums">#{toLatinDigits(lastCompletedOrder.orderNumber || '')}</span>
                 <span>•</span>
                 <span>{lastCompletedOrder.cashierName}</span>
                 {(lastCompletedOrder.warehouseName || lastCompletedOrder.warehouse?.name) && (
@@ -2832,6 +3414,15 @@ export default function PosTerminalView({
                   </>
                 )}
               </div>
+              {(lastCompletedOrder.dailyPrepNumberFormatted || lastCompletedOrder.dailyPrepNumber) && (
+                <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 border border-primary/25 text-primary text-xs font-extrabold tabular-nums">
+                  <span>{getTranslation(lang, 'prepSlip.dailyNumberLabel')}:</span>
+                  <span>
+                    {lastCompletedOrder.dailyPrepNumberFormatted ||
+                      `#${String(lastCompletedOrder.dailyPrepNumber).padStart(2, '0')}`}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div style={{ maxHeight: '180px', overflowY: 'auto', marginBottom: '14px' }}>
@@ -3010,7 +3601,7 @@ export default function PosTerminalView({
               )}
             </div>
 
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 onClick={async () => {
                   if (lastCompletedOrder && isDesktopApp()) {
@@ -3018,7 +3609,7 @@ export default function PosTerminalView({
                       companyName: (settings as any)?.companyName || 'ZiloX Store',
                       companyPhone: (settings as any)?.phone || '',
                       companyAddress: (settings as any)?.address || '',
-                      invoiceNumber: lastCompletedOrder.orderNumber,
+                      invoiceNumber: toLatinDigits(lastCompletedOrder.orderNumber || ''),
                       invoiceDate: toLatinDigits(lastCompletedOrder.timestamp || formatLatinDateTime(new Date(), isAr ? 'ar' : 'en')),
                       cashierName: lastCompletedOrder.cashierName,
                       customerName: (lastCompletedOrder as any).customerName || lastCompletedOrder.installmentDetails?.guarantorName || '',
@@ -3053,6 +3644,80 @@ export default function PosTerminalView({
                 <Printer size={16} />
                 <span>{isAr ? 'طباعة حرارية ESC/POS (صامتة)' : 'Print Receipt (Silent)'}</span>
               </button>
+
+              {(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint || lastCompletedOrder.dailyPrepNumber) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!lastCompletedOrder) return;
+                    const prepNumberText =
+                      lastCompletedOrder.dailyPrepNumberFormatted ||
+                      (lastCompletedOrder.dailyPrepNumber
+                        ? `#${String(lastCompletedOrder.dailyPrepNumber).padStart(2, '0')}`
+                        : '');
+                    const prepPayload = {
+                      printerName: settings?.prepPrinterName || features?.prepPrinterName || undefined,
+                      receiptType: 'WAREHOUSE_PREP_SLIP' as const,
+                      paperWidth: (settings?.prepSlipPaperWidth || features?.prepSlipPaperWidth || '80mm') as '80mm' | '58mm',
+                      dailyPrepNumber: prepNumberText,
+                      branchName: lastCompletedOrder.branchName || activeBranch?.name || undefined,
+                      warehouseName:
+                        lastCompletedOrder.dispenseMode === 'WAREHOUSE_DISPATCH'
+                          ? lastCompletedOrder.targetWarehouseName || lastCompletedOrder.warehouseName
+                          : lastCompletedOrder.warehouseName,
+                      companyName: (settings as any)?.organizationName || (settings as any)?.companyName || 'Bontu ERP',
+                      invoiceNumber: toLatinDigits(lastCompletedOrder.orderNumber || ''),
+                      invoiceDate: toLatinDigits(lastCompletedOrder.timestamp || formatLatinDateTime(new Date(), isAr ? 'ar' : 'en')),
+                      cashierName: lastCompletedOrder.cashierName,
+                      customerName: (lastCompletedOrder as any).customerName || lastCompletedOrder.installmentDetails?.guarantorName || undefined,
+                      items: (lastCompletedOrder.items || []).map((it: any) => {
+                        const meta = lastCompletedOrder.prepItemMeta?.[it.product?.id];
+                        return {
+                          name: it.product?.nameAr || it.product?.name || 'صنف',
+                          quantity: Number(it.quantity) || 1,
+                          unitPrice: 0,
+                          totalPrice: 0,
+                          unit: it.product?.unit,
+                          sku: meta?.sku || it.product?.sku,
+                          shelfLocation: meta?.shelfLocation,
+                        };
+                      }),
+                      subtotal: 0,
+                      discount: 0,
+                      tax: 0,
+                      grandTotal: 0,
+                      currency: '',
+                      paymentMethod: lastCompletedOrder.paymentMethod || 'CASH',
+                      notes: lastCompletedOrder.prepNotes || undefined,
+                      openDrawer: false,
+                      cutPaper: true,
+                    };
+                    if (isDesktopApp()) {
+                      const res = await printPrepSlipNative(prepPayload);
+                      if (!res.printed) {
+                        openPrepSlipPrintWindow(prepPayload, isAr ? 'ar' : 'en');
+                      }
+                    } else {
+                      openPrepSlipPrintWindow(prepPayload, isAr ? 'ar' : 'en');
+                    }
+                  }}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: 'var(--radius)',
+                    border: '1px solid var(--primary)',
+                    background: 'var(--primary)/10',
+                    color: 'var(--primary)',
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Printer size={15} />
+                  <span>{getTranslation(lang, 'prepSlip.reprintBtn')}</span>
+                </button>
+              )}
 
               <button
                 onClick={() => setShowReceiptModal(false)}

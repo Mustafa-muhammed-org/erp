@@ -20,7 +20,7 @@ import {
   Wallet,
   Lock,
   Unlock
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 import {
@@ -45,6 +45,14 @@ import SmartCustomerCombobox from '../SmartCustomerCombobox';
 import LoyaltyCheckoutWidget from '../LoyaltyCheckoutWidget';
 import { getTranslation } from '../../lib/i18n';
 import { ModalBackdropPortal } from '../ui/dialog';
+import { useBranch } from '../../context/BranchContext';
+import { syncWarehousesFromServer } from '../../services/purchasesService';
+import { getStoredJwtToken } from '../../lib/api-client';
+import { toLatinDigits } from '../../lib/formatters';
+import {
+  partitionSalesWarehouses,
+  formatSalesWarehouseLabel
+} from '../../lib/salesWarehouseUtils';
 
 interface CreateInvoiceModalProps {
   isOpen: boolean;
@@ -52,7 +60,7 @@ interface CreateInvoiceModalProps {
   products: Product[];
   warehouses?: Warehouse[];
   lang: 'ar' | 'en';
-  onCreateInvoice: (invoice: SalesInvoice) => void;
+  onCreateInvoice: (invoice: SalesInvoice) => void | Promise<boolean | void>;
   onNavigateToShifts?: () => void;
 }
 
@@ -65,9 +73,9 @@ export default function CreateInvoiceModal({
   onCreateInvoice,
   onNavigateToShifts
 }: CreateInvoiceModalProps) {
-  if (!isOpen) return null;
   const isAr = lang === 'ar';
   const { settings, formatMoney, currencySymbol } = useSettings();
+  const { activeBranchId } = useBranch();
   const currentSession = getStoredAuthSession();
   const isMultiWarehouse = currentSession?.features?.multiWarehouse !== false;
   const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
@@ -75,27 +83,32 @@ export default function CreateInvoiceModal({
 
   const formatCurrency = (amount: number) => formatMoney(amount);
 
-  // Dynamic warehouses scoped strictly to the current tenant
+  // Dynamic warehouses scoped strictly to the current tenant + RealWarehouses
   const [availableWarehouses, setAvailableWarehouses] = useState<Warehouse[]>(() => {
     if (propWarehouses && propWarehouses.length > 0) return propWarehouses;
-    const stored = getStoredWarehouses();
-    if (stored.length > 0) return stored;
-    return [{
-      id: 'WH-01',
-      code: 'WH-01',
-      nameAr: 'المستودع الرئيسي',
-      nameEn: 'Main Warehouse',
-      status: 'active'
-    } as Warehouse];
+    return getStoredWarehouses();
   });
 
+  const {
+    activeWarehouses,
+    realWarehouses,
+    branchWarehouses,
+    defaultInStoreId,
+    defaultDispatchId
+  } = React.useMemo(
+    () => partitionSalesWarehouses(availableWarehouses, activeBranchId),
+    [availableWarehouses, activeBranchId]
+  );
+
+  const [selectedInStoreWarehouseId, setSelectedInStoreWarehouseId] = useState<string>(() => defaultInStoreId);
   const [warehouseName, setWarehouseName] = useState<string>(() => {
-    const first = availableWarehouses[0];
-    return first ? (isAr ? (first.nameAr || first.nameEn) : (first.nameEn || first.nameAr)) : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
+    const first = activeWarehouses.find(w => w.id === defaultInStoreId) || activeWarehouses[0];
+    return first ? (isAr ? (first.nameAr || first.nameEn) : (first.nameEn || first.nameAr)) : '';
   });
 
   const [dispenseMode, setDispenseMode] = useState<'IN_STORE' | 'WAREHOUSE_DISPATCH'>('IN_STORE');
-  const [targetDispatchWarehouseId, setTargetDispatchWarehouseId] = useState<string>(() => availableWarehouses[0]?.id || 'WH-01');
+  const [targetDispatchWarehouseId, setTargetDispatchWarehouseId] = useState<string>(() => defaultDispatchId);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Dynamic Tax configuration: Default 0% in Iraq / countries without general VAT
   const taxRatePercent = typeof settings?.taxRate === 'number' 
@@ -129,53 +142,41 @@ export default function CreateInvoiceModal({
   useEffect(() => {
     if (propWarehouses && propWarehouses.length > 0) {
       setAvailableWarehouses(propWarehouses);
-      if (!propWarehouses.some(w => (w.nameAr || w.nameEn) === warehouseName)) {
-        setWarehouseName(isAr ? (propWarehouses[0].nameAr || propWarehouses[0].nameEn) : (propWarehouses[0].nameEn || propWarehouses[0].nameAr));
-      }
     }
-  }, [propWarehouses, isAr]);
+  }, [propWarehouses]);
 
-  // Real-time backend query for tenant warehouses
+  // Real-time backend query for tenant warehouses including accessible RealWarehouses
   useEffect(() => {
+    if (!isOpen) return;
     let isMounted = true;
-    const fetchTenantWarehouses = async () => {
-      try {
-        const session = getStoredAuthSession();
-        const token = typeof window !== 'undefined' ? (localStorage.getItem('zilox_auth_token') || localStorage.getItem('logistock_erp_jwt_token')) : null;
-        const headers: Record<string, string> = {};
-        if (token) {
-          headers['Authorization'] = `Bearer ${token}`;
+    const token = getStoredJwtToken();
+    if (!token) return;
+    syncWarehousesFromServer({ includeRealWarehouses: true })
+      .then((mapped) => {
+        if (isMounted && Array.isArray(mapped) && mapped.length > 0) {
+          setAvailableWarehouses(mapped);
         }
-        if (session?.tenantSlug) {
-          headers['X-Tenant-Id'] = session.tenantSlug;
+      })
+      .catch(() => {
+        if (isMounted) {
+          setErrorMsg(getTranslation(lang, 'ui.salesInvoiceForm.warehousesLoadFailed'));
         }
-
-        const res = await fetch('/api/v1/warehouses', { headers });
-        if (res.ok && isMounted) {
-          const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
-            const mapped: Warehouse[] = data.map((d: any) => ({
-              id: d.id,
-              code: d.code,
-              nameAr: d.nameAr || d.name,
-              nameEn: d.nameEn || d.name,
-              status: d.isActive ? 'active' : 'inactive'
-            } as Warehouse));
-            setAvailableWarehouses(mapped);
-            setWarehouseName(prev => {
-              if (mapped.some(w => (w.nameAr || w.nameEn) === prev)) return prev;
-              return isAr ? (mapped[0].nameAr || mapped[0].nameEn) : (mapped[0].nameEn || mapped[0].nameAr);
-            });
-          }
-        }
-      } catch {
-        // Fallback silently to existing availableWarehouses
-      }
-    };
-
-    fetchTenantWarehouses();
+      });
     return () => { isMounted = false; };
-  }, [isAr]);
+  }, [isOpen, activeBranchId, lang]);
+
+  useEffect(() => {
+    if (activeWarehouses.length === 0) return;
+    setSelectedInStoreWarehouseId((prev) => {
+      const nextId = activeWarehouses.some((w) => w.id === prev) ? prev : defaultInStoreId;
+      const wh = activeWarehouses.find((w) => w.id === nextId);
+      if (wh) setWarehouseName(isAr ? (wh.nameAr || wh.nameEn) : (wh.nameEn || wh.nameAr));
+      return nextId;
+    });
+    setTargetDispatchWarehouseId((prev) =>
+      activeWarehouses.some((w) => w.id === prev) ? prev : defaultDispatchId
+    );
+  }, [activeWarehouses, defaultInStoreId, defaultDispatchId, isAr]);
 
   useEffect(() => {
     const syncShift = () => setActiveShift(getStoredActiveShift());
@@ -189,6 +190,8 @@ export default function CreateInvoiceModal({
       clearInterval(interval);
     };
   }, []);
+
+  if (!isOpen) return null;
 
   const storedBundles = getStoredProductBundles();
   const selectedProduct = products.find(p => p.id === selectedProductId) || products[0];
@@ -330,7 +333,7 @@ export default function CreateInvoiceModal({
   const total = Math.max(0, taxableAmount + tax);
   const totalUnits = lineItems.reduce((acc, i) => acc + i.quantity, 0);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const liveShift = getStoredActiveShift();
     setActiveShift(liveShift);
@@ -383,8 +386,9 @@ export default function CreateInvoiceModal({
     const invoiceId = `INV-${Date.now()}`;
 
     const isWarehouseDispatch = dispenseMode === 'WAREHOUSE_DISPATCH';
-    const targetWh = availableWarehouses.find(w => w.id === targetDispatchWarehouseId);
-    const resolvedWarehouseName = isWarehouseDispatch && targetWh
+    const effectiveWarehouseId = (isWarehouseDispatch ? targetDispatchWarehouseId : selectedInStoreWarehouseId) || defaultInStoreId;
+    const targetWh = activeWarehouses.find(w => w.id === effectiveWarehouseId);
+    const resolvedWarehouseName = targetWh
       ? (isAr ? (targetWh.nameAr || targetWh.nameEn) : (targetWh.nameEn || targetWh.nameAr))
       : warehouseName;
 
@@ -449,15 +453,18 @@ export default function CreateInvoiceModal({
       customerName: resolvedCustomer.customerName,
       customerPhone: customerPhone.trim() || resolvedCustomer.customerPhone || '',
       customerAddress: customerAddress.trim(),
+      branchId: activeBranchId && activeBranchId !== 'ALL' ? activeBranchId : undefined,
+      warehouseId: effectiveWarehouseId,
+      targetWarehouseId: isWarehouseDispatch ? effectiveWarehouseId : undefined,
       warehouseName: resolvedWarehouseName,
       shiftId: liveShiftForStamp?.id || activeShift?.id || null,
       sourceModule: 'STANDARD_INVOICE',
       treasuryAccountId: paymentMethod !== 'credit' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
       treasuryAccountName: paymentMethod !== 'credit' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
       dispenseMode,
-      fulfillmentStatus: isWarehouseDispatch ? 'PENDING_DISPATCH' : 'FULFILLED',
+      fulfillmentStatus: isWarehouseDispatch && !getStoredJwtToken() ? 'PENDING_DISPATCH' : 'FULFILLED',
       dispatchOrderId: dispatchOrder?.id,
-      receiptDispenseNotice: isWarehouseDispatch
+      receiptDispenseNotice: isWarehouseDispatch && !getStoredJwtToken()
         ? (isAr ? 'قيد التجهيز من المستودع - يرجى مراجعة أمين المستودع للاستلام' : 'Pending warehouse dispatch - please collect from warehouse')
         : (isAr ? 'مستلمة ومصروفة مباشرة' : 'Direct in-store fulfillment'),
       items: lineItems,
@@ -476,8 +483,16 @@ export default function CreateInvoiceModal({
       operator: session?.fullName?.trim() || session?.username?.trim() || (isAr ? 'أمين الصندوق' : 'Cashier')
     };
 
-    onCreateInvoice(newInvoice);
-    onClose();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const ok = await onCreateInvoice(newInvoice);
+      if (ok !== false) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -607,13 +622,14 @@ export default function CreateInvoiceModal({
                 <Phone size={13} />
                 <span>{isAr ? 'رقم الهاتف' : 'Pho\u200Cne'}</span>
               </div>
-              <input 
-                type="text" 
+              <input
+                type="tel"
+                dir={customerPhone ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
                 autoComplete="new-password"
-                className="invoice-text-input"
-                placeholder={isAr ? 'رقم الهاتف مع رمز الدولة...' : '+1 (555) 000-0000'}
+                className="invoice-text-input font-sans text-start"
+                placeholder={getTranslation(lang, 'ui.salesInvoiceForm.phonePlaceholder')}
                 value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
+                onChange={(e) => setCustomerPhone(toLatinDigits(e.target.value))}
               />
             </div>
 
@@ -749,11 +765,24 @@ export default function CreateInvoiceModal({
                     outline: 'none'
                   }}
                 >
-                  {availableWarehouses.map((wh) => (
-                    <option key={wh.id} value={wh.id}>
-                      {isAr ? (wh.nameAr || wh.nameEn) : (wh.nameEn || wh.nameAr)} ({wh.code || wh.id})
-                    </option>
-                  ))}
+                  {realWarehouses.length > 0 && (
+                    <optgroup label={getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}>
+                      {realWarehouses.map((wh) => (
+                        <option key={wh.id} value={wh.id}>
+                          {formatSalesWarehouseLabel(wh, lang, getTranslation(lang, 'ui.salesInvoiceForm.realWarehousePrefix'))}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {branchWarehouses.length > 0 && (
+                    <optgroup label={getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}>
+                      {branchWarehouses.map((wh) => (
+                        <option key={wh.id} value={wh.id}>
+                          {formatSalesWarehouseLabel(wh, lang, '')}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
             ) : (
@@ -783,17 +812,34 @@ export default function CreateInvoiceModal({
                 <select
                   className="invoice-select-input"
                   style={{ maxWidth: '300px', height: '32px', fontSize: '12px' }}
-                  value={warehouseName}
-                  onChange={(e) => setWarehouseName(e.target.value)}
+                  value={selectedInStoreWarehouseId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedInStoreWarehouseId(nextId);
+                    const selWh = activeWarehouses.find(w => w.id === nextId);
+                    if (selWh) {
+                      setWarehouseName(isAr ? (selWh.nameAr || selWh.nameEn) : (selWh.nameEn || selWh.nameAr));
+                    }
+                  }}
                 >
-                  {availableWarehouses.map((wh) => {
-                    const val = isAr ? (wh.nameAr || wh.nameEn) : (wh.nameEn || wh.nameAr);
-                    return (
-                      <option key={wh.id} value={val}>
-                        {val}
-                      </option>
-                    );
-                  })}
+                  {branchWarehouses.length > 0 && (
+                    <optgroup label={getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}>
+                      {branchWarehouses.map((wh) => (
+                        <option key={wh.id} value={wh.id}>
+                          {formatSalesWarehouseLabel(wh, lang, '')}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {realWarehouses.length > 0 && (
+                    <optgroup label={getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}>
+                      {realWarehouses.map((wh) => (
+                        <option key={wh.id} value={wh.id}>
+                          {formatSalesWarehouseLabel(wh, lang, getTranslation(lang, 'ui.salesInvoiceForm.realWarehousePrefix'))}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
             )

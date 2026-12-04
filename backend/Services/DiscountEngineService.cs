@@ -14,6 +14,12 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly IDatabase? _redisDb;
     private readonly ILoyaltyService? _loyaltyService;
     private readonly IAuditLogService? _auditLogService;
+    private readonly IShiftAutomationService? _shiftAutomationService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IPaymentAccountResolver _paymentAccountResolver;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IBranchContextService? _branchContextService;
+    private readonly IDeliveryService? _deliveryService;
 
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
@@ -22,15 +28,27 @@ public class DiscountEngineService : IDiscountEngineService
     public DiscountEngineService(
         AppDbContext context,
         ILogger<DiscountEngineService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
+        IPaymentAccountResolver paymentAccountResolver,
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
-        IAuditLogService? auditLogService = null)
+        IAuditLogService? auditLogService = null,
+        IShiftAutomationService? shiftAutomationService = null,
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IBranchContextService? branchContextService = null,
+        IDeliveryService? deliveryService = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
+        _paymentAccountResolver = paymentAccountResolver;
         _redisDb = redis?.GetDatabase();
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
+        _shiftAutomationService = shiftAutomationService;
+        _realtimePublisher = realtimePublisher;
+        _branchContextService = branchContextService;
+        _deliveryService = deliveryService;
     }
 
     /// <summary>
@@ -39,6 +57,23 @@ public class DiscountEngineService : IDiscountEngineService
     /// </summary>
     public async Task<IEnumerable<PosProductDto>> GetPosProductsAsync(string? search, Guid? categoryId)
     {
+        HashSet<Guid>? sellableWhIds = null;
+        if (_branchContextService != null)
+        {
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return Array.Empty<PosProductDto>();
+            }
+
+            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(
+                branchAccess.TenantId,
+                branchAccess.EffectiveBranchId.Value);
+            sellableWhIds = scope.AllowLinkedWarehouseSales
+                ? scope.AccessibleWarehouseIds
+                : (scope.InternalWarehouseId.HasValue ? new HashSet<Guid> { scope.InternalWarehouseId.Value } : new HashSet<Guid>());
+        }
+
         var query = _context.Products
             .AsNoTracking()
             .Include(p => p.Category)
@@ -73,10 +108,14 @@ public class DiscountEngineService : IDiscountEngineService
                     ? 0
                     : p.BundleComponents.Min(bc =>
                     {
-                        var compAvail = bc.ComponentProduct?.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
+                        var compStocks = bc.ComponentProduct?.WarehouseStocks
+                            .Where(ws => sellableWhIds == null || sellableWhIds.Contains(ws.WarehouseId));
+                        var compAvail = compStocks?.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity)) ?? 0;
                         return bc.Quantity > 0 ? (int)Math.Floor((decimal)compAvail / bc.Quantity) : 0;
                     }))
-                : p.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity));
+                : p.WarehouseStocks
+                    .Where(ws => sellableWhIds == null || sellableWhIds.Contains(ws.WarehouseId))
+                    .Sum(ws => Math.Max(0, ws.Quantity - ws.ReservedQuantity));
 
             return new PosProductDto
             {
@@ -306,30 +345,125 @@ public class DiscountEngineService : IDiscountEngineService
             throw new ApplicationException("لا يمكن إتمام البيع: سلة المواد فارغة.");
         }
 
+        Guid? resolvedBranchId = request.BranchId ?? warehouse.BranchId;
+        if (_branchContextService != null)
+        {
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success)
+            {
+                if (branchAccess.HttpStatusCode == StatusCodes.Status403Forbidden &&
+                    string.Equals(branchAccess.ErrorCode, "ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED");
+                }
+                throw new ApplicationException(branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED");
+            }
+            resolvedBranchId = branchAccess.EffectiveBranchId ?? resolvedBranchId;
+        }
+
+        if (!resolvedBranchId.HasValue || resolvedBranchId.Value == Guid.Empty)
+        {
+            throw new ApplicationException("ERR_BRANCH_REQUIRED");
+        }
+
         bool isPosSource = request.Source == InvoiceSource.POS;
-        if (string.IsNullOrWhiteSpace(request.ShiftId))
+
+        // Payment method and its treasury account are checked before anything is opened,
+        // locked or written. COD is a delivery collection, not a POS payment.
+        var saleTenantId = warehouse.TenantId
+            ?? throw new PaymentAccountException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+        request.PaymentMethod = await _paymentAccountResolver.NormalizeAndAuthorizeAsync(
+            request.PaymentMethod, saleTenantId, allowCod: !isPosSource);
+        if (SalePaymentMethods.TreasuryMethods.Contains(request.PaymentMethod))
+        {
+            await _paymentAccountResolver.EnsureConfiguredAsync(saleTenantId, resolvedBranchId.Value, request.PaymentMethod);
+        }
+        else if (request.PaymentMethod == SalePaymentMethods.Installment && (request.InstallmentPlan?.DownPayment ?? 0m) > 0m)
+        {
+            await _paymentAccountResolver.EnsureConfiguredAsync(saleTenantId, resolvedBranchId.Value, SalePaymentMethods.Cash);
+        }
+
+        if (isPosSource && _shiftAutomationService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
+        {
+            var shiftRes = await _shiftAutomationService.EnsureActiveShiftForPosCheckoutAsync(
+                warehouse.TenantId.Value,
+                branchId: resolvedBranchId,
+                requestedShiftId: request.ShiftId,
+                actorId: request.CashierId,
+                actorName: request.CashierName);
+
+            if (!shiftRes.Success || shiftRes.Data == null)
+            {
+                throw new ApplicationException(shiftRes.ErrorCode ?? "ERR_NO_ACTIVE_SHIFT");
+            }
+
+            request.ShiftId = shiftRes.Data.ShiftCode;
+        }
+        else if (string.IsNullOrWhiteSpace(request.ShiftId))
         {
             throw new ApplicationException("ERR_NO_ACTIVE_SHIFT");
         }
 
-        var methodNormUpper = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-        bool isCreditSale = methodNormUpper is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT";
+        var methodNormUpper = request.PaymentMethod;
+        bool isCreditSale = methodNormUpper is SalePaymentMethods.Credit or SalePaymentMethods.Installment;
 
-        bool isWarehouseDispatch = string.Equals(request.DispenseMode, "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase);
+        bool isWarehouseDispatch = IsWarehouseDispatchRequest(request);
+        bool deferStockForDispatchQueue = isWarehouseDispatch;
         var fulfillmentWarehouseId = (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty)
             ? request.TargetWarehouseId.Value
             : request.WarehouseId;
 
         ERP.Warehouse.Api.Models.Warehouse fulfillmentWarehouse = warehouse;
-        if (isWarehouseDispatch && request.TargetWarehouseId.HasValue && request.TargetWarehouseId.Value != Guid.Empty && request.TargetWarehouseId.Value != warehouse.Id)
+        if (fulfillmentWarehouseId != warehouse.Id)
         {
             var targetWh = await _context.Warehouses
-                .FirstOrDefaultAsync(w => w.Id == request.TargetWarehouseId.Value && w.IsActive);
+                .FirstOrDefaultAsync(w => w.Id == fulfillmentWarehouseId && w.IsActive);
             if (targetWh == null)
             {
                 throw new ApplicationException("INVALID_WAREHOUSE: المستودع المحدد غير موجود أو تم تعطيله. يرجى اختيار مستودع نشط.");
             }
             fulfillmentWarehouse = targetWh;
+        }
+
+        if (_branchContextService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
+        {
+            var explicitWhRestriction = await _branchContextService.GetExplicitUserWarehouseRestrictionAsync(warehouse.TenantId.Value);
+            var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(warehouse.TenantId.Value, resolvedBranchId.Value);
+
+            if (explicitWhRestriction != null)
+            {
+                if (!explicitWhRestriction.Contains(warehouse.Id) || !explicitWhRestriction.Contains(fulfillmentWarehouseId))
+                {
+                    throw new UnauthorizedAccessException("ERR_WAREHOUSE_ACCESS_DENIED");
+                }
+            }
+            else
+            {
+                bool isRealWhTarget = !fulfillmentWarehouse.IsStoreInternal &&
+                    fulfillmentWarehouse.LocationType != WarehouseLocationType.StoreInternal &&
+                    fulfillmentWarehouse.TenantId == warehouse.TenantId;
+
+                if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id) &&
+                    !(isWarehouseDispatch && !warehouse.IsStoreInternal && warehouse.TenantId == fulfillmentWarehouse.TenantId))
+                {
+                    throw new UnauthorizedAccessException("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH");
+                }
+
+                if (!scope.AccessibleWarehouseIds.Contains(fulfillmentWarehouseId) &&
+                    !((isWarehouseDispatch || !isPosSource) && isRealWhTarget))
+                {
+                    throw new UnauthorizedAccessException("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH");
+                }
+
+                if (isPosSource &&
+                    !isWarehouseDispatch &&
+                    scope.InternalWarehouseId.HasValue &&
+                    fulfillmentWarehouseId != scope.InternalWarehouseId.Value &&
+                    !scope.AllowLinkedWarehouseSales)
+                {
+                    throw new ApplicationException("ERR_LINKED_WAREHOUSE_SALES_DISABLED");
+                }
+            }
         }
 
         // Pre-resolve physical stock demand (expanding bundles into their physical components and aggregating shared items)
@@ -345,6 +479,10 @@ public class DiscountEngineService : IDiscountEngineService
 
         foreach (var itemReq in request.Items)
         {
+            if (itemReq.Quantity <= 0)
+            {
+                throw new ApplicationException("ERR_INVALID_QUANTITY: يجب أن تكون الكمية المطلوبة أكبر من صفر.");
+            }
             if (!catalogProducts.TryGetValue(itemReq.ProductId, out var product))
             {
                 throw new ApplicationException($"المنتج برقم ({itemReq.ProductId}) غير متوفر في الدليل.");
@@ -419,17 +557,19 @@ public class DiscountEngineService : IDiscountEngineService
         using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            // 1. Pre-flight Strict Stock Verification for ALL aggregated physical items & bundle components
-            // Never checks physical stock on the bundle record itself (IsBundle == true)
-            foreach (var kvp in aggregatedPhysicalDemand)
+            // 1. Pre-flight Strict Stock Verification with Row-Level Lock (FOR UPDATE, sorted by ProductId to avoid deadlocks)
+            foreach (var kvp in aggregatedPhysicalDemand.OrderBy(k => k.Key))
             {
                 var physProductId = kvp.Key;
                 var (physName, physSku, totalRequiredQty) = kvp.Value;
 
                 var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == fulfillmentWarehouseId && ws.ProductId == physProductId);
+                    .FromSqlInterpolated($@"SELECT * FROM warehouse_stock
+                        WHERE warehouse_id = {fulfillmentWarehouseId} AND product_id = {physProductId}
+                        FOR UPDATE")
+                    .FirstOrDefaultAsync();
 
-                var availableQty = stock != null ? Math.Max(0, stock.Quantity - stock.ReservedQuantity) : 0;
+                var availableQty = stock != null ? (stock.Quantity - stock.ReservedQuantity) : 0;
                 if (stock == null || availableQty < totalRequiredQty)
                 {
                     var skuLabel = string.IsNullOrWhiteSpace(physSku) ? "" : $" - {physSku}";
@@ -437,30 +577,65 @@ public class DiscountEngineService : IDiscountEngineService
                 }
             }
 
-            var invoiceNumber = $"INV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            var sequenceTenantId = fulfillmentWarehouse.TenantId ?? warehouse.TenantId ?? _context.CurrentTenantId
+                ?? throw new ApplicationException("ERR_TENANT_REQUIRED");
+            var invoiceNumber = await _sequenceGenerator.NextCodeAsync(sequenceTenantId, SequenceEntityType.Invoice);
+
+            var tenantMeta = await _context.Tenants
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(t => t.Id == sequenceTenantId)
+                .Select(t => new { t.IsTaxEnabled, t.TaxRate, t.Features })
+                .FirstOrDefaultAsync();
+
+            var branchDisplayName = resolvedBranchId.HasValue
+                ? await _context.Branches
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(b => b.Id == resolvedBranchId.Value)
+                    .Select(b => b.Name)
+                    .FirstOrDefaultAsync()
+                : null;
+
+            bool shouldGeneratePrepNumber = isWarehouseDispatch || (tenantMeta?.Features?.EnablePrepSlipPrint == true);
+            int? dailyPrepNumber = null;
+            if (shouldGeneratePrepNumber)
+            {
+                var seqBranchId = resolvedBranchId ?? warehouse.OwnerBranchId ?? warehouse.BranchId ?? fulfillmentWarehouseId;
+                dailyPrepNumber = await AllocateDailyPrepNumberInTransactionAsync(sequenceTenantId, seqBranchId);
+            }
+
             var salesInvoice = new SalesInvoice
             {
                 InvoiceNumber = invoiceNumber,
-                WarehouseId = request.WarehouseId,
+                BranchId = resolvedBranchId,
+                WarehouseId = fulfillmentWarehouseId,
                 DispenseMode = isWarehouseDispatch ? "WAREHOUSE_DISPATCH" : "IN_STORE",
-                FulfillmentStatus = isWarehouseDispatch ? "PENDING_DISPATCH" : "FULFILLED",
+                FulfillmentStatus = deferStockForDispatchQueue ? "PENDING_DISPATCH" : "FULFILLED",
                 CashierId = request.CashierId,
                 CashierName = request.CashierName,
                 ShiftId = request.ShiftId.Trim(),
                 Source = isPosSource ? nameof(InvoiceSource.POS) : nameof(InvoiceSource.StandardInvoice),
                 PaymentMethod = request.PaymentMethod,
-                PaymentStatus = isCreditSale ? "UNPAID" : "PAID",
+                PaymentStatus = isCreditSale || methodNormUpper == SalePaymentMethods.Cod ? "UNPAID" : "PAID",
+                DailyPrepNumber = dailyPrepNumber,
+                PrepNotes = string.IsNullOrWhiteSpace(request.PrepNotes) ? null : request.PrepNotes.Trim(),
+                CreatedBy = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : (string.IsNullOrWhiteSpace(request.CashierId) ? "System" : request.CashierId),
                 CreatedAt = DateTime.UtcNow
             };
 
             var stockMovement = new StockMovement
             {
-                MovementNumber = $"MOV-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
-                MovementType = "POS Sale",
+                MovementNumber = $"MOV-{invoiceNumber}",
+                BranchId = resolvedBranchId,
+                MovementType = isPosSource ? "POS Sale" : "Sales Invoice",
                 FromWarehouseId = fulfillmentWarehouseId,
                 ToWarehouseId = null,
+                ReferenceType = isPosSource ? "POS_SALE" : "SALES_INVOICE",
                 ReferenceNumber = invoiceNumber,
-                Notes = $"خروج مبيعات كاشير POS - فاتورة {invoiceNumber} من مستودع {fulfillmentWarehouse.Name}",
+                Notes = isPosSource
+                    ? $"خروج مبيعات كاشير POS - فاتورة {invoiceNumber} من مستودع {fulfillmentWarehouse.Name}"
+                    : $"صرف مخزني لفاتورة مبيعات {invoiceNumber} من مستودع {fulfillmentWarehouse.Name}",
                 CreatedBy = request.CashierName ?? request.CashierId,
                 MovementDate = DateTime.UtcNow,
                 Items = new List<StockMovementItem>()
@@ -475,6 +650,7 @@ public class DiscountEngineService : IDiscountEngineService
             var invoiceItems = new List<SalesInvoiceItem>();
             var invoiceTierFlags = new List<bool>();
             var invoiceSerialLists = new List<List<string>>();
+            var invoiceShelfLocations = new List<string?>();
             var soldSerialsToUpdate = new List<(ProductSerial Serial, SalesInvoiceItem Item, Product Product, decimal FinalUnitPrice)>();
             var seenInvoiceSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var auditLogs = new List<DiscountAuditLog>();
@@ -509,33 +685,45 @@ public class DiscountEngineService : IDiscountEngineService
                     }
                 }
 
-                string primaryShelfLocation = "A-01";
+                string? primaryShelfLocation = null;
+
+                decimal resolvedLineUnitCost = (product.IsBundle && product.BundleComponents.Count > 0)
+                    ? product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
+                    : product.CostPrice;
 
                 if (product.IsBundle && product.BundleComponents.Count > 0)
                 {
+                    decimal bundleFifoCost = 0m;
                     foreach (var comp in product.BundleComponents)
                     {
                         var requiredCompQty = (int)Math.Ceiling(comp.Quantity * itemReq.Quantity);
                         var compStock = await _context.WarehouseStocks
                             .FirstAsync(ws => ws.WarehouseId == fulfillmentWarehouseId && ws.ProductId == comp.ComponentProductId);
 
-                        if (isWarehouseDispatch)
+                        if (deferStockForDispatchQueue)
                         {
                             compStock.ReservedQuantity += requiredCompQty;
+                            bundleFifoCost += (comp.ComponentProduct?.CostPrice ?? 0m) * comp.Quantity;
                         }
                         else
                         {
+                            var compUnitCost = await ConsumeFifoCostAsync(
+                                fulfillmentWarehouseId,
+                                comp.ComponentProductId,
+                                requiredCompQty,
+                                comp.ComponentProduct?.CostPrice ?? 0m);
+                            bundleFifoCost += compUnitCost * comp.Quantity;
                             compStock.Quantity -= requiredCompQty;
                             stockMovement.Items.Add(new StockMovementItem
                             {
                                 ProductId = comp.ComponentProductId,
                                 Quantity = requiredCompQty,
-                                UnitCost = comp.ComponentProduct?.CostPrice ?? 0m
+                                UnitCost = compUnitCost
                             });
                         }
                         compStock.LastCountedAt = DateTime.UtcNow;
 
-                        if (isWarehouseDispatch)
+                        if (deferStockForDispatchQueue)
                         {
                             dispatchItemsSnapshot.Add(new
                             {
@@ -543,34 +731,38 @@ public class DiscountEngineService : IDiscountEngineService
                                 productName = $"{comp.ComponentProduct?.Name ?? ""} ({product.Name})",
                                 sku = comp.ComponentProduct?.Sku ?? "",
                                 quantity = requiredCompQty,
-                                unitPrice = comp.ComponentProduct?.SellingPrice ?? 0m,
-                                totalPrice = (comp.ComponentProduct?.SellingPrice ?? 0m) * requiredCompQty,
                                 shelfLocation = compStock.ShelfLocation ?? "A-01"
                             });
                         }
                     }
+                    resolvedLineUnitCost = Math.Round(bundleFifoCost, 4, MidpointRounding.AwayFromZero);
                 }
                 else
                 {
                     var stock = await _context.WarehouseStocks
                         .FirstAsync(ws => ws.WarehouseId == fulfillmentWarehouseId && ws.ProductId == itemReq.ProductId);
 
-                    primaryShelfLocation = stock.ShelfLocation ?? "A-01";
+                    primaryShelfLocation = string.IsNullOrWhiteSpace(stock.ShelfLocation) ? null : stock.ShelfLocation.Trim();
 
-                    if (isWarehouseDispatch)
+                    if (deferStockForDispatchQueue)
                     {
                         // Reserve stock to prevent overselling while keeper picks items
                         stock.ReservedQuantity += itemReq.Quantity;
                     }
                     else
                     {
-                        // Immediate storefront sale: direct stock deduction
+                        // Immediate storefront sale: consume FIFO cost batches & deduct stock
+                        resolvedLineUnitCost = await ConsumeFifoCostAsync(
+                            fulfillmentWarehouseId,
+                            product.Id,
+                            itemReq.Quantity,
+                            product.CostPrice);
                         stock.Quantity -= itemReq.Quantity;
                         stockMovement.Items.Add(new StockMovementItem
                         {
                             ProductId = product.Id,
                             Quantity = itemReq.Quantity,
-                            UnitCost = product.CostPrice
+                            UnitCost = resolvedLineUnitCost
                         });
                     }
                     stock.LastCountedAt = DateTime.UtcNow;
@@ -615,7 +807,6 @@ public class DiscountEngineService : IDiscountEngineService
 
                 bool wasOverride = false;
                 string? approvedManagerId = null;
-                string? approvedManagerName = null;
 
                 if (!isOfficialVolumeTier && (discountAmountPerUnit > 0 || finalUnitPrice < resolvedUnitBasePrice))
                 {
@@ -667,9 +858,7 @@ public class DiscountEngineService : IDiscountEngineService
                 }
 
                 var lineTotal = finalUnitPrice * itemReq.Quantity;
-                decimal unitCostPrice = (product.IsBundle && product.BundleComponents.Count > 0)
-                    ? product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
-                    : product.CostPrice;
+                decimal unitCostPrice = resolvedLineUnitCost;
 
                 calculatedSubtotal += resolvedUnitBasePrice * itemReq.Quantity;
                 calculatedTotalDiscount += discountAmountPerUnit * itemReq.Quantity;
@@ -677,8 +866,10 @@ public class DiscountEngineService : IDiscountEngineService
 
                 invoiceTierFlags.Add(matchedTier != null);
                 invoiceSerialLists.Add(itemSerials);
+                invoiceShelfLocations.Add(primaryShelfLocation);
                 var invItem = new SalesInvoiceItem
                 {
+                    InvoiceId = salesInvoice.Id,
                     ProductId = product.Id,
                     SourceWarehouseId = fulfillmentWarehouseId,
                     Quantity = itemReq.Quantity,
@@ -730,9 +921,7 @@ public class DiscountEngineService : IDiscountEngineService
                         productName = product.Name,
                         sku = product.Sku,
                         quantity = itemReq.Quantity,
-                        unitPrice = finalUnitPrice,
-                        totalPrice = lineTotal,
-                        shelfLocation = primaryShelfLocation
+                        shelfLocation = primaryShelfLocation ?? "A-01"
                     });
                 }
             }
@@ -743,7 +932,27 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.CustomerName = resolvedCustomer.Name;
 
             var subtotalAfterItemDiscounts = Math.Max(0m, calculatedSubtotal - calculatedTotalDiscount);
-            var invoiceLevelDiscount = Math.Max(0m, request.InvoiceDiscountAmount);
+            if (request.InvoiceDiscountAmount < 0m)
+            {
+                throw new ApplicationException("ERR_INVALID_DISCOUNT: قيمة الخصم على الفاتورة لا يمكن أن تكون سالبة.");
+            }
+            if (request.InvoiceDiscountAmount > subtotalAfterItemDiscounts)
+            {
+                throw new ApplicationException("ERR_DISCOUNT_EXCEEDS_TOTAL: قيمة الخصم على الفاتورة تتجاوز صافي الفاتورة.");
+            }
+            var invoiceLevelDiscount = request.InvoiceDiscountAmount;
+            if (invoiceLevelDiscount > 0m && subtotalAfterItemDiscounts > 0m)
+            {
+                var invoiceDiscountPercent = (invoiceLevelDiscount / subtotalAfterItemDiscounts) * 100m;
+                if (invoiceDiscountPercent > 10.0m)
+                {
+                    var approver = await ValidateStaffPinAsync(request.ManagerOverridePin ?? string.Empty);
+                    if (approver == null || invoiceDiscountPercent > approver.MaxDiscountPercent)
+                    {
+                        throw new ApplicationException("ERR_DISCOUNT_REQUIRES_OVERRIDE: نسبة الخصم على الفاتورة تتجاوز حد الكاشير وتحتاج موافقة المشرف.");
+                    }
+                }
+            }
             var maxLoyaltyRedemptionCap = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount);
             var actorName = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : request.CashierId;
 
@@ -756,13 +965,26 @@ public class DiscountEngineService : IDiscountEngineService
                     invoiceLevelDiscount,
                     maxRedeemableCurrencyCap: maxLoyaltyRedemptionCap,
                     requestedRedeemPoints: request.RedeemPoints,
-                    actorName: actorName)
+                    actorName: actorName,
+                    customerLoyaltyPin: request.CustomerLoyaltyPin,
+                    applyPointsPolicy: request.ApplyPointsPolicy)
                 : new CheckoutLoyaltyResult(0m, 0m, 0m, Math.Max(0m, calculatedLineProfits - invoiceLevelDiscount), resolvedCustomer.LoyaltyPointsBalance);
 
             salesInvoice.Subtotal = calculatedSubtotal;
             salesInvoice.DiscountAmount = calculatedTotalDiscount + invoiceLevelDiscount + loyaltyResult.LoyaltyDiscountAmount;
             var subtotalAfterDiscount = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount - loyaltyResult.LoyaltyDiscountAmount);
-            salesInvoice.TaxAmount = Math.Round(subtotalAfterDiscount * 0.05m, 2); // 5% VAT
+            // The tax rate belongs to the selling tenant. It is not read through the customer:
+            // the walk-in customer is shared by all tenants (no tenant), and reading through it
+            // dropped the tax on every walk-in sale.
+            var tenantTax = await _context.Tenants
+                .AsNoTracking()
+                .Where(t => t.Id == saleTenantId)
+                .Select(t => new { t.IsTaxEnabled, t.TaxRate })
+                .FirstOrDefaultAsync()
+                ?? throw new PaymentAccountException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+            salesInvoice.TaxAmount = (tenantTax.IsTaxEnabled && tenantTax.TaxRate > 0m)
+                ? Math.Round(subtotalAfterDiscount * (tenantTax.TaxRate / 100m), 2, MidpointRounding.AwayFromZero)
+                : 0m;
             salesInvoice.TotalAmount = subtotalAfterDiscount + salesInvoice.TaxAmount;
             salesInvoice.LoyaltyPointsEarned = loyaltyResult.PointsEarned;
             salesInvoice.LoyaltyPointsRedeemed = loyaltyResult.PointsRedeemed;
@@ -771,7 +993,7 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.Items = invoiceItems;
 
             // 3. Enforce Credit Limit, Debit Receivable Balance, & Route Treasury / Installments atomically
-            await RoutePosPaymentInTransactionAsync(request, salesInvoice, resolvedCustomer);
+            await RoutePosPaymentInTransactionAsync(request, salesInvoice, resolvedCustomer, saleTenantId);
 
             _context.SalesInvoices.Add(salesInvoice);
 
@@ -796,19 +1018,23 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             WarehouseDispatchOrder? dispatchOrder = null;
-            if (isWarehouseDispatch)
+            if (deferStockForDispatchQueue)
             {
                 dispatchOrder = new WarehouseDispatchOrder
                 {
+                    TenantId = sequenceTenantId,
+                    BranchId = resolvedBranchId ?? fulfillmentWarehouse.OwnerBranchId ?? fulfillmentWarehouse.BranchId,
                     InvoiceId = salesInvoice.Id,
                     InvoiceNumber = salesInvoice.InvoiceNumber,
                     WarehouseId = fulfillmentWarehouseId,
                     CustomerName = salesInvoice.CustomerName ?? "عميل نقدي",
-                    CashierName = request.CashierName ?? request.CashierId,
+                    CashierName = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName : request.CashierId,
                     ItemsSnapshot = System.Text.Json.JsonSerializer.Serialize(dispatchItemsSnapshot),
                     TotalQuantity = invoiceItems.Sum(i => i.Quantity),
                     Status = "PENDING",
-                    Notes = "أمر تجهيز وتسليم مستودعي صادر من كاشير نقطة البيع",
+                    Notes = !string.IsNullOrWhiteSpace(request.PrepNotes)
+                        ? request.PrepNotes.Trim()
+                        : (isPosSource ? "أمر تجهيز وتسليم مستودعي صادر من نقطة البيع" : "أمر تجهيز وتسليم مستودعي صادر من فاتورة مبيعات"),
                     CreatedAt = DateTime.UtcNow
                 };
                 _context.WarehouseDispatchOrders.Add(dispatchOrder);
@@ -826,6 +1052,26 @@ public class DiscountEngineService : IDiscountEngineService
             if (_auditLogService != null)
             {
                 var auditTenantId = salesInvoice.TenantId ?? _context.CurrentTenantId;
+
+                _auditLogService.QueueLog(
+                    action: "POS_SALE",
+                    entityName: "sales_invoices",
+                    entityId: salesInvoice.InvoiceNumber,
+                    oldValues: null,
+                    newValues: new
+                    {
+                        invoiceNumber = salesInvoice.InvoiceNumber,
+                        paymentMethod = salesInvoice.PaymentMethod,
+                        totalAmount = salesInvoice.TotalAmount,
+                        itemsCount = invoiceItems.Count,
+                        customerName = salesInvoice.CustomerName,
+                        loyaltyPointsEarned = salesInvoice.LoyaltyPointsEarned,
+                        loyaltyPointsRedeemed = salesInvoice.LoyaltyPointsRedeemed,
+                        shiftId = salesInvoice.ShiftId
+                    },
+                    tenantIdOverride: auditTenantId,
+                    userIdOverride: request.CashierId,
+                    usernameOverride: actorName);
 
                 foreach (var ov in manualOverrideAuditItems)
                 {
@@ -878,7 +1124,57 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             await _context.SaveChangesAsync();
+
+            DeliveryShipment? createdShipment = null;
+            if (request.Delivery != null && _deliveryService != null)
+            {
+                Guid.TryParse(request.CashierId, out var actorGuid);
+                createdShipment = await _deliveryService.CreateShipmentForInvoiceInTransactionAsync(
+                    salesInvoice,
+                    invoiceItems,
+                    request.Delivery,
+                    salesInvoice.TenantId ?? sequenceTenantId,
+                    actorGuid,
+                    actorName,
+                    CancellationToken.None);
+                await _context.SaveChangesAsync();
+            }
+
             await transaction.CommitAsync();
+
+            if (createdShipment != null && _deliveryService != null &&
+                createdShipment.DeliveryMode == DeliveryModes.ExternalProvider &&
+                createdShipment.ProviderId.HasValue)
+            {
+                await _deliveryService.DispatchExternalShipmentPostCommitAsync(createdShipment.Id);
+            }
+
+            if (_realtimePublisher != null)
+            {
+                var rtTenantId = salesInvoice.TenantId ?? sequenceTenantId;
+                var invId = salesInvoice.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InventoryUpdated, invId);
+
+                if (rtTenantId != Guid.Empty && !warehouse.IsStoreInternal && resolvedBranchId.HasValue)
+                {
+                    var linkedBranchIds = await _context.BranchWarehouseLinks
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .Where(l => l.TenantId == rtTenantId && l.WarehouseId == fulfillmentWarehouseId)
+                        .Select(l => l.BranchId)
+                        .ToListAsync();
+                    foreach (var bid in linkedBranchIds.Where(b => b != resolvedBranchId.Value).Distinct())
+                    {
+                        await _realtimePublisher.PublishBranchInventoryUpdatedAsync(rtTenantId, resolvedBranchId.Value, bid, invId);
+                    }
+                }
+                await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, invId);
+                if (salesInvoice.CustomerId.HasValue && (salesInvoice.LoyaltyPointsEarned > 0m || salesInvoice.LoyaltyPointsRedeemed > 0m))
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenantId, RealtimeEventTypes.LoyaltyUpdated, salesInvoice.CustomerId.Value.ToString());
+                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(rtTenantId, salesInvoice.CustomerId.Value, invId);
+                }
+            }
 
             return new PosInvoiceResponse
             {
@@ -903,16 +1199,29 @@ public class DiscountEngineService : IDiscountEngineService
                 TreasuryAccountId = salesInvoice.TreasuryAccountId,
                 LoyaltyPointsEarned = salesInvoice.LoyaltyPointsEarned,
                 LoyaltyPointsRedeemed = salesInvoice.LoyaltyPointsRedeemed,
+                DeliveryShipmentId = createdShipment?.Id,
+                DeliveryShipmentNumber = createdShipment?.ShipmentNumber,
+                DeliveryTrackingNumber = createdShipment?.ExternalTrackingNumber,
+                DeliveryStatus = createdShipment?.Status ?? salesInvoice.DeliveryStatus,
                 LoyaltyDiscountAmount = salesInvoice.LoyaltyDiscountAmount,
                 RealizedProfit = salesInvoice.RealizedProfit,
                 CustomerLoyaltyPointsBalanceAfter = resolvedCustomer.LoyaltyPointsBalance,
                 CreatedAt = salesInvoice.CreatedAt,
                 DiscounterItemsCount = discountedCount,
                 OverriddenItemsCount = overriddenCount,
+                BranchId = salesInvoice.BranchId,
+                BranchName = branchDisplayName,
+                WarehouseId = fulfillmentWarehouseId,
+                WarehouseName = fulfillmentWarehouse.Name,
+                DailyPrepNumber = salesInvoice.DailyPrepNumber,
+                DailyPrepNumberFormatted = salesInvoice.DailyPrepNumber.HasValue ? $"#{salesInvoice.DailyPrepNumber.Value:00}" : null,
+                PrepNotes = salesInvoice.PrepNotes,
                 Items = invoiceItems.Select((i, idx) => new PosInvoiceItemResponse
                 {
                     ProductId = i.ProductId,
+                    Sku = i.Product?.Sku,
                     ProductName = i.Product?.Name ?? string.Empty,
+                    ShelfLocation = idx < invoiceShelfLocations.Count ? invoiceShelfLocations[idx] : null,
                     Quantity = i.Quantity,
                     OriginalPrice = i.OriginalPrice,
                     DiscountAmount = i.DiscountAmount,
@@ -990,6 +1299,93 @@ public class DiscountEngineService : IDiscountEngineService
             }).ToListAsync();
     }
 
+    private static DateOnly ResolveTenantBusinessDate(DateTime utcNow)
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Baghdad");
+            return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utcNow, tz));
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            try
+            {
+                var tzWin = TimeZoneInfo.FindSystemTimeZoneById("Arabic Standard Time");
+                return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utcNow, tzWin));
+            }
+            catch
+            {
+                return DateOnly.FromDateTime(utcNow.AddHours(3));
+            }
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return DateOnly.FromDateTime(utcNow.AddHours(3));
+        }
+    }
+
+    private async Task<int> AllocateDailyPrepNumberInTransactionAsync(Guid tenantId, Guid branchId)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var businessDate = ResolveTenantBusinessDate(nowUtc);
+
+        if (_context.Database.IsRelational())
+        {
+            var conn = _context.Database.GetDbConnection();
+            if (conn.State != System.Data.ConnectionState.Open)
+            {
+                await conn.OpenAsync();
+            }
+
+            await using var cmd = conn.CreateCommand();
+            if (_context.Database.CurrentTransaction != null)
+            {
+                cmd.Transaction = Microsoft.EntityFrameworkCore.Storage.DbContextTransactionExtensions.GetDbTransaction(_context.Database.CurrentTransaction);
+            }
+
+            cmd.CommandText = @"
+                INSERT INTO branch_daily_prep_sequences (id, tenant_id, branch_id, business_date, last_number, updated_at_utc)
+                VALUES (@id, @tenantId, @branchId, @businessDate, 1, @updatedAt)
+                ON CONFLICT (tenant_id, branch_id, business_date)
+                DO UPDATE SET
+                    last_number = branch_daily_prep_sequences.last_number + 1,
+                    updated_at_utc = EXCLUDED.updated_at_utc
+                RETURNING last_number;";
+
+            var pId = cmd.CreateParameter(); pId.ParameterName = "@id"; pId.Value = Guid.NewGuid(); cmd.Parameters.Add(pId);
+            var pTenant = cmd.CreateParameter(); pTenant.ParameterName = "@tenantId"; pTenant.Value = tenantId; cmd.Parameters.Add(pTenant);
+            var pBranch = cmd.CreateParameter(); pBranch.ParameterName = "@branchId"; pBranch.Value = branchId; cmd.Parameters.Add(pBranch);
+            var pDate = cmd.CreateParameter(); pDate.ParameterName = "@businessDate"; pDate.Value = businessDate.ToDateTime(TimeOnly.MinValue); cmd.Parameters.Add(pDate);
+            var pUpdated = cmd.CreateParameter(); pUpdated.ParameterName = "@updatedAt"; pUpdated.Value = nowUtc; cmd.Parameters.Add(pUpdated);
+
+            var result = await cmd.ExecuteScalarAsync();
+            return Convert.ToInt32(result, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        var existing = await _context.BranchDailyPrepSequences
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.BranchId == branchId && s.BusinessDate == businessDate);
+
+        if (existing == null)
+        {
+            existing = new BranchDailyPrepSequence
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                BranchId = branchId,
+                BusinessDate = businessDate,
+                LastNumber = 1,
+                UpdatedAtUtc = nowUtc
+            };
+            _context.BranchDailyPrepSequences.Add(existing);
+            return 1;
+        }
+
+        existing.LastNumber += 1;
+        existing.UpdatedAtUtc = nowUtc;
+        return existing.LastNumber;
+    }
+
     // Helper: Compute discount amounts
     private static (decimal discountAmount, decimal discountPercent, decimal finalPrice) CalculateDiscount(
         decimal originalPrice, string discountType, decimal discountValue)
@@ -1032,40 +1428,12 @@ public class DiscountEngineService : IDiscountEngineService
             }
         }
 
-        // 2. Fallback Built-in Supervisor & Admin PINs for rapid deployment & testing
-        if (cleanPin == "1234" || cleanPin == "9999")
-        {
-            return new StaffUser
-            {
-                StaffCode = "MGR-04",
-                FullName = "أحمد الشمري (مشرف الفرع)",
-                Role = StaffRole.Supervisor,
-                MaxDiscountPercent = 15.0m
-            };
-        }
-
-        if (cleanPin == "8899")
-        {
-            return new StaffUser
-            {
-                StaffCode = "ADM-01",
-                FullName = "فهد التميمي (مدير النظام)",
-                Role = StaffRole.Admin,
-                MaxDiscountPercent = 100.0m
-            };
-        }
-
         return null;
     }
 
     private static bool VerifyPin(string rawPin, string storedHash)
     {
-        if (string.IsNullOrWhiteSpace(storedHash)) return false;
-        if (string.Equals(rawPin, storedHash, StringComparison.Ordinal)) return true; // Plaintext support
-
-        using var sha256 = SHA256.Create();
-        var hashed = Convert.ToHexString(sha256.ComputeHash(Encoding.UTF8.GetBytes(rawPin)));
-        return string.Equals(hashed, storedHash, StringComparison.OrdinalIgnoreCase);
+        return PasswordHasher.Verify(rawPin, storedHash);
     }
 
     /// <summary>
@@ -1076,25 +1444,130 @@ public class DiscountEngineService : IDiscountEngineService
     {
         return await _context.Categories
             .AsNoTracking()
-            .OrderBy(c => c.Name)
+            .OrderByDescending(c => c.IsDefault)
+            .ThenBy(c => c.Name)
             .Select(c => new PosCategoryDto
             {
                 Id = c.Id,
                 Name = c.Name,
                 Code = c.Code,
-                Description = c.Description
+                Description = c.Description,
+                IsDefault = c.IsDefault
             })
             .ToListAsync();
     }
 
-    /// <summary>
-    /// Retrieves active pending dispatch orders queue for warehouse keepers.
-    /// </summary>
-    public async Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId)
+    public static bool IsWarehouseDispatchRequest(CreatePosInvoiceRequest? request)
     {
+        if (request == null) return false;
+        return string.Equals(request.DispenseMode?.Trim(), "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.FulfillmentMode?.Trim(), "WarehouseDispatch", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.FulfillmentMode?.Trim(), "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Retrieves dispatch orders queue for warehouse keepers (PENDING, FULFILLED, or ALL).
+    /// Also safely backfills any orphaned PENDING_DISPATCH sales invoices that lack a dispatch record.
+    /// </summary>
+    public async Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId, string? status = null)
+    {
+        HashSet<Guid>? accessibleWhIds = null;
+        if (_branchContextService != null)
+        {
+            var branchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+            if (!branchAccess.Success)
+            {
+                return Array.Empty<WarehouseDispatchOrderDto>();
+            }
+            var explicitWh = await _branchContextService.GetExplicitUserWarehouseRestrictionAsync(branchAccess.TenantId);
+            if (explicitWh != null)
+            {
+                accessibleWhIds = explicitWh.ToHashSet();
+            }
+            else if (!branchAccess.AllBranchesAllowed || branchAccess.EffectiveBranchId.HasValue)
+            {
+                var scope = await _branchContextService.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId);
+                accessibleWhIds = scope.AccessibleWarehouseIds;
+            }
+
+            if (accessibleWhIds != null && warehouseId.HasValue && warehouseId.Value != Guid.Empty && !accessibleWhIds.Contains(warehouseId.Value))
+            {
+                throw new ApplicationException("ERR_WAREHOUSE_ACCESS_DENIED: غير مصرح لك بالوصول إلى طلبات تجهيز هذا المستودع.");
+            }
+
+            // Repair any pending-dispatch sales invoices missing a corresponding WarehouseDispatchOrder row
+            var orphanedInvoices = await _context.SalesInvoices
+                .Include(si => si.Items)
+                    .ThenInclude(it => it.Product)
+                .Where(si => si.TenantId == branchAccess.TenantId
+                    && si.DispenseMode == "WAREHOUSE_DISPATCH"
+                    && si.FulfillmentStatus == "PENDING_DISPATCH"
+                    && !_context.WarehouseDispatchOrders.Any(o => o.InvoiceId == si.Id))
+                .OrderByDescending(si => si.CreatedAt)
+                .Take(25)
+                .ToListAsync();
+
+            if (orphanedInvoices.Count > 0)
+            {
+                foreach (var orphan in orphanedInvoices)
+                {
+                    var snapshot = orphan.Items.Select(it => new
+                    {
+                        productId = it.ProductId,
+                        productName = it.Product?.Name ?? string.Empty,
+                        sku = it.Product?.Sku ?? string.Empty,
+                        quantity = it.Quantity,
+                        shelfLocation = "A-01"
+                    }).ToList();
+
+                    _context.WarehouseDispatchOrders.Add(new WarehouseDispatchOrder
+                    {
+                        TenantId = orphan.TenantId,
+                        BranchId = orphan.BranchId,
+                        InvoiceId = orphan.Id,
+                        InvoiceNumber = orphan.InvoiceNumber,
+                        WarehouseId = orphan.WarehouseId,
+                        CustomerName = orphan.CustomerName ?? "عميل نقدي",
+                        CashierName = orphan.CashierName ?? orphan.CashierId,
+                        ItemsSnapshot = System.Text.Json.JsonSerializer.Serialize(snapshot),
+                        TotalQuantity = orphan.Items.Sum(i => i.Quantity),
+                        Status = "PENDING",
+                        Notes = orphan.PrepNotes ?? "أمر تجهيز مستودع",
+                        CreatedAt = orphan.CreatedAt
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+            }
+        }
+
+        var statusNorm = (status ?? "PENDING").Trim().ToUpperInvariant();
         var query = _context.WarehouseDispatchOrders
+            .AsNoTracking()
             .Include(o => o.Warehouse)
-            .Where(o => o.Status == "PENDING");
+            .AsQueryable();
+
+        if (statusNorm == "PENDING")
+        {
+            query = query.Where(o => o.Status == "PENDING");
+        }
+        else if (statusNorm == "FULFILLED")
+        {
+            query = query.Where(o => o.Status == "FULFILLED");
+        }
+        else if (statusNorm == "ALL")
+        {
+            query = query.Where(o => o.Status == "PENDING" || o.Status == "FULFILLED");
+        }
+        else
+        {
+            query = query.Where(o => o.Status == "PENDING");
+        }
+
+        if (accessibleWhIds != null)
+        {
+            query = query.Where(o => accessibleWhIds.Contains(o.WarehouseId));
+        }
 
         if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
         {
@@ -1103,6 +1576,7 @@ public class DiscountEngineService : IDiscountEngineService
 
         return await query
             .OrderByDescending(o => o.CreatedAt)
+            .Take(200)
             .Select(o => new WarehouseDispatchOrderDto
             {
                 Id = o.Id,
@@ -1133,8 +1607,9 @@ public class DiscountEngineService : IDiscountEngineService
         try
         {
             var order = await _context.WarehouseDispatchOrders
+                .FromSqlInterpolated($@"SELECT * FROM warehouse_dispatch_orders WHERE id = {dispatchOrderId} FOR UPDATE")
                 .Include(o => o.Warehouse)
-                .FirstOrDefaultAsync(o => o.Id == dispatchOrderId);
+                .FirstOrDefaultAsync();
 
             if (order == null)
             {
@@ -1146,26 +1621,40 @@ public class DiscountEngineService : IDiscountEngineService
                 throw new ApplicationException("المستودع المحدد غير موجود أو تم تعطيله. يرجى اختيار مستودع نشط.");
             }
 
+            if (_branchContextService != null)
+            {
+                var dispatchAccess = await _branchContextService.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+                if (!dispatchAccess.Success)
+                {
+                    throw new ApplicationException(dispatchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED");
+                }
+                if (!dispatchAccess.AllBranchesAllowed)
+                {
+                    var dispatchScope = await _branchContextService.ResolveAccessibleWarehousesAsync(dispatchAccess.TenantId, dispatchAccess.EffectiveBranchId);
+                    if (!dispatchScope.AccessibleWarehouseIds.Contains(order.WarehouseId))
+                    {
+                        throw new ApplicationException("ERR_WAREHOUSE_ACCESS_DENIED: غير مصرح لك باعتماد أمر تجهيز لهذا المستودع.");
+                    }
+                }
+            }
+
             if (order.Status == "FULFILLED")
             {
-                return new ApproveDispatchOrderResponse
-                {
-                    Success = true,
-                    DispatchOrderId = order.Id,
-                    InvoiceId = order.InvoiceId,
-                    InvoiceNumber = order.InvoiceNumber,
-                    Message = "تم صرف وتسليم هذا الطلب مسبقاً."
-                };
+                throw new ApplicationException("ERR_ALREADY_APPROVED: تم صرف وتسليم هذا الطلب مسبقاً.");
             }
 
             // Parse items snapshot to deduct stock
             var itemsDoc = System.Text.Json.JsonDocument.Parse(order.ItemsSnapshot);
+            var orderTenantId = order.TenantId ?? _context.CurrentTenantId;
             var movement = new StockMovement
             {
-                MovementNumber = $"MOV-DISP-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                MovementNumber = $"MOV-DISP-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
+                TenantId = orderTenantId,
+                BranchId = order.BranchId ?? order.Warehouse.OwnerBranchId ?? order.Warehouse.BranchId,
                 MovementType = "Warehouse Dispatch Release",
                 FromWarehouseId = order.WarehouseId,
                 ToWarehouseId = null,
+                ReferenceType = "DISPATCH_ORDER",
                 ReferenceNumber = order.InvoiceNumber,
                 Notes = $"صرف وتسليم بضاعة من المخزن - فاتورة {order.InvoiceNumber}",
                 CreatedBy = request.FulfilledBy ?? "أمين المستودع",
@@ -1173,20 +1662,32 @@ public class DiscountEngineService : IDiscountEngineService
                 Items = new List<StockMovementItem>()
             };
 
-            foreach (var elem in itemsDoc.RootElement.EnumerateArray())
+            var dispatchLines = itemsDoc.RootElement.EnumerateArray()
+                .Select(elem => (ProductId: elem.GetProperty("productId").GetGuid(), Quantity: elem.GetProperty("quantity").GetInt32()))
+                .OrderBy(l => l.ProductId)
+                .ToList();
+
+            foreach (var (productId, quantity) in dispatchLines)
             {
-                var productId = elem.GetProperty("productId").GetGuid();
-                var quantity = elem.GetProperty("quantity").GetInt32();
+                if (quantity <= 0)
+                {
+                    throw new ApplicationException("ERR_INVALID_QUANTITY: كمية الصرف يجب أن تكون أكبر من صفر.");
+                }
 
                 var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == order.WarehouseId && ws.ProductId == productId);
+                    .FromSqlInterpolated($@"SELECT * FROM warehouse_stock
+                        WHERE warehouse_id = {order.WarehouseId} AND product_id = {productId}
+                        FOR UPDATE")
+                    .FirstOrDefaultAsync();
 
-                if (stock != null)
+                if (stock == null || stock.Quantity < quantity)
                 {
-                    stock.ReservedQuantity = Math.Max(0, stock.ReservedQuantity - quantity);
-                    stock.Quantity = Math.Max(0, stock.Quantity - quantity);
-                    stock.LastCountedAt = DateTime.UtcNow;
+                    throw new ApplicationException($"ERR_INSUFFICIENT_STOCK: الرصيد المتاح غير كافٍ لصرف المادة ({productId}).");
                 }
+
+                stock.ReservedQuantity = Math.Max(0, stock.ReservedQuantity - quantity);
+                stock.Quantity -= quantity;
+                stock.LastCountedAt = DateTime.UtcNow;
 
                 var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId);
                 movement.Items.Add(new StockMovementItem
@@ -1214,8 +1715,38 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             _context.StockMovements.Add(movement);
+            _auditLogService?.QueueLog(
+                action: "DISPATCH_APPROVED",
+                entityName: "warehouse_dispatch_orders",
+                entityId: order.InvoiceNumber,
+                oldValues: new { status = "PENDING" },
+                newValues: new
+                {
+                    invoiceNumber = order.InvoiceNumber,
+                    warehouseName = order.Warehouse.Name,
+                    customerName = order.CustomerName,
+                    movementNumber = movement.MovementNumber,
+                    itemsCount = movement.Items.Count,
+                    fulfilledBy = order.FulfilledBy,
+                    status = order.Status,
+                    notes = order.Notes
+                },
+                tenantIdOverride: order.TenantId ?? _context.CurrentTenantId,
+                userIdOverride: order.FulfilledBy,
+                usernameOverride: order.FulfilledBy);
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null)
+            {
+                var dispTenantId = order.TenantId ?? _context.CurrentTenantId;
+                if (dispTenantId.HasValue && dispTenantId.Value != Guid.Empty)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(dispTenantId.Value, RealtimeEventTypes.InventoryUpdated, order.Id.ToString());
+                    await _realtimePublisher.PublishTenantEventAsync(dispTenantId.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, order.InvoiceId.ToString());
+                }
+            }
 
             return new ApproveDispatchOrderResponse
             {
@@ -1269,14 +1800,30 @@ public class DiscountEngineService : IDiscountEngineService
 
         if (!isWalkInAlias && !string.IsNullOrWhiteSpace(trimmedName))
         {
+            var tenantId = _context.CurrentTenantId
+                ?? throw new ApplicationException("ERR_TENANT_REQUIRED");
+            var normInputName = Controllers.CustomersController.NormalizeCustomerName(trimmedName);
+            var existingPhoneless = await _context.Customers
+                .Where(c => c.TenantId == tenantId && c.IsActive && !c.IsDefaultCashCustomer && (c.Phone == null || c.Phone == ""))
+                .ToListAsync();
+            var matchedExisting = existingPhoneless.FirstOrDefault(c =>
+                string.Equals(Controllers.CustomersController.NormalizeCustomerName(c.Name), normInputName, StringComparison.Ordinal));
+            if (matchedExisting != null)
+            {
+                return matchedExisting;
+            }
+
+            var customerCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.Customer);
+            var loyaltyMemberCode = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.LoyaltyCard);
             var newCustomer = new Customer
             {
                 Id = Guid.NewGuid(),
-                Code = $"CUST-{now:yyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                TenantId = tenantId,
+                Code = customerCode,
                 Name = trimmedName,
                 IsDefaultCashCustomer = false,
                 LoyaltyPointsBalance = 0.0000m,
-                LoyaltyMemberCode = LoyaltyTokenHelper.GenerateMemberCode(),
+                LoyaltyMemberCode = loyaltyMemberCode,
                 LoyaltyCardToken = LoyaltyTokenHelper.GenerateUrlSafeCardToken(),
                 IsActive = true,
                 CreatedBy = actor,
@@ -1296,69 +1843,126 @@ public class DiscountEngineService : IDiscountEngineService
         }
 
         var walkIn = await _context.Customers
-            .FirstOrDefaultAsync(c => (c.IsDefaultCashCustomer || c.Code == "WALK-IN-CASH") && c.IsActive);
+            .FirstOrDefaultAsync(c => c.IsDefaultCashCustomer || c.Code == "WALK-IN-CASH");
 
-        if (walkIn == null)
+        if (walkIn != null)
         {
-            walkIn = new Customer
+            if (!walkIn.IsActive)
             {
-                Id = Guid.NewGuid(),
-                Code = "WALK-IN-CASH",
-                Name = "عميل نقدي",
-                IsDefaultCashCustomer = true,
-                LoyaltyPointsBalance = 0.0000m,
-                IsActive = true,
-                CreatedBy = "System",
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            _context.Customers.Add(walkIn);
+                walkIn.IsActive = true;
+                walkIn.UpdatedAt = now;
+            }
+            return walkIn;
         }
 
+        walkIn = new Customer
+        {
+            Id = Guid.NewGuid(),
+            Code = "WALK-IN-CASH",
+            Name = "عميل نقدي",
+            IsDefaultCashCustomer = true,
+            LoyaltyPointsBalance = 0.0000m,
+            IsActive = true,
+            CreatedBy = "System",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        _context.Customers.Add(walkIn);
+
         return walkIn;
+    }
+
+    private async Task<decimal> ConsumeFifoCostAsync(Guid warehouseId, Guid productId, int quantity, decimal fallbackUnitCost)
+    {
+        if (quantity <= 0) return fallbackUnitCost;
+
+        var batches = await _context.FifoCostBatches
+            .FromSqlInterpolated($@"SELECT * FROM fifo_cost_batches
+                WHERE warehouse_id = {warehouseId} AND product_id = {productId} AND is_exhausted = false AND remaining_quantity > 0
+                ORDER BY batch_date ASC, created_at ASC
+                FOR UPDATE")
+            .ToListAsync();
+
+        if (batches.Count == 0) return fallbackUnitCost;
+
+        int remainingToConsume = quantity;
+        decimal totalCost = 0m;
+        foreach (var batch in batches)
+        {
+            if (remainingToConsume <= 0) break;
+            int take = Math.Min(remainingToConsume, batch.RemainingQuantity);
+            totalCost += take * batch.UnitCost;
+            batch.RemainingQuantity -= take;
+            if (batch.RemainingQuantity <= 0)
+            {
+                batch.RemainingQuantity = 0;
+                batch.IsExhausted = true;
+            }
+            remainingToConsume -= take;
+        }
+
+        if (remainingToConsume > 0)
+        {
+            totalCost += remainingToConsume * fallbackUnitCost;
+        }
+
+        return Math.Round(totalCost / quantity, 4, MidpointRounding.AwayFromZero);
+    }
+
+    private async Task<CashBox> ResolveSaleTreasuryAccountAsync(SalesInvoice salesInvoice, Guid? tenantId, string canonicalMethod)
+    {
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            throw new PaymentAccountException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+        }
+        if (!salesInvoice.BranchId.HasValue || salesInvoice.BranchId.Value == Guid.Empty)
+        {
+            throw new ApplicationException("ERR_BRANCH_REQUIRED");
+        }
+
+        return await _paymentAccountResolver.ResolveAndLockAsync(tenantId.Value, salesInvoice.BranchId.Value, canonicalMethod);
     }
 
     private async Task RoutePosPaymentInTransactionAsync(
         CreatePosInvoiceRequest request,
         SalesInvoice salesInvoice,
-        Customer customer)
+        Customer customer,
+        Guid saleTenantId)
     {
-        var methodNorm = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-        var tenantId = salesInvoice.TenantId;
+        var methodNorm = request.PaymentMethod;
+        // The walk-in customer is shared by all tenants (no tenant) and the invoice is stamped
+        // with its tenant only at SaveChanges, so the tenant comes from the sale's warehouse.
+        Guid? tenantId = saleTenantId;
         var actor = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : request.CashierId;
         var finalTotal = Math.Round(salesInvoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
 
-        if (methodNorm == "CASH")
+        if (SalePaymentMethods.TreasuryMethods.Contains(methodNorm))
         {
-            CashBox? cashBox = null;
-            if (request.TreasuryAccountId.HasValue && request.TreasuryAccountId.Value != Guid.Empty)
-            {
-                cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb =>
-                    cb.Id == request.TreasuryAccountId.Value && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-            }
-            cashBox ??= await _context.CashBoxes
-                .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                .OrderByDescending(cb => cb.AccountType == "Cashbox")
-                .ThenBy(cb => cb.Code)
-                .FirstOrDefaultAsync();
+            // The account comes only from the branch configuration. No other account is tried:
+            // a missing or unusable account rejects the sale and the transaction rolls back.
+            var account = await ResolveSaleTreasuryAccountAsync(salesInvoice, tenantId, methodNorm);
+            salesInvoice.TreasuryAccountId = account.Id;
 
-            if (cashBox != null && finalTotal > 0m)
+            if (finalTotal > 0m)
             {
-                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-                cashBox.UpdatedAt = DateTime.UtcNow;
-                salesInvoice.TreasuryAccountId = cashBox.Id;
+                account.CurrentBalance = Math.Round(account.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
+                account.UpdatedAt = DateTime.UtcNow;
 
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     TenantId = tenantId,
-                    CashBoxId = cashBox.Id,
+                    BranchId = salesInvoice.BranchId ?? account.BranchId,
+                    CashBoxId = account.Id,
+                    CustomerId = customer.Id,
                     TransactionType = "RECEIPT",
                     Amount = finalTotal,
-                    BalanceAfter = cashBox.CurrentBalance,
+                    BalanceAfter = account.CurrentBalance,
                     ReferenceNumber = salesInvoice.InvoiceNumber,
                     PartyName = customer.Name,
                     VoucherDate = DateTimeOffset.UtcNow,
-                    Notes = salesInvoice.InvoiceNumber,
+                    Notes = methodNorm == SalePaymentMethods.Cash
+                        ? salesInvoice.InvoiceNumber
+                        : $"{salesInvoice.InvoiceNumber} ({methodNorm})",
                     CreatedBy = actor,
                     CreatedAt = DateTimeOffset.UtcNow
                 });
@@ -1366,61 +1970,42 @@ public class DiscountEngineService : IDiscountEngineService
             return;
         }
 
-        if (methodNorm is "CARD" or "CREDIT_CARD")
-        {
-            CashBox? bankAccount = null;
-            if (request.TreasuryAccountId.HasValue && request.TreasuryAccountId.Value != Guid.Empty)
-            {
-                bankAccount = await _context.CashBoxes.FirstOrDefaultAsync(cb =>
-                    cb.Id == request.TreasuryAccountId.Value && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-            }
-            bankAccount ??= await _context.CashBoxes
-                .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                .OrderByDescending(cb => cb.AccountType == "BankAccount")
-                .ThenBy(cb => cb.Code)
-                .FirstOrDefaultAsync();
-
-            if (bankAccount != null && finalTotal > 0m)
-            {
-                bankAccount.CurrentBalance = Math.Round(bankAccount.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-                bankAccount.UpdatedAt = DateTime.UtcNow;
-                salesInvoice.TreasuryAccountId = bankAccount.Id;
-
-                _context.TreasuryTransactions.Add(new TreasuryTransaction
-                {
-                    TenantId = tenantId,
-                    CashBoxId = bankAccount.Id,
-                    TransactionType = "RECEIPT",
-                    Amount = finalTotal,
-                    BalanceAfter = bankAccount.CurrentBalance,
-                    ReferenceNumber = salesInvoice.InvoiceNumber,
-                    PartyName = customer.Name,
-                    VoucherDate = DateTimeOffset.UtcNow,
-                    Notes = salesInvoice.InvoiceNumber,
-                    CreatedBy = actor,
-                    CreatedAt = DateTimeOffset.UtcNow
-                });
-            }
-            return;
-        }
-
-        if (methodNorm is "CREDIT" or "CUSTOMER_ACCOUNT_DEBIT")
+        if (methodNorm == SalePaymentMethods.Credit)
         {
             if (customer.IsDefaultCashCustomer)
             {
                 throw new ApplicationException("ERR_CUSTOMER_REQUIRED_FOR_CREDIT");
             }
-            if (customer.CreditLimit > 0m && customer.CurrentBalance + finalTotal > customer.CreditLimit)
+
+            var lockedCustomer = await _context.Customers
+                .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {customer.Id} FOR UPDATE")
+                .FirstOrDefaultAsync() ?? customer;
+
+            if (lockedCustomer.CreditLimit > 0m && lockedCustomer.CurrentBalance + finalTotal > lockedCustomer.CreditLimit)
             {
                 throw new ApplicationException("ERR_CREDIT_LIMIT_EXCEEDED");
             }
 
-            customer.CurrentBalance = Math.Round(customer.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-            customer.UpdatedAt = DateTime.UtcNow;
+            lockedCustomer.CurrentBalance = Math.Round(lockedCustomer.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
+            lockedCustomer.UpdatedAt = DateTime.UtcNow;
+
+            _context.CustomerLedgers.Add(new CustomerLedger
+            {
+                TenantId = tenantId,
+                CustomerId = lockedCustomer.Id,
+                TransactionType = CustomerLedgerTransactionTypes.CreditSale,
+                ReferenceId = salesInvoice.Id,
+                ReferenceNumber = salesInvoice.InvoiceNumber,
+                Debit = finalTotal,
+                Credit = 0m,
+                RunningBalance = lockedCustomer.CurrentBalance,
+                Notes = $"فاتورة مبيعات آجلة {salesInvoice.InvoiceNumber}",
+                CreatedAt = DateTime.UtcNow
+            });
             return;
         }
 
-        if (methodNorm == "INSTALLMENT")
+        if (methodNorm == SalePaymentMethods.Installment)
         {
             if (customer.IsDefaultCashCustomer)
             {
@@ -1447,40 +2032,27 @@ public class DiscountEngineService : IDiscountEngineService
 
             if (downPayment > 0m)
             {
-                var targetBoxId = plan.TreasuryAccountId ?? request.TreasuryAccountId;
-                CashBox? cashBox = null;
-                if (targetBoxId.HasValue && targetBoxId.Value != Guid.Empty)
-                {
-                    cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb =>
-                        cb.Id == targetBoxId.Value && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-                }
-                cashBox ??= await _context.CashBoxes
-                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => cb.AccountType == "Cashbox")
-                    .ThenBy(cb => cb.Code)
-                    .FirstOrDefaultAsync();
+                // The down payment is cash received at the counter: it goes to the branch's cash box.
+                var cashBox = await ResolveSaleTreasuryAccountAsync(salesInvoice, tenantId, SalePaymentMethods.Cash);
+                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + downPayment, 4, MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = DateTime.UtcNow;
+                salesInvoice.TreasuryAccountId = cashBox.Id;
 
-                if (cashBox != null)
+                _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
-                    cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + downPayment, 4, MidpointRounding.AwayFromZero);
-                    cashBox.UpdatedAt = DateTime.UtcNow;
-                    salesInvoice.TreasuryAccountId = cashBox.Id;
-
-                    _context.TreasuryTransactions.Add(new TreasuryTransaction
-                    {
-                        TenantId = tenantId,
-                        CashBoxId = cashBox.Id,
-                        TransactionType = "RECEIPT",
-                        Amount = downPayment,
-                        BalanceAfter = cashBox.CurrentBalance,
-                        ReferenceNumber = salesInvoice.InvoiceNumber,
-                        PartyName = customer.Name,
-                        VoucherDate = DateTimeOffset.UtcNow,
-                        Notes = salesInvoice.InvoiceNumber,
-                        CreatedBy = actor,
-                        CreatedAt = DateTimeOffset.UtcNow
-                    });
-                }
+                    TenantId = tenantId,
+                    BranchId = salesInvoice.BranchId ?? cashBox.BranchId,
+                    CashBoxId = cashBox.Id,
+                    TransactionType = "RECEIPT",
+                    Amount = downPayment,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = salesInvoice.InvoiceNumber,
+                    PartyName = customer.Name,
+                    VoucherDate = DateTimeOffset.UtcNow,
+                    Notes = salesInvoice.InvoiceNumber,
+                    CreatedBy = actor,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
             }
 
             var firstDue = plan.FirstDueDate.HasValue
@@ -1531,6 +2103,16 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             _context.InstallmentContracts.Add(contract);
+            return;
         }
+
+        // COD is collected later by the driver or delivery company (DeliveryService settlement).
+        if (methodNorm == SalePaymentMethods.Cod)
+        {
+            return;
+        }
+
+        // Any other method would leave a PAID invoice with no money behind it.
+        throw new PaymentAccountException("ERR_PAYMENT_METHOD_NOT_SUPPORTED", StatusCodes.Status400BadRequest);
     }
 }

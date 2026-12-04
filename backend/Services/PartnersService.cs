@@ -27,7 +27,7 @@ public sealed class PartnerDomainException : Exception
 
 public interface IPartnersService
 {
-    Task<PartnersSummaryResponseDto> GetSummaryAsync(string? period = "month", CancellationToken ct = default, Guid? warehouseId = null);
+    Task<PartnersSummaryResponseDto> GetSummaryAsync(string? period = "month", CancellationToken ct = default, Guid? warehouseId = null, DateTime? fromDate = null, DateTime? toDate = null, Guid? branchId = null, IReadOnlyList<Guid>? allowedBranchIds = null);
     Task<PartnerItemSummaryDto> CreatePartnerAsync(UpsertPartnerRequestDto request, CancellationToken ct = default);
     Task<PartnerItemSummaryDto> UpdatePartnerAsync(Guid id, UpsertPartnerRequestDto request, CancellationToken ct = default);
     Task<PartnerTransactionDto> RecordTransactionAsync(Guid partnerId, RecordPartnerTransactionRequestDto request, string actorIdentifier, CancellationToken ct = default);
@@ -38,16 +38,25 @@ public class PartnersService : IPartnersService
 {
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IAuditLogService? _auditLogService;
 
-    public PartnersService(AppDbContext context, ITenantProvider tenantProvider)
+    public PartnersService(AppDbContext context, ITenantProvider tenantProvider, IAuditLogService? auditLogService = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
+        _auditLogService = auditLogService;
     }
 
-    public async Task<PartnersSummaryResponseDto> GetSummaryAsync(string? period = "month", CancellationToken ct = default, Guid? warehouseId = null)
+    public async Task<PartnersSummaryResponseDto> GetSummaryAsync(
+        string? period = "month",
+        CancellationToken ct = default,
+        Guid? warehouseId = null,
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        Guid? branchId = null,
+        IReadOnlyList<Guid>? allowedBranchIds = null)
     {
-        var (normalizedPeriod, periodStart, periodEnd) = ResolvePeriodBounds(period);
+        var (normalizedPeriod, periodStart, periodEndExclusive) = ResolveBaghdadPeriodBounds(period, fromDate, toDate);
 
         var partners = await _context.Partners
             .AsNoTracking()
@@ -62,16 +71,20 @@ public class PartnersService : IPartnersService
                     .ThenInclude(p => p!.BundleComponents)
                         .ThenInclude(bc => bc.ComponentProduct)
             .AsNoTracking()
-            .Where(i => i.PaymentStatus == "PAID" && i.CreatedAt <= periodEnd);
+            .Where(i => i.PaymentStatus == "PAID" && i.CreatedAt >= periodStart && i.CreatedAt < periodEndExclusive);
 
         if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
         {
             invoiceQuery = invoiceQuery.Where(i => i.WarehouseId == warehouseId.Value);
         }
 
-        if (periodStart.HasValue)
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
         {
-            invoiceQuery = invoiceQuery.Where(i => i.CreatedAt >= periodStart.Value);
+            invoiceQuery = invoiceQuery.Where(i => i.BranchId == branchId.Value);
+        }
+        else if (allowedBranchIds != null)
+        {
+            invoiceQuery = invoiceQuery.Where(i => i.BranchId.HasValue && allowedBranchIds.Contains(i.BranchId.Value));
         }
 
         var invoices = await invoiceQuery.ToListAsync(ct);
@@ -102,15 +115,34 @@ public class PartnersService : IPartnersService
         // Subtract approved RMA refunds' profit effect / revenue if any
         var vouchersQuery = _context.ExpenseVouchers
             .AsNoTracking()
-            .Where(ev => ev.Status == "APPROVED" && ev.VoucherDate <= periodEnd);
+            .Where(ev => ev.Status == "APPROVED" && ev.VoucherDate >= periodStart && ev.VoucherDate < periodEndExclusive);
         var quickExpensesQuery = _context.CashExpenses
             .AsNoTracking()
-            .Where(ce => ce.CreatedAt <= periodEnd);
+            .Where(ce => ce.CreatedAt >= periodStart && ce.CreatedAt < periodEndExclusive);
 
-        if (periodStart.HasValue)
+        if (branchId.HasValue && branchId.Value != Guid.Empty)
         {
-            vouchersQuery = vouchersQuery.Where(ev => ev.VoucherDate >= periodStart.Value);
-            quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CreatedAt >= periodStart.Value);
+            var branchBoxIds = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.BranchId == branchId.Value)
+                .Select(cb => cb.Id)
+                .ToListAsync(ct);
+            vouchersQuery = vouchersQuery.Where(ev =>
+                ev.BranchId == branchId.Value ||
+                (ev.BranchId == null && ev.CashBoxId.HasValue && branchBoxIds.Contains(ev.CashBoxId.Value)));
+            quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CashBoxId.HasValue && branchBoxIds.Contains(ce.CashBoxId.Value));
+        }
+        else if (allowedBranchIds != null)
+        {
+            var allowedBoxIds = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.BranchId.HasValue && allowedBranchIds.Contains(cb.BranchId.Value))
+                .Select(cb => cb.Id)
+                .ToListAsync(ct);
+            vouchersQuery = vouchersQuery.Where(ev =>
+                (ev.BranchId.HasValue && allowedBranchIds.Contains(ev.BranchId.Value)) ||
+                (ev.BranchId == null && ev.CashBoxId.HasValue && allowedBoxIds.Contains(ev.CashBoxId.Value)));
+            quickExpensesQuery = quickExpensesQuery.Where(ce => ce.CashBoxId.HasValue && allowedBoxIds.Contains(ce.CashBoxId.Value));
         }
 
         // Operating Expenses strictly exclude partner_transactions so partner drawings NEVER inflate store expenses
@@ -121,18 +153,15 @@ public class PartnersService : IPartnersService
         var totalNetProfit = Math.Round(totalRevenue - totalCogs - totalExpenses, 4);
         var distributableNetProfit = Math.Max(0.0000m, totalNetProfit);
 
+        var startOffset = new DateTimeOffset(periodStart, TimeSpan.Zero);
+        var endOffsetExclusive = new DateTimeOffset(periodEndExclusive, TimeSpan.Zero);
         var txQuery = _context.PartnerTransactions
             .AsNoTracking()
             .Where(pt =>
                 (pt.TransactionType == PartnerTransactionTypes.Withdrawal ||
                  pt.TransactionType == PartnerTransactionTypes.ProfitPayout) &&
-                pt.CreatedAt <= new DateTimeOffset(periodEnd, TimeSpan.Zero));
-
-        if (periodStart.HasValue)
-        {
-            var startOffset = new DateTimeOffset(periodStart.Value, TimeSpan.Zero);
-            txQuery = txQuery.Where(pt => pt.CreatedAt >= startOffset);
-        }
+                pt.CreatedAt >= startOffset &&
+                pt.CreatedAt < endOffsetExclusive);
 
         var withdrawalsByPartner = await txQuery
             .GroupBy(pt => pt.PartnerId)
@@ -174,7 +203,7 @@ public class PartnersService : IPartnersService
         {
             Period = normalizedPeriod,
             PeriodStart = periodStart,
-            PeriodEnd = periodEnd,
+            PeriodEnd = periodEndExclusive,
             TotalRevenue = Math.Round(totalRevenue, 4),
             TotalCogs = Math.Round(totalCogs, 4),
             TotalExpenses = totalExpenses,
@@ -213,6 +242,21 @@ public class PartnersService : IPartnersService
         };
 
         _context.Partners.Add(partner);
+        _auditLogService?.QueueLog(
+            action: "PARTNER_CREATE",
+            entityName: "partners",
+            entityId: partner.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                partnerName = partner.Name,
+                phone = partner.Phone,
+                capitalAmount = partner.CapitalAmount,
+                profitSharePercent = partner.ProfitSharePercent,
+                isActive = partner.IsActive,
+                notes = partner.Notes
+            },
+            tenantIdOverride: tenantId);
         await _context.SaveChangesAsync(ct);
 
         var summary = await GetSummaryAsync("month", ct);
@@ -234,6 +278,16 @@ public class PartnersService : IPartnersService
             await EnsureShareAllocationWithinLimitAsync(tenantId, id, request.ProfitSharePercent, ct);
         }
 
+        var oldSnapshot = new
+        {
+            partnerName = partner.Name,
+            phone = partner.Phone,
+            capitalAmount = partner.CapitalAmount,
+            profitSharePercent = partner.ProfitSharePercent,
+            isActive = partner.IsActive,
+            notes = partner.Notes
+        };
+
         partner.Name = request.Name.Trim();
         partner.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
         partner.CapitalAmount = Math.Round(Math.Max(0m, request.CapitalAmount), 4);
@@ -241,6 +295,22 @@ public class PartnersService : IPartnersService
         partner.IsActive = request.IsActive;
         partner.Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
         partner.UpdatedAt = DateTimeOffset.UtcNow;
+
+        _auditLogService?.QueueLog(
+            action: "PARTNER_UPDATE",
+            entityName: "partners",
+            entityId: partner.Id.ToString(),
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                partnerName = partner.Name,
+                phone = partner.Phone,
+                capitalAmount = partner.CapitalAmount,
+                profitSharePercent = partner.ProfitSharePercent,
+                isActive = partner.IsActive,
+                notes = partner.Notes
+            },
+            tenantIdOverride: tenantId);
 
         await _context.SaveChangesAsync(ct);
 
@@ -279,6 +349,7 @@ public class PartnersService : IPartnersService
             var roundedAmount = Math.Round(request.Amount, 4);
             var now = DateTimeOffset.UtcNow;
 
+            var previousCapital = partner.CapitalAmount;
             if (txType == PartnerTransactionTypes.CapitalInjection)
             {
                 partner.CapitalAmount = Math.Round(partner.CapitalAmount + roundedAmount, 4);
@@ -287,6 +358,7 @@ public class PartnersService : IPartnersService
 
             // Update Treasury CashBox if cash moves between register/safe & partner,
             // strictly WITHOUT inserting into ExpenseVouchers or CashExpenses.
+            string? cashBoxName = null;
             if (request.DeductFromTreasury)
             {
                 var mainCashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive, ct);
@@ -301,6 +373,7 @@ public class PartnersService : IPartnersService
                         mainCashBox.CurrentBalance = Math.Round(mainCashBox.CurrentBalance - roundedAmount, 4);
                     }
                     mainCashBox.UpdatedAt = DateTime.UtcNow;
+                    cashBoxName = mainCashBox.Name;
                 }
             }
 
@@ -318,6 +391,24 @@ public class PartnersService : IPartnersService
             };
 
             _context.PartnerTransactions.Add(entry);
+            _auditLogService?.QueueLog(
+                action: "PARTNER_TRANSACTION",
+                entityName: "partners",
+                entityId: partner.Id.ToString(),
+                oldValues: txType == PartnerTransactionTypes.CapitalInjection ? new { capitalAmount = previousCapital } : null,
+                newValues: new
+                {
+                    partnerName = partner.Name,
+                    transactionType = txType,
+                    amount = roundedAmount,
+                    capitalAmount = partner.CapitalAmount,
+                    cashBoxName,
+                    notes = entry.Notes
+                },
+                tenantIdOverride: tenantId,
+                userIdOverride: actorIdentifier,
+                usernameOverride: actorIdentifier);
+
             await _context.SaveChangesAsync(ct);
             await dbTx.CommitAsync(ct);
 
@@ -435,16 +526,41 @@ public class PartnersService : IPartnersService
         }
     }
 
-    private static (string Period, DateTime? Start, DateTime End) ResolvePeriodBounds(string? period)
+    /// <summary>
+    /// Resolves report period bounds in Iraq time (Asia/Baghdad, UTC+3) and converts to UTC [StartUtc, EndUtcExclusive).
+    /// </summary>
+    public static (string Period, DateTime StartUtc, DateTime EndUtcExclusive) ResolveBaghdadPeriodBounds(
+        string? period,
+        DateTime? fromDate = null,
+        DateTime? toDate = null)
     {
-        var now = DateTime.UtcNow;
+        var baghdadTz = ShiftAutomationService.ResolveTimeZone("Asia/Baghdad");
+        var localNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, baghdadTz);
+        var localToday = localNow.Date;
+        var currentMonthStartLocal = new DateTime(localNow.Year, localNow.Month, 1);
+
+        DateTime ToUtc(DateTime localDateTime) =>
+            TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localDateTime, DateTimeKind.Unspecified), baghdadTz);
+
         var norm = (period ?? "month").Trim().ToLowerInvariant();
+        if (norm == "custom" && (fromDate.HasValue || toDate.HasValue))
+        {
+            var startLocal = (fromDate ?? toDate)!.Value.Date;
+            var endLocal = (toDate ?? fromDate)!.Value.Date;
+            if (startLocal > endLocal)
+            {
+                (startLocal, endLocal) = (endLocal, startLocal);
+            }
+            return ("custom", ToUtc(startLocal), ToUtc(endLocal.AddDays(1)));
+        }
+
         return norm switch
         {
-            "today" => ("today", now.Date, now),
-            "week" => ("week", now.Date.AddDays(-6), now),
-            "all" => ("all", null, now),
-            _ => ("month", new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc), now)
+            "today" => ("today", ToUtc(localToday), ToUtc(localToday.AddDays(1))),
+            "week" => ("week", ToUtc(localToday.AddDays(-6)), ToUtc(localToday.AddDays(1))),
+            "last_month" => ("last_month", ToUtc(currentMonthStartLocal.AddMonths(-1)), ToUtc(currentMonthStartLocal)),
+            "year" => ("year", ToUtc(new DateTime(localNow.Year, 1, 1)), ToUtc(localToday.AddDays(1))),
+            _ => ("month", ToUtc(currentMonthStartLocal), ToUtc(localToday.AddDays(1)))
         };
     }
 

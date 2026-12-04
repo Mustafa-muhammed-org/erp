@@ -29,18 +29,30 @@ public class SalesReturnService : ISalesReturnService
     private readonly IDatabase? _redisDb;
     private readonly ILogger<SalesReturnService> _logger;
     private readonly ILoyaltyService? _loyaltyService;
+    private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IBranchContextService? _branchContext;
 
     public SalesReturnService(
         AppDbContext context,
         ILogger<SalesReturnService> logger,
+        ITenantSequenceGenerator sequenceGenerator,
         IConnectionMultiplexer? redis = null,
-        ILoyaltyService? loyaltyService = null)
+        ILoyaltyService? loyaltyService = null,
+        IAuditLogService? auditLogService = null,
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
+        _sequenceGenerator = sequenceGenerator;
         _redis = redis;
         _redisDb = _redis?.GetDatabase();
         _loyaltyService = loyaltyService;
+        _auditLogService = auditLogService;
+        _realtimePublisher = realtimePublisher;
+        _branchContext = branchContext;
     }
 
     public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null)
@@ -50,6 +62,26 @@ public class SalesReturnService : ISalesReturnService
             .AsNoTracking()
             .OrderByDescending(r => r.CreatedAt)
             .AsQueryable();
+
+        if (_branchContext != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return new List<RmaReturnResponseDto>();
+            }
+
+            if (branchAccess.EffectiveBranchId.HasValue)
+            {
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                query = query.Where(r => r.BranchId == filterBranchId);
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                query = query.Where(r => r.BranchId.HasValue && allowedIds.Contains(r.BranchId.Value));
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(decision) && !string.Equals(decision.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
         {
@@ -87,6 +119,21 @@ public class SalesReturnService : ISalesReturnService
                 ErrorCode = "ERR_INVOICE_NOT_FOUND",
                 Message = $"الفاتورة ({invoiceId}) غير موجودة."
             };
+        }
+
+        if (_branchContext != null && invoice.BranchId.HasValue)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(invoice.BranchId, requireSingleBranch: false);
+            if (!branchAccess.Success)
+            {
+                return new SalesReturnOperationResult
+                {
+                    Success = false,
+                    StatusCode = branchAccess.HttpStatusCode,
+                    ErrorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    Message = "غير مصرح لك بالوصول إلى عمليات هذا الفرع."
+                };
+            }
         }
 
         // Validate product line item belongs to this invoice
@@ -243,13 +290,17 @@ public class SalesReturnService : ISalesReturnService
                 : "EXPIRED";
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : (invoice.CashierName ?? "System");
 
+            var rmaTenantId = invoice.TenantId ?? targetWarehouse.TenantId ?? _context.CurrentTenantId;
             var rmaNumber = string.IsNullOrWhiteSpace(request.RmaNumber)
-                ? $"RMA-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(1000, 9999)}"
+                ? (rmaTenantId.HasValue && rmaTenantId.Value != Guid.Empty
+                    ? await _sequenceGenerator.NextCodeAsync(rmaTenantId.Value, SequenceEntityType.SalesReturn)
+                    : throw new InvalidOperationException("ERR_TENANT_REQUIRED"))
                 : request.RmaNumber.Trim();
 
             var rmaRecord = new RmaReturnRequest
             {
                 RmaNumber = rmaNumber,
+                BranchId = invoice.BranchId ?? targetWarehouse.BranchId,
                 InvoiceId = invoice.Id,
                 InvoiceNumber = invoice.InvoiceNumber,
                 ProductId = invoiceItem.ProductId,
@@ -274,6 +325,7 @@ public class SalesReturnService : ISalesReturnService
             if (shouldRestockNow)
             {
                 await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, effectiveActor);
+                await ApplyReturnFinancialEffectAsync(rmaRecord, invoice, effectiveActor);
                 if (_loyaltyService != null)
                 {
                     var returnedUnitCost = CalculateReturnedUnitCost(returnedProduct, invoiceItem);
@@ -293,12 +345,76 @@ public class SalesReturnService : ISalesReturnService
                     : $"{matchedSoldSerial.Notes} | RMA {rmaRecord.RmaNumber} ({normalizedDecision})";
             }
 
+            if (normalizedDecision == "SENT_TO_MAINTENANCE")
+            {
+                var nowOffset = DateTimeOffset.UtcNow;
+                _context.DefectiveItems.Add(new DefectiveItem
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = rmaRecord.TenantId ?? _context.CurrentTenantId,
+                    ProductId = rmaRecord.ProductId,
+                    WarehouseId = targetWarehouse.Id,
+                    RmaReturnId = rmaRecord.Id,
+                    Sku = rmaRecord.Sku,
+                    ProductName = rmaRecord.ProductName,
+                    SerialNumber = string.IsNullOrWhiteSpace(rmaRecord.SerialNumber) ? null : rmaRecord.SerialNumber,
+                    SourceType = DefectiveItemSourceTypes.ReturnWarranty,
+                    Quantity = rmaRecord.ReturnQuantity,
+                    Reason = string.IsNullOrWhiteSpace(rmaRecord.ReturnReason) ? rmaRecord.RmaNumber : rmaRecord.ReturnReason,
+                    Status = DefectiveItemStatuses.Defective,
+                    Notes = $"RMA {rmaRecord.RmaNumber} ({rmaRecord.InvoiceNumber})",
+                    CreatedBy = effectiveActor,
+                    CreatedAt = nowOffset,
+                    UpdatedAt = nowOffset
+                });
+            }
+
+            _auditLogService?.QueueLog(
+                action: "RMA_RETURN_CREATED",
+                entityName: "rma_return_requests",
+                entityId: rmaRecord.Id.ToString(),
+                oldValues: null,
+                newValues: new
+                {
+                    rmaNumber = rmaRecord.RmaNumber,
+                    invoiceNumber = rmaRecord.InvoiceNumber,
+                    productName = rmaRecord.ProductName,
+                    sku = rmaRecord.Sku,
+                    quantity = rmaRecord.ReturnQuantity,
+                    refundAmount = rmaRecord.RefundAmount,
+                    currency = rmaRecord.Currency,
+                    customerName = rmaRecord.CustomerName,
+                    warehouseName = targetWarehouse.Name,
+                    decision = rmaRecord.Decision,
+                    reason = rmaRecord.ReturnReason,
+                    warrantyStatus = rmaRecord.WarrantyStatus
+                },
+                tenantIdOverride: rmaRecord.TenantId ?? _context.CurrentTenantId,
+                userIdOverride: effectiveActor,
+                usernameOverride: effectiveActor);
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
             if (shouldRestockNow)
             {
                 await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalRestockPlan.Select(x => x.Product).Append(returnedProduct));
+            }
+
+            var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
+            {
+                var rmaIdStr = rmaRecord.Id.ToString();
+                if (shouldRestockNow)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InventoryUpdated, rmaIdStr);
+                }
+                await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, rmaIdStr);
+                if (reversedPoints > 0m && invoice.CustomerId.HasValue)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.LoyaltyUpdated, invoice.CustomerId.Value.ToString());
+                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(rtTenant.Value, invoice.CustomerId.Value, rmaIdStr);
+                }
             }
 
             return new SalesReturnOperationResult
@@ -429,10 +545,12 @@ public class SalesReturnService : ISalesReturnService
             }
 
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : "System";
+            var previousDecision = rmaRecord.Decision;
             rmaRecord.Decision = "APPROVED_RESTOCKED";
             rmaRecord.WarehouseId = targetWarehouse.Id;
 
             await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, effectiveActor);
+            await ApplyReturnFinancialEffectAsync(rmaRecord, rmaRecord.Invoice, effectiveActor);
 
             decimal reversedPoints = 0m;
             if (_loyaltyService != null && rmaRecord.Invoice != null && invoiceItem != null)
@@ -442,10 +560,44 @@ public class SalesReturnService : ISalesReturnService
                     rmaRecord.Invoice, invoiceItem, rmaRecord, returnedUnitCost, effectiveActor);
             }
 
+            _auditLogService?.QueueLog(
+                action: "RMA_RETURN_APPROVED",
+                entityName: "rma_return_requests",
+                entityId: rmaRecord.Id.ToString(),
+                oldValues: new { decision = previousDecision },
+                newValues: new
+                {
+                    rmaNumber = rmaRecord.RmaNumber,
+                    invoiceNumber = rmaRecord.InvoiceNumber,
+                    productName = rmaRecord.ProductName,
+                    sku = rmaRecord.Sku,
+                    quantity = rmaRecord.ReturnQuantity,
+                    refundAmount = rmaRecord.RefundAmount,
+                    currency = rmaRecord.Currency,
+                    warehouseName = targetWarehouse.Name,
+                    decision = rmaRecord.Decision,
+                    reversedPoints
+                },
+                tenantIdOverride: rmaRecord.TenantId ?? _context.CurrentTenantId,
+                userIdOverride: effectiveActor,
+                usernameOverride: effectiveActor);
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
             await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalRestockPlan.Select(x => x.Product).Append(returnedProduct));
+
+            var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
+            if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
+            {
+                var rmaIdStr = rmaRecord.Id.ToString();
+                await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InventoryUpdated, rmaIdStr);
+                await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, rmaIdStr);
+                if (reversedPoints > 0m)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.LoyaltyUpdated, rmaIdStr);
+                }
+            }
 
             return new SalesReturnOperationResult
             {
@@ -471,6 +623,100 @@ public class SalesReturnService : ISalesReturnService
         }
     }
 
+    private async Task ApplyReturnFinancialEffectAsync(
+        RmaReturnRequest rmaRecord,
+        SalesInvoice? invoice,
+        string actorName)
+    {
+        var refundAmount = Math.Round(rmaRecord.RefundAmount, 4, MidpointRounding.AwayFromZero);
+        if (refundAmount <= 0m) return;
+
+        var tenantId = invoice?.TenantId ?? _context.CurrentTenantId;
+        var methodNorm = (invoice?.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
+        bool isCreditOrInstallment = methodNorm is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT";
+
+        if (isCreditOrInstallment && invoice?.CustomerId != null && invoice.CustomerId.Value != Guid.Empty)
+        {
+            var customer = await _context.Customers
+                .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {invoice.CustomerId.Value} FOR UPDATE")
+                .FirstOrDefaultAsync();
+
+            if (customer != null)
+            {
+                customer.CurrentBalance = Math.Round(customer.CurrentBalance - refundAmount, 4, MidpointRounding.AwayFromZero);
+                customer.UpdatedAt = DateTime.UtcNow;
+
+                _context.CustomerLedgers.Add(new CustomerLedger
+                {
+                    TenantId = tenantId,
+                    CustomerId = customer.Id,
+                    TransactionType = CustomerLedgerTransactionTypes.CreditNote,
+                    ReferenceId = rmaRecord.Id,
+                    ReferenceNumber = rmaRecord.RmaNumber,
+                    Debit = 0m,
+                    Credit = refundAmount,
+                    RunningBalance = customer.CurrentBalance,
+                    Notes = $"مرتجع مبيعات فاتورة {rmaRecord.InvoiceNumber} — {rmaRecord.RmaNumber}",
+                    CreatedAt = DateTime.UtcNow
+                });
+                return;
+            }
+        }
+
+        CashBox? cashBox = null;
+        if (invoice?.TreasuryAccountId != null && invoice.TreasuryAccountId.Value != Guid.Empty)
+        {
+            cashBox = await _context.CashBoxes
+                .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {invoice.TreasuryAccountId.Value} AND is_active = true FOR UPDATE")
+                .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
+        }
+
+        if (cashBox == null)
+        {
+            var defaultBoxId = await _context.CashBoxes
+                .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+                .OrderByDescending(cb => cb.IsDefaultPos)
+                .ThenByDescending(cb => cb.AccountType == "Cashbox")
+                .ThenBy(cb => cb.Code)
+                .Select(cb => (Guid?)cb.Id)
+                .FirstOrDefaultAsync();
+
+            if (defaultBoxId.HasValue)
+            {
+                cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
+                    .FirstOrDefaultAsync();
+            }
+        }
+
+        if (cashBox == null) return;
+
+        if (cashBox.CurrentBalance < refundAmount)
+        {
+            throw new ApplicationException("ERR_INSUFFICIENT_TREASURY_BALANCE");
+        }
+
+        cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - refundAmount, 4, MidpointRounding.AwayFromZero);
+        cashBox.UpdatedAt = DateTime.UtcNow;
+
+        _context.TreasuryTransactions.Add(new TreasuryTransaction
+        {
+            TenantId = tenantId,
+            BranchId = rmaRecord.BranchId ?? invoice?.BranchId ?? cashBox.BranchId,
+            CashBoxId = cashBox.Id,
+            CustomerId = invoice?.CustomerId,
+            TransactionType = "PAYMENT",
+            Amount = refundAmount,
+            BalanceAfter = cashBox.CurrentBalance,
+            ReferenceNumber = rmaRecord.RmaNumber,
+            PartyName = rmaRecord.CustomerName,
+            VoucherDate = DateTimeOffset.UtcNow,
+            Notes = $"استرداد مرتجع مبيعات {rmaRecord.InvoiceNumber} ({rmaRecord.RmaNumber})",
+            CreatedBy = actorName,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+    }
+
     private async Task ApplyAtomicRestockAsync(
         RmaReturnRequest rmaRecord,
         Models.Warehouse targetWarehouse,
@@ -481,7 +727,8 @@ public class SalesReturnService : ISalesReturnService
 
         var stockMovement = new StockMovement
         {
-            MovementNumber = $"MOV-RMA-{now:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+            MovementNumber = $"MOV-{rmaRecord.RmaNumber}",
+            BranchId = rmaRecord.BranchId ?? targetWarehouse.BranchId,
             MovementType = "SalesReturn",
             FromWarehouseId = null,
             ToWarehouseId = targetWarehouse.Id,

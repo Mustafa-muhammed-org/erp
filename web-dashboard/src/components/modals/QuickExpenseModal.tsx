@@ -8,21 +8,27 @@ import {
   Tag, 
   FileText,
   Banknote
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { 
-  getStoredActiveShift, 
-  recordShiftExpense, 
-  saveStoredQuickExpense, 
-  QuickExpenseRecord 
+import { getTenantAuthHeaders } from '../../lib/api-client';
+import { getTranslation } from '../../lib/i18n';
+import { formatLatinNumber } from '../../lib/formatters';
+import { getAuthToken } from '../../services/purchasesService';
+import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../../services/treasuryService';
+import { fetchCurrentShiftStatus } from '../../services/shiftService';
+import {
+  getStoredActiveShift,
+  recordShiftExpense,
+  saveStoredQuickExpense,
+  QuickExpenseRecord
 } from '../../services/storageService';
 import { useSettings } from '../../context/settings-context';
-import { 
-  CurrencyConfig, 
-  getCurrencyPlaceholder, 
-  formatCurrencyAmount 
+import {
+  CurrencyConfig,
+  getCurrencyPlaceholder,
+  formatCurrencyAmount
 } from '../../lib/currencyUtils';
 import { toast } from 'sonner';
 
@@ -59,8 +65,13 @@ export default function QuickExpenseModal({
   const [notes, setNotes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
+  const [selectedCashBoxId, setSelectedCashBoxId] = useState<string>('');
+  const [isLoadingAccounts, setIsLoadingAccounts] = useState<boolean>(false);
+  const [liveShift, setLiveShift] = useState<{ id: string; cashierName: string } | null>(null);
 
-  const activeShift = getStoredActiveShift();
+  const localActiveShift = getStoredActiveShift();
+  const effectiveShift = liveShift ?? (localActiveShift ? { id: localActiveShift.id, cashierName: localActiveShift.cashierName } : null);
 
   // Determine active currency dynamically from company settings
   const activeCurrency = useMemo<CurrencyConfig>(() => {
@@ -86,22 +97,114 @@ export default function QuickExpenseModal({
     }
   }, [financialSettings, selectedCurrencyCode]);
 
-  // Reset and auto-focus amount input upon open
-  useEffect(() => {
-    if (isOpen) {
-      setAmount('');
-      setSelectedCurrencyCode(financialSettings.baseCurrency.code);
-      setExpenseCategoryId('HOSPITALITY');
-      setNotes('');
-      setErrorMsg('');
-      setIsSubmitting(false);
+  const pickDefaultAccount = (accounts: TreasuryAccountRecord[], preferredCurrency: string): TreasuryAccountRecord | undefined => {
+    const active = accounts.filter(a => a.isActive);
+    const cur = preferredCurrency.trim().toUpperCase();
+    return (
+      active.find(a => a.currency.toUpperCase() === cur && a.isDefaultPos) ||
+      active.find(a => a.currency.toUpperCase() === cur && a.accountType === 'Cashbox') ||
+      active.find(a => a.currency.toUpperCase() === cur) ||
+      active.find(a => a.isDefaultPos) ||
+      active[0]
+    );
+  };
 
-      const timer = setTimeout(() => {
-        amountInputRef.current?.focus();
-      }, 100);
-      return () => clearTimeout(timer);
+  // Reset and auto-focus amount input + fetch live treasury accounts & server shift upon open
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const baseCode = financialSettings.baseCurrency.code;
+
+    setAmount('');
+    setSelectedCurrencyCode(baseCode);
+    setExpenseCategoryId('HOSPITALITY');
+    setNotes('');
+    setErrorMsg('');
+    setIsSubmitting(false);
+    setIsLoadingAccounts(true);
+
+    const loadContext = async () => {
+      try {
+        const accounts = await fetchTreasuryAccountsList(false);
+        if (!cancelled) {
+          setTreasuryAccounts(accounts);
+          const preferred = pickDefaultAccount(accounts, baseCode);
+          if (preferred) {
+            setSelectedCashBoxId(preferred.id);
+            const accCurrency = preferred.currency.trim().toUpperCase();
+            if (
+              accCurrency === baseCode.toUpperCase() ||
+              (financialSettings.isMultiCurrencyEnabled && financialSettings.secondaryCurrency?.code.toUpperCase() === accCurrency)
+            ) {
+              setSelectedCurrencyCode(accCurrency);
+            }
+          } else {
+            setSelectedCashBoxId('');
+          }
+        }
+      } catch {
+        if (!cancelled) setTreasuryAccounts([]);
+      } finally {
+        if (!cancelled) setIsLoadingAccounts(false);
+      }
+
+      if (getAuthToken()) {
+        try {
+          const status = await fetchCurrentShiftStatus();
+          if (!cancelled) {
+            setLiveShift(
+              status.activeShift
+                ? { id: status.activeShift.id, cashierName: status.activeShift.cashierName }
+                : null
+            );
+          }
+        } catch {
+          if (!cancelled) setLiveShift(null);
+        }
+      } else {
+        setLiveShift(null);
+      }
+    };
+
+    void loadContext();
+
+    const timer = setTimeout(() => {
+      amountInputRef.current?.focus();
+    }, 100);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, financialSettings.baseCurrency.code, financialSettings.isMultiCurrencyEnabled, financialSettings.secondaryCurrency]);
+
+  const selectedAccount = useMemo(
+    () => treasuryAccounts.find(a => a.id === selectedCashBoxId),
+    [treasuryAccounts, selectedCashBoxId]
+  );
+
+  const handleCurrencyChange = (nextCurrency: string) => {
+    setSelectedCurrencyCode(nextCurrency);
+    if (selectedAccount && selectedAccount.currency.toUpperCase() !== nextCurrency.toUpperCase()) {
+      const matching = pickDefaultAccount(treasuryAccounts, nextCurrency);
+      if (matching) {
+        setSelectedCashBoxId(matching.id);
+      }
     }
-  }, [isOpen, financialSettings.baseCurrency.code]);
+  };
+
+  const handleCashBoxChange = (nextId: string) => {
+    setSelectedCashBoxId(nextId);
+    const acc = treasuryAccounts.find(a => a.id === nextId);
+    if (acc) {
+      const accCur = acc.currency.trim().toUpperCase();
+      if (
+        accCur === financialSettings.baseCurrency.code.toUpperCase() ||
+        (financialSettings.isMultiCurrencyEnabled && financialSettings.secondaryCurrency?.code.toUpperCase() === accCur)
+      ) {
+        setSelectedCurrencyCode(accCur);
+      }
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -121,64 +224,86 @@ export default function QuickExpenseModal({
       return;
     }
 
+    if (treasuryAccounts.length > 0 && !selectedCashBoxId) {
+      setErrorMsg(isAr ? 'يرجى اختيار الصندوق أو الخزينة التي سيُخصم منها المبلغ' : 'Please select a source cash box');
+      return;
+    }
+
+    if (selectedAccount && selectedAccount.currency.toUpperCase() !== activeCurrency.code.toUpperCase()) {
+      setErrorMsg(
+        isAr
+          ? `عملة الصندوق «${selectedAccount.name}» (${selectedAccount.currency}) لا تطابق عملة المصروف (${activeCurrency.code})`
+          : `Selected account currency (${selectedAccount.currency}) does not match expense currency (${activeCurrency.code})`
+      );
+      return;
+    }
+
     setIsSubmitting(true);
 
     const categoryObj = EXPENSE_CATEGORIES.find(c => c.id === expenseCategoryId);
     const categoryName = categoryObj ? (isAr ? categoryObj.nameAr : categoryObj.nameEn) : expenseCategoryId;
 
-    const expenseRecord: QuickExpenseRecord = {
-      id: `EXP-${Date.now().toString().slice(-5)}`,
-      amount: parsedAmount,
-      currency: activeCurrency.code,
-      currencyCode: activeCurrency.code,
-      expenseCategoryId,
-      categoryName,
-      shiftId: activeShift?.id,
-      notes: notes.trim() || undefined,
-      createdAt: new Date().toISOString()
-    };
-
     try {
-      // 1. Dispatch official .NET Core API Endpoint with dynamic currencyCode
-      await fetch('/api/finance/expenses/quick', {
+      const res = await fetch('/api/finance/expenses/quick', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTenantAuthHeaders(),
         body: JSON.stringify({
           amount: parsedAmount,
           currency: activeCurrency.code,
           currencyCode: activeCurrency.code,
           expenseCategoryId,
-          shiftId: activeShift?.id || null,
+          cashBoxId: selectedCashBoxId || null,
+          shiftId: effectiveShift?.id || null,
           notes: notes.trim() || null
         })
-      }).catch(err => {
-        // Silently allow offline/local fallback
-        console.info('[QuickExpense] Handled locally:', err);
       });
 
-      // 2. Immediate Active Shift Deduction (Reduces expected cash in drawer)
-      if (activeShift) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.success === false) {
+        const errCode = data?.errorCode as string | undefined;
+        const translated =
+          (errCode && getTranslation(lang, `errors.ERR.EXPENSES.${errCode}`, '')) ||
+          (errCode && getTranslation(lang, `errors.ERR.TREASURY.${errCode}`, '')) ||
+          data?.message ||
+          (isAr ? 'فشل قيد المصروف وخصمه من الخزينة' : 'Failed to record expense');
+        setErrorMsg(translated);
+        return;
+      }
+
+      const expenseRecord: QuickExpenseRecord = {
+        id: data?.expenseId || `EXP-${Date.now().toString().slice(-5)}`,
+        amount: parsedAmount,
+        currency: activeCurrency.code,
+        currencyCode: activeCurrency.code,
+        expenseCategoryId,
+        categoryName,
+        shiftId: data?.shiftId ?? effectiveShift?.id,
+        notes: notes.trim() || undefined,
+        createdAt: data?.createdAt || new Date().toISOString()
+      };
+
+      if (effectiveShift && localActiveShift && localActiveShift.id === effectiveShift.id) {
         recordShiftExpense(parsedAmount);
       }
 
-      // 3. Save to local quick expenses audit ledger
       saveStoredQuickExpense(expenseRecord);
 
-      // 4. Notify all views of drawer update
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('storage'));
+        window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
       }
 
+      const cashBoxLabel = data?.cashBoxName || selectedAccount?.name || (isAr ? 'الخزينة' : 'Cash Box');
       toast.success(
-        isAr 
-          ? `تم تأكيد وقيد المصروف بمبلغ ${formatCurrencyAmount(parsedAmount, activeCurrency)} ${activeCurrency.symbol} وخصمه من الدرج`
-          : `Expense of ${formatCurrencyAmount(parsedAmount, activeCurrency)} ${activeCurrency.code} recorded and deducted from drawer`
+        isAr
+          ? `تم خصم ${formatCurrencyAmount(parsedAmount, activeCurrency)} ${activeCurrency.symbol} من «${cashBoxLabel}»`
+          : `${formatCurrencyAmount(parsedAmount, activeCurrency)} ${activeCurrency.code} deducted from "${cashBoxLabel}"`
       );
 
       onExpenseRecorded?.(expenseRecord);
       onClose();
     } catch (err: any) {
-      setErrorMsg(err?.message || (isAr ? 'فشل قيد المصروف' : 'Failed to record expense'));
+      setErrorMsg(err?.message || (isAr ? 'تعذر الاتصال بالخادم لقيد المصروف' : 'Network error recording expense'));
     } finally {
       setIsSubmitting(false);
     }
@@ -217,7 +342,7 @@ export default function QuickExpenseModal({
                   {isAr ? 'تسجيل مصروف سريع' : 'Quick Operational Expense'}
                 </h3>
                 <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
-                  {activeShift ? `${isAr ? 'وردية' : 'Shift'} ${activeShift.id}` : (isAr ? 'الخزينة المباشرة' : 'Direct Drawer')}
+                  {effectiveShift ? `${isAr ? 'وردية' : 'Shift'} ${effectiveShift.id}` : (isAr ? 'الخزينة المباشرة' : 'Direct Cashbox')}
                 </span>
               </div>
               <p className="text-xs text-muted-foreground m-0 mt-0.5 leading-normal">
@@ -298,7 +423,7 @@ export default function QuickExpenseModal({
                       {/* Button 1: Base Currency (Right in RTL) */}
                       <button
                         type="button"
-                        onClick={() => setSelectedCurrencyCode(financialSettings.baseCurrency.code)}
+                        onClick={() => handleCurrencyChange(financialSettings.baseCurrency.code)}
                         className={`rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center font-mono ${
                           selectedCurrencyCode === financialSettings.baseCurrency.code
                             ? 'bg-primary text-primary-foreground shadow-xs'
@@ -311,7 +436,7 @@ export default function QuickExpenseModal({
                       {/* Button 2: Secondary Currency (Left in RTL) */}
                       <button
                         type="button"
-                        onClick={() => setSelectedCurrencyCode(financialSettings.secondaryCurrency!.code)}
+                        onClick={() => handleCurrencyChange(financialSettings.secondaryCurrency!.code)}
                         className={`rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center font-mono ${
                           selectedCurrencyCode === financialSettings.secondaryCurrency.code
                             ? 'bg-primary text-primary-foreground shadow-xs'
@@ -351,26 +476,54 @@ export default function QuickExpenseModal({
                 </select>
               </div>
 
-              {/* Source Drawer (Linked by default to active shift) */}
-              <div className="space-y-1">
-                <span className="text-[11px] font-semibold text-foreground/80 block">
-                  {isAr ? 'الخزينة المصدر (الدرج)' : 'Source Cash Drawer'}
-                </span>
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-muted/40 border border-border/80 text-xs">
-                  <Building2 className="w-4 h-4 text-muted-foreground shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <span className="font-bold text-foreground block truncate">
-                      {activeShift 
-                        ? (isAr ? `درج وردية الكاشير (${activeShift.cashierName})` : `Active Shift Drawer (${activeShift.cashierName})`)
-                        : (isAr ? 'صندوق النقد المباشر (الخزينة الرئيسية)' : 'Main Cash Box')}
+              {/* Source Cashbox / Drawer Selector */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-foreground/80">
+                    {isAr ? 'القاصة / الصندوق المسحوب منه' : 'Source Cash Box / Account'} *
+                  </span>
+                  {selectedAccount && (
+                    <span className="text-[11px] font-mono font-bold text-primary">
+                      {isAr ? 'الرصيد:' : 'Bal:'} {formatLatinNumber(selectedAccount.currentBalance)} {selectedAccount.currency}
                     </span>
-                    <span className="text-[10px] text-muted-foreground block">
-                      {activeShift 
-                        ? (isAr ? `معرّف الوردية: ${activeShift.id} - سيتم خصم المبلغ من الجرد الفعلي` : `Shift: ${activeShift.id} - Will deduct from expected float`)
-                        : (isAr ? 'حساب الخزينة الرئيسي - لا توجد وردية نشطة حالياً' : 'General Cash Box - No active shift')}
+                  )}
+                </div>
+
+                {treasuryAccounts.length > 0 ? (
+                  <select
+                    value={selectedCashBoxId}
+                    onChange={(e) => handleCashBoxChange(e.target.value)}
+                    disabled={isLoadingAccounts}
+                    className="w-full h-10 rounded-lg border border-border/80 bg-background px-3 text-xs font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                  >
+                    {treasuryAccounts.map(acc => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                        {acc.isDefaultPos ? (isAr ? ' (درج الكاشير)' : ' (POS Drawer)') : ''}
+                        {` — ${formatLatinNumber(acc.currentBalance)} ${acc.currency}`}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="flex items-center gap-2 p-2.5 rounded-lg bg-muted/40 border border-border/80 text-xs">
+                    <Building2 className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span className="font-semibold text-muted-foreground">
+                      {isLoadingAccounts
+                        ? (isAr ? 'جاري تحميل القاصات...' : 'Loading treasury boxes...')
+                        : (isAr ? 'لا توجد قاصات نشطة — أضف قاصة من شاشة الخزينة' : 'No active cash boxes found')}
                     </span>
                   </div>
-                </div>
+                )}
+
+                <span className="text-[10px] text-muted-foreground block">
+                  {effectiveShift
+                    ? (isAr
+                        ? `سيُخصم المبلغ من رصيد القاصة المختارة ومن عهدة الوردية النشطة (${effectiveShift.cashierName})`
+                        : `Will deduct from selected box and active shift (${effectiveShift.cashierName})`)
+                    : (isAr
+                        ? 'سيُخصم المبلغ مباشرةً من رصيد القاصة المختارة وتُسجل حركة صرف في الخزينة'
+                        : 'Will deduct directly from the selected box and log a treasury payment')}
+                </span>
               </div>
 
               {/* Notes Field */}

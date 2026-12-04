@@ -1,33 +1,68 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/pos")]
 public class PosTerminalController : ControllerBase
 {
     private readonly IDiscountEngineService _discountEngine;
     private readonly ISerialTrackingService _serialTrackingService;
+    private readonly IShiftAutomationService _shiftAutomation;
+    private readonly IFeatureGateService _featureGateService;
+    private readonly IBranchContextService _branchContext;
     private readonly AppDbContext _context;
-    private readonly IAuditLogService _auditLogService;
     private readonly ILogger<PosTerminalController> _logger;
 
     public PosTerminalController(
         IDiscountEngineService discountEngine,
         ISerialTrackingService serialTrackingService,
+        IShiftAutomationService shiftAutomation,
+        IFeatureGateService featureGateService,
+        IBranchContextService branchContext,
         AppDbContext context,
-        IAuditLogService auditLogService,
         ILogger<PosTerminalController> logger)
     {
         _discountEngine = discountEngine;
         _serialTrackingService = serialTrackingService;
+        _shiftAutomation = shiftAutomation;
+        _featureGateService = featureGateService;
+        _branchContext = branchContext;
         _context = context;
-        _auditLogService = auditLogService;
         _logger = logger;
+    }
+
+    private Guid? ResolveAuthenticatedTenantId()
+    {
+        var claimVal = User.FindFirst("tenant_id")?.Value ?? User.FindFirst("TenantId")?.Value;
+        return Guid.TryParse(claimVal, out var tenantId) && tenantId != Guid.Empty ? tenantId : null;
+    }
+
+    private Guid? ResolveAuthenticatedBranchId()
+    {
+        var claimVal = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        return Guid.TryParse(claimVal, out var branchId) && branchId != Guid.Empty ? branchId : null;
+    }
+
+    private (string? ActorId, string? ActorName) ResolveAuthenticatedActor()
+    {
+        var actorId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? User.FindFirst("sub")?.Value
+            ?? User.FindFirst("user_id")?.Value;
+        var actorName = User.FindFirst("full_name")?.Value
+            ?? User.FindFirst("name")?.Value
+            ?? User.FindFirst("username")?.Value
+            ?? User.Identity?.Name;
+        return (actorId, actorName);
     }
 
     /// <summary>
@@ -37,6 +72,17 @@ public class PosTerminalController : ControllerBase
     [HttpGet("serials/lookup")]
     public async Task<ActionResult<PosSerialScanResponseDto>> LookupSerialForPos([FromQuery] string code)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var result = await _serialTrackingService.LookupForPosScanAsync(code);
         return Ok(result);
     }
@@ -50,6 +96,17 @@ public class PosTerminalController : ControllerBase
     public async Task<ActionResult<IEnumerable<PosProductDto>>> GetProducts(
         [FromQuery] string? search, [FromQuery] Guid? categoryId)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
         var products = await _discountEngine.GetPosProductsAsync(search, categoryId);
         return Ok(products);
     }
@@ -110,9 +167,25 @@ public class PosTerminalController : ControllerBase
     /// Returns allowed payment methods based on tenant country isolation rules.
     /// </summary>
     [HttpGet("payment-methods")]
-    public ActionResult<IEnumerable<string>> GetPaymentMethods([FromHeader(Name = "X-Tenant-Country")] string? countryCode)
+    public async Task<ActionResult<IEnumerable<string>>> GetPaymentMethods(CancellationToken ct)
     {
-        var tenantCountry = string.IsNullOrWhiteSpace(countryCode) ? "IQ" : countryCode;
+        // The country comes from the tenant record of the verified token, never from a request header.
+        var tenantId = _context.CurrentTenantId;
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
+        var tenantCountry = await _context.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId.Value)
+            .Select(t => t.CountryCode)
+            .FirstOrDefaultAsync(ct);
+        if (tenantCountry == null)
+        {
+            return Unauthorized(new { errorCode = "ERR_TENANT_REQUIRED" });
+        }
+
         return Ok(Erp.Domain.Entities.PaymentMethodsRegistry.GetAllowedMethodsForCountry(tenantCountry));
     }
 
@@ -123,40 +196,64 @@ public class PosTerminalController : ControllerBase
     /// </summary>
     [HttpPost("invoices")]
     [HttpPost("checkout")]
-    public async Task<ActionResult<PosInvoiceResponse>> CreateInvoice(
-        [FromBody] CreatePosInvoiceRequest request,
-        [FromHeader(Name = "X-Tenant-Country")] string? countryCode)
+    [HasPermission(Permissions.POS.TerminalAccess)]
+    public async Task<ActionResult<PosInvoiceResponse>> CreateInvoice([FromBody] CreatePosInvoiceRequest request)
     {
-        var tenantCountry = string.IsNullOrWhiteSpace(countryCode) ? "IQ" : countryCode;
-        if (!Erp.Domain.Entities.PaymentMethodsRegistry.IsMethodAllowedForCountry(request.PaymentMethod, tenantCountry))
+        // The payment method, its allowed region (from the tenant record) and its treasury
+        // account are validated inside CreatePosInvoiceAsync, for this route and /api/invoices alike.
+        request.Source = InvoiceSource.POS;
+
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+        if (!branchAccess.Success)
         {
-            return BadRequest(new
+            return StatusCode(branchAccess.HttpStatusCode, new
             {
-                errorCode = "ERR_PAYMENT_METHOD_NOT_SUPPORTED_IN_REGION",
-                message = $"وسيلة الدفع ({request.PaymentMethod}) غير مدعومة في النطاق الجغرافي للمتجر ({tenantCountry}).",
-                allowedMethods = Erp.Domain.Entities.PaymentMethodsRegistry.GetAllowedMethodsForCountry(tenantCountry)
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
             });
         }
-
-        request.Source = InvoiceSource.POS;
+        request.BranchId = branchAccess.EffectiveBranchId;
 
         try
         {
             var invoice = await _discountEngine.CreatePosInvoiceAsync(request);
             return CreatedAtAction(nameof(GetProducts), new { id = invoice.InvoiceId }, invoice);
         }
+        catch (PaymentAccountException ex)
+        {
+            return StatusCode(ex.StatusCode, new { success = false, errorCode = ex.ErrorCode, domain = "PAYMENT" });
+        }
         catch (ApplicationException ex)
         {
-            var errorCode = ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
+            var errorCode = ex.Message.Contains("ERR_BRANCH_REQUIRED")
+                ? "ERR_BRANCH_REQUIRED"
+                : ex.Message.Contains("ERR_BRANCH_INACTIVE")
+                ? "ERR_BRANCH_INACTIVE"
+                : ex.Message.Contains("ERR_BRANCH_NOT_FOUND")
+                ? "ERR_BRANCH_NOT_FOUND"
+                : ex.Message.Contains("ERR_LINKED_WAREHOUSE_SALES_DISABLED")
+                ? "ERR_LINKED_WAREHOUSE_SALES_DISABLED"
+                : ex.Message.Contains("ERR_OUTSIDE_SHIFT_HOURS")
+                ? "ERR_OUTSIDE_SHIFT_HOURS"
+                : ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
                 ? "ERR_NO_ACTIVE_SHIFT"
                 : ex.Message.Contains("ERR_INSUFFICIENT_LOYALTY_POINTS")
                 ? "ERR_INSUFFICIENT_LOYALTY_POINTS"
                 : ex.Message.Contains("ERR_BELOW_MIN_REDEEM_POINTS")
                 ? "ERR_BELOW_MIN_REDEEM_POINTS"
+                : ex.Message.Contains("ERR_LOYALTY_SYSTEM_DISABLED")
+                ? "ERR_LOYALTY_SYSTEM_DISABLED"
                 : ex.Message.Contains("ERR_LOYALTY_DISABLED")
                 ? "ERR_LOYALTY_DISABLED"
                 : ex.Message.Contains("ERR_LOYALTY_WALKIN_NOT_ALLOWED")
                 ? "ERR_LOYALTY_WALKIN_NOT_ALLOWED"
+                : ex.Message.Contains("ERR_LOYALTY_PIN_REQUIRED")
+                ? "ERR_LOYALTY_PIN_REQUIRED"
+                : ex.Message.Contains("ERR_INVALID_LOYALTY_PIN")
+                ? "ERR_INVALID_LOYALTY_PIN"
+                : ex.Message.Contains("ERR_LOYALTY_PIN_LOCKED")
+                ? "ERR_LOYALTY_PIN_LOCKED"
                 : ex.Message.Contains("ERR_CUSTOMER_REQUIRED_FOR_CREDIT")
                 ? "ERR_CUSTOMER_REQUIRED_FOR_CREDIT"
                 : ex.Message.Contains("ERR_CUSTOMER_REQUIRED_FOR_INSTALLMENT")
@@ -189,13 +286,28 @@ public class PosTerminalController : ControllerBase
                 message = ex.Message
             });
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger.LogWarning(ex, "Unauthorized tenant/PIN/branch access during POS invoice creation");
+            var errCode = ex.Message.Contains("ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH", StringComparison.Ordinal)
+                ? "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH"
+                : ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED", StringComparison.Ordinal)
+                ? "ERR_BRANCH_ACCESS_DENIED"
+                : "ERR_UNAUTHORIZED_TENANT_OP";
+            return StatusCode(403, new
+            {
+                errorCode = errCode,
+                message = ex.Message
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "POS invoice creation failed");
-            return StatusCode(500, new 
-            { 
-                errorCode = "ERR_INTERNAL_POS", 
-                message = "حدث خطأ أثناء معالجة الفاتورة" 
+            return StatusCode(500, new
+            {
+                errorCode = "ERR_INTERNAL_POS",
+                message = "حدث خطأ أثناء معالجة الفاتورة",
+                detail = ex.GetBaseException().Message
             });
         }
     }
@@ -214,91 +326,239 @@ public class PosTerminalController : ControllerBase
         return Ok(logs);
     }
 
-    private static readonly List<ShiftAuditRecordDto> _shiftAuditTrail = new();
-    private static readonly object _shiftLock = new();
+    /// <summary>
+    /// GET /api/pos/shifts/config
+    /// Retrieves dual-mode shift automation configuration for the authenticated tenant.
+    /// </summary>
+    [HttpGet("shifts/config")]
+    public async Task<ActionResult<ApiResponse<ShiftConfigurationDto>>> GetShiftConfiguration(CancellationToken ct)
+    {
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(ApiResponse<ShiftConfigurationDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
+        try
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftConfigurationDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var res = await _shiftAutomation.GetConfigurationAsync(tenantId.Value, branchAccess.EffectiveBranchId, ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get shift configuration for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftConfigurationDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
+    }
+
+    /// <summary>
+    /// PUT /api/pos/shifts/config
+    /// Updates dual-mode shift automation configuration (Manual vs. Automatic Scheduled).
+    /// </summary>
+    [HttpPut("shifts/config")]
+    [HasPermission(Permissions.System.SettingsManage)]
+    public async Task<ActionResult<ApiResponse<ShiftConfigurationDto>>> UpdateShiftConfiguration(
+        [FromBody] UpdateShiftConfigurationRequest request,
+        CancellationToken ct)
+    {
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(ApiResponse<ShiftConfigurationDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
+        try
+        {
+            if (string.Equals(request?.ShiftMode, ShiftAutomationModes.Automatic, StringComparison.OrdinalIgnoreCase))
+            {
+                var gate = await _featureGateService.CheckFeatureEntitlementAsync(tenantId.Value, PlanFeatureKeys.AutoShifts, ct);
+                if (!gate.IsAllowed)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        errorCode = "ERR_PLAN_FEATURE_LOCKED",
+                        details = new
+                        {
+                            featureKey = gate.FeatureKey,
+                            currentPlan = gate.CurrentPlan,
+                            requiredPlan = gate.RequiredPlan
+                        }
+                    });
+                }
+            }
+
+            var (_, actorName) = ResolveAuthenticatedActor();
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request?.BranchId, requireSingleBranch: true, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftConfigurationDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var effectiveBranchId = branchAccess.EffectiveBranchId;
+            var normalizedReq = request == null
+                ? null!
+                : request with { BranchId = effectiveBranchId };
+
+            var res = await _shiftAutomation.UpdateConfigurationAsync(tenantId.Value, normalizedReq, actorName, ct);
+            if (!res.Success)
+            {
+                return BadRequest(res);
+            }
+
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to update shift configuration for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftConfigurationDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
+    }
+
+    /// <summary>
+    /// GET /api/pos/shifts/current
+    /// Runs fail-safe schedule evaluation and returns active shift status + configuration for POS header and shift views.
+    /// </summary>
+    [HttpGet("shifts/current")]
+    public async Task<ActionResult<ApiResponse<ActiveShiftStatusDto>>> GetCurrentShiftStatus(CancellationToken ct)
+    {
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(ApiResponse<ActiveShiftStatusDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
+        try
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ActiveShiftStatusDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var res = await _shiftAutomation.GetActiveShiftStatusAsync(tenantId.Value, branchAccess.EffectiveBranchId, ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get current shift status for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ActiveShiftStatusDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
+    }
 
     /// <summary>
     /// POST /api/pos/shifts/open
-    /// Opens and stamps a new POS cashier shift with high-precision timestamp and IQD denomination validation.
+    /// Opens a new cashier shift manually in PostgreSQL.
     /// </summary>
     [HttpPost("shifts/open")]
-    public ActionResult<ShiftAuditRecordDto> OpenShift([FromBody] OpenShiftApiRequest request)
+    [HasPermission(Permissions.POS.ShiftsManage)]
+    public async Task<ActionResult<ApiResponse<ShiftAuditRecordDto>>> OpenShift(
+        [FromBody] OpenShiftApiRequest request,
+        CancellationToken ct)
     {
-        if (request == null)
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
         {
-            return BadRequest(new
-            {
-                success = false,
-                errorCode = "ERR_INVALID_PAYLOAD",
-                message = "بيانات طلب فتح الوردية غير صالحة.",
-                timestamp = DateTime.UtcNow
-            });
+            return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var currencyCode = string.IsNullOrWhiteSpace(request.CurrencyCode)
-            ? "IQD"
-            : request.CurrencyCode.Trim().ToUpperInvariant();
-
-        if (request.OpeningFloat < 0 || (currencyCode == "IQD" && request.OpeningFloat % 250m != 0))
+        try
         {
-            return BadRequest(new
+            var (actorId, actorName) = ResolveAuthenticatedActor();
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request?.BranchId, requireSingleBranch: true, ct: ct);
+            if (!branchAccess.Success)
             {
-                success = false,
-                errorCode = "ERR_INVALID_CURRENCY_DENOMINATION",
-                message = "الرصيد النقدي الافتتاحي غير صالح: يجب أن يكون صفراً أو أكبر ومن مضاعفات 250 د.ع.",
-                paramsData = new { openingFloat = request.OpeningFloat, step = 250 },
-                timestamp = DateTime.UtcNow
-            });
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftAuditRecordDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            if (request != null)
+            {
+                request.BranchId = branchAccess.EffectiveBranchId;
+            }
+
+            var res = await _shiftAutomation.OpenShiftManuallyAsync(tenantId.Value, request!, actorId, actorName, ct);
+            if (!res.Success)
+            {
+                return res.ErrorCode switch
+                {
+                    "ERR_SHIFT_ALREADY_OPEN" => Conflict(res),
+                    "ERR_OUTSIDE_SHIFT_HOURS" => UnprocessableEntity(res),
+                    _ => BadRequest(res)
+                };
+            }
+
+            return Ok(res);
         }
-
-        var openedAt = request.OpenedAt ?? DateTime.UtcNow;
-        var terminalId = string.IsNullOrWhiteSpace(request.TerminalId) ? "كاشير 1" : request.TerminalId.Trim();
-        var cashierName = string.IsNullOrWhiteSpace(request.CashierName) ? "المدير العام" : request.CashierName.Trim();
-
-        var shift = new ShiftAuditRecordDto
+        catch (Exception ex)
         {
-            Id = $"SH-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 10000:D4}",
-            CashierName = cashierName,
-            TerminalId = terminalId,
-            OpenedAt = openedAt,
-            StartTime = openedAt.ToString("yyyy/MM/dd hh:mm:ss tt"),
-            OpeningFloat = request.OpeningFloat,
-            Status = "ACTIVE"
-        };
-
-        _logger.LogInformation("POS Shift opened for cashier {Cashier} on terminal {Terminal} at {Time}",
-            shift.CashierName, shift.TerminalId, shift.StartTime);
-
-        return Ok(shift);
+            _logger.LogError(ex, "Failed to open cashier shift for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
     /// GET /api/pos/shifts/{shiftId}/summary
-    /// Strictly computes active shift drawer totals and breakdown strictly from POS invoices &amp; cash expenses
-    /// where ShiftId == shiftId (excludes other shifts and non-POS back-office invoices).
+    /// Strictly computes shift drawer totals filtered by authenticated TenantId and ShiftId.
     /// </summary>
     [HttpGet("shifts/{shiftId}/summary")]
-    public async Task<ActionResult<ShiftBreakdownSummaryDto>> GetShiftSummary(string shiftId)
+    [HasPermission(Permissions.POS.ShiftsManage)]
+    public async Task<ActionResult<ShiftBreakdownSummaryDto>> GetShiftSummary(string shiftId, CancellationToken ct)
     {
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(ApiResponse<ShiftBreakdownSummaryDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
         if (string.IsNullOrWhiteSpace(shiftId))
         {
-            return BadRequest(new { errorCode = "ERR_INVALID_SHIFT_ID", message = "Shift ID is required." });
+            return BadRequest(ApiResponse<ShiftBreakdownSummaryDto>.Fail("ERR_INVALID_SHIFT_ID", "POS"));
         }
 
         var normalizedShiftId = shiftId.Trim();
+        Guid.TryParse(normalizedShiftId, out var parsedShiftGuid);
+        var shiftEntity = await _context.CashierShifts
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s =>
+                s.TenantId == tenantId.Value &&
+                (s.ShiftCode == normalizedShiftId || (parsedShiftGuid != Guid.Empty && s.Id == parsedShiftGuid)), ct);
+
+        if (shiftEntity?.BranchId != null)
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(shiftEntity.BranchId, requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftBreakdownSummaryDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+        }
+
+        var shiftCodeMatch = shiftEntity?.ShiftCode ?? normalizedShiftId;
+        var shiftIdMatch = shiftEntity?.Id.ToString() ?? normalizedShiftId;
 
         var shiftInvoices = await _context.SalesInvoices
+            .IgnoreQueryFilters()
             .AsNoTracking()
             .Include(i => i.Items)
-            .Where(i => i.ShiftId == normalizedShiftId && i.PaymentStatus == "PAID")
+            .Where(i => i.TenantId == tenantId.Value
+                     && (i.ShiftId == shiftCodeMatch || i.ShiftId == shiftIdMatch)
+                     && i.PaymentStatus == "PAID")
             .OrderByDescending(i => i.CreatedAt)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var shiftExpenses = await _context.CashExpenses
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(e => e.ShiftId == normalizedShiftId)
+            .Where(e => e.TenantId == tenantId.Value
+                     && (e.ShiftId == shiftCodeMatch || e.ShiftId == shiftIdMatch))
             .OrderByDescending(e => e.CreatedAt)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         decimal cashSales = 0m;
         decimal cardSales = 0m;
@@ -367,142 +627,115 @@ public class PosTerminalController : ControllerBase
 
     /// <summary>
     /// POST /api/pos/shifts/close
-    /// Closes a POS cashier shift, verifies drawer cash against ShiftId-filtered POS sales and expenses, and archives Z-Report.
+    /// Closes the active cashier shift in PostgreSQL and records Z-Report figures without double-crediting cash boxes.
     /// </summary>
     [HttpPost("shifts/close")]
-    public async Task<ActionResult<ShiftAuditRecordDto>> CloseShift([FromBody] CloseShiftApiRequest request)
+    [HasPermission(Permissions.POS.ShiftsManage)]
+    public async Task<ActionResult<ApiResponse<ShiftAuditRecordDto>>> CloseShift(
+        [FromBody] CloseShiftApiRequest request,
+        CancellationToken ct)
     {
-        var openedAt = request.OpenedAt ?? DateTime.UtcNow.AddHours(-8);
-        var closedAt = request.ClosedAt ?? DateTime.UtcNow;
-        var durationSpan = closedAt > openedAt ? closedAt - openedAt : TimeSpan.Zero;
-        var durationText = $"{(int)durationSpan.TotalHours} ساعة و {durationSpan.Minutes} دقيقة";
-        var shiftId = string.IsNullOrWhiteSpace(request.ShiftId)
-            ? $"SH-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 10000:D4}"
-            : request.ShiftId.Trim();
-
-        // Strictly query paid sales invoices (POS + Standard Sales Invoices) belonging to ShiftId == shiftId
-        var shiftInvoices = await _context.SalesInvoices
-            .AsNoTracking()
-            .Where(i => i.ShiftId == shiftId && i.PaymentStatus == "PAID")
-            .ToListAsync();
-
-        var dbExpenseSum = await _context.CashExpenses
-            .AsNoTracking()
-            .Where(e => e.ShiftId == shiftId)
-            .SumAsync(e => (decimal?)e.Amount) ?? 0m;
-
-        var cashSales = request.CashSales;
-        var cardSales = request.CardSales;
-        var zainCashSales = request.ZainCashSales ?? 0m;
-        var qiCardSales = request.QiCardSales ?? 0m;
-
-        if (shiftInvoices.Count > 0)
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
         {
-            cashSales = shiftInvoices
-                .Where(i => string.Equals(i.PaymentMethod, "CASH", StringComparison.OrdinalIgnoreCase))
-                .Sum(i => i.TotalAmount);
-            cardSales = shiftInvoices
-                .Where(i => string.Equals(i.PaymentMethod, "CARD", StringComparison.OrdinalIgnoreCase)
-                         || string.Equals(i.PaymentMethod, "CREDIT_CARD", StringComparison.OrdinalIgnoreCase))
-                .Sum(i => i.TotalAmount);
-            zainCashSales = shiftInvoices
-                .Where(i => string.Equals(i.PaymentMethod, "ZAIN_CASH", StringComparison.OrdinalIgnoreCase))
-                .Sum(i => i.TotalAmount);
-            qiCardSales = shiftInvoices
-                .Where(i => string.Equals(i.PaymentMethod, "QI_CARD", StringComparison.OrdinalIgnoreCase))
-                .Sum(i => i.TotalAmount);
+            return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var pettyExpenses = dbExpenseSum > 0m ? dbExpenseSum : (request.PettyExpenses ?? 0m);
-        var expectedCash = request.OpeningFloat + cashSales - pettyExpenses;
-        var difference = request.ActualCash - expectedCash;
-        var zReportNumber = request.ZReportNumber ?? $"Z-{DateTime.UtcNow.Year}-{Random.Shared.Next(1000, 9999)}";
-
-        // Transfer net shift drawer cash (actual counted cash or expected cash net of float) to Main Safe upon Z-Report closure
-        await using var shiftTx = await _context.Database.BeginTransactionAsync();
-        var drawerTransferAmount = Math.Max(0m, request.ActualCash > 0m ? request.ActualCash - request.OpeningFloat : cashSales - pettyExpenses);
-        if (drawerTransferAmount > 0m)
+        try
         {
-            var mainSafe = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive);
-            if (mainSafe != null)
+            var (_, actorName) = ResolveAuthenticatedActor();
+            var res = await _shiftAutomation.CloseShiftManuallyAsync(tenantId.Value, request, actorName, ct);
+            if (!res.Success)
             {
-                mainSafe.CurrentBalance += drawerTransferAmount;
-                mainSafe.UpdatedAt = DateTime.UtcNow;
+                return res.ErrorCode switch
+                {
+                    "ERR_NO_ACTIVE_SHIFT" => NotFound(res),
+                    "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
+                    _ => BadRequest(res)
+                };
             }
+
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to close cashier shift for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
+    }
+
+    /// <summary>
+    /// POST /api/pos/shifts/{shiftId}/reconcile
+    /// Allows a manager/owner to enter ActualCountedCash on an AutoClosedPendingAudit shift and finalize its variance.
+    /// </summary>
+    [HttpPost("shifts/{shiftId:guid}/reconcile")]
+    [HasPermission(Permissions.POS.ShiftsManage)]
+    public async Task<ActionResult<ApiResponse<ShiftAuditRecordDto>>> ReconcileAutoClosedShift(
+        Guid shiftId,
+        [FromBody] ReconcileShiftRequest request,
+        CancellationToken ct)
+    {
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
+        {
+            return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
-        var closedRecord = new ShiftAuditRecordDto
+        try
         {
-            Id = shiftId,
-            ZReportNumber = zReportNumber,
-            CashierName = request.CashierName,
-            TerminalId = request.TerminalId,
-            OpenedAt = openedAt,
-            ClosedAt = closedAt,
-            StartTime = openedAt.ToString("yyyy/MM/dd hh:mm:ss tt"),
-            EndTime = closedAt.ToString("yyyy/MM/dd hh:mm:ss tt"),
-            Duration = durationText,
-            OpeningFloat = request.OpeningFloat,
-            CashSales = cashSales,
-            CardSales = cardSales,
-            ZainCashSales = zainCashSales,
-            QiCardSales = qiCardSales,
-            PettyExpenses = pettyExpenses,
-            ExpectedCash = expectedCash,
-            ActualCash = request.ActualCash,
-            Difference = difference,
-            Status = "CLOSED"
-        };
-
-        _auditLogService.QueueLog(
-            action: "SHIFT_CLOSE",
-            entityName: "pos_shifts",
-            entityId: shiftId,
-            oldValues: new
+            var (_, actorName) = ResolveAuthenticatedActor();
+            var res = await _shiftAutomation.ReconcileAutoClosedShiftAsync(tenantId.Value, shiftId, request, actorName, ct);
+            if (!res.Success)
             {
-                OpeningFloat = request.OpeningFloat,
-                ExpectedCash = expectedCash
-            },
-            newValues: new
-            {
-                ZReportNumber = zReportNumber,
-                CashierName = request.CashierName,
-                TerminalId = request.TerminalId,
-                CashSales = cashSales,
-                CardSales = cardSales,
-                ZainCashSales = zainCashSales,
-                QiCardSales = qiCardSales,
-                PettyExpenses = pettyExpenses,
-                ActualCash = request.ActualCash,
-                Difference = difference,
-                ClosedAt = closedAt
-            },
-            usernameOverride: request.CashierName);
+                return res.ErrorCode switch
+                {
+                    "ERR_SHIFT_NOT_FOUND" => NotFound(res),
+                    "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
+                    _ => BadRequest(res)
+                };
+            }
 
-        await _context.SaveChangesAsync();
-        await shiftTx.CommitAsync();
-
-        lock (_shiftLock)
-        {
-            _shiftAuditTrail.Insert(0, closedRecord);
+            return Ok(res);
         }
-
-        _logger.LogInformation("POS Shift closed with Z-Report {ZReport} at {CloseTime}. Duration: {Duration}",
-            closedRecord.ZReportNumber, closedRecord.EndTime, closedRecord.Duration);
-
-        return Ok(closedRecord);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reconcile shift {ShiftId} for tenant {TenantId}", shiftId, tenantId.Value);
+            return StatusCode(500, ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
+        }
     }
 
     /// <summary>
     /// GET /api/pos/shifts/history
-    /// Retrieves audited shift history with precise open/close timestamps and durations.
+    /// Retrieves persisted shift history from PostgreSQL with pagination.
     /// </summary>
     [HttpGet("shifts/history")]
-    public ActionResult<IEnumerable<ShiftAuditRecordDto>> GetShiftHistory()
+    [HasPermission(Permissions.POS.ShiftsManage)]
+    public async Task<ActionResult<ApiResponse<List<ShiftAuditRecordDto>>>> GetShiftHistory(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        CancellationToken ct = default)
     {
-        lock (_shiftLock)
+        var tenantId = ResolveAuthenticatedTenantId();
+        if (!tenantId.HasValue)
         {
-            return Ok(_shiftAuditTrail.ToList());
+            return Unauthorized(ApiResponse<List<ShiftAuditRecordDto>>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
+        }
+
+        try
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, ct: ct);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<List<ShiftAuditRecordDto>>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var res = await _shiftAutomation.GetShiftHistoryAsync(tenantId.Value, branchAccess.EffectiveBranchId, page, pageSize, ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get shift history for tenant {TenantId}", tenantId.Value);
+            return StatusCode(500, ApiResponse<List<ShiftAuditRecordDto>>.Fail("ERR_SHIFT_SERVER_ERROR", "POS"));
         }
     }
 }

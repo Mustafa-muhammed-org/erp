@@ -30,8 +30,10 @@ import {
   ShieldCheck,
   RefreshCw,
   FileText
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { 
   ActiveShift, 
@@ -47,6 +49,18 @@ import {
 import { SalesInvoice } from '../../types/warehouse';
 import { getTranslation } from '../../lib/i18n';
 import { getTenantAuthHeaders } from '../../lib/api-client';
+import { getAuthToken } from '../../services/purchasesService';
+import {
+  closeShiftOnServer,
+  fetchCurrentShiftStatus,
+  fetchShiftHistoryFromServer,
+  formatShiftClockTime12h,
+  isShiftAuthError,
+  resolveShiftErrorMessage
+} from '../../services/shiftService';
+import { ServerShiftRecordDto, ShiftConfigurationDto } from '../../types/shifts';
+import ReconcileShiftModal from '../shifts/ReconcileShiftModal';
+import { toast } from 'sonner';
 import InvoiceDetailsModal from '../modals/InvoiceDetailsModal';
 import { 
   formatMovementDate,
@@ -70,6 +84,7 @@ export const IQD_DENOMINATIONS = [
 
 export interface ShiftRecord {
   id: string;
+  shiftEntityId?: string | null;
   zReportNumber: string;
   cashierName: string;
   terminalId: string;
@@ -83,10 +98,15 @@ export interface ShiftRecord {
   cardSales: number;
   zainCashSales?: number;
   qiCardSales?: number;
+  pettyExpenses?: number;
   expectedCash: number;
   actualCash: number;
+  actualCountedCash?: number | null;
   difference: number;
-  status: 'CLOSED' | 'ACTIVE';
+  variance?: number | null;
+  status: 'CLOSED' | 'ACTIVE' | 'AutoClosedPendingAudit';
+  openTrigger?: 'Manual' | 'Automatic';
+  closeTrigger?: 'Manual' | 'Automatic' | null;
 }
 
 interface ShiftsViewProps {
@@ -97,6 +117,7 @@ interface ShiftsViewProps {
 export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const isAr = lang === 'ar';
   const { settings, formatMoney, currencySymbol } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const isIraqTenant = (settings.tenantCountryCode === 'IQ');
   const baseCurrencyCode = settings?.baseCurrency || (isIraqTenant ? 'IQD' : 'USD');
   const isIqd = (baseCurrencyCode === 'IQD');
@@ -161,6 +182,12 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const [showZReportModal, setShowZReportModal] = useState<boolean>(false);
   const [currentZReport, setCurrentZReport] = useState<ShiftRecord | null>(null);
   const [toastMsg, setToastMsg] = useState('');
+  const [shiftConfig, setShiftConfig] = useState<ShiftConfigurationDto | null>(null);
+  const [shiftBlockReason, setShiftBlockReason] = useState<string | null>(null);
+  const [reconcilingShift, setReconcilingShift] = useState<ServerShiftRecordDto | null>(null);
+  const [serverError, setServerError] = useState('');
+  const [isServerAuthError, setIsServerAuthError] = useState(false);
+  const [isClosingShift, setIsClosingShift] = useState(false);
 
   // Active Shift Breakdown Drawer / Table State
   const [isBreakdownOpen, setIsBreakdownOpen] = useState<boolean>(true);
@@ -221,9 +248,93 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     };
   }, []);
 
+  // Fetch authoritative current shift status + persisted shift history from PostgreSQL
+  const mapServerShiftToRecord = React.useCallback((dto: ServerShiftRecordDto): ShiftRecord => ({
+    id: dto.id,
+    shiftEntityId: dto.shiftEntityId,
+    zReportNumber: dto.zReportNumber || '—',
+    cashierName: dto.cashierName,
+    terminalId: dto.terminalId,
+    startTime: dto.startTime,
+    endTime: dto.endTime,
+    openedAt: dto.openedAt,
+    closedAt: dto.closedAt || undefined,
+    duration: dto.duration,
+    openingFloat: Number(dto.openingFloat) || 0,
+    cashSales: Number(dto.cashSales) || 0,
+    cardSales: Number(dto.cardSales) || 0,
+    zainCashSales: Number(dto.zainCashSales) || 0,
+    qiCardSales: Number(dto.qiCardSales) || 0,
+    pettyExpenses: Number(dto.pettyExpenses) || 0,
+    expectedCash: Number(dto.expectedCash) || 0,
+    actualCash: Number(dto.actualCountedCash ?? dto.actualCash ?? 0),
+    actualCountedCash: dto.actualCountedCash ?? null,
+    difference: Number(dto.variance ?? dto.difference ?? 0),
+    variance: dto.variance ?? null,
+    status: dto.status,
+    openTrigger: dto.openTrigger,
+    closeTrigger: dto.closeTrigger ?? null
+  }), []);
+
+  const refreshServerShifts = React.useCallback(async () => {
+    setActiveShift(null);
+    setPastShifts([]);
+    setBackendBreakdown(null);
+    if (!getAuthToken() || isAllBranchesMode) return;
+    setServerError('');
+    setIsServerAuthError(false);
+    try {
+      const [statusDto, historyDtos] = await Promise.all([
+        fetchCurrentShiftStatus(),
+        fetchShiftHistoryFromServer(1, 50)
+      ]);
+      setShiftConfig(statusDto.configuration);
+      setShiftBlockReason(statusDto.blockReasonCode ?? null);
+
+      if (statusDto.activeShift) {
+        const s = statusDto.activeShift;
+        const mappedActive: ActiveShift = {
+          id: s.id,
+          cashierName: s.cashierName,
+          terminalId: s.terminalId,
+          startTime: s.startTime,
+          openedAt: s.openedAt,
+          openingFloat: Number(s.openingFloat) || 0,
+          cashSales: Number(s.cashSales) || 0,
+          cardSales: Number(s.cardSales) || 0,
+          zainCashSales: Number(s.zainCashSales) || 0,
+          qiCardSales: Number(s.qiCardSales) || 0,
+          expenses: Number(s.pettyExpenses) || 0,
+          refunds: 0,
+          status: 'ACTIVE'
+        };
+        saveStoredActiveShift(mappedActive);
+        setActiveShift(mappedActive);
+      } else {
+        const existingLocal = getStoredActiveShift();
+        const isServerManaged = Boolean(existingLocal?.id && /^SH-\d{8}-/i.test(existingLocal.id));
+        if (statusDto.configuration.shiftMode === 'Automatic' || isServerManaged) {
+          saveStoredActiveShift(null);
+          setActiveShift(null);
+        }
+      }
+
+      const mappedHistory = historyDtos.map(mapServerShiftToRecord);
+      setPastShifts(mappedHistory);
+      saveStoredPastShifts(mappedHistory);
+    } catch (err) {
+      setIsServerAuthError(isShiftAuthError(err));
+      setServerError(resolveShiftErrorMessage(lang, err, 'shifts.errors.loadFailed'));
+    }
+  }, [lang, mapServerShiftToRecord, activeBranchId, isAllBranchesMode]);
+
+  useEffect(() => {
+    void refreshServerShifts();
+  }, [refreshServerShifts]);
+
   // Fetch authoritative ShiftId-isolated summary & movements from .NET Core Backend
   useEffect(() => {
-    if (!activeShift?.id) {
+    if (!activeShift?.id || isAllBranchesMode) {
       setBackendBreakdown(null);
       return;
     }
@@ -303,6 +414,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       if (m === 'CARD' || m === 'CREDIT_CARD') return 'methodCard';
       if (m === 'ZAIN_CASH') return 'methodZainCash';
       if (m === 'QI_CARD') return 'methodQiCard';
+      if (m === 'BANK_TRANSFER') return 'methodBankTransfer';
       if (m === 'INSTALLMENT') return 'methodInstallment';
       return 'methodCash';
     };
@@ -312,6 +424,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       if (m === 'CARD' || m === 'CREDIT_CARD') return 'card';
       if (m === 'ZAIN_CASH') return 'zain_cash';
       if (m === 'QI_CARD') return 'qi_card';
+      if (m === 'BANK_TRANSFER') return 'bank_transfer';
       if (m === 'INSTALLMENT') return 'installment';
       return 'cash';
     };
@@ -557,16 +670,57 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   };
 
   // Handle Confirm Close Shift and Generate Z-Report
-  const handleConfirmCloseShift = () => {
-    if (!activeShift) return;
+  const handleConfirmCloseShift = async () => {
+    if (!activeShift || isClosingShift) return;
 
     const now = new Date();
     const formattedEndTime = formatShiftDateTime(now, isAr);
     const duration = calculateShiftDuration(activeShift.openedAt || activeShift.startTime, now, isAr);
 
+    if (getAuthToken()) {
+      setIsClosingShift(true);
+      setServerError('');
+      try {
+        const closedDto = await closeShiftOnServer({
+          shiftId: activeShift.id,
+          cashierName: activeShift.cashierName,
+          terminalId: activeShift.terminalId,
+          openingFloat: activeShift.openingFloat,
+          cashSales: isIqd ? Math.round(activeShift.cashSales / 250) * 250 : activeShift.cashSales,
+          cardSales: activeShift.cardSales,
+          zainCashSales: activeShift.zainCashSales || 0,
+          qiCardSales: activeShift.qiCardSales || 0,
+          pettyExpenses: activeShift.expenses || 0,
+          actualCash: countedNum,
+          openedAt: activeShift.openedAt,
+          closedAt: now.toISOString()
+        });
+
+        const zReport = mapServerShiftToRecord(closedDto);
+        saveStoredActiveShift(null);
+        setActiveShift(null);
+        const updatedPast = [zReport, ...pastShifts.filter(s => s.id !== zReport.id)];
+        setPastShifts(updatedPast);
+        saveStoredPastShifts(updatedPast);
+
+        setCurrentZReport(zReport);
+        setShowCloseShiftModal(false);
+        setShowZReportModal(true);
+        window.dispatchEvent(new CustomEvent('zilox_audit_logs_updated'));
+        toast.success(isAr ? `تم إغلاق الوردية وتوثيق وقت الإغلاق: ${zReport.endTime}` : `Shift closed at: ${zReport.endTime}`);
+      } catch (err) {
+        const msg = resolveShiftErrorMessage(lang, err, 'shifts.errors.closeFailed');
+        setServerError(msg);
+        toast.error(msg);
+      } finally {
+        setIsClosingShift(false);
+      }
+      return;
+    }
+
     const zReport: ShiftRecord = {
       id: activeShift.id,
-      zReportNumber: `Z-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+      zReportNumber: `Z-2026-${Date.now().toString().slice(-4)}`,
       cashierName: activeShift.cashierName,
       terminalId: activeShift.terminalId,
       startTime: activeShift.startTime,
@@ -582,10 +736,11 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       expectedCash: expectedCash,
       actualCash: countedNum,
       difference: discrepancy,
-      status: 'CLOSED'
+      status: 'CLOSED',
+      openTrigger: 'Manual',
+      closeTrigger: 'Manual'
     };
 
-    // Transfer net shift drawer cash to the Main Safe upon closing the shift / Z-Report
     const drawerCashForSafe = Math.max(
       0,
       (countedNum > 0 ? countedNum : expectedCash) - (activeShift.openingFloat || 0)
@@ -594,11 +749,8 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       transferShiftDrawerToMainSafe(drawerCashForSafe);
     }
 
-    // Close and clear active shift
     saveStoredActiveShift(null);
     setActiveShift(null);
-
-    // Save to historical archive
     const updatedPast = [zReport, ...pastShifts];
     setPastShifts(updatedPast);
     saveStoredPastShifts(updatedPast);
@@ -606,51 +758,16 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     setCurrentZReport(zReport);
     setShowCloseShiftModal(false);
     setShowZReportModal(true);
-
-    recordLocalAuditLog({
-      actionType: 'SHIFT_CLOSE',
-      entityName: 'pos_shifts',
-      entityId: activeShift.id,
-      oldValues: {
-        openingFloat: activeShift.openingFloat,
-        expectedCash
-      },
-      newValues: {
-        zReportNumber: zReport.zReportNumber,
-        cashierName: activeShift.cashierName,
-        actualCash: countedNum,
-        difference: countedNum - expectedCash
-      },
-      userName: activeShift.cashierName
-    });
-
-    // Sync closure audit record with .NET Core Backend (verifies ShiftId-isolated totals server-side)
-    try {
-      const headers = getTenantAuthHeaders();
-
-      fetch('/api/pos/shifts/close', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          shiftId: activeShift.id,
-          cashierName: activeShift.cashierName,
-          terminalId: activeShift.terminalId,
-          openingFloat: activeShift.openingFloat,
-          cashSales: zReport.cashSales,
-          cardSales: zReport.cardSales,
-          zainCashSales: zReport.zainCashSales || 0,
-          qiCardSales: zReport.qiCardSales || 0,
-          pettyExpenses: activeShift.expenses || 0,
-          actualCash: countedNum,
-          zReportNumber: zReport.zReportNumber,
-          openedAt: activeShift.openedAt,
-          closedAt: now.toISOString()
-        })
-      }).catch(() => {});
-    } catch {}
-
     showToast(isAr ? `تم إغلاق الوردية وتوثيق وقت الإغلاق: ${formattedEndTime}` : `Shift closed at: ${formattedEndTime}`);
   };
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in" style={{ paddingBottom: '3rem' }}>
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in" style={{ paddingBottom: '3rem' }}>
@@ -693,7 +810,29 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
           </p>
         </div>
 
-        <div className="module-actions-wrap" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="module-actions-wrap" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          {shiftConfig?.shiftMode === 'Automatic' && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-primary/10 text-primary border border-primary/25">
+              <Timer size={13} />
+              <span>{getTranslation(lang, 'shifts.settings.automaticTitle')}</span>
+              <span dir="ltr" className="tabular-nums">
+                ({formatShiftClockTime12h(shiftConfig.autoOpenTime)} – {formatShiftClockTime12h(shiftConfig.autoCloseTime)})
+              </span>
+              {shiftConfig.crossesMidnight && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px]">
+                  {getTranslation(lang, 'shifts.settings.crossesMidnightBadge')}
+                </span>
+              )}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void refreshServerShifts()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-foreground text-xs font-semibold cursor-pointer"
+          >
+            <RefreshCw size={13} />
+            <span>{getTranslation(lang, 'common.actions.refresh')}</span>
+          </button>
           {activeShift ? (
             <span style={{
               display: 'inline-flex',
@@ -731,11 +870,45 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               }}
             >
               <Unlock size={16} />
-              <span>{isAr ? 'فتح وردية كاشير جديدة' : 'Open New Shift'}</span>
+              <span>{shiftConfig?.shiftMode === 'Automatic' ? getTranslation(lang, 'shifts.pos.openEarlyBtn') : (isAr ? 'فتح وردية كاشير جديدة' : 'Open New Shift')}</span>
             </button>
           )}
         </div>
       </div>
+
+      {serverError && (
+        <div role="alert" className="mb-4 p-3 rounded-xl border border-destructive/30 bg-destructive/10 text-destructive text-xs font-semibold flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} className="shrink-0" />
+            <span>{serverError}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {isServerAuthError && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('zilox_require_relogin'))}
+                className="px-3 py-1 rounded-lg bg-destructive text-destructive-foreground text-[11px] font-bold cursor-pointer border-0"
+              >
+                {getTranslation(lang, 'shifts.errors.reloginBtn')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void refreshServerShifts()}
+              className="px-2.5 py-1 rounded-lg border border-destructive/30 bg-background text-destructive text-[11px] font-bold cursor-pointer"
+            >
+              {getTranslation(lang, 'common.actions.retry')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS' && !activeShift && (
+        <div className="mb-4 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2">
+          <Clock size={15} className="shrink-0" />
+          <span>{getTranslation(lang, 'errors.ERR.POS.ERR_OUTSIDE_SHIFT_HOURS')}</span>
+        </div>
+      )}
 
       {/* ACTIVE SHIFT SECTION */}
       {activeShift ? (
@@ -1147,7 +1320,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                 <th style={{ padding: '12px 14px', fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>{isAr ? 'مبيعات البطاقات' : 'Card Sales'}</th>
                 {isIraqTenant && <th style={{ padding: '12px 14px', fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>{isAr ? 'زين كاش / كي كارد' : 'ZainCash / Qi'}</th>}
                 <th style={{ padding: '12px 14px', fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>{isAr ? 'الفارق (عجز/فائض)' : 'Variance'}</th>
-                <th style={{ padding: '12px 14px', fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>{isAr ? 'الحالة' : 'Status'}</th>
+                <th style={{ padding: '12px 14px', fontSize: '12px', fontWeight: 700, color: 'var(--muted-foreground)' }}>{isAr ? 'الحالة ونوع الإغلاق' : 'Status & Trigger'}</th>
               </tr>
             </thead>
             <tbody>
@@ -1165,13 +1338,19 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               ) : (
                 pastShifts.map(s => {
                   const shiftDuration = s.duration || calculateShiftDuration(s.openedAt || s.startTime, s.closedAt || s.endTime, isAr);
+                  const isPendingAudit = s.status === 'AutoClosedPendingAudit';
+                  const closeTriggerLabel =
+                    s.closeTrigger === 'Automatic'
+                      ? getTranslation(lang, 'shifts.triggers.AutoClose')
+                      : getTranslation(lang, 'shifts.triggers.ManualClose');
+
                   return (
                     <tr key={s.id} style={{ borderBottom: '1px solid var(--border)' }}>
                       <td style={{ padding: '12px 14px', fontFamily: 'monospace', fontWeight: 700, color: 'var(--primary)' }}>{s.zReportNumber}</td>
                       <td style={{ padding: '12px 14px', color: 'var(--foreground)', fontWeight: 600 }}>{s.cashierName}</td>
                       <td style={{ padding: '12px 14px', fontFamily: 'monospace', color: '#64748b' }}>{s.terminalId}</td>
                       <td style={{ padding: '12px 14px', color: '#64748b', fontSize: '12px', fontFamily: 'monospace' }}>{s.startTime || '—'}</td>
-                      <td style={{ padding: '12px 14px', color: '#64748b', fontSize: '12px', fontFamily: 'monospace' }}>{s.endTime}</td>
+                      <td style={{ padding: '12px 14px', color: '#64748b', fontSize: '12px', fontFamily: 'monospace' }}>{s.endTime || '—'}</td>
                       <td style={{ padding: '12px 14px', color: '#64748b', fontSize: '12px' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '6px', background: 'var(--muted)', fontSize: '11px', fontWeight: 600 }}>
                           <Timer size={12} className="text-primary shrink-0" />
@@ -1185,13 +1364,68 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                           <span style={{ color: '#be185d', fontWeight: 700 }}>{formatShiftMoney(s.zainCashSales || 0)}</span> / <span style={{ color: '#b45309', fontWeight: 700 }}>{formatShiftMoney(s.qiCardSales || 0)}</span>
                         </td>
                       )}
-                      <td style={{ padding: '12px 14px', fontWeight: 800, color: s.difference === 0 ? '#059669' : '#dc2626', fontFamily: 'monospace' }}>
-                        {s.difference === 0 ? formatShiftMoney(0) : (s.difference > 0 ? `+${formatShiftMoney(s.difference)}` : `-${formatShiftMoney(Math.abs(s.difference))}`)}
+                      <td style={{ padding: '12px 14px', fontWeight: 800, color: isPendingAudit && s.actualCountedCash == null ? '#64748b' : (s.difference === 0 ? '#059669' : '#dc2626'), fontFamily: 'monospace' }}>
+                        {isPendingAudit && s.actualCountedCash == null
+                          ? '—'
+                          : s.difference === 0
+                            ? formatShiftMoney(0)
+                            : (s.difference > 0 ? `+${formatShiftMoney(s.difference)}` : `-${formatShiftMoney(Math.abs(s.difference))}`)}
                       </td>
                       <td style={{ padding: '12px 14px' }}>
-                        <span style={{ padding: '3px 8px', borderRadius: '12px', fontSize: '11px', fontWeight: 700, background: 'var(--badge-emerald-bg)', color: 'var(--badge-emerald-fg)', border: '1px solid var(--badge-emerald-border)' }}>
-                          {isAr ? 'مغلقة ومعتمدة' : 'Audited'}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                            s.closeTrigger === 'Automatic'
+                              ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                              : 'bg-muted text-muted-foreground border-border'
+                          }`}>
+                            {closeTriggerLabel}
+                          </span>
+                          {isPendingAudit ? (
+                            <>
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                                {getTranslation(lang, 'shifts.statuses.AutoClosedPendingAudit')}
+                              </span>
+                              {s.shiftEntityId && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReconcilingShift({
+                                    id: s.id,
+                                    shiftEntityId: s.shiftEntityId,
+                                    zReportNumber: s.zReportNumber,
+                                    cashierName: s.cashierName,
+                                    terminalId: s.terminalId,
+                                    openedAt: s.openedAt || s.startTime,
+                                    closedAt: s.closedAt || null,
+                                    startTime: s.startTime,
+                                    endTime: s.endTime,
+                                    duration: s.duration || shiftDuration,
+                                    openingFloat: s.openingFloat,
+                                    cashSales: s.cashSales,
+                                    cardSales: s.cardSales,
+                                    zainCashSales: s.zainCashSales || 0,
+                                    qiCardSales: s.qiCardSales || 0,
+                                    pettyExpenses: s.pettyExpenses || 0,
+                                    expectedCash: s.expectedCash,
+                                    actualCash: s.actualCash,
+                                    actualCountedCash: s.actualCountedCash ?? null,
+                                    difference: s.difference,
+                                    variance: s.variance ?? null,
+                                    status: s.status,
+                                    openTrigger: s.openTrigger || 'Automatic',
+                                    closeTrigger: s.closeTrigger ?? 'Automatic'
+                                  })}
+                                  className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground hover:opacity-90 text-[11px] font-bold cursor-pointer border-0"
+                                >
+                                  {getTranslation(lang, 'shifts.actions.reconcileBtn')}
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                              {getTranslation(lang, 'shifts.statuses.CLOSED')}
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1675,6 +1909,23 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
         isOpen={Boolean(selectedBreakdownInvoice)}
         onClose={() => setSelectedBreakdownInvoice(null)}
         lang={lang}
+      />
+
+      {/* Reconcile Auto-Closed Shift Modal */}
+      <ReconcileShiftModal
+        isOpen={Boolean(reconcilingShift)}
+        shift={reconcilingShift}
+        lang={lang}
+        currencyCode={baseCurrencyCode}
+        onClose={() => setReconcilingShift(null)}
+        onReconciled={(updatedDto) => {
+          const updatedRecord = mapServerShiftToRecord(updatedDto);
+          const next = pastShifts.map(s => (s.id === updatedRecord.id ? updatedRecord : s));
+          setPastShifts(next);
+          saveStoredPastShifts(next);
+          setReconcilingShift(null);
+          toast.success(getTranslation(lang, 'shifts.reconcileModal.successToast'));
+        }}
       />
     </div>
   );

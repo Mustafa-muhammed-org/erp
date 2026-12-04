@@ -1,9 +1,13 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/company/settings")]
 [Route("api/v1/company/settings")]
@@ -11,13 +15,16 @@ public class CompanySettingsController : ControllerBase
 {
     private readonly ITenantFeatureService _featureService;
     private readonly ILogger<CompanySettingsController> _logger;
+    private readonly IAuditLogService _auditLogService;
 
     public CompanySettingsController(
         ITenantFeatureService featureService,
-        ILogger<CompanySettingsController> logger)
+        ILogger<CompanySettingsController> logger,
+        IAuditLogService auditLogService)
     {
         _featureService = featureService;
         _logger = logger;
+        _auditLogService = auditLogService;
     }
 
     /// <summary>
@@ -29,11 +36,9 @@ public class CompanySettingsController : ControllerBase
     public async Task<ActionResult<ApiResponse<CompanySettingsResponseDto>>> GetSettings(CancellationToken ct)
     {
         var tenantIdStr = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            ?? User.FindFirst("TenantId")?.Value;
 
-        var tenantSlug = User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+        var tenantSlug = User.FindFirst("tenant_slug")?.Value;
 
         if (Guid.TryParse(tenantIdStr, out var tenantId))
         {
@@ -74,22 +79,61 @@ public class CompanySettingsController : ControllerBase
     /// Updates tenant settings and feature flags (such as enableBarcodeScales).
     /// Saves to PostgreSQL and immediately invalidates/refreshes Redis cache (tenant:{tenantId}:features).
     /// </summary>
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpPut]
     public async Task<ActionResult<ApiResponse<CompanySettingsResponseDto>>> UpdateSettings([FromBody] UpdateFeaturesRequestDto request, CancellationToken ct)
     {
         var tenantIdStr = User.FindFirst("tenant_id")?.Value 
-            ?? User.FindFirst("TenantId")?.Value 
-            ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            ?? User.FindFirst("TenantId")?.Value;
 
-        var tenantSlug = User.FindFirst("tenant_slug")?.Value 
-            ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
+        var tenantSlug = User.FindFirst("tenant_slug")?.Value;
 
         if (Guid.TryParse(tenantIdStr, out var tenantId))
         {
+            var previousSettings = await _featureService.GetCompanySettingsAsync(tenantId, ct);
             var updatedFeatures = await _featureService.UpdateFeaturesAsync(tenantId, request, ct);
             var freshSettings = await _featureService.GetCompanySettingsAsync(tenantId, ct);
             if (freshSettings != null)
             {
+                await _auditLogService.LogAndSaveAsync(
+                    action: "COMPANY_SETTINGS_UPDATED",
+                    entityName: "settings",
+                    entityId: freshSettings.TenantSlug ?? tenantId.ToString(),
+                    oldValues: previousSettings != null ? new
+                    {
+                        businessPreset = previousSettings.BusinessPreset,
+                        enableBarcodeScales = previousSettings.Features.EnableBarcodeScales,
+                        enablePOS = previousSettings.Features.EnablePOS,
+                        multiWarehouse = previousSettings.Features.MultiWarehouse,
+                        enableInstallments = previousSettings.Features.EnableInstallments,
+                        enableSerialNumbers = previousSettings.Features.EnableSerialNumbers,
+                        enableVariants = previousSettings.Features.EnableVariants,
+                        enableMultiCurrency = previousSettings.Features.EnableMultiCurrency,
+                        enableCreditLimits = previousSettings.Features.EnableCreditLimits,
+                        enableExpiryDates = previousSettings.Features.EnableExpiryDates,
+                        enablePrepSlipPrint = previousSettings.Features.EnablePrepSlipPrint,
+                        prepPrinterName = previousSettings.Features.PrepPrinterName,
+                        prepSlipPaperWidth = previousSettings.Features.PrepSlipPaperWidth
+                    } : null,
+                    newValues: new
+                    {
+                        businessPreset = freshSettings.BusinessPreset,
+                        enableBarcodeScales = freshSettings.Features.EnableBarcodeScales,
+                        enablePOS = freshSettings.Features.EnablePOS,
+                        multiWarehouse = freshSettings.Features.MultiWarehouse,
+                        enableInstallments = freshSettings.Features.EnableInstallments,
+                        enableSerialNumbers = freshSettings.Features.EnableSerialNumbers,
+                        enableVariants = freshSettings.Features.EnableVariants,
+                        enableMultiCurrency = freshSettings.Features.EnableMultiCurrency,
+                        enableCreditLimits = freshSettings.Features.EnableCreditLimits,
+                        enableExpiryDates = freshSettings.Features.EnableExpiryDates,
+                        enablePrepSlipPrint = freshSettings.Features.EnablePrepSlipPrint,
+                        prepPrinterName = freshSettings.Features.PrepPrinterName,
+                        prepSlipPaperWidth = freshSettings.Features.PrepSlipPaperWidth
+                    },
+                    tenantIdOverride: tenantId,
+                    ct: ct);
+
                 if (!string.IsNullOrEmpty(tenantSlug))
                 {
                     AuthController.UpdateTenantFeaturesInMemory(tenantSlug, updatedFeatures.BusinessPreset, updatedFeatures.Features);

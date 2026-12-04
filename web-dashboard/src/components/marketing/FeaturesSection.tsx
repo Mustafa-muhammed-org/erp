@@ -1,5 +1,5 @@
 import React from 'react';
-import { Receipt, TrendingUp, Layers, ShieldCheck } from 'lucide-react';
+import { Receipt, TrendingUp, Layers, ShieldCheck } from '@/components/shared/icons';
 
 export default function FeaturesSection() {
   const features = [

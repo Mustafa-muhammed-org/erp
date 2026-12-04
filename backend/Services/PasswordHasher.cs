@@ -5,34 +5,61 @@ namespace ERP.Warehouse.Api.Services;
 
 public static class PasswordHasher
 {
+    private const int SaltSize = 16;
+    private const int SubkeySize = 32;
+    private const int Iterations = 100_000;
+
     public static string Hash(string password)
     {
         if (string.IsNullOrEmpty(password)) return string.Empty;
-        using var sha256 = SHA256.Create();
-        var bytes = Encoding.UTF8.GetBytes(password);
-        var hash = sha256.ComputeHash(bytes);
-        return Convert.ToHexString(hash).ToLower();
+
+        var salt = RandomNumberGenerator.GetBytes(SaltSize);
+        var subkey = Rfc2898DeriveBytes.Pbkdf2(
+            Encoding.UTF8.GetBytes(password),
+            salt,
+            Iterations,
+            HashAlgorithmName.SHA256,
+            SubkeySize);
+
+        // ASP.NET Core Identity v3 format: 0x01 | prf (1 = SHA256) | iterCount | saltLength | salt | subkey
+        var outputBytes = new byte[13 + SaltSize + SubkeySize];
+        outputBytes[0] = 0x01;
+        WriteNetworkByteOrder(outputBytes, 1, 1);
+        WriteNetworkByteOrder(outputBytes, 5, (uint)Iterations);
+        WriteNetworkByteOrder(outputBytes, 9, (uint)SaltSize);
+        Buffer.BlockCopy(salt, 0, outputBytes, 13, SaltSize);
+        Buffer.BlockCopy(subkey, 0, outputBytes, 13 + SaltSize, SubkeySize);
+
+        return Convert.ToBase64String(outputBytes);
     }
+
+    public static bool NeedsRehash(string? storedHash) =>
+        string.IsNullOrEmpty(storedHash) || !storedHash.StartsWith("AQAAAA", StringComparison.Ordinal);
 
     public static bool Verify(string password, string storedHash)
     {
         if (string.IsNullOrEmpty(password) || string.IsNullOrEmpty(storedHash))
             return false;
 
-        // 1. Direct plain text comparison for legacy/in-memory seed accounts (exact match, never trimmed)
-        if (string.Equals(password, storedHash, StringComparison.Ordinal))
-            return true;
-
-        // 2. Standard SHA-256 check
-        var computedHash = Hash(password);
-        if (string.Equals(computedHash, storedHash, StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        // 3. ASP.NET Core Identity PBKDF2 v2/v3 verification (AQAAAA...)
+        // 1. ASP.NET Core Identity PBKDF2 v2/v3 verification (AQAAAA...)
         if (storedHash.StartsWith("AQAAAA", StringComparison.Ordinal) && VerifyAspNetIdentityPbkdf2(password, storedHash))
             return true;
 
+        // 2. Legacy SHA-256 check (rehashed to PBKDF2 on login)
+        using var sha256 = SHA256.Create();
+        var legacyHash = Convert.ToHexString(sha256.ComputeHash(Encoding.UTF8.GetBytes(password))).ToLowerInvariant();
+        if (string.Equals(legacyHash, storedHash, StringComparison.OrdinalIgnoreCase))
+            return true;
+
         return false;
+    }
+
+    private static void WriteNetworkByteOrder(byte[] buffer, int offset, uint value)
+    {
+        buffer[offset + 0] = (byte)(value >> 24);
+        buffer[offset + 1] = (byte)(value >> 16);
+        buffer[offset + 2] = (byte)(value >> 8);
+        buffer[offset + 3] = (byte)(value >> 0);
     }
 
     private static bool VerifyAspNetIdentityPbkdf2(string password, string storedHash)

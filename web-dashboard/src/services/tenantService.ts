@@ -1,6 +1,13 @@
 import { UserAccount, DEFAULT_USER_ACCOUNTS, BusinessPreset, CompanyFeatures } from '../types/rbac';
 import { getAllStoredUsersMaster, saveStoredUsers, getScopedKey } from './storageService';
-import { saveStoredJwtToken } from '../lib/api-client';
+import { getStoredJwtToken, saveStoredJwtToken } from '../lib/api-client';
+import { toLatinDigits } from '../lib/formatters';
+import {
+  normalizePracticalPassword,
+  normalizePracticalUsername,
+  resolveAuthErrorMessage
+} from '../lib/authValidation';
+import { normalizeSubscriptionPlan } from '../types/subscription';
 
 export interface Tenant {
   id: string;
@@ -13,11 +20,13 @@ export interface Tenant {
   billingCycle?: 'Monthly' | 'Annual' | 'Lifetime';
   billingCycleType?: number;
   expiresAt: string;
+  trialEndsAt?: string | null;
   maxBranches: number;
   maxUsers: number;
   activeBranchesCount: number;
   activeUsersCount: number;
   isActive: boolean;
+  status?: 'active' | 'trial' | 'expired' | 'pending' | 'suspended';
   createdAt: string;
   adminFullName: string;
   adminUsername: string;
@@ -460,29 +469,32 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   userAccount?: UserAccount;
   userProfile?: import('../types/rbac').UserProfile;
   token?: string;
+  requiresEmailVerification?: boolean;
+  verificationEmailSent?: boolean;
+  verificationErrorCode?: string;
+  email?: string;
   /** false when the server could not be reached and the tenant exists only in this browser */
   savedOnServer?: boolean;
+  errorCode?: string;
+  details?: { minLength?: number; [key: string]: unknown };
   message: string;
 }> {
-  const cleanSlug = input.slug.trim().toLowerCase();
-  const cleanAdmin = (input.adminUsername || 'admin').trim().toLowerCase().replace(/@.+$/, '');
-  const fullUsername = `${cleanAdmin}@${cleanSlug}`;
-
-  // First check slug availability locally
-  const tenants = getStoredTenants();
-  if (tenants.some(t => t.slug.toLowerCase() === cleanSlug)) {
-    return {
-      success: false,
-      message: `رمز المنشأة المختصر (@${cleanSlug}) محجوز مسبقاً، يرجى اختيار رمز آخر.`
-    };
+  const cleanSlug = toLatinDigits(input.slug).trim().toLowerCase();
+  const suffix = `@${cleanSlug}`;
+  let cleanAdmin = normalizePracticalUsername(input.adminUsername).toLowerCase();
+  if (cleanAdmin.endsWith(suffix) && cleanAdmin.length > suffix.length) {
+    cleanAdmin = cleanAdmin.slice(0, -suffix.length).trim();
   }
+  const cleanPassword = normalizePracticalPassword(input.adminPassword);
+  const cleanContact = toLatinDigits(input.contactInfo || '').trim();
+  const fullUsername = cleanAdmin.includes('@') ? cleanAdmin : `${cleanAdmin}@${cleanSlug}`;
 
   // Calculate plan tier based on explicit input or quotas
   let planTier: 'Starter' | 'Pro' | 'Enterprise' = input.plan || 'Pro';
   if (!input.plan) {
     if (input.maxWarehouses > 5 || input.maxUsers > 20) {
       planTier = 'Enterprise';
-    } else if (input.maxWarehouses > 1 || input.maxUsers > 5) {
+    } else if (input.maxWarehouses > 1 || input.maxUsers > 2) {
       planTier = 'Pro';
     } else {
       planTier = 'Starter';
@@ -492,19 +504,26 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   // 14-day trial expiration
   const trialEndsAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
-  // Attempt backend API call
+  // Attempt backend API call first (authoritative PostgreSQL + ACID transaction)
   let backendToken: string | undefined;
   let backendTenantId: string | undefined;
   let backendUserId: string | undefined;
+  let backendUsername: string | undefined;
+  let requiresEmailVerification = false;
+  let verificationEmailSent = false;
+  let verificationErrorCode: string | undefined;
+  let verificationEmail: string | undefined;
   try {
     const res = await fetch('/api/v1/public/tenants/register', {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         companyName: input.companyName.trim(),
         slug: cleanSlug,
-        countryCode: input.countryCode || 'US',
-        currency: input.currency || 'USD',
+        countryCode: input.countryCode || 'IQ',
+        currency: input.currency || 'IQD',
+        plan: planTier,
         maxWarehouses: input.maxWarehouses || 1,
         maxUsers: input.maxUsers || 3,
         wmsEnabled: input.wmsEnabled,
@@ -512,34 +531,54 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
         billingCycle: input.billingCycle || 'yearly',
         adminFullName: input.adminFullName.trim(),
         adminUsername: cleanAdmin,
-        adminPassword: input.adminPassword,
-        contactInfo: input.contactInfo?.trim() || ''
+        adminPassword: cleanPassword,
+        contactInfo: cleanContact
       })
     });
-    if (!res.ok && res.status < 500) {
-      // The server answered and rejected the registration: report it instead of silently
-      // creating a tenant that only exists in this browser.
+    if (!res.ok) {
       const err = await res.json().catch(() => null);
+      const errCode = err?.errorCode || `HTTP_${res.status}`;
       return {
         success: false,
-        message: err?.message || err?.errorCode || `HTTP ${res.status}`
+        errorCode: errCode,
+        details: err?.details,
+        message: resolveAuthErrorMessage(err || errCode, 'ar', 'ERR_TENANT_REGISTER_FAILED')
       };
     }
-    if (res.ok) {
-      const data = await res.json();
-      if (data.token) {
-        backendToken = data.token;
-        saveStoredJwtToken(data.token);
-      }
-      if (data?.tenant?.id) {
-        backendTenantId = String(data.tenant.id);
-      }
-      if (data?.user?.id) {
-        backendUserId = String(data.user.id);
-      }
+    const data = await res.json();
+    requiresEmailVerification = Boolean(data?.requiresEmailVerification);
+    verificationEmailSent = Boolean(data?.verificationEmailSent);
+    if (typeof data?.verificationErrorCode === 'string' && data.verificationErrorCode) {
+      verificationErrorCode = data.verificationErrorCode;
+    }
+    if (typeof data?.email === 'string' && data.email) {
+      verificationEmail = data.email;
+    } else if (typeof data?.user?.email === 'string' && data.user.email) {
+      verificationEmail = data.user.email;
+    }
+    if (data.token && !requiresEmailVerification) {
+      backendToken = data.token;
+      saveStoredJwtToken(data.token);
+    }
+    if (data?.tenant?.id) {
+      backendTenantId = String(data.tenant.id);
+    }
+    if (data?.user?.id) {
+      backendUserId = String(data.user.id);
+    }
+    if (data?.user?.username) {
+      backendUsername = String(data.user.username);
     }
   } catch {
-    // If backend isn't reachable during client demo, proceed with local persistence
+    // Only fall back to local demo persistence when server is unreachable (network exception)
+    const tenants = getStoredTenants();
+    if (tenants.some(t => t.slug.toLowerCase() === cleanSlug)) {
+      return {
+        success: false,
+        errorCode: 'ERR_TENANT_SLUG_TAKEN',
+        message: resolveAuthErrorMessage('ERR_TENANT_SLUG_TAKEN', 'ar')
+      };
+    }
   }
 
   // Persist locally for instant seamless authentication in the client SPA
@@ -549,6 +588,7 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
   const selfCountryName = selfCountryCode === 'IQ' ? 'العراق' : selfCountryCode;
   const selfCityName = selfCountryCode === 'IQ' ? 'بغداد' : '';
 
+  const tenants = getStoredTenants().filter(t => t.slug.toLowerCase() !== cleanSlug);
   const newTenant: Tenant = {
     id: backendTenantId || `tenant-${Date.now().toString(36)}`,
     name: input.companyName.trim(),
@@ -557,7 +597,9 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
     currency: selfCurrency,
     plan: planTier,
     subscriptionTerm: 'trial_14',
-    contactInfo: input.contactInfo?.trim() || '',
+    status: 'trial',
+    trialEndsAt,
+    contactInfo: cleanContact,
     expiresAt: trialEndsAt,
     maxBranches: input.maxWarehouses || 1,
     maxUsers: input.maxUsers || 3,
@@ -566,7 +608,7 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
     isActive: true,
     createdAt: new Date().toISOString(),
     adminFullName: input.adminFullName.trim(),
-    adminUsername: fullUsername
+    adminUsername: backendUsername || fullUsername
   };
 
   tenants.unshift(newTenant);
@@ -662,6 +704,10 @@ export async function registerSelfServiceTenant(input: SelfServiceRegisterInput)
     userAccount: newAdminAccount,
     userProfile,
     token: backendToken,
+    requiresEmailVerification,
+    verificationEmailSent,
+    verificationErrorCode,
+    email: verificationEmail,
     savedOnServer: Boolean(backendTenantId),
     message: `تهانينا! تم إنشاء حساب منشأة "${newTenant.name}" بنجاح، وتفعيل فترة التجربة المجانية لمدة 14 يوماً.`
   };
@@ -710,7 +756,6 @@ export async function updateTenantSubscriptionApi(
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        'X-Platform-SuperAdmin': 'true',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
@@ -738,8 +783,8 @@ export function updateTenantPlan(
   }
 
   const nextMaxBranches = newPlan === 'Enterprise' ? 9999 : 1;
-  const nextMaxUsers = newPlan === 'Starter' ? 2 : newPlan === 'Pro' ? 6 : 9999;
-  const nextMaxWarehouses = newPlan === 'Starter' ? 1 : newPlan === 'Pro' ? 3 : 9999;
+  const nextMaxUsers = newPlan === 'Starter' ? 2 : newPlan === 'Pro' ? 5 : 9999;
+  const nextMaxWarehouses = newPlan === 'Enterprise' ? 9999 : 1;
 
   tenants[idx].plan = newPlan;
   tenants[idx].planType = newPlan === 'Starter' ? 1 : newPlan === 'Enterprise' ? 3 : 2;
@@ -756,15 +801,22 @@ export function updateTenantPlan(
     tenants[idx].features = {
       ...tenants[idx].features!,
       maxWarehouses: nextMaxWarehouses,
-      multiWarehouse: newPlan !== 'Starter',
+      multiWarehouse: newPlan === 'Enterprise',
       enableInstallments: newPlan !== 'Starter',
       enableMultiCurrency: newPlan !== 'Starter',
+      enableSerialNumbers: newPlan !== 'Starter',
+      enableQuotations: newPlan !== 'Starter',
+      enablePriceLists: newPlan !== 'Starter',
     };
   }
   saveStoredTenants(tenants);
 
-  // Persist to PostgreSQL backend asynchronously
-  void updateTenantSubscriptionApi(tenantId, newPlan, billingCycle, expiresAt);
+  // Persist to PostgreSQL backend and refresh entitlements
+  void updateTenantSubscriptionApi(tenantId, newPlan, billingCycle, expiresAt).then((ok) => {
+    if (ok && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('zilox_subscription_updated', { detail: { tenantId, plan: newPlan } }));
+    }
+  });
 
   // Sync active session if it matches updated tenant
   if (typeof window !== 'undefined') {
@@ -964,14 +1016,480 @@ export function isLocalOnlyTenant(tenant: Pick<Tenant, 'id'>): boolean {
  * credentials, then adopts the server tenant id locally. Tenant data stays in place because
  * local storage is keyed by slug, not id.
  */
+export async function fetchSuperAdminTenantsApi(): Promise<{
+  tenants: Tenant[];
+  metrics: {
+    totalTenants: number;
+    activeTenants: number;
+    activeCount: number;
+    trialCount: number;
+    expiredCount: number;
+    suspendedTenants: number;
+    suspendedCount: number;
+    expiringSoonTenants: number;
+    expiringSoonCount: number;
+    totalEmployees: number;
+    totalBranches: number;
+  };
+}> {
+  const token = getStoredJwtToken();
+  if (!token) {
+    throw new Error('ERR_TENANTS_FETCH_FAILED');
+  }
+
+  const [listRes, summaryRes] = await Promise.all([
+    fetch('/api/super-admin/tenants', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    fetch('/api/super-admin/tenants/summary', {
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => null),
+  ]);
+
+  if (!listRes.ok) {
+    const err = await listRes.json().catch(() => null);
+    throw new Error(listRes.status === 401 ? 'ERR_SESSION_EXPIRED' : (err?.errorCode || 'ERR_TENANTS_FETCH_FAILED'));
+  }
+
+  const json = await listRes.json();
+  const summaryJson = summaryRes && summaryRes.ok ? await summaryRes.json().catch(() => null) : null;
+  const s = summaryJson?.summary || {};
+  const rawList: any[] = Array.isArray(json?.tenants) ? json.tenants : [];
+  const mapped: Tenant[] = rawList.map((t) => ({
+    id: String(t.id),
+    name: String(t.name || ''),
+    slug: String(t.slug || ''),
+    countryCode: String(t.countryCode || 'IQ'),
+    currency: String(t.currency || 'IQD'),
+    plan: normalizeSubscriptionPlan(t.planTier ?? t.planType ?? t.plan),
+    planType: t.planType,
+    billingCycle: t.billingCycle,
+    billingCycleType: t.billingCycleType,
+    expiresAt: t.expiresAt || new Date(Date.now() + 30 * 86400000).toISOString(),
+    trialEndsAt: t.trialEndsAt || null,
+    maxBranches: Number(t.maxBranches ?? 1),
+    maxUsers: Number(t.maxUsers ?? 2),
+    activeBranchesCount: Number(t.activeBranchesCount ?? 0),
+    activeUsersCount: Number(t.activeUsersCount ?? 0),
+    isActive: t.isActive !== false,
+    status: t.status || (t.isActive === false ? 'suspended' : 'active'),
+    createdAt: t.createdAt || new Date().toISOString(),
+    adminFullName: String(t.adminFullName || ''),
+    adminUsername: String(t.adminUsername || `admin@${t.slug || ''}`),
+    contactInfo: String(t.contactInfo || ''),
+    businessPreset: t.businessPreset,
+    businessPresetName: t.businessPresetName,
+    features: t.features,
+  }));
+
+  mapped.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const m = json?.metrics || {};
+  const activeCount = Number(s.activeCount ?? m.activeCount ?? mapped.filter((x) => x.isActive && x.status !== 'trial').length);
+  const trialCount = Number(s.trialCount ?? m.trialCount ?? mapped.filter((x) => x.isActive && x.status === 'trial').length);
+  const expiredCount = Number(s.expiredCount ?? m.expiredCount ?? mapped.filter((x) => x.status === 'expired').length);
+  const suspendedCount = Number(s.suspendedCount ?? m.suspendedCount ?? mapped.filter((x) => !x.isActive).length);
+  const expiringSoonCount = Number(s.expiringSoonCount ?? m.expiringSoonCount ?? 0);
+
+  return {
+    tenants: mapped,
+    metrics: {
+      totalTenants: Number(s.totalTenants ?? m.totalTenants ?? mapped.length),
+      activeTenants: Number(s.activeAndTrialCount ?? m.activeTenants ?? (activeCount + trialCount)),
+      activeCount,
+      trialCount,
+      expiredCount,
+      suspendedTenants: suspendedCount,
+      suspendedCount,
+      expiringSoonTenants: expiringSoonCount,
+      expiringSoonCount,
+      totalEmployees: Number(s.totalEmployees ?? m.totalEmployees ?? mapped.filter((x) => x.isActive).reduce((acc, x) => acc + (x.activeUsersCount || 0), 0)),
+      totalBranches: Number(s.totalBranches ?? m.totalBranches ?? mapped.filter((x) => x.isActive).reduce((acc, x) => acc + (x.activeBranchesCount || 0), 0)),
+    },
+  };
+}
+
+function getSuperAdminAuthHeaders(): Record<string, string> {
+  const token = getStoredJwtToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+export async function renewOrChangeTenantPlanApi(
+  tenantId: string,
+  payload: {
+    plan: 'Starter' | 'Business' | 'Enterprise' | 'Pro';
+    billingCycle: 'Monthly' | 'Annual' | 'Lifetime';
+    status: 'active' | 'trial' | 'suspended';
+    expiresAt?: string | null;
+  }
+): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/renew-or-change-plan`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_SUBSCRIPTION_UPDATE_FAILED' };
+}
+
+export async function updateTenantQuotasApi(
+  tenantId: string,
+  maxBranches: number,
+  maxUsers: number
+): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/quotas`, {
+    method: 'PATCH',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ maxBranches, maxUsers }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_SUBSCRIPTION_UPDATE_FAILED' };
+}
+
+export async function toggleTenantStatusApi(
+  tenantId: string
+): Promise<{ ok: boolean; isActive?: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/toggle-status`, {
+    method: 'PATCH',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, isActive: data?.isActive } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function resetTenantOwnerPasswordApi(
+  tenantId: string
+): Promise<{ ok: boolean; resetCode?: string; expiresAt?: string; username?: string; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/reset-owner-password`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok
+    ? { ok: true, resetCode: data?.resetCode, expiresAt: data?.expiresAt, username: data?.username }
+    : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function startSupportSessionApi(
+  tenantId: string,
+  supportCode: string
+): Promise<{
+  ok: boolean;
+  token?: string;
+  user?: any;
+  accessMode?: string;
+  expiresAt?: string;
+  errorCode?: string;
+}> {
+  const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(tenantId)}/support-session`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ supportCode: toLatinDigits(supportCode).trim() }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok
+    ? { ok: true, token: data?.token, user: data?.user, accessMode: data?.accessMode || 'ReadOnly', expiresAt: data?.expiresAt }
+    : { ok: false, errorCode: data?.errorCode || 'ERR_SUPPORT_CODE_INVALID_OR_EXPIRED' };
+}
+
+export interface TenantPrivacyStatus {
+  strictPrivacyLock: boolean;
+  activeToken: {
+    id: string;
+    accessMode: string;
+    expiresAt: string;
+    createdAt: string;
+    isConsumed: boolean;
+  } | null;
+}
+
+export async function fetchPrivacyStatusApi(): Promise<TenantPrivacyStatus> {
+  const res = await fetch('/api/company/privacy', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    strictPrivacyLock: data?.strictPrivacyLock ?? true,
+    activeToken: data?.activeToken ?? null,
+  };
+}
+
+export async function updatePrivacyLockApi(strictPrivacyLock: boolean): Promise<{ ok: boolean; strictPrivacyLock?: boolean; errorCode?: string }> {
+  const res = await fetch('/api/company/privacy/lock', {
+    method: 'PUT',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify({ strictPrivacyLock }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, strictPrivacyLock: data?.strictPrivacyLock } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function generateSupportTokenApi(): Promise<{ ok: boolean; supportCode?: string; expiresAt?: string; errorCode?: string }> {
+  const res = await fetch('/api/company/privacy/support-token', {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, supportCode: data?.supportCode, expiresAt: data?.expiresAt } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function revokeSupportAccessApi(): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch('/api/company/privacy/revoke', {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function deleteTenantApi(
+  tenantId: string,
+  confirmationSlug: string
+): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch(
+    `/api/super-admin/tenants/${encodeURIComponent(tenantId)}?confirmationSlug=${encodeURIComponent(confirmationSlug)}`,
+    {
+      method: 'DELETE',
+      headers: getSuperAdminAuthHeaders(),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_TENANT_DELETE_FAILED' };
+}
+
+export interface GlobalPlatformUserItem {
+  id: string;
+  fullName: string;
+  username: string;
+  rawUsername: string;
+  phone: string;
+  email: string;
+  role: string;
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  branchId: string;
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export async function fetchGlobalUsersApi(): Promise<{
+  summary: { totalUsers: number; activeUsers: number; ownersCount: number; cashiersCount: number };
+  users: GlobalPlatformUserItem[];
+}> {
+  const res = await fetch('/api/super-admin/users', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    summary: data?.summary || { totalUsers: 0, activeUsers: 0, ownersCount: 0, cashiersCount: 0 },
+    users: Array.isArray(data?.users) ? data.users : [],
+  };
+}
+
+export async function resetGlobalUserPasswordApi(
+  userId: string
+): Promise<{ ok: boolean; resetCode?: string; expiresAt?: string; username?: string; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/users/${encodeURIComponent(userId)}/issue-reset-token`, {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok
+    ? { ok: true, resetCode: data?.resetCode, expiresAt: data?.expiresAt, username: data?.username }
+    : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export async function toggleGlobalUserStatusApi(
+  userId: string
+): Promise<{ ok: boolean; isActive?: boolean; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/users/${encodeURIComponent(userId)}/toggle-status`, {
+    method: 'PATCH',
+    headers: getSuperAdminAuthHeaders(),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, isActive: data?.isActive } : { ok: false, errorCode: data?.errorCode || 'ERR_LOAD_FAILED' };
+}
+
+export interface PlatformPlanConfigItem {
+  planKey: 'Starter' | 'Business' | 'Enterprise';
+  monthlyPriceIqd: number;
+  annualPriceIqd: number;
+  monthlyPriceUsd: number;
+  annualPriceUsd: number;
+  maxUsers: number | null;
+  maxWarehouses: number | null;
+  maxBranches: number | null;
+  monthlyAiRequests: number;
+  includedFeatures: string[];
+  subscribersCount: number;
+  updatedAt?: string;
+}
+
+export async function fetchPlatformPlansApi(): Promise<{
+  availableFeatureKeys: string[];
+  plans: PlatformPlanConfigItem[];
+}> {
+  const res = await fetch('/api/super-admin/plans', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    availableFeatureKeys: Array.isArray(data?.availableFeatureKeys) ? data.availableFeatureKeys : [],
+    plans: Array.isArray(data?.plans) ? data.plans : [],
+  };
+}
+
+export async function updatePlatformPlanApi(
+  planKey: string,
+  payload: Omit<PlatformPlanConfigItem, 'planKey' | 'subscribersCount' | 'updatedAt'>
+): Promise<{ ok: boolean; syncedTenantsCount?: number; errorCode?: string }> {
+  const res = await fetch(`/api/super-admin/plans/${encodeURIComponent(planKey)}`, {
+    method: 'PUT',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true, syncedTenantsCount: data?.syncedTenantsCount ?? 0 } : { ok: false, errorCode: data?.errorCode || 'ERR_SUBSCRIPTION_UPDATE_FAILED' };
+}
+
+export interface PlatformBillingPaymentItem {
+  id: string;
+  tenantId: string;
+  tenantName: string;
+  planTier: string;
+  billingCycle: string;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  receiptNumber: string;
+  notes: string;
+  paidAt: string;
+  recordedBy: string;
+}
+
+export async function fetchBillingSummaryApi(): Promise<{
+  kpis: {
+    monthlyRevenueIqd: number;
+    monthlyRevenueUsd: number;
+    activeSubscriptionsCount: number;
+    upcomingRenewalsCount: number;
+  };
+  upcomingRenewals: Array<{ tenantId: string; tenantName: string; slug: string; planTier: string; expiresAt: string }>;
+  payments: PlatformBillingPaymentItem[];
+}> {
+  const res = await fetch('/api/super-admin/billing/summary', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return {
+    kpis: data?.kpis || { monthlyRevenueIqd: 0, monthlyRevenueUsd: 0, activeSubscriptionsCount: 0, upcomingRenewalsCount: 0 },
+    upcomingRenewals: Array.isArray(data?.upcomingRenewals) ? data.upcomingRenewals : [],
+    payments: Array.isArray(data?.payments) ? data.payments : [],
+  };
+}
+
+export async function recordBillingPaymentApi(payload: {
+  tenantId: string;
+  planTier: string;
+  billingCycle: string;
+  amount: number;
+  currency: string;
+  paymentMethod: string;
+  receiptNumber?: string;
+  notes?: string;
+  renewTenantSubscription: boolean;
+}): Promise<{ ok: boolean; errorCode?: string }> {
+  const res = await fetch('/api/super-admin/billing/payments', {
+    method: 'POST',
+    headers: getSuperAdminAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok ? { ok: true } : { ok: false, errorCode: data?.errorCode || 'ERR_PAYMENT_RECORD_FAILED' };
+}
+
+export interface PlatformSystemHealthData {
+  checkedAtUtc: string;
+  api: { status: string; uptimeSeconds: number; memoryMb: number; runtime: string };
+  database: { status: string; latencyMs: number; sizeBytes: number; provider: string };
+  redis: { status: string; configured: boolean; latencyMs: number };
+  metrics: { activeTenantsCount: number; totalTenantsCount: number; totalUsersCount: number };
+}
+
+export async function fetchSystemHealthApi(): Promise<PlatformSystemHealthData> {
+  const res = await fetch('/api/super-admin/system-health', { headers: getSuperAdminAuthHeaders() });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.errorCode || 'ERR_LOAD_FAILED');
+  return data;
+}
+
+export async function exportPlatformBackupApi(): Promise<Blob> {
+  const token = getStoredJwtToken();
+  const res = await fetch('/api/super-admin/backup/export', {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error('ERR_LOAD_FAILED');
+  return await res.blob();
+}
+
+export async function createSuperAdminTenantApi(input: CreateTenantInput): Promise<{
+  success: boolean;
+  tenant?: Tenant;
+  errorCode?: string;
+  details?: { minLength?: number };
+}> {
+  const token = getStoredJwtToken();
+  if (!token) {
+    return { success: false, errorCode: 'ERR_TENANT_REGISTER_FAILED' };
+  }
+
+  const res = await fetch('/api/super-admin/tenants', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      name: input.name.trim(),
+      slug: toLatinDigits(input.slug).trim().toLowerCase(),
+      countryCode: input.countryCode,
+      currency: input.currency,
+      plan: input.plan,
+      billingCycle:
+        input.subscriptionTerm === 'monthly_1' ? 'Monthly' : 'Annual',
+      subscriptionTerm: input.subscriptionTerm,
+      contactInfo: toLatinDigits(input.contactInfo || '').trim(),
+      adminFullName: input.adminFullName.trim(),
+      adminUsername: normalizePracticalUsername(input.adminUsername).toLowerCase(),
+      adminPassword: normalizePracticalPassword(input.adminPassword),
+    }),
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    return {
+      success: false,
+      errorCode: data?.errorCode || 'ERR_TENANT_REGISTER_FAILED',
+      details: data?.details,
+    };
+  }
+
+  return {
+    success: true,
+    tenant: data?.tenant,
+  };
+}
+
 export async function syncLocalTenantToServer(
   tenant: Tenant,
   adminUsername: string,
   adminPassword: string
-): Promise<{ ok: boolean; errorCode?: string }> {
+): Promise<{ ok: boolean; errorCode?: string; message?: string }> {
   try {
     const res = await fetch('/api/v1/public/tenants/register', {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         companyName: tenant.name,
@@ -991,7 +1509,11 @@ export async function syncLocalTenantToServer(
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.tenant?.id) {
-      return { ok: false, errorCode: data?.errorCode || `HTTP_${res.status}` };
+      return {
+        ok: false,
+        errorCode: data?.errorCode || `HTTP_${res.status}`,
+        message: typeof data?.message === 'string' ? data.message : undefined
+      };
     }
 
     const serverId = String(data.tenant.id);

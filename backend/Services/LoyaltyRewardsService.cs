@@ -48,15 +48,24 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
     private readonly IConnectionMultiplexer? _redis;
+    private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator? _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public LoyaltyRewardsService(
         AppDbContext context,
         ITenantProvider tenantProvider,
-        IConnectionMultiplexer? redis = null)
+        IConnectionMultiplexer? redis = null,
+        IAuditLogService? auditLogService = null,
+        ITenantSequenceGenerator? sequenceGenerator = null,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _redis = redis;
+        _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task BackfillCustomerLoyaltyIdentifiersAsync(CancellationToken ct = default)
@@ -72,24 +81,21 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
 
         if (registeredMissing.Count == 0) return;
 
-        var usedCodes = new HashSet<string>(
-            await _context.Customers
-                .IgnoreQueryFilters()
-                .Where(c => c.LoyaltyMemberCode != null)
-                .Select(c => c.LoyaltyMemberCode!)
-                .ToListAsync(ct),
-            StringComparer.OrdinalIgnoreCase);
-
         foreach (var cust in registeredMissing)
         {
             if (string.IsNullOrWhiteSpace(cust.LoyaltyMemberCode))
             {
-                string candidate;
-                do
+                if (_sequenceGenerator != null && cust.TenantId.HasValue && cust.TenantId.Value != Guid.Empty)
                 {
-                    candidate = LoyaltyTokenHelper.GenerateMemberCode();
-                } while (!usedCodes.Add(candidate));
-                cust.LoyaltyMemberCode = candidate;
+                    cust.LoyaltyMemberCode = await _sequenceGenerator.NextCodeAsync(
+                        cust.TenantId.Value,
+                        SequenceEntityType.LoyaltyCard,
+                        ct);
+                }
+                else
+                {
+                    cust.LoyaltyMemberCode = LoyaltyTokenHelper.GenerateMemberCode();
+                }
             }
 
             if (string.IsNullOrWhiteSpace(cust.LoyaltyCardToken))
@@ -164,7 +170,26 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
         };
 
         _context.LoyaltyRewards.Add(reward);
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_CREATED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                title = reward.Title,
+                pointsCost = reward.PointsCost,
+                productName = linkedProduct?.Name,
+                isActive = reward.IsActive
+            },
+            tenantIdOverride: tenantId);
         await _context.SaveChangesAsync(ct);
+
+        if (_realtimePublisher != null && tenantId != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, reward.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyStoreEventAsync(tenantId, reward.Id.ToString(), ct);
+        }
 
         reward.Product = linkedProduct;
         var stockByProduct = linkedProduct != null
@@ -197,6 +222,14 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
                 ?? throw new LoyaltyDomainException("ERR_PRODUCT_NOT_FOUND", 404);
         }
 
+        var oldSnapshot = new
+        {
+            title = reward.Title,
+            pointsCost = reward.PointsCost,
+            isActive = reward.IsActive,
+            displayOrder = reward.DisplayOrder
+        };
+
         reward.Title = request.Title.Trim();
         reward.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
         reward.ImageUrl = string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim();
@@ -206,7 +239,28 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
         reward.DisplayOrder = request.DisplayOrder;
         reward.UpdatedAt = DateTimeOffset.UtcNow;
 
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_UPDATED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                title = reward.Title,
+                pointsCost = reward.PointsCost,
+                productName = linkedProduct?.Name,
+                isActive = reward.IsActive,
+                displayOrder = reward.DisplayOrder
+            },
+            tenantIdOverride: tenantId);
+
         await _context.SaveChangesAsync(ct);
+
+        if (_realtimePublisher != null && tenantId != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, reward.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyStoreEventAsync(tenantId, reward.Id.ToString(), ct);
+        }
 
         reward.Product = linkedProduct;
         var stockByProduct = linkedProduct != null
@@ -223,9 +277,23 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             .FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
             ?? throw new LoyaltyDomainException("ERR_REWARD_NOT_FOUND", 404);
 
+        var prevActive = reward.IsActive;
         reward.IsActive = !reward.IsActive;
         reward.UpdatedAt = DateTimeOffset.UtcNow;
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_TOGGLED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: new { isActive = prevActive },
+            newValues: new { title = reward.Title, isActive = reward.IsActive },
+            tenantIdOverride: reward.TenantId);
         await _context.SaveChangesAsync(ct);
+
+        if (_realtimePublisher != null && reward.TenantId.HasValue && reward.TenantId.Value != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(reward.TenantId.Value, RealtimeEventTypes.LoyaltyUpdated, reward.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyStoreEventAsync(reward.TenantId.Value, reward.Id.ToString(), ct);
+        }
 
         var stockByProduct = reward.ProductId.HasValue
             ? await LoadAvailableStockByProductAsync(new List<Guid> { reward.ProductId.Value }, reward.TenantId, ct)
@@ -243,7 +311,20 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
         reward.IsDeleted = true;
         reward.IsActive = false;
         reward.UpdatedAt = DateTimeOffset.UtcNow;
+        _auditLogService?.QueueLog(
+            action: "LOYALTY_REWARD_DELETED",
+            entityName: "loyalty_rewards",
+            entityId: reward.Id.ToString(),
+            oldValues: new { title = reward.Title, pointsCost = reward.PointsCost, isDeleted = false },
+            newValues: new { title = reward.Title, isDeleted = true },
+            tenantIdOverride: reward.TenantId);
         await _context.SaveChangesAsync(ct);
+
+        if (_realtimePublisher != null && reward.TenantId.HasValue && reward.TenantId.Value != Guid.Empty)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(reward.TenantId.Value, RealtimeEventTypes.LoyaltyUpdated, reward.Id.ToString(), ct);
+            await _realtimePublisher.PublishLoyaltyStoreEventAsync(reward.TenantId.Value, reward.Id.ToString(), ct);
+        }
     }
 
     private async Task<Customer?> ResolvePublicCustomerEntityAsync(string rawTokenOrCode, bool asNoTracking, CancellationToken ct)
@@ -330,6 +411,7 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
 
         bool isLoyaltyEnabled = settings?.IsLoyaltyEnabled ?? true;
+        bool isRewardsCatalogEnabled = isLoyaltyEnabled && (settings?.IsRewardsCatalogEnabled ?? true);
 
         var transactions = await _context.LoyaltyTransactions
             .IgnoreQueryFilters()
@@ -369,13 +451,15 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             })
             .ToListAsync(ct);
 
-        var rewards = await _context.LoyaltyRewards
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(r => r.TenantId == tenantId && r.IsActive && !r.IsDeleted)
-            .OrderBy(r => r.DisplayOrder)
-            .ThenBy(r => r.PointsCost)
-            .ToListAsync(ct);
+        var rewards = isRewardsCatalogEnabled
+            ? await _context.LoyaltyRewards
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.TenantId == tenantId && r.IsActive && !r.IsDeleted)
+                .OrderBy(r => r.DisplayOrder)
+                .ThenBy(r => r.PointsCost)
+                .ToListAsync(ct)
+            : new List<LoyaltyReward>();
 
         var productIds = rewards
             .Where(r => r.ProductId.HasValue)
@@ -443,6 +527,7 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             LoyaltyCardToken = resolvedToken,
             LoyaltyPointsBalance = customer.LoyaltyPointsBalance,
             IsLoyaltyEnabled = isLoyaltyEnabled,
+            IsRewardsCatalogEnabled = isRewardsCatalogEnabled,
             RecentTransactions = transactions,
             ActiveVouchers = activeVouchers,
             Rewards = publicRewards,
@@ -474,7 +559,11 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
 
             if (settings != null && !settings.IsLoyaltyEnabled)
             {
-                throw new LoyaltyDomainException("ERR_LOYALTY_DISABLED", 400);
+                throw new LoyaltyDomainException("ERR_LOYALTY_SYSTEM_DISABLED", 403);
+            }
+            if (settings != null && !settings.IsRewardsCatalogEnabled)
+            {
+                throw new LoyaltyDomainException("ERR_REWARDS_CATALOG_DISABLED", 403);
             }
 
             var reward = await _context.LoyaltyRewards
@@ -552,6 +641,12 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
             await _context.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
+            if (_realtimePublisher != null && tenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, customer.Id.ToString(), ct);
+                await _realtimePublisher.PublishLoyaltyCustomerEventAsync(tenantId, customer.Id, voucher.Id.ToString(), ct);
+            }
+
             return new PublicLoyaltyVoucherDto
             {
                 Id = voucher.Id,
@@ -628,6 +723,12 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
 
             await _context.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
+
+            if (_realtimePublisher != null && tenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, customer.Id.ToString(), ct);
+                await _realtimePublisher.PublishLoyaltyCustomerEventAsync(tenantId, customer.Id, voucher.Id.ToString(), ct);
+            }
         }
         catch
         {
@@ -737,6 +838,18 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
 
         var tenantId = _tenantProvider.CurrentTenantId
             ?? throw new LoyaltyDomainException("ERR_TENANT_CONTEXT_REQUIRED", 400);
+
+        var settings = await _context.LoyaltySettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(ls => ls.TenantId == tenantId, ct);
+        if (settings != null && !settings.IsLoyaltyEnabled)
+        {
+            throw new LoyaltyDomainException("ERR_LOYALTY_SYSTEM_DISABLED", 403);
+        }
+        if (settings != null && !settings.IsRewardsCatalogEnabled)
+        {
+            throw new LoyaltyDomainException("ERR_REWARDS_CATALOG_DISABLED", 403);
+        }
 
         if (string.IsNullOrWhiteSpace(code))
         {
@@ -853,8 +966,37 @@ public class LoyaltyRewardsService : ILoyaltyRewardsService
                 voucher.ClaimedAt = DateTimeOffset.UtcNow;
                 voucher.ClaimedByShiftId = LoyaltyTokenHelper.ResolveShiftGuid(request.ShiftId);
 
+                _auditLogService?.QueueLog(
+                    action: "LOYALTY_VOUCHER_CLAIMED",
+                    entityName: "loyalty_redemption_vouchers",
+                    entityId: voucher.Id.ToString(),
+                    oldValues: new { status = LoyaltyRedemptionStatuses.PendingPickup },
+                    newValues: new
+                    {
+                        voucherCode = voucher.VoucherCode,
+                        rewardTitle = voucher.Reward?.Title,
+                        customerName = voucher.Customer?.Name,
+                        pointsSpent = voucher.PointsSpent,
+                        productName = voucher.Reward?.Product?.Name,
+                        status = voucher.Status
+                    },
+                    tenantIdOverride: voucher.TenantId ?? tenantId,
+                    userIdOverride: string.IsNullOrWhiteSpace(request.ActorName) ? actorName : request.ActorName.Trim(),
+                    usernameOverride: string.IsNullOrWhiteSpace(request.ActorName) ? actorName : request.ActorName.Trim());
+
                 await _context.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
+
+                var claimedTenantId = voucher.TenantId ?? tenantId;
+                if (_realtimePublisher != null && claimedTenantId != Guid.Empty)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(claimedTenantId, RealtimeEventTypes.LoyaltyUpdated, voucher.CustomerId.ToString(), ct);
+                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(claimedTenantId, voucher.CustomerId, voucher.Id.ToString(), ct);
+                    if (voucher.Reward?.ProductId.HasValue == true)
+                    {
+                        await _realtimePublisher.PublishTenantEventAsync(claimedTenantId, RealtimeEventTypes.InventoryUpdated, voucher.Reward.ProductId.Value.ToString(), ct);
+                    }
+                }
 
                 bool remainingInStock = true;
                 if (voucher.Reward?.ProductId.HasValue == true)

@@ -17,19 +17,22 @@ import {
   CalendarClock,
   RotateCcw,
   BellRing
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDate } from '../../lib/formatters';
+import { formatLatinDate, formatLatinNumber } from '../../lib/formatters';
 import { apiClient } from '../../lib/api-client';
+import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../../services/treasuryService';
 import { 
   getStoredExpenseCategories, 
   saveStoredExpenseCategories, 
   getStoredExpenseVouchers, 
   saveStoredExpenseVouchers,
-  getStoredTreasuryAccounts,
   getStoredAuthSession
 } from '../../services/storageService';
+import { toast } from 'sonner';
 import { checkUserHasPermission } from '../../config/navigationSchema';
 import {
   voidExpenseVoucher,
@@ -55,9 +58,48 @@ interface ExpensesViewProps {
   initialTab?: 'VOUCHERS' | 'RECURRING';
 }
 
+function normalizeVoucherStatus(raw?: string | null): ExpenseStatus {
+  const s = (raw || '').trim().toUpperCase();
+  if (s === 'APPROVED') return 'Approved';
+  if (s === 'REJECTED') return 'Rejected';
+  if (s === 'VOIDED') return 'Voided';
+  return 'Draft';
+}
+
+function normalizeVoucherPaymentMethod(raw?: string | null): ExpensePaymentMethod {
+  const p = (raw || '').trim().toUpperCase();
+  if (p === 'BANKTRANSFER' || p === 'BANK_TRANSFER') return 'BankTransfer';
+  if (p === 'CHECK') return 'Check';
+  return 'Cash';
+}
+
+function normalizeVoucherDto(raw: any): ExpenseVoucher {
+  return {
+    id: String(raw.id),
+    tenantId: String(raw.tenantId || 'default'),
+    voucherNo: String(raw.voucherNumber || raw.voucherNo || ''),
+    categoryId: String(raw.expenseCategoryId || raw.categoryId || ''),
+    categoryName: String(raw.categoryName || ''),
+    treasuryAccountId: String(raw.cashBoxId || raw.treasuryAccountId || ''),
+    treasuryAccountName: String(raw.cashBoxName || raw.treasuryAccountName || ''),
+    amount: Number(raw.amount) || 0,
+    currency: String(raw.currency || 'IQD'),
+    exchangeRate: Number(raw.exchangeRate) || 1,
+    recipient: String(raw.beneficiaryName || raw.recipient || ''),
+    paymentMethod: normalizeVoucherPaymentMethod(raw.paymentMethod),
+    notes: raw.notes || undefined,
+    status: normalizeVoucherStatus(raw.status),
+    approvedAt: raw.approvedAt || undefined,
+    approvedBy: raw.approvedBy || undefined,
+    voidReason: raw.voidReason || undefined,
+    createdAt: raw.voucherDate || raw.createdAt || new Date().toISOString()
+  };
+}
+
 export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: ExpensesViewProps) {
   const isAr = lang === 'ar';
-  const { formatMoney } = useSettings();
+  const { formatMoney, financialSettings } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
 
   const [activeTab, setActiveTab] = useState<'VOUCHERS' | 'RECURRING'>(initialTab);
 
@@ -65,9 +107,10 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
     setActiveTab(initialTab);
   }, [initialTab]);
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => getStoredExpenseCategories());
-  const [vouchers, setVouchers] = useState<ExpenseVoucher[]>(() => getStoredExpenseVouchers());
+  const [vouchers, setVouchers] = useState<ExpenseVoucher[]>(() => getStoredExpenseVouchers().map(normalizeVoucherDto));
   const [dueRecurringRules, setDueRecurringRules] = useState<RecurringExpenseRule[]>([]);
   const [confirmRecurringTarget, setConfirmRecurringTarget] = useState<RecurringExpenseRule | null>(null);
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
 
   const loadDueRecurring = () => {
     fetchRecurringExpenses()
@@ -75,23 +118,37 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
       .catch(() => setDueRecurringRules([]));
   };
 
+  const loadTreasuryAccounts = () => {
+    fetchTreasuryAccountsList(false)
+      .then(rows => setTreasuryAccounts(rows))
+      .catch(() => setTreasuryAccounts([]));
+  };
+
   useEffect(() => {
+    setVouchers([]);
+    setTreasuryAccounts([]);
+    if (isAllBranchesMode) return;
+
+    let cancelled = false;
     const syncVouchers = () => {
-      setVouchers(getStoredExpenseVouchers());
+      if (!cancelled) setVouchers(getStoredExpenseVouchers().map(normalizeVoucherDto));
     };
     loadDueRecurring();
+    loadTreasuryAccounts();
     if (typeof window !== 'undefined') {
       window.addEventListener('erp_expenses_updated', syncVouchers);
       window.addEventListener('erp_recurring_expenses_updated', loadDueRecurring);
+      window.addEventListener('erp_treasury_updated', loadTreasuryAccounts);
     }
     return () => {
+      cancelled = true;
       if (typeof window !== 'undefined') {
         window.removeEventListener('erp_expenses_updated', syncVouchers);
         window.removeEventListener('erp_recurring_expenses_updated', loadDueRecurring);
+        window.removeEventListener('erp_treasury_updated', loadTreasuryAccounts);
       }
     };
-  }, []);
-  const [treasuryAccounts] = useState(() => getStoredTreasuryAccounts());
+  }, [activeBranchId, isAllBranchesMode]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Draft' | 'Approved' | 'Rejected' | 'Voided'>('ALL');
@@ -128,31 +185,41 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
   const [vNotes, setVNotes] = useState('');
   const [vDate, setVDate] = useState(() => new Date().toISOString().split('T')[0]);
 
-  // Fetch real data from API with fallback
+  // Fetch real data from API cleanly scoped by active branch
   useEffect(() => {
+    if (isAllBranchesMode) {
+      setVouchers([]);
+      return;
+    }
+    let cancelled = false;
+    setVouchers([]);
     const fetchData = async () => {
       try {
         const catRes = await apiClient.get('/api/expenses/categories');
-        if (catRes && catRes.success && Array.isArray(catRes.data)) {
+        if (!cancelled && catRes && catRes.success && Array.isArray(catRes.data)) {
           setCategories(catRes.data);
           saveStoredExpenseCategories(catRes.data);
         }
       } catch {
-        // use local storage fallback
+        // categories failed
       }
 
       try {
         const vouchRes = await apiClient.get('/api/expenses/vouchers');
-        if (vouchRes && vouchRes.success && Array.isArray(vouchRes.data)) {
-          setVouchers(vouchRes.data);
-          saveStoredExpenseVouchers(vouchRes.data);
+        if (!cancelled && vouchRes && vouchRes.success && Array.isArray(vouchRes.data)) {
+          const normalized = vouchRes.data.map(normalizeVoucherDto);
+          setVouchers(normalized);
+          saveStoredExpenseVouchers(normalized);
         }
-      } catch {
-        // use local storage fallback
+      } catch (err) {
+        console.error('[ExpensesView] Failed to load vouchers:', err);
       }
     };
-    fetchData();
-  }, []);
+    void fetchData();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBranchId, isAllBranchesMode]);
 
   // Set default account and category when modal opens
   useEffect(() => {
@@ -197,6 +264,21 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
     return matchesSearch && matchesStatus && matchesCat;
   });
 
+  const translateExpenseApiError = (res: any): string => {
+    const code = String(res?.errorCode || '').trim();
+    const candidates = [
+      `errors.ERR.EXPENSES.${code}`,
+      `errors.ERR.TREASURY.${code}`,
+      `errors.EXPENSES.${code}`,
+      `errors.ERR.COMMON.${code}`
+    ];
+    for (const key of candidates) {
+      const msg = getTranslation(lang, key, '');
+      if (msg) return msg;
+    }
+    return res?.message || getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
+  };
+
   // Handle Create Voucher
   const handleCreateVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,58 +286,43 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
       return;
     }
 
-    const selectedCat = vCategory ? categories.find(c => c.id === vCategory) : undefined;
     const selectedAcc = treasuryAccounts.find(a => a.id === vAccount);
-
     const payload = {
-      categoryId: vCategory || null,
-      treasuryAccountId: vAccount,
+      expenseCategoryId: vCategory || null,
+      cashBoxId: vAccount,
       amount: Number(vAmount),
-      recipient: vRecipient.trim(),
-      paymentMethod: vPaymentMethod,
-      notes: vNotes.trim()
-    };
-
-    let newVoucher: ExpenseVoucher = {
-      id: `EXP-VOUCH-${Date.now()}`,
-      tenantId: 'default',
-      voucherNo: `EV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      categoryId: vCategory || '',
-      categoryName: selectedCat ? (isAr && selectedCat.nameAr ? selectedCat.nameAr : selectedCat.name) : '',
-      treasuryAccountId: vAccount,
-      treasuryAccountName: selectedAcc?.name || '',
-      amount: Number(vAmount),
-      currency: 'USD',
+      currency: selectedAcc?.currency || financialSettings.baseCurrency.code,
       exchangeRate: 1,
-      recipient: vRecipient.trim(),
-      paymentMethod: vPaymentMethod,
-      notes: vNotes.trim(),
-      status: 'Draft',
-      createdAt: vDate || new Date().toISOString()
+      paymentMethod:
+        vPaymentMethod === 'BankTransfer'
+          ? 'BANK_TRANSFER'
+          : vPaymentMethod === 'Check'
+            ? 'CHECK'
+            : 'CASH',
+      beneficiaryName: vRecipient.trim(),
+      notes: vNotes.trim() || null
     };
 
     try {
       const res = await apiClient.post('/api/expenses/vouchers', payload);
-      if (res && res.success && res.data) {
-        newVoucher = {
-          ...newVoucher,
-          id: res.data.id || newVoucher.id,
-          voucherNo: res.data.voucherNo || newVoucher.voucherNo
-        };
+      if (!res || !res.success || !res.data) {
+        toast.error(translateExpenseApiError(res));
+        return;
       }
-    } catch {
-      // local fallback
+
+      const createdVoucher = normalizeVoucherDto(res.data);
+      const next = [createdVoucher, ...vouchers];
+      setVouchers(next);
+      saveStoredExpenseVouchers(next);
+
+      setIsVoucherModalOpen(false);
+      setVAmount('');
+      setVRecipient('');
+      setVNotes('');
+      showToast(getTranslation(lang, 'expenses.createSuccess'));
+    } catch (err: any) {
+      toast.error(translateExpenseApiError(err));
     }
-
-    const next = [newVoucher, ...vouchers];
-    setVouchers(next);
-    saveStoredExpenseVouchers(next);
-
-    setIsVoucherModalOpen(false);
-    setVAmount('');
-    setVRecipient('');
-    setVNotes('');
-    showToast(getTranslation(lang, 'expenses.createSuccess'));
   };
 
   // Handle Approve Voucher
@@ -263,47 +330,51 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
     if (!voucherToApprove) return;
 
     try {
-      await apiClient.post(`/api/expenses/vouchers/${voucherToApprove.id}/approve`, {});
-    } catch {
-      // local fallback
-    }
-
-    const updated = vouchers.map(v => {
-      if (v.id === voucherToApprove.id) {
-        return {
-          ...v,
-          status: 'Approved' as ExpenseStatus,
-          approvedAt: new Date().toISOString(),
-          approvedBy: 'Admin'
-        };
+      const res = await apiClient.post(`/api/expenses/vouchers/${voucherToApprove.id}/approve`, {
+        cashBoxId: voucherToApprove.treasuryAccountId || null
+      });
+      if (!res || !res.success || !res.data) {
+        toast.error(translateExpenseApiError(res));
+        return;
       }
-      return v;
-    });
 
-    setVouchers(updated);
-    saveStoredExpenseVouchers(updated);
-    setVoucherToApprove(null);
-    showToast(getTranslation(lang, 'expenses.approveSuccess'));
+      const approvedDto = normalizeVoucherDto(res.data);
+      const updated = vouchers.map(v => (v.id === voucherToApprove.id ? approvedDto : v));
+      setVouchers(updated);
+      saveStoredExpenseVouchers(updated);
+      loadTreasuryAccounts();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
+      }
+      setVoucherToApprove(null);
+      showToast(getTranslation(lang, 'expenses.approveSuccess'));
+    } catch (err: any) {
+      toast.error(translateExpenseApiError(err));
+    }
   };
 
   // Handle Reject Voucher
   const handleRejectVoucher = async (v: ExpenseVoucher) => {
     try {
-      await apiClient.post(`/api/expenses/vouchers/${v.id}/reject`, {});
-    } catch {
-      // local fallback
-    }
-
-    const updated = vouchers.map(item => {
-      if (item.id === v.id) {
-        return { ...item, status: 'Rejected' as ExpenseStatus };
+      const res = await apiClient.post(`/api/expenses/vouchers/${v.id}/reject`, {});
+      if (!res || !res.success) {
+        toast.error(translateExpenseApiError(res));
+        return;
       }
-      return item;
-    });
 
-    setVouchers(updated);
-    saveStoredExpenseVouchers(updated);
-    showToast(getTranslation(lang, 'expenses.rejectSuccess'));
+      const updated = vouchers.map(item => {
+        if (item.id === v.id) {
+          return { ...item, status: 'Rejected' as ExpenseStatus };
+        }
+        return item;
+      });
+
+      setVouchers(updated);
+      saveStoredExpenseVouchers(updated);
+      showToast(getTranslation(lang, 'expenses.rejectSuccess'));
+    } catch (err: any) {
+      toast.error(translateExpenseApiError(err));
+    }
   };
 
   // Handle Reversal / Void Voucher (Admin/Owner-only: mandatory reason, marks Voided, excludes from Totals, refunds CashBox if deducted)
@@ -330,6 +401,14 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
       setIsVoiding(false);
     }
   };
+
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in" dir={isAr ? 'rtl' : 'ltr'}>
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
 
   return (
     <div className="view-content-wrapper fade-in" dir={isAr ? 'rtl' : 'ltr'}>
@@ -734,7 +813,7 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
                   >
                     {treasuryAccounts.map(a => (
                       <option key={a.id} value={a.id}>
-                        {a.name}
+                        {a.name} ({formatLatinNumber(a.currentBalance)} {a.currency})
                       </option>
                     ))}
                   </select>

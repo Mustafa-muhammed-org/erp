@@ -1,9 +1,8 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Building2,
   Plus,
   Search,
-  Filter,
   Power,
   Sliders,
   LogIn,
@@ -11,35 +10,37 @@ import {
   CheckCircle2,
   Clock,
   Users,
-  Warehouse,
-  ShieldAlert,
-  Calendar,
   X,
   CreditCard,
-  ExternalLink,
-  ChevronRight,
   MoreHorizontal,
   ArrowLeft,
-  ArrowRight,
   Trash2,
-  Layers,
-  Check,
-  Sparkles
-} from 'lucide-react';
-import TenantFeaturePresetEditor from './TenantFeaturePresetEditor';
-import { 
-  Tenant, 
-  getStoredTenants, 
-  toggleTenantStatus, 
-  updateTenantQuotas, 
-  createNewTenant, 
+  RefreshCw,
+  KeyRound,
+  Eye,
+  EyeOff
+} from '@/components/shared/icons';
+import { toast } from 'sonner';
+import {
+  Tenant,
+  fetchSuperAdminTenantsApi,
+  renewOrChangeTenantPlanApi,
+  updateTenantQuotasApi,
+  toggleTenantStatusApi,
+  resetTenantOwnerPasswordApi,
+  deleteTenantApi,
+  getStoredTenants,
   getPlatformMetrics,
-  formatExpiryDate,
-  updateTenantPlan,
-  deleteTenant 
+  toggleTenantStatus as toggleLocalTenantStatus,
+  updateTenantQuotas as updateLocalTenantQuotas,
+  updateTenantPlan as updateLocalTenantPlan,
+  deleteTenant as deleteLocalTenant
 } from '../../../services/tenantService';
-import { UserProfile, UserAccount } from '../../../types/rbac';
-import { getStoredUsers } from '../../../services/storageService';
+import { getStoredJwtToken } from '../../../lib/api-client';
+import { getTranslation } from '../../../lib/i18n';
+import { formatLatinNumber, toLatinDigits } from '../../../lib/formatters';
+import { PRACTICAL_MIN_PASSWORD_LENGTH, resolveAuthErrorMessage } from '../../../lib/authValidation';
+import { toCanonicalPlanTier, normalizeSubscriptionPlan } from '../../../types/subscription';
 import CreateTenantModal from '../../modals/CreateTenantModal';
 import {
   DropdownMenu,
@@ -51,686 +52,695 @@ import {
 
 interface TenantsManagementViewProps {
   lang: 'ar' | 'en';
-  onImpersonate: (tenant: Tenant) => void;
+  onImpersonate: (tenant: Tenant, supportCode?: string) => Promise<boolean> | boolean | void;
+}
+
+function formatDateYYYYMMDD(raw?: string | null): string {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '—';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}/${mm}/${dd}`;
 }
 
 export default function TenantsManagementView({ lang, onImpersonate }: TenantsManagementViewProps) {
   const isAr = lang === 'ar';
+  const t = (key: string) => getTranslation(lang, `superAdmin.tenants.${key}`);
 
-  const [tenants, setTenants] = useState<Tenant[]>(() => getStoredTenants());
+  const [tenants, setTenants] = useState<Tenant[]>(() => (getStoredJwtToken() ? [] : getStoredTenants()));
+  const [serverMetrics, setServerMetrics] = useState<{
+    totalTenants: number;
+    activeTenants: number;
+    suspendedCount: number;
+    expiringSoonCount: number;
+    totalEmployees: number;
+    totalBranches: number;
+  } | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(getStoredJwtToken()));
+  const [loadError, setLoadError] = useState<string>('');
+
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'trial' | 'expired' | 'suspended'>('all');
   const [planFilter, setPlanFilter] = useState<string>('all');
 
-  // Modals state
+  // Modals State
   const [showAddModal, setShowAddModal] = useState(false);
+
+  const [renewModalTenant, setRenewModalTenant] = useState<Tenant | null>(null);
+  const [renewPlan, setRenewPlan] = useState<'Starter' | 'Business' | 'Enterprise'>('Business');
+  const [renewCycle, setRenewCycle] = useState<'Monthly' | 'Annual' | 'Lifetime'>('Annual');
+  const [renewStatus, setRenewStatus] = useState<'active' | 'trial' | 'suspended'>('active');
+  const [renewExpiresAt, setRenewExpiresAt] = useState('');
+  const [isSavingModal, setIsSavingModal] = useState(false);
+
   const [quotaModalTenant, setQuotaModalTenant] = useState<Tenant | null>(null);
-  const [quotaBranches, setQuotaBranches] = useState(5);
-  const [quotaUsers, setQuotaUsers] = useState(20);
+  const [quotaBranches, setQuotaBranches] = useState(1);
+  const [quotaUsers, setQuotaUsers] = useState(5);
 
-  // Action Modals state
-  const [editingFeaturesTenant, setEditingFeaturesTenant] = useState<Tenant | null>(null);
-  const [planModalTenant, setPlanModalTenant] = useState<Tenant | null>(null);
-  const [selectedPlan, setSelectedPlan] = useState<'Starter' | 'Pro' | 'Enterprise'>('Pro');
-  const [selectedBillingCycle, setSelectedBillingCycle] = useState<'Monthly' | 'Annual' | 'Lifetime'>('Monthly');
-  const [selectedExpiresAt, setSelectedExpiresAt] = useState<string>('');
-  const [deleteConfirmTenant, setDeleteConfirmTenant] = useState<Tenant | null>(null);
+  const [resetPwTenant, setResetPwTenant] = useState<Tenant | null>(null);
+  const [newOwnerPassword, setNewOwnerPassword] = useState('');
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false);
 
-  const [actionNotice, setActionNotice] = useState<{ message: string; type: 'success' | 'danger' } | null>(null);
+  const [deleteTenantTarget, setDeleteTenantTarget] = useState<Tenant | null>(null);
+  const [deleteConfirmSlug, setDeleteConfirmSlug] = useState('');
+  const [supportCodeTenant, setSupportCodeTenant] = useState<Tenant | null>(null);
+  const [supportCodeInput, setSupportCodeInput] = useState('');
+  const [issuedOwnerReset, setIssuedOwnerReset] = useState<{ resetCode: string; username?: string; expiresAt?: string } | null>(null);
 
-  const refreshTenants = () => {
-    setTenants(getStoredTenants());
-  };
+  const refreshTenants = useCallback(async () => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      const localList = getStoredTenants();
+      setTenants(localList);
+      const localMetrics = getPlatformMetrics();
+      setServerMetrics({
+        totalTenants: localMetrics.totalTenants,
+        activeTenants: localMetrics.activeTenants,
+        suspendedCount: localMetrics.suspendedTenants,
+        expiringSoonCount: localMetrics.expiringSoonTenants,
+        totalEmployees: localMetrics.totalUsers,
+        totalBranches: localMetrics.totalBranches
+      });
+      setLoadError('');
+      setIsLoading(false);
+      return;
+    }
 
-  const metrics = useMemo(() => getPlatformMetrics(), [tenants]);
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      const res = await fetchSuperAdminTenantsApi();
+      setTenants(res.tenants);
+      setServerMetrics({
+        totalTenants: res.metrics.totalTenants,
+        activeTenants: res.metrics.activeTenants,
+        suspendedCount: res.metrics.suspendedCount,
+        expiringSoonCount: res.metrics.expiringSoonCount,
+        totalEmployees: res.metrics.totalEmployees,
+        totalBranches: res.metrics.totalBranches
+      });
+    } catch (err) {
+      setLoadError(resolveAuthErrorMessage(err, lang, 'ERR_LOAD_FAILED'));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    void refreshTenants();
+  }, [refreshTenants]);
+
+  const metrics = useMemo(() => {
+    if (serverMetrics) return serverMetrics;
+    return {
+      totalTenants: tenants.length,
+      activeTenants: tenants.filter((x) => x.isActive).length,
+      suspendedCount: tenants.filter((x) => !x.isActive).length,
+      expiringSoonCount: 0,
+      totalEmployees: tenants.filter((x) => x.isActive).reduce((acc, x) => acc + (x.activeUsersCount || 0), 0),
+      totalBranches: tenants.filter((x) => x.isActive).reduce((acc, x) => acc + (x.activeBranchesCount || 0), 0)
+    };
+  }, [serverMetrics, tenants]);
 
   const filteredTenants = useMemo(() => {
-    return tenants.filter(t => {
-      const matchSearch = 
-        t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        t.slug.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        t.adminUsername.toLowerCase().includes(searchTerm.toLowerCase());
+    const q = searchTerm.trim().toLowerCase();
+    return tenants.filter((item) => {
+      const matchSearch =
+        !q ||
+        item.name.toLowerCase().includes(q) ||
+        item.slug.toLowerCase().includes(q) ||
+        item.adminFullName.toLowerCase().includes(q) ||
+        item.adminUsername.toLowerCase().includes(q);
 
-      const matchStatus = 
-        statusFilter === 'all' || 
-        (statusFilter === 'active' && t.isActive) ||
-        (statusFilter === 'suspended' && !t.isActive);
+      const effectiveStatus = item.status || (item.isActive ? 'active' : 'suspended');
+      const matchStatus =
+        statusFilter === 'all' ||
+        effectiveStatus === statusFilter;
 
-      const matchPlan = planFilter === 'all' || t.plan === planFilter;
+      const canonicalPlan = toCanonicalPlanTier(normalizeSubscriptionPlan(item.plan));
+      const matchPlan = planFilter === 'all' || canonicalPlan === planFilter;
 
       return matchSearch && matchStatus && matchPlan;
     });
   }, [tenants, searchTerm, statusFilter, planFilter]);
 
-  const handleToggleStatus = (tenant: Tenant) => {
-    const res = toggleTenantStatus(tenant.id);
-    refreshTenants();
-    setActionNotice({
-      message: res.message,
-      type: tenant.isActive ? 'danger' : 'success'
-    });
-    setTimeout(() => setActionNotice(null), 4000);
+  const openRenewModal = (tenant: Tenant) => {
+    setRenewModalTenant(tenant);
+    setRenewPlan(toCanonicalPlanTier(normalizeSubscriptionPlan(tenant.plan)));
+    setRenewCycle(tenant.billingCycle || 'Annual');
+    setRenewStatus(tenant.status === 'trial' ? 'trial' : tenant.isActive ? 'active' : 'suspended');
+    setRenewExpiresAt(tenant.expiresAt ? tenant.expiresAt.slice(0, 10) : '');
   };
 
-  const handleSaveQuotas = () => {
+  const handleSaveRenewOrChangePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renewModalTenant) return;
+    setIsSavingModal(true);
+    try {
+      const token = getStoredJwtToken();
+      if (!token) {
+        updateLocalTenantPlan(
+          renewModalTenant.id,
+          renewPlan === 'Business' ? 'Pro' : renewPlan,
+          renewCycle,
+          renewExpiresAt ? new Date(renewExpiresAt).toISOString() : null
+        );
+        toast.success(t('toasts.planUpdated'));
+        setRenewModalTenant(null);
+        await refreshTenants();
+        return;
+      }
+
+      const res = await renewOrChangeTenantPlanApi(renewModalTenant.id, {
+        plan: renewPlan,
+        billingCycle: renewCycle,
+        status: renewStatus,
+        expiresAt: renewCycle === 'Lifetime' ? null : (renewExpiresAt ? new Date(renewExpiresAt).toISOString() : null)
+      });
+
+      if (!res.ok) {
+        toast.error(resolveAuthErrorMessage(res.errorCode, lang));
+        return;
+      }
+      toast.success(t('toasts.planUpdated'));
+      setRenewModalTenant(null);
+      await refreshTenants();
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleSaveQuotas = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!quotaModalTenant) return;
-    const res = updateTenantQuotas(quotaModalTenant.id, quotaBranches, quotaUsers);
-    refreshTenants();
-    setQuotaModalTenant(null);
-    setActionNotice({
-      message: res.message,
-      type: 'success'
-    });
-    setTimeout(() => setActionNotice(null), 4000);
+    setIsSavingModal(true);
+    try {
+      const token = getStoredJwtToken();
+      if (!token) {
+        updateLocalTenantQuotas(quotaModalTenant.id, quotaBranches, quotaUsers);
+        toast.success(t('toasts.quotasUpdated'));
+        setQuotaModalTenant(null);
+        await refreshTenants();
+        return;
+      }
+
+      const res = await updateTenantQuotasApi(quotaModalTenant.id, quotaBranches, quotaUsers);
+      if (!res.ok) {
+        toast.error(resolveAuthErrorMessage(res.errorCode, lang));
+        return;
+      }
+      toast.success(t('toasts.quotasUpdated'));
+      setQuotaModalTenant(null);
+      await refreshTenants();
+    } finally {
+      setIsSavingModal(false);
+    }
   };
 
-  const handleSavePlan = () => {
-    if (!planModalTenant) return;
-    const expiryIso =
-      selectedBillingCycle === 'Lifetime'
-        ? null
-        : selectedExpiresAt
-        ? new Date(selectedExpiresAt).toISOString()
-        : null;
-    const res = updateTenantPlan(planModalTenant.id, selectedPlan, selectedBillingCycle, expiryIso);
-    refreshTenants();
-    setPlanModalTenant(null);
-    setActionNotice({
-      message: res.message,
-      type: 'success'
-    });
-    setTimeout(() => setActionNotice(null), 4000);
-  };
-
-  const handleDeleteTenant = (tenant: Tenant) => {
-    const res = deleteTenant(tenant.id);
-    refreshTenants();
-    setDeleteConfirmTenant(null);
-    setActionNotice({
-      message: res.message,
-      type: 'success'
-    });
-    setTimeout(() => setActionNotice(null), 4000);
-  };
-
-  const renderPlanBadge = (plan: 'Starter' | 'Pro' | 'Enterprise', cycle?: 'Monthly' | 'Annual' | 'Lifetime') => {
-    let label = '';
-    if (plan === 'Enterprise') {
-      label = isAr ? 'الفروع والشركات (Enterprise)' : 'Enterprise';
-    } else if (plan === 'Pro') {
-      label = isAr ? 'التجار (Pro)' : 'Pro';
-    } else if (plan === 'Starter') {
-      label = isAr ? 'الانطلاقة (Starter)' : 'Starter';
+  const handleToggleStatus = async (tenant: Tenant) => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      toggleLocalTenantStatus(tenant.id);
+      toast.success(t('toasts.statusUpdated'));
+      await refreshTenants();
+      return;
     }
 
+    const res = await toggleTenantStatusApi(tenant.id);
+    if (!res.ok) {
+      toast.error(resolveAuthErrorMessage(res.errorCode, lang));
+      return;
+    }
+    toast.success(t('toasts.statusUpdated'));
+    await refreshTenants();
+  };
+
+  const handleResetOwnerPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPwTenant) return;
+
+    setIsSavingModal(true);
+    try {
+      const res = await resetTenantOwnerPasswordApi(resetPwTenant.id);
+      if (!res.ok || !res.resetCode) {
+        toast.error(resolveAuthErrorMessage(res, lang));
+        return;
+      }
+      setIssuedOwnerReset({
+        resetCode: res.resetCode,
+        username: res.username,
+        expiresAt: res.expiresAt,
+      });
+      toast.success(getTranslation(lang, 'privacy.resetCodeIssued'));
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleSubmitSupportSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportCodeTenant) return;
+    const cleanCode = toLatinDigits(supportCodeInput).replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      toast.error(getTranslation(lang, 'errors.ERR.PRIVACY.ERR_SUPPORT_CODE_REQUIRED'));
+      return;
+    }
+    setIsSavingModal(true);
+    try {
+      const ok = await onImpersonate(supportCodeTenant, cleanCode);
+      if (ok !== false) {
+        setSupportCodeTenant(null);
+        setSupportCodeInput('');
+      }
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleDeleteTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTenantTarget) return;
+    const cleanConfirm = deleteConfirmSlug.trim().replace(/^@/, '').toLowerCase();
+    if (cleanConfirm !== deleteTenantTarget.slug.trim().toLowerCase()) {
+      toast.error(resolveAuthErrorMessage('ERR_CONFIRMATION_SLUG_MISMATCH', lang));
+      return;
+    }
+
+    setIsSavingModal(true);
+    try {
+      const token = getStoredJwtToken();
+      if (!token) {
+        deleteLocalTenant(deleteTenantTarget.id);
+        toast.success(t('toasts.tenantDeleted'));
+        setDeleteTenantTarget(null);
+        setDeleteConfirmSlug('');
+        await refreshTenants();
+        return;
+      }
+
+      const res = await deleteTenantApi(deleteTenantTarget.id, cleanConfirm);
+      if (!res.ok) {
+        toast.error(resolveAuthErrorMessage(res.errorCode, lang));
+        return;
+      }
+      toast.success(t('toasts.tenantDeleted'));
+      setDeleteTenantTarget(null);
+      setDeleteConfirmSlug('');
+      await refreshTenants();
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const renderPlanTierBadge = (tenant: Tenant) => {
+    const canonical = toCanonicalPlanTier(normalizeSubscriptionPlan(tenant.plan));
+    const tierLabel = getTranslation(lang, `superAdmin.plans.tierNames.${canonical}`);
     const cycleLabel =
-      cycle === 'Annual'
-        ? (isAr ? 'سنوي' : 'Annual')
-        : cycle === 'Lifetime'
-        ? (isAr ? 'مدى الحياة' : 'Lifetime')
-        : (isAr ? 'شهري' : 'Monthly');
+      tenant.billingCycle === 'Annual'
+        ? t('labels.annual')
+        : tenant.billingCycle === 'Lifetime'
+          ? t('labels.lifetime')
+          : t('labels.monthly');
+
+    const pillColor =
+      canonical === 'Enterprise'
+        ? 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-800'
+        : canonical === 'Business'
+          ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800'
+          : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700';
 
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-md bg-zinc-800 text-zinc-300 border border-zinc-700">
-        <span>{label}</span>
-        {cycle && (
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-700/70">
-            {cycleLabel}
-          </span>
-        )}
+      <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${pillColor}`}>
+        <span>{tierLabel}</span>
+        <span className="opacity-60">•</span>
+        <span className="font-semibold">{cycleLabel}</span>
       </span>
     );
   };
 
-
-  if (editingFeaturesTenant) {
+  const renderStatusPill = (tenant: Tenant) => {
+    const st = tenant.status || (tenant.isActive ? 'active' : 'suspended');
+    if (st === 'suspended' || !tenant.isActive) {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+          <span>{t('status.suspended')}</span>
+        </span>
+      );
+    }
+    if (st === 'expired') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+          <span>{t('status.expired')}</span>
+        </span>
+      );
+    }
+    if (st === 'trial') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+          <span>{t('status.trial')}</span>
+        </span>
+      );
+    }
     return (
-      <TenantFeaturePresetEditor
-        tenant={editingFeaturesTenant}
-        lang={lang}
-        onBack={() => setEditingFeaturesTenant(null)}
-        onSaved={(updated) => {
-          refreshTenants();
-          setEditingFeaturesTenant(updated);
-        }}
-      />
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+        <span>{t('status.active')}</span>
+      </span>
     );
-  }
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      {/* Action Notification Banner */}
-      {actionNotice && (
-        <div 
-          style={{
-            padding: '0.9rem 1.25rem',
-            borderRadius: '10px',
-            backgroundColor: actionNotice.type === 'success' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-            border: `1px solid ${actionNotice.type === 'success' ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
-            color: actionNotice.type === 'success' ? '#34d399' : '#f87171',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.65rem',
-            fontSize: '0.9rem',
-            fontWeight: 600
-          }}
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+            {t('title')}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 m-0">
+            {t('subtitle')}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void refreshTenants()}
+            disabled={isLoading}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+            <span>{t('actions.refresh')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddModal(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+          >
+            <Plus size={15} />
+            <span>{t('actions.addTenant')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 4 Crisp KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">
+              {t('kpis.totalTenants')}
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400 flex items-center justify-center">
+              <Building2 size={16} />
+            </span>
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-zinc-100 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.totalTenants)}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 tabular-nums">
+            {t('kpis.totalBranchesHint').replace('{count}', formatLatinNumber(metrics.totalBranches))}
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">
+              {t('kpis.activeAndTrial')}
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 flex items-center justify-center">
+              <CheckCircle2 size={16} />
+            </span>
+          </div>
+          <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.activeTenants)}
+          </div>
+          <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold tabular-nums">
+            {t('kpis.suspendedCount').replace('{count}', formatLatinNumber(metrics.suspendedCount))}
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">
+              {t('kpis.expiringSoon')}
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400 flex items-center justify-center">
+              <Clock size={16} />
+            </span>
+          </div>
+          <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.expiringSoonCount)}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+            {t('kpis.expiringHint')}
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">
+              {t('kpis.totalEmployees')}
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400 flex items-center justify-center">
+              <Users size={16} />
+            </span>
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-zinc-100 mt-2 tabular-nums">
+            {formatLatinNumber(metrics.totalEmployees)}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+            {t('kpis.employeesHint')}
+          </div>
+        </div>
+      </div>
+
+      {/* Filters Toolbar */}
+      <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-3.5 flex flex-wrap items-center gap-3 shadow-2xs">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search size={15} className="absolute top-1/2 -translate-y-1/2 start-3 text-slate-400" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder={t('filters.searchPlaceholder')}
+            className="w-full h-10 ps-9 pe-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+          />
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as any)}
+          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:border-blue-500 cursor-pointer"
         >
-          {actionNotice.type === 'success' ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
-          <span>{actionNotice.message}</span>
+          <option value="all">{t('filters.allStatuses')}</option>
+          <option value="active">{t('status.active')}</option>
+          <option value="trial">{t('status.trial')}</option>
+          <option value="expired">{t('status.expired')}</option>
+          <option value="suspended">{t('status.suspended')}</option>
+        </select>
+
+        <select
+          value={planFilter}
+          onChange={(e) => setPlanFilter(e.target.value)}
+          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          <option value="all">{t('filters.allPlans')}</option>
+          <option value="Starter">{getTranslation(lang, 'superAdmin.plans.tierNames.Starter')}</option>
+          <option value="Business">{getTranslation(lang, 'superAdmin.plans.tierNames.Business')}</option>
+          <option value="Enterprise">{getTranslation(lang, 'superAdmin.plans.tierNames.Enterprise')}</option>
+        </select>
+      </div>
+
+      {/* Explicit Server Load Error */}
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 p-4 rounded-2xl border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 text-xs font-bold"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshTenants()}
+            className="px-3 py-1 rounded-lg border border-rose-300 dark:border-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/40 cursor-pointer"
+          >
+            {t('actions.refresh')}
+          </button>
         </div>
       )}
 
-      {/* Top Statistical Metrics Bar */}
-      <div 
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-          gap: '1rem'
-        }}
-      >
-        {/* Metric 1: Total Tenants */}
-        <div 
-          style={{
-            backgroundColor: '#121215',
-            border: '1px solid rgba(63, 63, 70, 0.5)',
-            borderRadius: '14px',
-            padding: '1.25rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.5rem'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.82rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'إجمالي الشركات المشتركة' : 'Total Tenants'}
-            </span>
-            <Building2 size={18} style={{ color: '#10b981' }} />
-          </div>
-          <div style={{ fontSize: '1.85rem', fontWeight: 800, color: '#f4f4f5' }}>
-            {metrics.totalTenants}
-          </div>
-          <div style={{ fontSize: '0.74rem', color: '#71717a' }}>
-            {isAr ? `${metrics.totalBranches} فرع مسجل بالمنظومة` : `${metrics.totalBranches} branches registered`}
-          </div>
-        </div>
-
-        {/* Metric 2: Active vs Suspended */}
-        <div 
-          style={{
-            backgroundColor: '#121215',
-            border: '1px solid rgba(63, 63, 70, 0.5)',
-            borderRadius: '14px',
-            padding: '1.25rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.5rem'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.82rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'النشطة مقابل المعلقة' : 'Active vs Suspended'}
-            </span>
-            <Power size={18} style={{ color: '#10b981' }} />
-          </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem' }}>
-            <span style={{ fontSize: '1.85rem', fontWeight: 800, color: '#34d399' }}>
-              {metrics.activeTenants}
-            </span>
-            <span style={{ fontSize: '0.9rem', color: '#71717a' }}>/</span>
-            <span style={{ fontSize: '1.2rem', fontWeight: 700, color: '#ef4444' }}>
-              {metrics.suspendedTenants} {isAr ? 'معلقة' : 'suspended'}
-            </span>
-          </div>
-          <div style={{ fontSize: '0.74rem', color: '#71717a' }}>
-            {isAr ? 'منشأة تتطلب المتابعة' : 'Requires follow-up'}
-          </div>
-        </div>
-
-        {/* Metric 3: Expiring Soon */}
-        <div 
-          style={{
-            backgroundColor: '#121215',
-            border: '1px solid rgba(63, 63, 70, 0.5)',
-            borderRadius: '14px',
-            padding: '1.25rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.5rem'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.82rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'توشك على الانتهاء (خلال 7 أيام)' : 'Expiring in 7 Days'}
-            </span>
-            <Clock size={18} style={{ color: '#f59e0b' }} />
-          </div>
-          <div style={{ fontSize: '1.85rem', fontWeight: 800, color: metrics.expiringSoonTenants > 0 ? '#fbbf24' : '#f4f4f5' }}>
-            {metrics.expiringSoonTenants}
-          </div>
-          <div style={{ fontSize: '0.74rem', color: '#71717a' }}>
-            {isAr ? 'تتطلب إشعار أو تجديد اشتراك' : 'Requires renewal notice'}
-          </div>
-        </div>
-
-        {/* Metric 4: Platform Users */}
-        <div 
-          style={{
-            backgroundColor: '#121215',
-            border: '1px solid rgba(63, 63, 70, 0.5)',
-            borderRadius: '14px',
-            padding: '1.25rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.5rem'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.82rem', color: '#a1a1aa', fontWeight: 600 }}>
-              {isAr ? 'إجمالي موظفي الشركات' : 'Total Tenant Staff'}
-            </span>
-            <Users size={18} style={{ color: '#a855f7' }} />
-          </div>
-          <div style={{ fontSize: '1.85rem', fontWeight: 800, color: '#f4f4f5' }}>
-            {metrics.totalUsers}
-          </div>
-          <div style={{ fontSize: '0.74rem', color: '#71717a' }}>
-            {isAr ? 'عبر كافة المنشآت النشطة' : 'Across all active tenants'}
-          </div>
-        </div>
-      </div>
-
-      {/* Action Header & Filters */}
-      <div 
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '1rem',
-          backgroundColor: '#121215',
-          border: '1px solid rgba(63, 63, 70, 0.5)',
-          borderRadius: '14px',
-          padding: '1rem 1.25rem'
-        }}
-      >
-        {/* Search */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, minWidth: '240px' }}>
-          <div style={{ position: 'relative', width: '100%', maxWidth: '380px' }}>
-            <Search size={16} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', [isAr ? 'right' : 'left']: '12px', color: '#71717a' }} />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              placeholder={isAr ? 'بحث باسم المنشأة، الـ Slug، أو المدير...' : 'Search by tenant name, slug, or admin...'}
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                backgroundColor: 'rgba(9, 9, 11, 0.8)',
-                border: '1px solid rgba(63, 63, 70, 0.6)',
-                borderRadius: '8px',
-                padding: isAr ? '0.6rem 2.4rem 0.6rem 0.9rem' : '0.6rem 0.9rem 0.6rem 2.4rem',
-                color: '#f4f4f5',
-                fontSize: '0.86rem',
-                outline: 'none'
-              }}
-            />
-          </div>
-
-          {/* Status Filter */}
-          <select
-            value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value as any)}
-            style={{
-              backgroundColor: 'rgba(9, 9, 11, 0.8)',
-              border: '1px solid rgba(63, 63, 70, 0.6)',
-              borderRadius: '8px',
-              padding: '0.6rem 0.9rem',
-              color: '#d4d4d8',
-              fontSize: '0.84rem',
-              outline: 'none',
-              cursor: 'pointer'
-            }}
-          >
-            <option value="all">{isAr ? 'كافة الحالات' : 'All Statuses'}</option>
-            <option value="active">{isAr ? 'النشطة فقط' : 'Active Only'}</option>
-            <option value="suspended">{isAr ? 'المعلقة فقط' : 'Suspended Only'}</option>
-          </select>
-
-          {/* Plan Filter */}
-          <select
-            value={planFilter}
-            onChange={e => setPlanFilter(e.target.value)}
-            style={{
-              backgroundColor: 'rgba(9, 9, 11, 0.8)',
-              border: '1px solid rgba(63, 63, 70, 0.6)',
-              borderRadius: '8px',
-              padding: '0.6rem 0.9rem',
-              color: '#d4d4d8',
-              fontSize: '0.84rem',
-              outline: 'none',
-              cursor: 'pointer'
-            }}
-          >
-            <option value="all">{isAr ? 'كافة الباقات' : 'All Plans'}</option>
-            <option value="Enterprise">Enterprise</option>
-            <option value="Pro">Pro</option>
-            <option value="Starter">Starter</option>
-          </select>
-        </div>
-
-        {/* Add Tenant Button */}
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg shadow-emerald-950/40"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-            padding: '0.65rem 1.15rem',
-            borderRadius: '9px',
-            border: 'none',
-            fontSize: '0.88rem',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
-          }}
-        >
-          <Plus size={16} />
-          <span>{isAr ? 'إضافة شركة / منشأة جديدة' : 'Add New Tenant'}</span>
-        </button>
-      </div>
-
       {/* Tenants Table */}
-      <div 
-        style={{
-          backgroundColor: '#121215',
-          border: '1px solid rgba(63, 63, 70, 0.5)',
-          borderRadius: '14px',
-          overflow: 'hidden'
-        }}
-      >
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: isAr ? 'right' : 'left' }}>
+      <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-2xs">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-start">
             <thead>
-              <tr style={{ backgroundColor: '#18181b', borderBottom: '1px solid rgba(63, 63, 70, 0.6)' }}>
-                <th style={{ padding: '0.9rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, color: '#a1a1aa' }}>
-                  {isAr ? 'المنشأة والمعرّف' : 'Organization & Identifier'}
-                </th>
-                <th style={{ padding: '0.9rem 1rem', fontSize: '0.8rem', fontWeight: 700, color: '#a1a1aa' }}>
-                  {isAr ? 'الدولة والعملة' : 'Country & Currency'}
-                </th>
-                <th style={{ padding: '0.9rem 1rem', fontSize: '0.8rem', fontWeight: 700, color: '#a1a1aa' }}>
-                  {isAr ? 'الباقة والانتهاء' : 'Plan & Expiry'}
-                </th>
-                <th style={{ padding: '0.9rem 1rem', fontSize: '0.8rem', fontWeight: 700, color: '#a1a1aa' }}>
-                  {isAr ? 'الحصص (الفروع / المستخدمين)' : 'Quotas (Branches / Users)'}
-                </th>
-                <th style={{ padding: '0.9rem 1rem', fontSize: '0.8rem', fontWeight: 700, color: '#a1a1aa' }}>
-                  {isAr ? 'حالة المنشأة' : 'Status'}
-                </th>
-                <th style={{ padding: '0.9rem 1.25rem', fontSize: '0.8rem', fontWeight: 700, color: '#a1a1aa', textAlign: 'center' }}>
-                  {isAr ? 'الإجراءات والتحكم' : 'Actions'}
-                </th>
+              <tr className="bg-slate-50/90 dark:bg-zinc-800/50 border-b border-slate-200 dark:border-zinc-800 text-[11px] font-bold text-slate-500 dark:text-zinc-400">
+                <th className="py-3 px-4 text-start">{t('columns.tenant')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.region')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.planExpiry')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.quotas')}</th>
+                <th className="py-3 px-4 text-start">{t('columns.status')}</th>
+                <th className="py-3 px-4 text-center">{t('columns.actions')}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 text-xs">
               {filteredTenants.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ padding: '3rem', textAlign: 'center', color: '#71717a', fontSize: '0.9rem' }}>
-                    {isAr ? 'لم يتم العثور على منشآت تطابق البحث' : 'No matching tenants found'}
+                  <td colSpan={6} className="py-12 text-center text-slate-400 dark:text-zinc-500 font-semibold">
+                    {t('labels.emptyState')}
                   </td>
                 </tr>
               ) : (
-                filteredTenants.map(t => {
-                  const isExpiringSoon = t.isActive && new Date(t.expiresAt).getTime() <= Date.now() + 7 * 24 * 60 * 60 * 1000;
-                  const isExpired = new Date(t.expiresAt).getTime() < Date.now();
+                filteredTenants.map((tenant) => {
+                  const maxBrDisplay = tenant.maxBranches >= 9999 ? t('labels.unlimited') : formatLatinNumber(tenant.maxBranches);
+                  const maxUsDisplay = tenant.maxUsers >= 9999 ? t('labels.unlimited') : formatLatinNumber(tenant.maxUsers);
 
                   return (
-                    <tr 
-                      key={t.id} 
-                      style={{ 
-                        borderBottom: '1px solid rgba(63, 63, 70, 0.3)',
-                        backgroundColor: t.isActive ? 'transparent' : 'rgba(239, 68, 68, 0.03)'
-                      }}
-                    >
-                      {/* Org Name & Slug */}
-                      <td style={{ padding: '1rem 1.25rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                          <div 
-                            style={{
-                              width: '38px',
-                              height: '38px',
-                              borderRadius: '10px',
-                              backgroundColor: t.isActive ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-                              border: `1px solid ${t.isActive ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              color: t.isActive ? '#10b981' : '#ef4444',
-                              fontWeight: 700
-                            }}
-                          >
-                            <Building2 size={20} />
+                    <tr key={tenant.id} className="hover:bg-slate-50/80 dark:hover:bg-zinc-800/30 transition-colors">
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:border-blue-900 flex items-center justify-center shrink-0">
+                            <Building2 size={17} />
                           </div>
-                          <div>
-                            <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#f4f4f5' }}>
-                              {t.name.replace(/\s*\(معلقة\)\s*/g, '').trim()}
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-zinc-100 truncate">
+                              {tenant.name}
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginTop: '3px' }}>
-                              <span 
+                            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                              <span
                                 dir="ltr"
-                                style={{
-                                  fontSize: '0.74rem',
-                                  fontFamily: 'monospace',
-                                  padding: '1.5px 6px',
-                                  borderRadius: '4px',
-                                  backgroundColor: 'rgba(39, 39, 42, 0.9)',
-                                  color: '#34d399',
-                                  border: '1px solid rgba(63, 63, 70, 0.5)',
-                                  direction: 'ltr',
-                                  unicodeBidi: 'isolate',
-                                  display: 'inline-block'
-                                }}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-semibold text-[11px]"
                               >
-                                @{t.slug}
+                                @{tenant.slug}
                               </span>
-                              <span style={{ fontSize: '0.74rem', color: '#71717a' }}>
-                                {t.adminUsername}
+                              <span className="text-[11px] text-slate-500 dark:text-zinc-400" dir="ltr">
+                                {tenant.adminUsername}
                               </span>
                             </div>
                           </div>
                         </div>
                       </td>
 
-                      {/* Country & Currency */}
-                      <td style={{ padding: '1rem 1rem' }}>
-                        <div style={{ fontSize: '0.86rem', color: '#f4f4f5', fontWeight: 600 }}>
-                          {t.countryCode} • {t.currency}
+                      <td className="py-3.5 px-4">
+                        <div className="font-bold text-slate-800 dark:text-zinc-200 tabular-nums" dir="ltr">
+                          {tenant.countryCode} • {tenant.currency}
                         </div>
-                        <div style={{ fontSize: '0.72rem', color: '#71717a', marginTop: '2px' }}>
-                          {isAr ? 'العملة الأساسية' : 'Base Currency'}
-                        </div>
-                      </td>
-
-                      {/* Plan & Expiry */}
-                      <td style={{ padding: '1rem 1rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                          {renderPlanBadge(t.plan, t.billingCycle)}
-                          {t.businessPresetName && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                              <Sparkles size={10} />
-                              <span>{t.businessPresetName}</span>
-                            </span>
-                          )}
-                        </div>
-                        <div 
-                          style={{ 
-                            fontSize: '0.74rem', 
-                            marginTop: '5px', 
-                            color: isExpired ? '#ef4444' : isExpiringSoon ? '#fbbf24' : '#a1a1aa',
-                            fontWeight: isExpiringSoon || isExpired ? 700 : 400
-                          }}
-                        >
-                          {isExpired 
-                            ? (isAr ? 'منتهي الصلاحية' : 'Expired') 
-                            : (isAr ? `ينتهي: ${formatExpiryDate(t.expiresAt, true)}` : `Exp: ${formatExpiryDate(t.expiresAt, false)}`)
-                          }
-                        </div>
-                      </td>
-
-                      {/* Quotas */}
-                      <td style={{ padding: '1rem 1rem' }}>
-                        <div style={{ fontSize: '0.84rem', color: '#e4e4e7' }}>
-                          <span style={{ fontWeight: 700 }}>{t.activeBranchesCount}</span> / {t.maxBranches} {isAr ? 'فروع' : 'branches'}
-                        </div>
-                        <div style={{ fontSize: '0.76rem', color: '#a1a1aa', marginTop: '2px' }}>
-                          <span style={{ fontWeight: 700 }}>{t.activeUsersCount}</span> / {t.maxUsers} {isAr ? 'موظفين' : 'users'}
-                        </div>
-                      </td>
-
-                      {/* Status Badge */}
-                      <td style={{ padding: '1rem 1rem' }}>
-                        {t.isActive ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                            <span className="relative flex h-2 w-2">
-                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                            </span>
-                            <span>{isAr ? 'نشط' : 'Active'}</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-500 border border-rose-500/20">
-                            <span className="inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                            <span>{isAr ? 'معلق' : 'Suspended'}</span>
-                          </span>
+                        {tenant.contactInfo && (
+                          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums" dir="ltr">
+                            {tenant.contactInfo}
+                          </div>
                         )}
                       </td>
 
-                      {/* Actions Column UX */}
-                      <td style={{ padding: '1rem 1.25rem', textAlign: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', position: 'relative' }}>
-                          {/* Primary Action Button: Impersonation */}
+                      <td className="py-3.5 px-4">
+                        <div>{renderPlanTierBadge(tenant)}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
+                          <span>{t('labels.expiresOn')}:</span>
+                          <span dir="ltr" className="tabular-nums font-semibold text-slate-700 dark:text-zinc-300">
+                            {tenant.billingCycle === 'Lifetime' ? t('labels.lifetime') : formatDateYYYYMMDD(tenant.expiresAt)}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 tabular-nums">
+                        <div className="font-semibold text-slate-800 dark:text-zinc-200">
+                          {formatLatinNumber(tenant.activeBranchesCount)} / {maxBrDisplay} {t('labels.branchesUnit')}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                          {formatLatinNumber(tenant.activeUsersCount)} / {maxUsDisplay} {t('labels.usersUnit')}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4">
+                        {renderStatusPill(tenant)}
+                      </td>
+
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center justify-center gap-2">
                           <button
                             type="button"
-                            onClick={() => onImpersonate(t)}
-                            disabled={!t.isActive}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.45rem',
-                              padding: '0.45rem 0.85rem',
-                              borderRadius: '8px',
-                              backgroundColor: 'transparent',
-                              border: `1px solid ${t.isActive ? 'rgba(16, 185, 129, 0.4)' : 'rgba(63, 63, 70, 0.35)'}`,
-                              color: t.isActive ? '#34d399' : '#71717a',
-                              fontSize: '0.8rem',
-                              fontWeight: 600,
-                              cursor: t.isActive ? 'pointer' : 'not-allowed',
-                              transition: 'all 0.15s ease'
+                            disabled={!tenant.isActive}
+                            onClick={() => {
+                              setSupportCodeTenant(tenant);
+                              setSupportCodeInput('');
                             }}
-                            onMouseEnter={e => {
-                              if (t.isActive) {
-                                e.currentTarget.style.backgroundColor = 'rgba(16, 185, 129, 0.1)';
-                                e.currentTarget.style.borderColor = '#10b981';
-                              }
-                            }}
-                            onMouseLeave={e => {
-                              if (t.isActive) {
-                                e.currentTarget.style.backgroundColor = 'transparent';
-                                e.currentTarget.style.borderColor = 'rgba(16, 185, 129, 0.4)';
-                              }
-                            }}
-                            title={t.isActive ? (isAr ? 'الدخول كعميل لتقديم الدعم الفني' : 'Impersonate as tenant admin') : (isAr ? 'المنشأة معلقة حالياً' : 'Tenant suspended')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60 text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                           >
-                            <span>{isAr ? 'دخول كعميل' : 'Impersonate'}</span>
-                            <ArrowLeft size={14} style={{ transform: isAr ? 'none' : 'rotate(180deg)' }} />
+                            <LogIn size={13} />
+                            <span>{t('actions.impersonate')}</span>
+                            <ArrowLeft size={12} className={isAr ? '' : 'rotate-180'} />
                           </button>
 
-                          {/* Standard Portalled Secondary Actions Dropdown */}
                           <DropdownMenu dir={isAr ? 'rtl' : 'ltr'}>
                             <DropdownMenuTrigger asChild>
                               <button
                                 type="button"
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  width: '32px',
-                                  height: '32px',
-                                  borderRadius: '8px',
-                                  backgroundColor: 'transparent',
-                                  border: '1px solid rgba(63, 63, 70, 0.5)',
-                                  color: '#d4d4d8',
-                                  cursor: 'pointer',
-                                  transition: 'all 0.15s ease'
-                                }}
-                                onMouseEnter={e => e.currentTarget.style.backgroundColor = 'rgba(63, 63, 70, 0.5)'}
-                                onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
-                                title={isAr ? 'خيارات إضافية' : 'More options'}
+                                aria-label={t('columns.actions')}
+                                className="w-8 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
                               >
-                                <MoreHorizontal size={16} />
+                                <MoreHorizontal size={15} />
                               </button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent
-                              align="end"
-                              className="w-48 p-1.5 rounded-xl border border-zinc-700 bg-zinc-900 text-zinc-100 shadow-2xl z-[99999]"
-                            >
-                              {/* Option 1: Edit Quotas */}
+                            <DropdownMenuContent align="end" className="w-56 p-1.5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl rounded-xl">
+                              <DropdownMenuItem
+                                onClick={() => openRenewModal(tenant)}
+                                className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800"
+                              >
+                                <CreditCard size={14} className="text-blue-600" />
+                                <span>{t('actions.renewOrChangePlan')}</span>
+                              </DropdownMenuItem>
+
                               <DropdownMenuItem
                                 onClick={() => {
-                                  setQuotaModalTenant(t);
-                                  setQuotaBranches(t.maxBranches);
-                                  setQuotaUsers(t.maxUsers);
+                                  setQuotaModalTenant(tenant);
+                                  setQuotaBranches(tenant.maxBranches >= 9999 ? 10 : tenant.maxBranches);
+                                  setQuotaUsers(tenant.maxUsers >= 9999 ? 50 : tenant.maxUsers);
                                 }}
-                                className="flex items-center gap-2.5 p-2 rounded-lg text-xs cursor-pointer hover:bg-zinc-800 font-medium text-zinc-100 transition-colors"
+                                className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800"
                               >
-                                <Sliders size={14} className="text-sky-400" />
-                                <span>{isAr ? 'تعديل الحصص' : 'Edit Quotas'}</span>
+                                <Sliders size={14} className="text-slate-600 dark:text-zinc-400" />
+                                <span>{t('actions.editQuotas')}</span>
                               </DropdownMenuItem>
 
-                              {/* Option 2: Change Plan */}
                               <DropdownMenuItem
                                 onClick={() => {
-                                  setPlanModalTenant(t);
-                                  setSelectedPlan(t.plan);
-                                  setSelectedBillingCycle(t.billingCycle || 'Monthly');
-                                  const rawExp = t.expiresAt ? new Date(t.expiresAt) : new Date(Date.now() + 30 * 86400000);
-                                  setSelectedExpiresAt(!isNaN(rawExp.getTime()) ? rawExp.toISOString().slice(0, 10) : '');
+                                  setResetPwTenant(tenant);
+                                  setNewOwnerPassword('');
+                                  setShowOwnerPassword(false);
                                 }}
-                                className="flex items-center gap-2.5 p-2 rounded-lg text-xs cursor-pointer hover:bg-zinc-800 font-medium text-zinc-100 transition-colors"
+                                className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800"
                               >
-                                <Layers size={14} className="text-purple-400" />
-                                <span>{isAr ? 'تعديل الباقة' : 'Change Plan'}</span>
+                                <KeyRound size={14} className="text-amber-600" />
+                                <span>{t('actions.resetOwnerPassword')}</span>
                               </DropdownMenuItem>
 
-                              {/* Option 3: Edit Presets & Feature Flags */}
                               <DropdownMenuItem
-                                onClick={() => setEditingFeaturesTenant(t)}
-                                className="flex items-center gap-2.5 p-2 rounded-lg text-xs cursor-pointer hover:bg-zinc-800 font-medium text-amber-400 transition-colors"
+                                onClick={() => void handleToggleStatus(tenant)}
+                                className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800"
                               >
-                                <Sparkles size={14} className="text-amber-400" />
-                                <span>{isAr ? 'الباقة والميزات التشغيلية' : 'Feature Flags & Presets'}</span>
+                                <Power size={14} className={tenant.isActive ? 'text-amber-600' : 'text-emerald-600'} />
+                                <span>{tenant.isActive ? t('actions.suspend') : t('actions.activate')}</span>
                               </DropdownMenuItem>
 
-                              {/* Option 4: Suspend / Activate Tenant */}
-                              <DropdownMenuItem
-                                onClick={() => handleToggleStatus(t)}
-                                className="flex items-center gap-2.5 p-2 rounded-lg text-xs cursor-pointer hover:bg-zinc-800 font-medium transition-colors"
-                                style={{ color: t.isActive ? '#f87171' : '#34d399' }}
-                              >
-                                <Power size={14} />
-                                <span>{t.isActive ? (isAr ? 'تعليق المنشأة' : 'Suspend Tenant') : (isAr ? 'تفعيل المنشأة' : 'Activate Tenant')}</span>
-                              </DropdownMenuItem>
+                              <DropdownMenuSeparator className="my-1 bg-slate-200 dark:bg-zinc-800" />
 
-                              <DropdownMenuSeparator className="my-1 bg-zinc-700/60" />
-
-                              {/* Option 4: Delete Tenant */}
                               <DropdownMenuItem
-                                onClick={() => setDeleteConfirmTenant(t)}
-                                className="flex items-center gap-2.5 p-2 rounded-lg text-xs cursor-pointer hover:bg-rose-500/15 text-rose-400 font-medium transition-colors"
+                                onClick={() => {
+                                  setDeleteTenantTarget(tenant);
+                                  setDeleteConfirmSlug('');
+                                }}
+                                className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-bold cursor-pointer text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                               >
                                 <Trash2 size={14} />
-                                <span>{isAr ? 'حذف المنشأة' : 'Delete Tenant'}</span>
+                                <span>{t('actions.delete')}</span>
                               </DropdownMenuItem>
                             </DropdownMenuContent>
                           </DropdownMenu>
@@ -745,479 +755,367 @@ export default function TenantsManagementView({ lang, onImpersonate }: TenantsMa
         </div>
       </div>
 
-      {/* MODAL 1: Add New Tenant */}
+      {/* Add Tenant Modal */}
       <CreateTenantModal
         isOpen={showAddModal}
         onClose={() => setShowAddModal(false)}
-        onSuccess={(_newTenant, message) => {
-          refreshTenants();
-          setActionNotice({
-            message,
-            type: 'success'
-          });
-          setTimeout(() => setActionNotice(null), 5000);
+        onSuccess={(_created, message) => {
+          toast.success(message);
+          void refreshTenants();
         }}
         lang={lang}
       />
 
-      {/* MODAL 2: Edit Quotas */}
-      {quotaModalTenant && (
-        <div 
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.8)',
-            backdropFilter: 'blur(6px)',
-            zIndex: 99999,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1.5rem',
-            direction: isAr ? 'rtl' : 'ltr'
-          }}
-          onClick={() => setQuotaModalTenant(null)}
-        >
-          <div 
-            style={{
-              width: '100%',
-              maxWidth: '440px',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(63, 63, 70, 0.8)',
-              borderRadius: '16px',
-              padding: '1.75rem',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.95)',
-              color: '#f4f4f5'
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                <Sliders size={20} style={{ color: '#38bdf8' }} />
-                <span style={{ fontSize: '1.1rem', fontWeight: 800 }}>
-                  {isAr ? 'تعديل حصص المنشأة' : 'Edit Tenant Quotas'}
-                </span>
-              </div>
-              <button 
-                type="button" 
-                onClick={() => setQuotaModalTenant(null)}
-                style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div style={{ marginBottom: '1.25rem', fontSize: '0.86rem', color: '#a1a1aa' }}>
-              {isAr ? `تعديل الحصص المخصصة لشركة "${quotaModalTenant.name}":` : `Adjust quotas for "${quotaModalTenant.name}":`}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '1.5rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#d4d4d8', marginBottom: '4px' }}>
-                  {isAr ? 'الحد الأقصى للفروع المصرح بها' : 'Maximum Allowed Branches'}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={200}
-                  value={quotaBranches}
-                  onChange={e => setQuotaBranches(parseInt(e.target.value) || 1)}
-                  style={{
-                    width: '100%',
-                    boxSizing: 'border-box',
-                    padding: '0.65rem 0.85rem',
-                    backgroundColor: '#09090b',
-                    border: '1px solid rgba(63, 63, 70, 0.6)',
-                    borderRadius: '8px',
-                    color: '#f4f4f5',
-                    fontSize: '0.9rem'
-                  }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#d4d4d8', marginBottom: '4px' }}>
-                  {isAr ? 'الحد الأقصى لعدد المستخدمين والموظفين' : 'Maximum Allowed User Accounts'}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={1000}
-                  value={quotaUsers}
-                  onChange={e => setQuotaUsers(parseInt(e.target.value) || 1)}
-                  style={{
-                    width: '100%',
-                    boxSizing: 'border-box',
-                    padding: '0.65rem 0.85rem',
-                    backgroundColor: '#09090b',
-                    border: '1px solid rgba(63, 63, 70, 0.6)',
-                    borderRadius: '8px',
-                    color: '#f4f4f5',
-                    fontSize: '0.9rem'
-                  }}
-                />
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.75rem' }}>
+      {/* Renew / Change Plan Modal */}
+      {renewModalTenant && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+                {t('modals.renewTitle')}
+              </h3>
               <button
                 type="button"
-                onClick={() => setQuotaModalTenant(null)}
-                style={{
-                  padding: '0.65rem 1.15rem',
-                  borderRadius: '8px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid rgba(63, 63, 70, 0.6)',
-                  color: '#d4d4d8',
-                  cursor: 'pointer',
-                  fontSize: '0.85rem'
-                }}
+                onClick={() => setRenewModalTenant(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                {isAr ? 'إلغاء' : 'Cancel'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSaveQuotas}
-                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg shadow-emerald-950/40"
-                style={{
-                  padding: '0.65rem 1.35rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '0.88rem'
-                }}
-              >
-                {isAr ? 'حفظ التعديلات' : 'Save Changes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 3: Change Tenant Plan */}
-      {planModalTenant && (
-        <div 
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.8)',
-            backdropFilter: 'blur(6px)',
-            zIndex: 99999,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1.5rem',
-            direction: isAr ? 'rtl' : 'ltr'
-          }}
-          onClick={() => setPlanModalTenant(null)}
-        >
-          <div 
-            style={{
-              width: '100%',
-              maxWidth: '480px',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(63, 63, 70, 0.8)',
-              borderRadius: '16px',
-              padding: '1.75rem',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.95)',
-              color: '#f4f4f5'
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                <Layers size={20} style={{ color: '#c084fc' }} />
-                <span style={{ fontSize: '1.1rem', fontWeight: 800 }}>
-                  {isAr ? 'تعديل باقة اشتراك المنشأة' : 'Change Tenant Plan'}
-                </span>
-              </div>
-              <button 
-                type="button" 
-                onClick={() => setPlanModalTenant(null)}
-                style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer' }}
-              >
-                <X size={18} />
+                <X size={16} />
               </button>
             </div>
 
-            <div style={{ marginBottom: '1.25rem', fontSize: '0.86rem', color: '#a1a1aa' }}>
-              {isAr ? `اختيار باقة الاشتراك لمنشأة "${planModalTenant.name}":` : `Select new subscription tier for "${planModalTenant.name}":`}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.25rem' }}>
-              {/* Starter */}
-              <div
-                onClick={() => setSelectedPlan('Starter')}
-                style={{
-                  padding: '0.85rem 1rem',
-                  borderRadius: '10px',
-                  border: `1.5px solid ${selectedPlan === 'Starter' ? '#10b981' : 'rgba(63, 63, 70, 0.6)'}`,
-                  backgroundColor: selectedPlan === 'Starter' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(24, 24, 27, 0.6)',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#f4f4f5' }}>
-                    {isAr ? 'باقة الانطلاقة (Starter)' : 'Starter Tier'}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginTop: '2px' }}>
-                    {isAr ? 'فرع 1 • مستودع 1 • 2 مستخدمين • 10,000 د.ع/شهرياً' : '1 Branch • 1 Warehouse • 2 Users • 10,000 IQD/mo'}
-                  </div>
-                </div>
-                {selectedPlan === 'Starter' && <Check size={18} style={{ color: '#10b981' }} />}
-              </div>
-
-              {/* Pro */}
-              <div
-                onClick={() => setSelectedPlan('Pro')}
-                style={{
-                  padding: '0.85rem 1rem',
-                  borderRadius: '10px',
-                  border: `1.5px solid ${selectedPlan === 'Pro' ? '#10b981' : 'rgba(63, 63, 70, 0.6)'}`,
-                  backgroundColor: selectedPlan === 'Pro' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(24, 24, 27, 0.6)',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#f4f4f5' }}>
-                    {isAr ? 'باقة التجار (Pro)' : 'Pro Tier'}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginTop: '2px' }}>
-                    {isAr ? 'فرع 1 • 3 مستودعات • 6 مستخدمين • 150 AI • 25,000 د.ع/شهرياً' : '1 Branch • 3 Warehouses • 6 Users • 25,000 IQD/mo'}
-                  </div>
-                </div>
-                {selectedPlan === 'Pro' && <Check size={18} style={{ color: '#10b981' }} />}
-              </div>
-
-              {/* Enterprise */}
-              <div
-                onClick={() => setSelectedPlan('Enterprise')}
-                style={{
-                  padding: '0.85rem 1rem',
-                  borderRadius: '10px',
-                  border: `1.5px solid ${selectedPlan === 'Enterprise' ? '#c084fc' : 'rgba(63, 63, 70, 0.6)'}`,
-                  backgroundColor: selectedPlan === 'Enterprise' ? 'rgba(168, 85, 247, 0.12)' : 'rgba(24, 24, 27, 0.6)',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#f4f4f5' }}>
-                    {isAr ? 'باقة الفروع والشركات (Enterprise)' : 'Enterprise Tier'}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: '#a1a1aa', marginTop: '2px' }}>
-                    {isAr ? 'فروع ومستودعات ومستخدمون غير محدودين • 45,000 د.ع/شهرياً' : 'Unlimited Branches, Warehouses & Users • 45,000 IQD/mo'}
-                  </div>
-                </div>
-                {selectedPlan === 'Enterprise' && <Check size={18} style={{ color: '#c084fc' }} />}
-              </div>
-            </div>
-
-            {/* Billing Cycle & Expiry Controls */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', marginBottom: '1.5rem' }}>
+            <form onSubmit={handleSaveRenewOrChangePlan} className="space-y-3.5 text-xs">
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#d4d4d8', marginBottom: '6px' }}>
-                  {isAr ? 'دورة الفوترة' : 'Billing Cycle'}
+                <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1.5">
+                  {t('modals.renewPlanLabel')}
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem' }}>
-                  {(
-                    [
-                      { id: 'Monthly', label: isAr ? 'شهري' : 'Monthly' },
-                      { id: 'Annual', label: isAr ? 'سنوي' : 'Annual' },
-                      { id: 'Lifetime', label: isAr ? 'مدى الحياة' : 'Lifetime' }
-                    ] as const
-                  ).map(opt => {
-                    const active = selectedBillingCycle === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedBillingCycle(opt.id);
-                          if (opt.id === 'Monthly') {
-                            setSelectedExpiresAt(new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
-                          } else if (opt.id === 'Annual') {
-                            setSelectedExpiresAt(new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10));
-                          }
-                        }}
-                        style={{
-                          padding: '0.5rem 0.6rem',
-                          borderRadius: '8px',
-                          border: `1.5px solid ${active ? '#10b981' : 'rgba(63, 63, 70, 0.6)'}`,
-                          backgroundColor: active ? 'rgba(16, 185, 129, 0.14)' : '#09090b',
-                          color: active ? '#34d399' : '#a1a1aa',
-                          fontSize: '0.78rem',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                <div className="grid grid-cols-3 gap-2">
+                  {(['Starter', 'Business', 'Enterprise'] as const).map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => setRenewPlan(tier)}
+                      className={`py-2 px-2 rounded-xl border text-center font-bold cursor-pointer transition-colors ${
+                        renewPlan === tier
+                          ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      {getTranslation(lang, `superAdmin.plans.tierNames.${tier}`)}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#d4d4d8', marginBottom: '6px' }}>
-                  {isAr ? 'تاريخ انتهاء الاشتراك' : 'Subscription Expiration Date'}
-                </label>
-                {selectedBillingCycle === 'Lifetime' ? (
-                  <div style={{
-                    padding: '0.6rem 0.85rem',
-                    borderRadius: '8px',
-                    backgroundColor: 'rgba(16, 185, 129, 0.08)',
-                    border: '1px solid rgba(16, 185, 129, 0.3)',
-                    color: '#34d399',
-                    fontSize: '0.8rem',
-                    fontWeight: 600
-                  }}>
-                    {isAr ? 'اشتراك مدى الحياة — لا يوجد تاريخ انتهاء' : 'Lifetime License — Never Expires'}
-                  </div>
-                ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    {t('modals.renewCycleLabel')}
+                  </label>
+                  <select
+                    value={renewCycle}
+                    onChange={(e) => setRenewCycle(e.target.value as any)}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
+                  >
+                    <option value="Monthly">{t('labels.monthly')}</option>
+                    <option value="Annual">{t('labels.annual')}</option>
+                    <option value="Lifetime">{t('labels.lifetime')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    {t('modals.renewStatusLabel')}
+                  </label>
+                  <select
+                    value={renewStatus}
+                    onChange={(e) => setRenewStatus(e.target.value as any)}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
+                  >
+                    <option value="active">{t('status.active')}</option>
+                    <option value="trial">{t('status.trial')}</option>
+                    <option value="suspended">{t('status.suspended')}</option>
+                  </select>
+                </div>
+              </div>
+
+              {renewCycle !== 'Lifetime' && (
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                    {t('modals.renewExpiryLabel')}
+                  </label>
                   <input
                     type="date"
-                    value={selectedExpiresAt}
-                    onChange={e => setSelectedExpiresAt(e.target.value)}
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '0.6rem 0.85rem',
-                      backgroundColor: '#09090b',
-                      border: '1px solid rgba(63, 63, 70, 0.6)',
-                      borderRadius: '8px',
-                      color: '#f4f4f5',
-                      fontSize: '0.85rem'
-                    }}
+                    dir="ltr"
+                    value={renewExpiresAt}
+                    onChange={(e) => setRenewExpiresAt(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
                   />
-                )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRenewModalTenant(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 font-bold cursor-pointer"
+                >
+                  {t('actions.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingModal}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {t('actions.save')}
+                </button>
               </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.75rem' }}>
-              <button
-                type="button"
-                onClick={() => setPlanModalTenant(null)}
-                style={{
-                  padding: '0.65rem 1.15rem',
-                  borderRadius: '8px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid rgba(63, 63, 70, 0.6)',
-                  color: '#d4d4d8',
-                  cursor: 'pointer',
-                  fontSize: '0.85rem'
-                }}
-              >
-                {isAr ? 'إلغاء' : 'Cancel'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSavePlan}
-                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg shadow-emerald-950/40"
-                style={{
-                  padding: '0.65rem 1.35rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '0.88rem'
-                }}
-              >
-                {isAr ? 'حفظ وتحديث الباقة' : 'Update Plan'}
-              </button>
-            </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* MODAL 4: Delete Tenant Confirmation */}
-      {deleteConfirmTenant && (
-        <div 
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.8)',
-            backdropFilter: 'blur(6px)',
-            zIndex: 99999,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1.5rem',
-            direction: isAr ? 'rtl' : 'ltr'
-          }}
-          onClick={() => setDeleteConfirmTenant(null)}
-        >
-          <div 
-            style={{
-              width: '100%',
-              maxWidth: '440px',
-              backgroundColor: '#18181b',
-              border: '1px solid rgba(239, 68, 68, 0.4)',
-              borderRadius: '16px',
-              padding: '1.75rem',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.95)',
-              color: '#f4f4f5'
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '1rem', color: '#ef4444' }}>
-              <AlertTriangle size={24} />
-              <span style={{ fontSize: '1.1rem', fontWeight: 800 }}>
-                {isAr ? 'تأكيد حذف المنشأة نهائياً' : 'Confirm Permanent Deletion'}
-              </span>
-            </div>
-
-            <div style={{ marginBottom: '1.5rem', fontSize: '0.88rem', color: '#d4d4d8', lineHeight: 1.6 }}>
-              {isAr 
-                ? `هل أنت متأكد من رغبتك بحذف منشأة "${deleteConfirmTenant.name}"؟ هذا الإجراء سيوقف كافة حسابات الموظفين المرتبطة بها نهائياً.`
-                : `Are you sure you want to permanently delete "${deleteConfirmTenant.name}"? This action is irreversible.`}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.75rem' }}>
+      {/* Edit Quotas Modal */}
+      {quotaModalTenant && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+                {t('modals.quotasTitle')}
+              </h3>
               <button
                 type="button"
-                onClick={() => setDeleteConfirmTenant(null)}
-                style={{
-                  padding: '0.65rem 1.15rem',
-                  borderRadius: '8px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid rgba(63, 63, 70, 0.6)',
-                  color: '#d4d4d8',
-                  cursor: 'pointer',
-                  fontSize: '0.85rem'
-                }}
+                onClick={() => setQuotaModalTenant(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
               >
-                {isAr ? 'تراجع' : 'Cancel'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleDeleteTenant(deleteConfirmTenant)}
-                style={{
-                  padding: '0.65rem 1.35rem',
-                  borderRadius: '8px',
-                  backgroundColor: '#ef4444',
-                  border: 'none',
-                  color: '#ffffff',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  fontSize: '0.88rem'
-                }}
-              >
-                {isAr ? 'تأكيد الحذف' : 'Confirm Delete'}
+                <X size={16} />
               </button>
             </div>
+
+            <form onSubmit={handleSaveQuotas} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                  {t('modals.maxBranchesLabel')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  dir="ltr"
+                  value={quotaBranches}
+                  onChange={(e) => setQuotaBranches(Number(toLatinDigits(e.target.value)) || 1)}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                  {t('modals.maxUsersLabel')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  dir="ltr"
+                  value={quotaUsers}
+                  onChange={(e) => setQuotaUsers(Number(toLatinDigits(e.target.value)) || 1)}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 tabular-nums"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setQuotaModalTenant(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                >
+                  {t('actions.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingModal}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                >
+                  {t('actions.save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Issue Owner Password Reset Code Modal */}
+      {resetPwTenant && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+                {getTranslation(lang, 'privacy.issueResetTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => { setResetPwTenant(null); setIssuedOwnerReset(null); }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-zinc-400 m-0">
+              {getTranslation(lang, 'privacy.issueResetDesc').replace('{name}', resetPwTenant.name)}
+            </p>
+
+            {issuedOwnerReset ? (
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-center space-y-1">
+                  <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    {getTranslation(lang, 'privacy.oneTimeResetCodeLabel')}
+                  </div>
+                  <div className="text-2xl font-black font-mono tracking-widest text-emerald-900 dark:text-emerald-100 tabular-nums" dir="ltr">
+                    {issuedOwnerReset.resetCode}
+                  </div>
+                  <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    {getTranslation(lang, 'privacy.resetCodeValidityNote')}
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => { setResetPwTenant(null); setIssuedOwnerReset(null); }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {t('actions.cancel')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleResetOwnerPassword} className="space-y-3 text-xs">
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => { setResetPwTenant(null); setIssuedOwnerReset(null); }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                  >
+                    {t('actions.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingModal}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {getTranslation(lang, 'privacy.issueResetBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Support Access Consent Code Gate Modal */}
+      {supportCodeTenant && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-zinc-100 m-0">
+                {getTranslation(lang, 'privacy.supportGateTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSupportCodeTenant(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 m-0">
+              {getTranslation(lang, 'privacy.supportGateDesc').replace('{name}', supportCodeTenant.name)}
+            </p>
+            <form onSubmit={handleSubmitSupportSession} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                  {getTranslation(lang, 'privacy.supportCodeInputLabel')}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  dir="ltr"
+                  required
+                  placeholder="000000"
+                  value={supportCodeInput}
+                  onChange={(e) => setSupportCodeInput(toLatinDigits(e.target.value).replace(/\D/g, '').slice(0, 6))}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 text-center text-lg font-mono font-black tracking-[0.35em] tabular-nums"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSupportCodeTenant(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                >
+                  {t('actions.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingModal}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                >
+                  {getTranslation(lang, 'privacy.enterSupportBtn')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Safe Hard-Delete Confirmation Modal */}
+      {deleteTenantTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-rose-200 dark:border-rose-900 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-rose-600 dark:text-rose-400 m-0">
+                {t('modals.deleteTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteTenantTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-800 dark:text-rose-200 space-y-1.5">
+              <p className="m-0">{t('modals.deleteWarning').replace('{name}', deleteTenantTarget.name)}</p>
+              <div className="font-extrabold text-rose-700 dark:text-rose-300" dir="ltr">
+                {deleteTenantTarget.slug}
+              </div>
+            </div>
+
+            <form onSubmit={handleDeleteTenant} className="space-y-3 text-xs">
+              <input
+                type="text"
+                dir="ltr"
+                required
+                value={deleteConfirmSlug}
+                onChange={(e) => setDeleteConfirmSlug(toLatinDigits(e.target.value))}
+                placeholder={t('modals.confirmSlugPlaceholder')}
+                className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTenantTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold cursor-pointer"
+                >
+                  {t('actions.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingModal || deleteConfirmSlug.trim().replace(/^@/, '').toLowerCase() !== deleteTenantTarget.slug.toLowerCase()}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {t('actions.confirmDelete')}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

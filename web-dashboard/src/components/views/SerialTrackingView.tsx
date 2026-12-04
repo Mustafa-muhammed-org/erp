@@ -17,7 +17,7 @@ import {
   Printer,
   RotateCcw,
   Ban
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getTranslation } from '../../lib/i18n';
 import { apiClient } from '../../lib/api-client';
 import {
@@ -494,10 +494,13 @@ export default function SerialTrackingView({ lang, initialSerialLookup }: Serial
       )}
 
       {/* Header */}
-      <div className="module-header-clean">
+      <div className="module-header-clean flex items-center justify-between flex-wrap gap-3 mb-4">
         <div className="module-context-box">
-          <p className="module-context-subtitle">
-            <Smartphone size={16} style={{ color: 'var(--primary)' }} />
+          <h2 className="text-base font-extrabold text-foreground m-0 flex items-center gap-2">
+            <Smartphone size={17} style={{ color: 'var(--primary)' }} />
+            <span>{getTranslation(lang, 'serialTracking.title')}</span>
+          </h2>
+          <p className="module-context-subtitle mt-0.5 mb-0">
             <span>{getTranslation(lang, 'serialTracking.subtitle')}</span>
           </p>
         </div>
@@ -505,7 +508,7 @@ export default function SerialTrackingView({ lang, initialSerialLookup }: Serial
         <div className="module-actions-wrap">
           <button
             type="button"
-            className="btn-clean-primary"
+            className="btn-clean-primary whitespace-nowrap"
             onClick={() => setIsRegisterModalOpen(true)}
           >
             <Plus size={15} />
@@ -516,14 +519,14 @@ export default function SerialTrackingView({ lang, initialSerialLookup }: Serial
 
       {/* FAST SCANNER LOOKUP BAR */}
       <div
-        className="panel-clean p-5 mb-5"
+        className="panel-clean p-4 mb-5"
         style={{
           background: 'linear-gradient(135deg, var(--primary-light) 0%, color-mix(in oklch, var(--primary) 4%, var(--card)) 100%)',
           borderColor: 'var(--primary-border)',
         }}
       >
-        <div className="flex items-center gap-2 mb-3">
-          <Scan size={17} style={{ color: 'var(--primary)' }} />
+        <div className="flex items-center gap-2 mb-2.5">
+          <Scan size={16} style={{ color: 'var(--primary)' }} />
           <h3 className="m-0 text-sm font-bold text-foreground">
             {getTranslation(lang, 'serialTracking.fastLookup')}
           </h3>
@@ -535,20 +538,21 @@ export default function SerialTrackingView({ lang, initialSerialLookup }: Serial
             <input
               ref={scanInputRef}
               type="text"
+              dir="auto"
               value={scanInput}
               onChange={e => setScanInput(e.target.value)}
               placeholder={getTranslation(lang, 'serialTracking.scanPlaceholder')}
-              className="input-clean font-mono w-full h-11 ps-10 pe-4 text-sm font-semibold rounded-xl border border-primary/30 bg-background text-foreground shadow-xs"
+              className="input-clean tracking-normal w-full h-11 ps-10 pe-4 text-sm font-semibold rounded-xl border border-primary/30 bg-background text-foreground shadow-xs"
               autoFocus
             />
           </div>
           <button
             type="submit"
-            className="btn-clean-primary h-11 px-5 rounded-xl"
+            className="btn-clean-primary h-11 px-5 rounded-xl whitespace-nowrap shrink-0"
             disabled={isSearching}
           >
             <Search size={15} />
-            <span>{getTranslation(lang, 'serialTracking.fastLookup')}</span>
+            <span>{getTranslation(lang, 'serialTracking.searchInspectBtn')}</span>
           </button>
         </form>
 
@@ -719,50 +723,62 @@ export default function SerialTrackingView({ lang, initialSerialLookup }: Serial
 
       {/* 4 KPI Cards */}
       <div className="module-kpi-grid">
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'serialTracking.inStock')}</span>
-            <div className="module-kpi-value font-mono text-emerald-600 dark:text-emerald-400">
-              {inStockCount} <span className="kpi-sub-unit">IMEI</span>
+        <div className="module-kpi-card items-start">
+          <div className="module-kpi-info space-y-1">
+            <span className="module-kpi-label block">{getTranslation(lang, 'serialTracking.inStock')}</span>
+            <div className="text-2xl font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400 leading-none" dir="ltr">
+              {inStockCount.toLocaleString('en-US')}
             </div>
+            <span className="block text-[11px] font-medium text-muted-foreground">
+              {getTranslation(lang, 'serialTracking.deviceUnitLabel')}
+            </span>
           </div>
-          <div className="module-kpi-icon emerald">
+          <div className="module-kpi-icon emerald shrink-0">
             <WarehouseIcon size={19} />
           </div>
         </div>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'serialTracking.sold')}</span>
-            <div className="module-kpi-value font-mono text-primary">
-              {soldCount} <span className="kpi-sub-unit">IMEI</span>
+        <div className="module-kpi-card items-start">
+          <div className="module-kpi-info space-y-1">
+            <span className="module-kpi-label block">{getTranslation(lang, 'serialTracking.sold')}</span>
+            <div className="text-2xl font-extrabold tabular-nums text-primary leading-none" dir="ltr">
+              {soldCount.toLocaleString('en-US')}
             </div>
+            <span className="block text-[11px] font-medium text-muted-foreground">
+              {getTranslation(lang, 'serialTracking.deviceUnitLabel')}
+            </span>
           </div>
-          <div className="module-kpi-icon indigo">
+          <div className="module-kpi-icon indigo shrink-0">
             <User size={19} />
           </div>
         </div>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'serialTracking.activeWarranty')}</span>
-            <div className="module-kpi-value font-mono text-purple-600 dark:text-purple-400">
-              {activeWarrantyCount} <span className="kpi-sub-unit">{getTranslation(lang, 'serialTracking.warrantyStatus')}</span>
+        <div className="module-kpi-card items-start">
+          <div className="module-kpi-info space-y-1">
+            <span className="module-kpi-label block">{getTranslation(lang, 'serialTracking.activeWarranty')}</span>
+            <div className="text-2xl font-extrabold tabular-nums text-purple-600 dark:text-purple-400 leading-none" dir="ltr">
+              {activeWarrantyCount.toLocaleString('en-US')}
             </div>
+            <span className="block text-[11px] font-medium text-muted-foreground">
+              {getTranslation(lang, 'serialTracking.warrantyStatus')}
+            </span>
           </div>
-          <div className="module-kpi-icon purple">
+          <div className="module-kpi-icon purple shrink-0">
             <ShieldCheck size={19} />
           </div>
         </div>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'serialTracking.title')}</span>
-            <div className="module-kpi-value font-mono">
-              {totalSerials} <span className="kpi-sub-unit">IMEI</span>
+        <div className="module-kpi-card items-start">
+          <div className="module-kpi-info space-y-1">
+            <span className="module-kpi-label block">{getTranslation(lang, 'serialTracking.totalRegisteredCardTitle')}</span>
+            <div className="text-2xl font-extrabold tabular-nums text-foreground leading-none" dir="ltr">
+              {totalSerials.toLocaleString('en-US')}
             </div>
+            <span className="block text-[11px] font-medium text-muted-foreground">
+              {getTranslation(lang, 'serialTracking.deviceUnitLabel')}
+            </span>
           </div>
-          <div className="module-kpi-icon amber">
+          <div className="module-kpi-icon amber shrink-0">
             <Smartphone size={19} />
           </div>
         </div>
@@ -806,7 +822,7 @@ export default function SerialTrackingView({ lang, initialSerialLookup }: Serial
           <table className="table-clean">
             <thead>
               <tr>
-                <th>{getTranslation(lang, 'serialTracking.fastLookup')} (IMEI / SN)</th>
+                <th>{getTranslation(lang, 'serialTracking.colSerialNumber')}</th>
                 <th>{getTranslation(lang, 'quotations.product')}</th>
                 <th>{getTranslation(lang, 'serialTracking.status')}</th>
                 <th>{getTranslation(lang, 'quotations.warehouse')} / {getTranslation(lang, 'serialTracking.customer')}</th>

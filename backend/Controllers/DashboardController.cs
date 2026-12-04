@@ -18,17 +18,20 @@ public class DashboardController : ControllerBase
     private readonly AppDbContext _context;
     private readonly IPartnersService _partnersService;
     private readonly IRecurringExpenseService _recurringExpenseService;
+    private readonly IBranchContextService _branchContext;
     private readonly ILogger<DashboardController> _logger;
 
     public DashboardController(
         AppDbContext context,
         IPartnersService partnersService,
         IRecurringExpenseService recurringExpenseService,
+        IBranchContextService branchContext,
         ILogger<DashboardController> logger)
     {
         _context = context;
         _partnersService = partnersService;
         _recurringExpenseService = recurringExpenseService;
+        _branchContext = branchContext;
         _logger = logger;
     }
 
@@ -36,10 +39,24 @@ public class DashboardController : ControllerBase
     public async Task<ActionResult<ApiResponse<DashboardSummaryDto>>> GetSummary(
         [FromQuery] string? period = "today",
         [FromQuery] Guid? warehouseId = null,
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] DateTime? fromDate = null,
+        [FromQuery] DateTime? toDate = null,
         CancellationToken ct = default)
     {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<DashboardSummaryDto>.Fail("ERR_FORBIDDEN", "DELIVERY"));
+        }
+
         try
         {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, ct, allowAllBranchesMode: true);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<DashboardSummaryDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
             var canViewProfitsOrPartners = HasProfitOrPartnerPermission();
             PartnersSummaryResponseDto? partnersSummary = null;
 
@@ -47,31 +64,39 @@ public class DashboardController : ControllerBase
             decimal totalExpenses;
             decimal netProfit;
 
-            var normPeriod = (period ?? "today").Trim().ToLowerInvariant();
-            DateTime? start = normPeriod switch
-            {
-                "today" => DateTime.UtcNow.Date,
-                "week" => DateTime.UtcNow.Date.AddDays(-6),
-                "all" => null,
-                _ => new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc)
-            };
+            var (normPeriod, periodStart, periodEndExclusive) =
+                PartnersService.ResolveBaghdadPeriodBounds(period, fromDate, toDate);
 
             var invQuery = _context.SalesInvoices
                 .AsNoTracking()
-                .Where(i => i.PaymentStatus == "PAID");
+                .Where(i => i.PaymentStatus == "PAID" && i.CreatedAt >= periodStart && i.CreatedAt < periodEndExclusive);
             if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
             {
                 invQuery = invQuery.Where(i => i.WarehouseId == warehouseId.Value);
             }
-            if (start.HasValue)
+            if (branchAccess.EffectiveBranchId.HasValue)
             {
-                invQuery = invQuery.Where(i => i.CreatedAt >= start.Value);
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                invQuery = invQuery.Where(i => i.BranchId == filterBranchId);
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                invQuery = invQuery.Where(i => i.BranchId.HasValue && allowedIds.Contains(i.BranchId.Value));
             }
             var invoicesCount = await invQuery.CountAsync(ct);
 
+            IReadOnlyList<Guid>? allowedBranchFilter = branchAccess.AllBranchesAllowed ? null : branchAccess.AllowedBranchIds;
             if (canViewProfitsOrPartners)
             {
-                partnersSummary = await _partnersService.GetSummaryAsync(normPeriod, ct, warehouseId);
+                partnersSummary = await _partnersService.GetSummaryAsync(
+                    normPeriod,
+                    ct,
+                    warehouseId,
+                    fromDate,
+                    toDate,
+                    branchAccess.EffectiveBranchId,
+                    allowedBranchFilter);
                 totalRevenue = partnersSummary.TotalRevenue;
                 totalExpenses = partnersSummary.TotalExpenses;
                 netProfit = partnersSummary.TotalNetProfit;
@@ -90,9 +115,22 @@ public class DashboardController : ControllerBase
             decimal treasuryBankBalance = 0m;
             try
             {
-                var activeBoxes = await _context.CashBoxes
+                var boxQuery = _context.CashBoxes
                     .AsNoTracking()
-                    .Where(cb => cb.IsActive)
+                    .Where(cb => cb.IsActive);
+
+                if (branchAccess.EffectiveBranchId.HasValue)
+                {
+                    var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                    boxQuery = boxQuery.Where(cb => cb.BranchId == filterBranchId);
+                }
+                else if (!branchAccess.AllBranchesAllowed)
+                {
+                    var allowedIds = branchAccess.AllowedBranchIds;
+                    boxQuery = boxQuery.Where(cb => cb.BranchId.HasValue && allowedIds.Contains(cb.BranchId.Value));
+                }
+
+                var activeBoxes = await boxQuery
                     .Select(cb => new { cb.AccountType, cb.CurrentBalance })
                     .ToListAsync(ct);
 
@@ -122,6 +160,23 @@ public class DashboardController : ControllerBase
             int lowStockCount = 0;
             try
             {
+                HashSet<Guid>? branchWarehouseIds = null;
+                if (!warehouseId.HasValue || warehouseId.Value == Guid.Empty)
+                {
+                    if (branchAccess.EffectiveBranchId.HasValue)
+                    {
+                        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+                            branchAccess.TenantId,
+                            branchAccess.EffectiveBranchId.Value,
+                            ct);
+                        branchWarehouseIds = scope.AccessibleWarehouseIds;
+                    }
+                    else if (!branchAccess.AllBranchesAllowed)
+                    {
+                        branchWarehouseIds = new HashSet<Guid>();
+                    }
+                }
+
                 var physicalProducts = await _context.Products
                     .AsNoTracking()
                     .Include(p => p.WarehouseStocks)
@@ -132,6 +187,8 @@ public class DashboardController : ControllerBase
                 {
                     var qty = warehouseId.HasValue && warehouseId.Value != Guid.Empty
                         ? p.WarehouseStocks.Where(ws => ws.WarehouseId == warehouseId.Value).Sum(ws => Math.Max(0, ws.Quantity))
+                        : branchWarehouseIds != null
+                        ? p.WarehouseStocks.Where(ws => branchWarehouseIds.Contains(ws.WarehouseId)).Sum(ws => Math.Max(0, ws.Quantity))
                         : p.WarehouseStocks.Sum(ws => Math.Max(0, ws.Quantity));
 
                     if (qty <= p.MinStockLevel)
@@ -217,6 +274,161 @@ public class DashboardController : ControllerBase
         {
             _logger.LogError(ex, "Error computing dashboard summary");
             return StatusCode(500, ApiResponse<DashboardSummaryDto>.Fail("ERR_DASHBOARD_SUMMARY_FAILED", "DASHBOARD"));
+        }
+    }
+
+    [HttpGet("branches-comparison")]
+    public async Task<ActionResult<ApiResponse<BranchesComparisonResponseDto>>> GetBranchesComparison(
+        [FromQuery] string? period = "month",
+        [FromQuery] DateTime? fromDate = null,
+        [FromQuery] DateTime? toDate = null,
+        CancellationToken ct = default)
+    {
+        if (User.IsInRole(nameof(UserRole.Driver)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<BranchesComparisonResponseDto>.Fail("ERR_FORBIDDEN", "DELIVERY"));
+        }
+
+        try
+        {
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(
+                requestedBranchId: null,
+                requireSingleBranch: false,
+                ct: ct,
+                allowAllBranchesMode: true);
+            if (!branchAccess.Success)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, ApiResponse<BranchesComparisonResponseDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+            }
+
+            var canViewProfits = HasProfitOrPartnerPermission();
+            var (normPeriod, periodStart, periodEndExclusive) =
+                PartnersService.ResolveBaghdadPeriodBounds(period, fromDate, toDate);
+
+            var branchQuery = _context.Branches
+                .AsNoTracking()
+                .Where(b => b.IsActive);
+
+            if (!branchAccess.AllBranchesAllowed)
+            {
+                var allowedIds = branchAccess.AllowedBranchIds;
+                branchQuery = branchQuery.Where(b => allowedIds.Contains(b.Id));
+            }
+
+            var branches = await branchQuery
+                .OrderByDescending(b => b.IsMainBranch)
+                .ThenBy(b => b.Code)
+                .ToListAsync(ct);
+
+            var branchIds = branches.Select(b => b.Id).ToList();
+
+            var invoiceAgg = await _context.SalesInvoices
+                .AsNoTracking()
+                .Where(i => i.PaymentStatus == "PAID"
+                            && i.BranchId.HasValue && branchIds.Contains(i.BranchId.Value)
+                            && i.CreatedAt >= periodStart && i.CreatedAt < periodEndExclusive)
+                .GroupBy(i => i.BranchId!.Value)
+                .Select(g => new
+                {
+                    BranchId = g.Key,
+                    Count = g.Count(),
+                    Revenue = g.Sum(x => x.TotalAmount),
+                    Profit = g.Sum(x => x.RealizedProfit)
+                })
+                .ToDictionaryAsync(x => x.BranchId, ct);
+
+            var cashBoxes = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.IsActive && cb.BranchId.HasValue && branchIds.Contains(cb.BranchId.Value))
+                .Select(cb => new { cb.BranchId, cb.AccountType, cb.CurrentBalance })
+                .ToListAsync(ct);
+
+            var openShiftsByBranch = await _context.CashierShifts
+                .AsNoTracking()
+                .Where(s => s.BranchId.HasValue
+                            && branchIds.Contains(s.BranchId.Value)
+                            && (s.Status == CashierShiftStatuses.Active || s.Status == "OPEN" || s.Status == "Active"))
+                .GroupBy(s => s.BranchId!.Value)
+                .Select(g => new { BranchId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.BranchId, x => x.Count, ct);
+
+            var internalWarehouses = await _context.Warehouses
+                .AsNoTracking()
+                .Where(w => w.IsActive &&
+                            ((w.OwnerBranchId.HasValue && branchIds.Contains(w.OwnerBranchId.Value)) ||
+                             (w.BranchId.HasValue && branchIds.Contains(w.BranchId.Value))))
+                .Select(w => new { w.Id, BranchId = w.OwnerBranchId ?? w.BranchId ?? Guid.Empty })
+                .ToListAsync(ct);
+
+            var linkedWarehouseRows = await _context.BranchWarehouseLinks
+                .AsNoTracking()
+                .Where(l => branchIds.Contains(l.BranchId) && l.Warehouse != null && l.Warehouse.IsActive)
+                .Select(l => new { l.BranchId, l.WarehouseId })
+                .ToListAsync(ct);
+
+            var warehousesByBranch = branchIds.ToDictionary(
+                bid => bid,
+                bid => internalWarehouses.Where(w => w.BranchId == bid).Select(w => w.Id)
+                    .Concat(linkedWarehouseRows.Where(l => l.BranchId == bid).Select(l => l.WarehouseId))
+                    .Distinct()
+                    .Count());
+
+            var rows = new List<BranchComparisonRowDto>();
+            foreach (var b in branches)
+            {
+                invoiceAgg.TryGetValue(b.Id, out var inv);
+                var bBoxes = cashBoxes.Where(cb => cb.BranchId == b.Id).ToList();
+                decimal bCash = 0m;
+                decimal bBank = 0m;
+                foreach (var cb in bBoxes)
+                {
+                    var t = (cb.AccountType ?? "Cashbox").Trim();
+                    if (string.Equals(t, "BankAccount", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(t, "DigitalWallet", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(t, "BANK", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(t, "WALLET", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bBank += cb.CurrentBalance;
+                    }
+                    else
+                    {
+                        bCash += cb.CurrentBalance;
+                    }
+                }
+
+                rows.Add(new BranchComparisonRowDto
+                {
+                    BranchId = b.Id,
+                    Code = b.Code,
+                    Name = b.Name,
+                    City = b.City,
+                    IsMainBranch = b.IsMainBranch,
+                    InvoicesCount = inv?.Count ?? 0,
+                    TotalRevenue = Math.Round(inv?.Revenue ?? 0m, 4),
+                    NetProfit = canViewProfits ? Math.Round(inv?.Profit ?? 0m, 4) : 0m,
+                    TreasuryCashBalance = Math.Round(bCash, 4),
+                    TreasuryBankBalance = Math.Round(bBank, 4),
+                    TreasuryTotalBalance = Math.Round(bCash + bBank, 4),
+                    OpenShiftsCount = openShiftsByBranch.GetValueOrDefault(b.Id, 0),
+                    WarehousesCount = warehousesByBranch.GetValueOrDefault(b.Id, 0)
+                });
+            }
+
+            return Ok(ApiResponse<BranchesComparisonResponseDto>.Ok(new BranchesComparisonResponseDto
+            {
+                Period = normPeriod,
+                CanViewProfits = canViewProfits,
+                ConsolidatedRevenue = Math.Round(rows.Sum(r => r.TotalRevenue), 4),
+                ConsolidatedNetProfit = canViewProfits ? Math.Round(rows.Sum(r => r.NetProfit), 4) : 0m,
+                ConsolidatedInvoicesCount = rows.Sum(r => r.InvoicesCount),
+                ConsolidatedTreasuryBalance = Math.Round(rows.Sum(r => r.TreasuryTotalBalance), 4),
+                Branches = rows
+            }));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error computing branch comparison");
+            return StatusCode(500, ApiResponse<BranchesComparisonResponseDto>.Fail("ERR_BRANCH_COMPARISON_FAILED", "DASHBOARD"));
         }
     }
 

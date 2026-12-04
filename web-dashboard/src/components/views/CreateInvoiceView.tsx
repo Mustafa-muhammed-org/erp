@@ -23,9 +23,18 @@ import {
   Store,
   Wallet,
   Lock,
-  Unlock
-} from 'lucide-react';
+  Unlock,
+  Truck
+} from '@/components/shared/icons';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
+import {
+  fetchDeliveryDrivers,
+  fetchDeliveryProviders,
+  type DeliveryFeeBearer,
+  type DeliveryMode,
+  type DeliveryProviderDto,
+  type DriverSummaryDto
+} from '../../services/deliveryService';
 import { UserProfile } from '../../types/rbac';
 import {
   ActiveShift,
@@ -39,7 +48,6 @@ import {
   getStoredProductBundles,
   getEffectiveProductStock,
   resolveOrCreateLocalCustomer,
-  getStoredTreasuryAccounts,
   getStoredLoyaltySettings,
   calculateLoyaltyCurrencyEquivalent,
   calculateProfitBasedEarnedPoints,
@@ -49,6 +57,15 @@ import SmartCustomerCombobox from '../SmartCustomerCombobox';
 import LoyaltyCheckoutWidget from '../LoyaltyCheckoutWidget';
 import { getTranslation } from '../../lib/i18n';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { syncWarehousesFromServer } from '../../services/purchasesService';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { toLatinDigits } from '../../lib/formatters';
+import {
+  partitionSalesWarehouses,
+  formatSalesWarehouseLabel,
+  formatActiveShiftLabel
+} from '../../lib/salesWarehouseUtils';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -57,7 +74,9 @@ import {
   SelectTrigger,
   SelectValue,
   SelectContent,
-  SelectItem
+  SelectItem,
+  SelectGroup,
+  SelectLabel
 } from '../ui/select';
 
 export interface CreateInvoiceViewProps {
@@ -65,7 +84,7 @@ export interface CreateInvoiceViewProps {
   warehouses: Warehouse[];
   lang: 'ar' | 'en';
   currentUser: UserProfile;
-  onInvoiceCreated: (invoice: SalesInvoice) => void;
+  onInvoiceCreated: (invoice: SalesInvoice) => void | Promise<boolean | void>;
   onCancel: () => void;
   onNavigateToShifts?: () => void;
 }
@@ -100,61 +119,148 @@ export default function CreateInvoiceView({
   }, []);
 
   const [customersList, setCustomersList] = useState<any[]>(() => getStoredCustomers());
-  const [warehousesList] = useState<Warehouse[]>(() => {
+  const { activeBranchId } = useBranch();
+  const [warehousesList, setWarehousesList] = useState<Warehouse[]>(() => {
     if (propWarehouses && propWarehouses.length > 0) return propWarehouses;
     return getStoredWarehouses();
   });
+
+  useEffect(() => {
+    if (propWarehouses && propWarehouses.length > 0) {
+      setWarehousesList((prev) => {
+        if (prev.length === 0) return propWarehouses;
+        const map = new Map<string, Warehouse>();
+        for (const w of propWarehouses) map.set(w.id, w);
+        for (const w of prev) {
+          if (!map.has(w.id)) map.set(w.id, w);
+        }
+        return Array.from(map.values());
+      });
+    }
+  }, [propWarehouses]);
+
+  useEffect(() => {
+    let active = true;
+    const token = getStoredJwtToken();
+    if (!token) return;
+    syncWarehousesFromServer({ includeRealWarehouses: true })
+      .then((synced) => {
+        if (active && Array.isArray(synced) && synced.length > 0) {
+          setWarehousesList(synced);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setFormError(getTranslation(lang, 'ui.salesInvoiceForm.warehousesLoadFailed'));
+        }
+      });
+    return () => { active = false; };
+  }, [activeBranchId, lang]);
+
+  const {
+    activeWarehouses,
+    realWarehouses,
+    branchWarehouses,
+    defaultInStoreId,
+    defaultDispatchId
+  } = React.useMemo(
+    () => partitionSalesWarehouses(warehousesList, activeBranchId),
+    [warehousesList, activeBranchId]
+  );
 
   // Pre-default to empty (= Walk-in Cash Customer "عميل نقدي")
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | undefined>(undefined);
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [customerAddress, setCustomerAddress] = useState<string>('');
-  
-  // Warehouse & Fulfillment States
-  const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(() => {
-    if (currentUser.branchId && currentUser.branchId !== 'ALL') {
-      return currentUser.branchId;
-    }
-    return warehousesList[0]?.id || '';
-  });
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // Warehouse & Fulfillment States (strictly resolve real warehouse IDs, never raw branch ID or WH-01 fallback)
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(() => defaultInStoreId);
 
   const isMultiWarehouse = currentUser?.features?.multiWarehouse !== false;
 
   const [dispenseMode, setDispenseMode] = useState<'IN_STORE' | 'WAREHOUSE_DISPATCH'>('IN_STORE');
-  const [targetDispatchWarehouseId, setTargetDispatchWarehouseId] = useState<string>(() => {
-    if (currentUser.branchId && currentUser.branchId !== 'ALL') {
-      return currentUser.branchId;
+  const [targetDispatchWarehouseId, setTargetDispatchWarehouseId] = useState<string>(() => defaultDispatchId);
+  const activeWarehouseId = dispenseMode === 'WAREHOUSE_DISPATCH' ? targetDispatchWarehouseId : selectedWarehouseId;
+
+  const [liveWarehouseStockMap, setLiveWarehouseStockMap] = useState<Record<string, number>>({});
+  const [loadedStockWarehouseId, setLoadedStockWarehouseId] = useState<string>('');
+
+  useEffect(() => {
+    if (!activeWarehouseId || !getStoredJwtToken()) {
+      return;
     }
-    return warehousesList[0]?.id || '';
-  });
+    let cancelled = false;
+    fetch(`/api/inventory/warehouse-stock?warehouseId=${encodeURIComponent(activeWarehouseId)}`, {
+      headers: getTenantAuthHeaders()
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then((rows: any[] | null) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const map: Record<string, number> = {};
+        for (const r of rows) {
+          const pid = String(r?.productId || r?.id || '').trim().toLowerCase();
+          if (pid) {
+            map[pid] = Math.max(0, Number(r?.availableQuantity ?? r?.quantity ?? 0));
+          }
+        }
+        setLiveWarehouseStockMap(map);
+        setLoadedStockWarehouseId(activeWarehouseId);
+      })
+      .catch(() => {
+        // Keep product warehouseStocks fallback if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWarehouseId, products.length]);
+
+  useEffect(() => {
+    if (activeWarehouses.length === 0) return;
+    setSelectedWarehouseId((prev) =>
+      activeWarehouses.some((w) => w.id === prev) ? prev : defaultInStoreId
+    );
+    setTargetDispatchWarehouseId((prev) =>
+      activeWarehouses.some((w) => w.id === prev) ? prev : defaultDispatchId
+    );
+  }, [activeWarehouses, defaultInStoreId, defaultDispatchId]);
 
   // Auto-Behavior: When multiWarehouse is disabled, automatically enforce main default warehouse
   useEffect(() => {
     if (!isMultiWarehouse) {
-      const defaultWhId = warehousesList[0]?.id || 'WH-01';
-      if (selectedWarehouseId !== defaultWhId) {
-        setSelectedWarehouseId(defaultWhId);
+      if (defaultInStoreId && selectedWarehouseId !== defaultInStoreId) {
+        setSelectedWarehouseId(defaultInStoreId);
       }
       if (dispenseMode !== 'IN_STORE') {
         setDispenseMode('IN_STORE');
       }
     }
-  }, [isMultiWarehouse, warehousesList, selectedWarehouseId, dispenseMode]);
+  }, [isMultiWarehouse, defaultInStoreId, selectedWarehouseId, dispenseMode]);
 
   // Product Selection & Line Items
   const [selectedProductId, setSelectedProductId] = useState<string>('');
-  const [itemQty, setItemQty] = useState<number>(1);
+  const [itemQtyInput, setItemQtyInput] = useState<string>('1');
+  const itemQty = Math.max(0, parseInt(itemQtyInput, 10) || 0);
   const [barcodeQuery, setBarcodeQuery] = useState<string>('');
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([]);
 
   // Financials & Payment (Strictly decoupled from POS shifts: routes to Safe / Bank Account)
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit' | 'card' | 'bank_transfer' | 'electronic' | 'installment'>('cash');
-  const [treasuryAccounts] = useState<any[]>(() => getStoredTreasuryAccounts());
-  const [selectedTreasuryAccountId, setSelectedTreasuryAccountId] = useState<string>(() => {
-    const accounts = getStoredTreasuryAccounts();
-    return accounts.find(a => a.id === 'ACC-01' || a.type === 'CASH')?.id || accounts[0]?.id || 'ACC-01';
-  });
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit' | 'card' | 'bank_transfer' | 'zain_cash' | 'qi_card' | 'installment' | 'cod'>('cash');
+  const [includeDelivery, setIncludeDelivery] = useState<boolean>(false);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('INTERNAL_DRIVER');
+  const [selectedDriverId, setSelectedDriverId] = useState<string>('');
+  const [selectedProviderId, setSelectedProviderId] = useState<string>('');
+  const [deliverySecondaryPhone, setDeliverySecondaryPhone] = useState<string>('');
+  const [deliveryGovernorate, setDeliveryGovernorate] = useState<string>(isAr ? 'بغداد' : 'Baghdad');
+  const [deliveryDistrict, setDeliveryDistrict] = useState<string>('');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>('');
+  const [deliveryLandmark, setDeliveryLandmark] = useState<string>('');
+  const [deliveryNotes, setDeliveryNotes] = useState<string>('');
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>('5000');
+  const [deliveryFeeBearer, setDeliveryFeeBearer] = useState<DeliveryFeeBearer>('CUSTOMER');
+  const [driversOptions, setDriversOptions] = useState<DriverSummaryDto[]>([]);
+  const [providersOptions, setProvidersOptions] = useState<DeliveryProviderDto[]>([]);
   const [downPayment, setDownPayment] = useState<number>(0);
   const [installmentCount, setInstallmentCount] = useState<number>(6);
   const [guarantorName, setGuarantorName] = useState<string>('');
@@ -168,28 +274,31 @@ export default function CreateInvoiceView({
   const selectedCustomerObj = selectedCustomerId ? (customersList.find(c => c && c.id === selectedCustomerId) || null) : null;
   const isWalkInCustomer = !selectedCustomerObj || Boolean(selectedCustomerObj.isDefaultCashCustomer) || selectedCustomerId === 'CUST-WALKIN';
 
-  // Automatically reset payment method to cash if user is not in Iraq and had electronic selected
+  // Zain Cash and Qi Card exist only in Iraq: reset to cash if the tenant is elsewhere
   useEffect(() => {
-    if (!isIraqTenant && paymentMethod === 'electronic') {
+    if (!isIraqTenant && (paymentMethod === 'zain_cash' || paymentMethod === 'qi_card')) {
       setPaymentMethod('cash');
     }
   }, [isIraqTenant, paymentMethod]);
 
-  // Auto-select sensible default Treasury account (Safe vs Bank) when payment method switches
   useEffect(() => {
-    if (treasuryAccounts.length === 0) return;
-    if (paymentMethod === 'card' || paymentMethod === 'bank_transfer' || paymentMethod === 'electronic') {
-      const bankAcc = treasuryAccounts.find(a => a.type === 'BANK');
-      if (bankAcc) {
-        setSelectedTreasuryAccountId(bankAcc.id);
-        return;
-      }
-    }
-    if (paymentMethod === 'cash') {
-      const cashSafe = treasuryAccounts.find(a => a.id === 'ACC-01' || a.type === 'CASH');
-      if (cashSafe) setSelectedTreasuryAccountId(cashSafe.id);
-    }
-  }, [paymentMethod, treasuryAccounts]);
+    if (!includeDelivery || !getStoredJwtToken()) return;
+    let active = true;
+    Promise.all([fetchDeliveryDrivers(lang), fetchDeliveryProviders(lang)])
+      .then(([driversList, providersList]) => {
+        if (!active) return;
+        setDriversOptions(driversList || []);
+        setProvidersOptions((providersList || []).filter((p) => p.isActive));
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : getTranslation(lang, 'errors.COMMON.ERR_NETWORK');
+        setFormError(msg);
+      });
+    return () => {
+      active = false;
+    };
+  }, [includeDelivery, lang]);
 
   // Tax calculation from settings
   const taxRatePercent = typeof settings?.taxRate === 'number' ? settings.taxRate : 0;
@@ -230,6 +339,14 @@ export default function CreateInvoiceView({
 
   const storedBundles = getStoredProductBundles();
 
+  const resolveInvoiceAvailableStock = React.useCallback((product: Product): number => {
+    if (!product) return 0;
+    if (!product.isBundle && loadedStockWarehouseId && loadedStockWarehouseId === activeWarehouseId) {
+      return Math.max(0, liveWarehouseStockMap[product.id.toLowerCase()] ?? 0);
+    }
+    return getEffectiveProductStock(product, products, storedBundles, activeWarehouseId);
+  }, [loadedStockWarehouseId, activeWarehouseId, liveWarehouseStockMap, products, storedBundles]);
+
   // Add Item to Invoice
   const handleAddItem = () => {
     setFormError('');
@@ -254,7 +371,7 @@ export default function CreateInvoiceView({
       return;
     }
 
-    const availableStock = getEffectiveProductStock(product, products, storedBundles, selectedWarehouseId);
+    const availableStock = resolveInvoiceAvailableStock(product);
     if (availableStock <= 0) {
       setFormError(isAr ? `نفد رصيد هذه المادة في المخزن (${product.nameAr})` : `Item is out of stock (${product.nameEn || product.nameAr})`);
       return;
@@ -304,7 +421,7 @@ export default function CreateInvoiceView({
 
     // Reset selection input
     setSelectedProductId('');
-    setItemQty(1);
+    setItemQtyInput('1');
     setBarcodeQuery('');
   };
 
@@ -312,7 +429,7 @@ export default function CreateInvoiceView({
     const updated = [...lineItems];
     const item = updated[index];
     const product = products.find(p => p.id === item.productId);
-    const maxStock = product ? getEffectiveProductStock(product, products, storedBundles, selectedWarehouseId) : 999;
+    const maxStock = product ? resolveInvoiceAvailableStock(product) : 999;
     const nextQty = item.quantity + delta;
 
     if (nextQty <= 0) {
@@ -370,8 +487,9 @@ export default function CreateInvoiceView({
   const taxAmount = applyTax ? taxableAmount * taxRate : 0;
   const grandTotal = Math.max(0, taxableAmount + taxAmount);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError('');
 
     const liveShift = getStoredActiveShift();
@@ -416,18 +534,40 @@ export default function CreateInvoiceView({
       return;
     }
 
+    const parsedDeliveryFee = Math.max(0, Number(toLatinDigits(deliveryFeeInput || '0')) || 0);
+    if (includeDelivery || paymentMethod === 'cod') {
+      const effectivePhone = toLatinDigits(customerPhone.trim() || resolvedCustomer.customerPhone || '');
+      const effectiveAddr = deliveryAddress.trim() || customerAddress.trim();
+      if (!effectivePhone) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_PHONE_REQUIRED'));
+        return;
+      }
+      if (!deliveryGovernorate.trim()) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_GOVERNORATE_REQUIRED'));
+        return;
+      }
+      if (!effectiveAddr) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_ADDRESS_REQUIRED'));
+        return;
+      }
+      if (deliveryMode === 'EXTERNAL_PROVIDER' && !selectedProviderId) {
+        setFormError(getTranslation(lang, 'errors.DELIVERY.ERR_DELIVERY_PROVIDER_REQUIRED'));
+        return;
+      }
+    }
+
     const isWarehouseDispatch = dispenseMode === 'WAREHOUSE_DISPATCH';
-    const effectiveWarehouseId = isWarehouseDispatch ? targetDispatchWarehouseId : selectedWarehouseId;
-    const warehouseObj = warehousesList.find(w => w.id === effectiveWarehouseId);
-    const resolvedWarehouseName = warehouseObj 
+    const effectiveWarehouseId = (isWarehouseDispatch ? targetDispatchWarehouseId : selectedWarehouseId) || defaultInStoreId;
+    const warehouseObj = activeWarehouses.find(w => w.id === effectiveWarehouseId) || activeWarehouses[0];
+    const resolvedWarehouseName = warehouseObj
       ? (isAr ? warehouseObj.nameAr : (warehouseObj.nameEn || warehouseObj.nameAr))
-      : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
+      : '';
 
     const nextInvoiceNumber = `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const invoiceId = `INV-${Date.now()}`;
 
     let dispatchOrder: WarehouseDispatchOrder | undefined;
-    if (isWarehouseDispatch) {
+    if (isWarehouseDispatch && !getStoredJwtToken()) {
       const expandedDispatchItems: WarehouseDispatchOrder['items'] = [];
       for (const it of lineItems) {
         const prod = products.find(p => p.id === it.productId);
@@ -441,8 +581,8 @@ export default function CreateInvoiceView({
               productName: `${compProd?.nameAr || bc.childProductName} (${it.productName || it.nameAr || it.nameEn})`,
               sku: compProd?.sku || bc.childProductSku,
               quantity: reqQty,
-              unitPrice: compProd?.sellingPrice ?? bc.componentSellingPrice ?? 0,
-              totalPrice: (compProd?.sellingPrice ?? bc.componentSellingPrice ?? 0) * reqQty,
+              unitPrice: 0,
+              totalPrice: 0,
               shelfLocation: compProd?.shelf || 'A-01'
             });
           }
@@ -452,8 +592,8 @@ export default function CreateInvoiceView({
             productName: it.productName || it.nameAr || it.nameEn,
             sku: prod?.sku || 'SKU',
             quantity: it.quantity,
-            unitPrice: it.unitPrice,
-            totalPrice: it.total,
+            unitPrice: 0,
+            totalPrice: 0,
             shelfLocation: prod?.shelf || 'A-01'
           });
         }
@@ -500,25 +640,30 @@ export default function CreateInvoiceView({
       installmentContractId = contract.id;
     }
 
-    const chosenTreasury = treasuryAccounts.find(a => a.id === selectedTreasuryAccountId);
     const liveShiftForStamp = getStoredActiveShift();
+    const shouldAttachDelivery = includeDelivery || paymentMethod === 'cod';
+    const computedDeliveryCod = shouldAttachDelivery
+      ? (paymentMethod === 'cod' ? grandTotal : 0) + (deliveryFeeBearer === 'CUSTOMER' ? parsedDeliveryFee : 0)
+      : 0;
+
     const newInvoice: SalesInvoice = {
       id: invoiceId,
       invoiceNo: nextInvoiceNumber,
       customerId: resolvedCustomer.customerId,
       customerName: resolvedCustomer.customerName,
       customerPhone: customerPhone.trim() || resolvedCustomer.customerPhone || '',
-      customerAddress: customerAddress.trim(),
+      customerAddress: deliveryAddress.trim() || customerAddress.trim(),
+      branchId: activeBranchId && activeBranchId !== 'ALL' ? activeBranchId : undefined,
+      warehouseId: effectiveWarehouseId,
+      targetWarehouseId: isWarehouseDispatch ? effectiveWarehouseId : undefined,
       warehouseName: resolvedWarehouseName,
       shiftId: liveShiftForStamp?.id || activeShift?.id || null,
       sourceModule: 'STANDARD_INVOICE',
-      treasuryAccountId: paymentMethod !== 'credit' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
-      treasuryAccountName: paymentMethod !== 'credit' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
       dispenseMode,
       fulfillmentStatus: isWarehouseDispatch ? 'PENDING_DISPATCH' : 'FULFILLED',
       dispatchOrderId: dispatchOrder?.id,
       receiptDispenseNotice: isWarehouseDispatch
-        ? (isAr ? 'قيد التجهيز من المستودع - يرجى مراجعة أمين المستودع للاستلام' : 'Pending warehouse dispatch - please collect from warehouse')
+        ? (isAr ? 'قيد التجهيز من المخزن - يرجى مراجعة أمين المخزن للاستلام' : 'Pending warehouse dispatch - please collect from warehouse')
         : (isAr ? 'مستلمة ومصروفة مباشرة' : 'Direct in-store fulfillment'),
       items: lineItems,
       itemsCount: totalUnits,
@@ -529,15 +674,39 @@ export default function CreateInvoiceView({
       loyaltyPointsEarned: estimatedEarnedPoints,
       loyaltyPointsRedeemed: redeemPoints,
       loyaltyDiscountAmount,
-      paymentMethod: paymentMethod === 'electronic' ? 'card' : paymentMethod,
+      paymentMethod,
+      delivery: shouldAttachDelivery
+        ? {
+            deliveryMode,
+            driverUserId: deliveryMode === 'INTERNAL_DRIVER' && selectedDriverId ? selectedDriverId : null,
+            providerId: deliveryMode === 'EXTERNAL_PROVIDER' && selectedProviderId ? selectedProviderId : null,
+            customerName: resolvedCustomer.customerName,
+            primaryPhone: toLatinDigits(customerPhone.trim() || resolvedCustomer.customerPhone || ''),
+            secondaryPhone: deliverySecondaryPhone ? toLatinDigits(deliverySecondaryPhone.trim()) : null,
+            governorate: deliveryGovernorate.trim(),
+            district: deliveryDistrict.trim() || null,
+            address: (deliveryAddress.trim() || customerAddress.trim()),
+            nearestLandmark: deliveryLandmark.trim() || null,
+            deliveryNotes: deliveryNotes.trim() || null,
+            deliveryFee: parsedDeliveryFee,
+            feeBearer: deliveryFeeBearer,
+            codAmountOverride: computedDeliveryCod
+          }
+        : undefined,
       installmentContractId,
-      status: paymentMethod === 'credit' ? 'credit' : 'paid',
+      status: paymentMethod === 'credit' ? 'credit' : (paymentMethod === 'cod' ? 'pending' : 'paid'),
       date: new Date().toISOString().split('T')[0],
       dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-      operator: currentUser.fullName || (isAr ? 'أمين الصندوق' : 'Cashier')
+      operator: currentUser.fullName || (isAr ? 'أمين الصندوق' : 'Cashier'),
+      notes: notes.trim() || undefined
     };
 
-    onInvoiceCreated(newInvoice);
+    setIsSubmitting(true);
+    try {
+      await onInvoiceCreated(newInvoice);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -581,7 +750,7 @@ export default function CreateInvoiceView({
             {isShiftActive ? <Unlock size={12} /> : <Lock size={12} />}
             <span>
               {isShiftActive
-                ? getTranslation(lang, 'ui.invoiceShiftGate.activeShiftLinkedBadge').replace('{cashier}', activeShift?.cashierName || currentUser.fullName || currentUser.username)
+                ? getTranslation(lang, 'ui.invoiceShiftGate.activeShiftLinkedBadge').replace('{shiftId}', formatActiveShiftLabel(activeShift))
                 : getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftBadge')}
             </span>
           </span>
@@ -706,28 +875,31 @@ export default function CreateInvoiceView({
                   </Label>
                   <Input
                     id="custPhone"
-                    type="text"
+                    type="tel"
+                    dir={customerPhone ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
                     value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder={isAr ? '0770 000 0000 أو رقم الاتصال...' : '+1 (555) 000-0000'}
-                    className="h-9 rounded-lg border border-border/80 bg-background text-xs font-mono"
+                    onChange={(e) => setCustomerPhone(toLatinDigits(e.target.value))}
+                    placeholder={getTranslation(lang, 'ui.salesInvoiceForm.phonePlaceholder')}
+                    className="h-9 rounded-lg border border-border/80 bg-background text-xs font-sans text-start"
                   />
                 </div>
 
-                {/* Fulfillment / Dispense Toggle & Warehouse */}
-                {isMultiWarehouse ? (
-                  <div className="space-y-1">
-                    <Label className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5">
-                      <Package size={12} className="text-muted-foreground" />
-                      <span>{isAr ? 'طريقة الاستلام والتجهيز' : 'Fulfillment Method'}</span>
-                    </Label>
-                    
-                    <div className="flex items-center gap-2">
-                      {/* Compact Segmented Control - Clean Text, Zero Emojis */}
-                      <div className="inline-flex p-0.5 bg-muted rounded-lg border border-border/60 shrink-0">
+                {/* Fulfillment / Dispense Toggle & Selectable Warehouse */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5">
+                    <Building2 size={12} className="text-muted-foreground" />
+                    <span>{isAr ? 'طريقة الاستلام والمستودع' : 'Fulfillment & Warehouse'}</span>
+                  </Label>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    {isMultiWarehouse && (
+                      <div className="inline-flex p-0.5 bg-muted rounded-lg border border-border/60 shrink-0 w-fit">
                         <button
                           type="button"
-                          onClick={() => setDispenseMode('IN_STORE')}
+                          onClick={() => {
+                            setDispenseMode('IN_STORE');
+                            setFormError('');
+                          }}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${
                             dispenseMode === 'IN_STORE'
                               ? 'bg-background text-foreground shadow-2xs font-bold'
@@ -739,7 +911,10 @@ export default function CreateInvoiceView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDispenseMode('WAREHOUSE_DISPATCH')}
+                          onClick={() => {
+                            setDispenseMode('WAREHOUSE_DISPATCH');
+                            setFormError('');
+                          }}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${
                             dispenseMode === 'WAREHOUSE_DISPATCH'
                               ? 'bg-background text-blue-600 shadow-2xs font-bold'
@@ -750,58 +925,83 @@ export default function CreateInvoiceView({
                           <span>{isAr ? 'تجهيز مستودع' : 'Warehouse Dispatch'}</span>
                         </button>
                       </div>
+                    )}
 
-                      {/* Warehouse Dropdown - Dynamic based on Mode */}
-                      <div className="flex-1 min-w-[130px]">
-                        {dispenseMode === 'WAREHOUSE_DISPATCH' ? (
-                          <Select
-                            value={targetDispatchWarehouseId}
-                            onValueChange={setTargetDispatchWarehouseId}
-                          >
-                            <SelectTrigger className="h-8 border-blue-300 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-950/20 text-blue-950 dark:text-blue-100 font-semibold text-xs rounded-lg">
-                              <SelectValue placeholder={isAr ? 'مستودع التجهيز...' : 'Target Hub...'} />
-                            </SelectTrigger>
-                            <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                              {warehousesList.map((wh) => (
-                                <SelectItem key={wh.id} value={wh.id}>
-                                  {isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)} ({wh.code || wh.id})
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        ) : (
-                          <Select
-                            value={selectedWarehouseId}
-                            onValueChange={setSelectedWarehouseId}
-                            disabled={currentUser.role === 'BranchManager'}
-                          >
-                            <SelectTrigger className="h-8 border-border/80 bg-background text-xs rounded-lg font-medium">
-                              <SelectValue placeholder={isAr ? 'المستودع...' : 'Warehouse...'} />
-                            </SelectTrigger>
-                            <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                              {warehousesList.map((wh) => (
-                                <SelectItem key={wh.id} value={wh.id}>
-                                  {isAr ? wh.nameAr : (wh.nameEn || wh.nameAr)}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        )}
-                      </div>
+                    {/* Clean Full-Name Selectable Warehouse Dropdown */}
+                    <div className="flex-1 min-w-[230px]">
+                      {dispenseMode === 'WAREHOUSE_DISPATCH' && isMultiWarehouse ? (
+                        <Select
+                          value={targetDispatchWarehouseId}
+                          onValueChange={(val) => {
+                            setTargetDispatchWarehouseId(val);
+                            setFormError('');
+                          }}
+                        >
+                          <SelectTrigger className="w-full min-h-9 border-blue-300 dark:border-blue-800 bg-blue-50/50 dark:bg-blue-950/20 text-blue-950 dark:text-blue-100 font-semibold text-xs rounded-lg">
+                            <SelectValue placeholder={getTranslation(lang, 'ui.salesInvoiceForm.selectDispatchPlaceholder')} />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                            {realWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}</SelectLabel>
+                                {realWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, '')}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                            {branchWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}</SelectLabel>
+                                {branchWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, '')}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <Select
+                          value={selectedWarehouseId}
+                          onValueChange={(val) => {
+                            setSelectedWarehouseId(val);
+                            setFormError('');
+                          }}
+                          disabled={activeWarehouses.length <= 1 && currentUser.role === 'BranchManager'}
+                        >
+                          <SelectTrigger className="w-full min-h-9 border-border/80 bg-background text-xs rounded-lg font-semibold">
+                            <SelectValue placeholder={getTranslation(lang, 'ui.salesInvoiceForm.selectWarehousePlaceholder')} />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                            {branchWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.branchWarehousesGroup')}</SelectLabel>
+                                {branchWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, '')}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                            {realWarehouses.length > 0 && (
+                              <SelectGroup>
+                                <SelectLabel>{getTranslation(lang, 'ui.salesInvoiceForm.realWarehousesGroup')}</SelectLabel>
+                                {realWarehouses.map((wh) => (
+                                  <SelectItem key={wh.id} value={wh.id}>
+                                    {formatSalesWarehouseLabel(wh, lang, getTranslation(lang, 'ui.salesInvoiceForm.realWarehousePrefix'))}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      )}
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-1">
-                    <Label className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5">
-                      <Building2 size={12} className="text-muted-foreground" />
-                      <span>{isAr ? 'المستودع المعتمد' : 'Default Warehouse'}</span>
-                    </Label>
-                    <div className="flex items-center gap-2 h-8 px-3 bg-muted/60 border border-border/60 rounded-lg text-xs font-medium text-foreground/80">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                      <span>{isAr ? 'المستودع الرئيسي (اعتماد تلقائي)' : 'Main Warehouse (Auto Assigned)'}</span>
-                    </div>
-                  </div>
-                )}
+                </div>
               </div>
             </div>
 
@@ -835,11 +1035,11 @@ export default function CreateInvoiceView({
                       </SelectTrigger>
                       <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl max-h-60">
                         {products.map((p) => {
-                          const effStock = getEffectiveProductStock(p, products, storedBundles, selectedWarehouseId);
+                          const effStock = resolveInvoiceAvailableStock(p);
                           return (
                             <SelectItem key={p.id} value={p.id}>
                               {p.isBundle ? `[${getTranslation(lang, 'bundles.bundleBadge')}] ` : ''}
-                              {isAr ? p.nameAr : (p.nameEn || p.nameAr)} — {formatMoney(p.sellingPrice)} ({isAr ? 'متاح:' : 'Avail:'} {effStock})
+                              {isAr ? p.nameAr : (p.nameEn || p.nameAr)} — {formatMoney(p.sellingPrice)} ({isAr ? 'متاح:' : 'Avail:'} {toLatinDigits(effStock)})
                             </SelectItem>
                           );
                         })}
@@ -855,10 +1055,11 @@ export default function CreateInvoiceView({
                     </Label>
                     <Input
                       id="barcodeInput"
+                      dir={barcodeQuery ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
                       value={barcodeQuery}
-                      onChange={(e) => handleBarcodeLookup(e.target.value)}
-                      placeholder={isAr ? 'امسح الباركود...' : 'Scan code...'}
-                      className="h-9 rounded-lg border border-border/80 bg-background text-xs font-mono"
+                      onChange={(e) => handleBarcodeLookup(toLatinDigits(e.target.value))}
+                      placeholder={getTranslation(lang, 'ui.salesInvoiceForm.barcodePlaceholder')}
+                      className="h-9 rounded-lg border border-border/80 bg-background text-xs font-sans text-start"
                     />
                   </div>
 
@@ -869,10 +1070,23 @@ export default function CreateInvoiceView({
                     </Label>
                     <Input
                       id="itemQty"
-                      type="number"
-                      min={1}
-                      value={itemQty}
-                      onChange={(e) => setItemQty(Math.max(1, parseInt(e.target.value) || 1))}
+                      type="text"
+                      inputMode="numeric"
+                      dir="ltr"
+                      value={itemQtyInput}
+                      onChange={(e) => {
+                        const western = e.target.value
+                          .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+                          .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0))
+                          .replace(/\D/g, '');
+                        setItemQtyInput(western);
+                      }}
+                      onBlur={() => {
+                        const parsed = parseInt(itemQtyInput, 10);
+                        if (!itemQtyInput || isNaN(parsed) || parsed < 1) {
+                          setItemQtyInput('1');
+                        }
+                      }}
                       className="h-9 text-center font-bold font-mono rounded-lg border border-border/80 bg-background text-xs"
                     />
                   </div>
@@ -1002,7 +1216,13 @@ export default function CreateInvoiceView({
                 </Label>
                 <Select
                   value={paymentMethod}
-                  onValueChange={(val) => setPaymentMethod(val as any)}
+                  onValueChange={(val) => {
+                    const next = val as typeof paymentMethod;
+                    setPaymentMethod(next);
+                    if (next === 'cod') {
+                      setIncludeDelivery(true);
+                    }
+                  }}
                 >
                   <SelectTrigger id="paymentMethodSelect" className="h-9 rounded-lg border border-border/80 bg-background text-xs font-medium">
                     <SelectValue placeholder={isAr ? 'اختر طريقة الدفع' : 'Select Payment Method'} />
@@ -1023,46 +1243,29 @@ export default function CreateInvoiceView({
                     <SelectItem value="installment">
                       {isAr ? 'بيع بالتقسيط (Installment Plan)' : 'Installment Plan'}
                     </SelectItem>
+                    <SelectItem value="cod">
+                      {isAr ? 'الدفع عند الاستلام (توصيل COD)' : 'Cash on Delivery (COD)'}
+                    </SelectItem>
                     {isIraqTenant && (
-                      <SelectItem value="electronic">
-                        {isAr ? 'دفع إلكتروني (زين كاش / كي كارد)' : 'E-Wallet (ZainCash / Qi)'}
+                      <SelectItem value="zain_cash">
+                        {getTranslation(lang, 'ui.invoiceTreasury.methodZainCash')}
+                      </SelectItem>
+                    )}
+                    {isIraqTenant && (
+                      <SelectItem value="qi_card">
+                        {getTranslation(lang, 'ui.invoiceTreasury.methodQiCard')}
                       </SelectItem>
                     )}
                   </SelectContent>
                 </Select>
               </div>
 
-              {/* Safe / Bank Account Selector for Paid Standard Sales Invoices */}
-              {paymentMethod !== 'credit' && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label htmlFor="treasuryAccountSelect" className="text-xs font-semibold text-foreground/80 flex items-center gap-1.5 m-0">
-                      <Wallet size={13} className="text-emerald-600" />
-                      <span>{getTranslation(lang, 'ui.invoiceTreasury.safeBankLabel')}</span>
-                    </Label>
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      {getTranslation(lang, 'ui.invoiceTreasury.independentBadge')}
-                    </span>
-                  </div>
-                  <Select
-                    value={selectedTreasuryAccountId}
-                    onValueChange={setSelectedTreasuryAccountId}
-                  >
-                    <SelectTrigger id="treasuryAccountSelect" className="h-9 rounded-lg border border-border/80 bg-background text-xs font-medium">
-                      <SelectValue placeholder={getTranslation(lang, 'ui.invoiceTreasury.selectTreasuryPlaceholder')} />
-                    </SelectTrigger>
-                    <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
-                      {treasuryAccounts.map((acc) => (
-                        <SelectItem key={acc.id} value={acc.id}>
-                          {isAr ? (acc.nameAr || acc.name) : (acc.nameEn || acc.name)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[10.5px] text-muted-foreground m-0">
-                    {getTranslation(lang, 'ui.invoiceTreasury.defaultMainSafeHint')}
-                  </p>
-                </div>
+              {/* The receiving account is the one linked to the method in the branch settings. */}
+              {paymentMethod !== 'credit' && paymentMethod !== 'cod' && (
+                <p className="flex items-start gap-1.5 text-[10.5px] text-muted-foreground m-0">
+                  <Wallet size={13} className="shrink-0 mt-px" />
+                  <span>{getTranslation(lang, 'ui.invoiceTreasury.branchAccountHint')}</span>
+                </p>
               )}
 
               {/* Installment Plan Configuration Box */}
@@ -1131,11 +1334,13 @@ export default function CreateInvoiceView({
                         {isAr ? 'هاتف الكفيل' : 'Guarantor Phone'}
                       </Label>
                       <Input
+                        type="tel"
+                        dir={guarantorPhone ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
                         inputMode="numeric"
                         value={guarantorPhone}
-                        onChange={(e) => setGuarantorPhone(e.target.value)}
+                        onChange={(e) => setGuarantorPhone(toLatinDigits(e.target.value))}
                         placeholder="07xxxxxxxxx"
-                        className="h-8 rounded-lg border-border/80 bg-background text-xs font-mono"
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs font-sans text-start"
                       />
                     </div>
                   </div>
@@ -1212,6 +1417,170 @@ export default function CreateInvoiceView({
                 )}
               </div>
 
+              {/* Delivery & COD Dispatch Toggle + Fields */}
+              <div className="p-3 rounded-xl border border-border/80 bg-muted/20 space-y-2.5">
+                <label className="flex items-center justify-between cursor-pointer select-none">
+                  <span className="flex items-center gap-2 text-xs font-bold text-foreground">
+                    <Truck size={14} className="text-primary" />
+                    <span>{getTranslation(lang, 'deliveryModule.attachDelivery')}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={includeDelivery || paymentMethod === 'cod'}
+                    disabled={paymentMethod === 'cod'}
+                    onChange={(e) => setIncludeDelivery(e.target.checked)}
+                    className="h-4 w-4 accent-primary cursor-pointer"
+                  />
+                </label>
+
+                {(includeDelivery || paymentMethod === 'cod') && (
+                  <div className="space-y-2.5 pt-2 border-t border-border/60">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryMode('INTERNAL_DRIVER')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          deliveryMode === 'INTERNAL_DRIVER'
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-background text-muted-foreground border-border/80'
+                        }`}
+                      >
+                        {getTranslation(lang, 'deliveryModule.internalDriver')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryMode('EXTERNAL_PROVIDER')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          deliveryMode === 'EXTERNAL_PROVIDER'
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-background text-muted-foreground border-border/80'
+                        }`}
+                      >
+                        {getTranslation(lang, 'deliveryModule.externalProvider')}
+                      </button>
+                    </div>
+
+                    {deliveryMode === 'INTERNAL_DRIVER' ? (
+                      <Select value={selectedDriverId || 'UNASSIGNED'} onValueChange={(v) => setSelectedDriverId(v === 'UNASSIGNED' ? '' : v)}>
+                        <SelectTrigger className="h-8 rounded-lg border border-border/80 bg-background text-xs">
+                          <SelectValue placeholder={getTranslation(lang, 'deliveryModule.selectDriver')} />
+                        </SelectTrigger>
+                        <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                          <SelectItem value="UNASSIGNED">{getTranslation(lang, 'deliveryModule.statuses.pending_preparation')}</SelectItem>
+                          {driversOptions.map((drv) => (
+                            <SelectItem key={drv.userId} value={drv.userId}>
+                              {drv.fullName}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Select
+                        value={selectedProviderId}
+                        onValueChange={(v) => {
+                          setSelectedProviderId(v);
+                          const matched = providersOptions.find((p) => p.id === v);
+                          if (matched) setDeliveryFeeInput(String(matched.defaultFee ?? 0));
+                        }}
+                      >
+                        <SelectTrigger className="h-8 rounded-lg border border-border/80 bg-background text-xs">
+                          <SelectValue placeholder={getTranslation(lang, 'deliveryModule.selectProvider')} />
+                        </SelectTrigger>
+                        <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                          {providersOptions.map((prov) => (
+                            <SelectItem key={prov.id} value={prov.id}>
+                              {prov.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        value={deliveryGovernorate}
+                        onChange={(e) => setDeliveryGovernorate(e.target.value)}
+                        placeholder={getTranslation(lang, 'deliveryModule.governorate')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                      <Input
+                        value={deliveryDistrict}
+                        onChange={(e) => setDeliveryDistrict(e.target.value)}
+                        placeholder={getTranslation(lang, 'deliveryModule.district')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                    </div>
+
+                    <Input
+                      value={deliveryAddress}
+                      onChange={(e) => setDeliveryAddress(e.target.value)}
+                      placeholder={getTranslation(lang, 'deliveryModule.address')}
+                      className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                    />
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        value={deliverySecondaryPhone}
+                        dir={deliverySecondaryPhone ? 'ltr' : (isAr ? 'rtl' : 'ltr')}
+                        onChange={(e) => setDeliverySecondaryPhone(toLatinDigits(e.target.value))}
+                        placeholder={getTranslation(lang, 'deliveryModule.secondaryPhone')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                      <Input
+                        value={deliveryLandmark}
+                        onChange={(e) => setDeliveryLandmark(e.target.value)}
+                        placeholder={getTranslation(lang, 'deliveryModule.nearestLandmark')}
+                        className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground">{getTranslation(lang, 'deliveryModule.deliveryFee')}</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          dir="ltr"
+                          value={deliveryFeeInput}
+                          onChange={(e) => setDeliveryFeeInput(toLatinDigits(e.target.value))}
+                          className="h-8 rounded-lg border-border/80 bg-background text-xs font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground">{getTranslation(lang, 'deliveryModule.feeBearer')}</Label>
+                        <Select value={deliveryFeeBearer} onValueChange={(v) => setDeliveryFeeBearer(v as DeliveryFeeBearer)}>
+                          <SelectTrigger className="h-8 rounded-lg border-border/80 bg-background text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover text-popover-foreground border-border shadow-xl">
+                            <SelectItem value="CUSTOMER">{getTranslation(lang, 'deliveryModule.feeBearers.CUSTOMER')}</SelectItem>
+                            <SelectItem value="FREE">{getTranslation(lang, 'deliveryModule.feeBearers.FREE')}</SelectItem>
+                            <SelectItem value="MERCHANT">{getTranslation(lang, 'deliveryModule.feeBearers.MERCHANT')}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <Input
+                      value={deliveryNotes}
+                      onChange={(e) => setDeliveryNotes(e.target.value)}
+                      placeholder={getTranslation(lang, 'deliveryModule.deliveryNotes')}
+                      className="h-8 rounded-lg border-border/80 bg-background text-xs"
+                    />
+
+                    <div className="flex items-center justify-between pt-1 text-[11px] font-bold">
+                      <span className="text-muted-foreground">{getTranslation(lang, 'deliveryModule.codAmount')}:</span>
+                      <span className="text-primary font-mono tabular-nums" dir="ltr">
+                        {formatMoney(
+                          (paymentMethod === 'cod' ? grandTotal : 0) +
+                            (deliveryFeeBearer === 'CUSTOMER' ? Math.max(0, Number(toLatinDigits(deliveryFeeInput || '0')) || 0) : 0)
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Grand Total Box - High Contrast, Clear & Focused */}
               <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-0.5">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
@@ -1221,12 +1590,16 @@ export default function CreateInvoiceView({
                       ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' 
                       : paymentMethod === 'installment'
                       ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                      : paymentMethod === 'cod'
+                      ? 'bg-purple-500/15 text-purple-600 dark:text-purple-400'
                       : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                   }`}>
                     {paymentMethod === 'credit' 
                       ? (isAr ? 'آجل' : 'Credit') 
                       : paymentMethod === 'installment'
                       ? (isAr ? 'أقساط مجدولة' : 'Installments')
+                      : paymentMethod === 'cod'
+                      ? 'COD'
                       : (isAr ? 'نقدي فوري' : 'Due Now')}
                   </span>
                 </div>
@@ -1239,11 +1612,15 @@ export default function CreateInvoiceView({
               <div className="pt-1 space-y-2">
                 <Button
                   type="submit"
-                  disabled={lineItems.length === 0 || !isShiftActive}
+                  disabled={lineItems.length === 0 || !isShiftActive || isSubmitting}
                   className="w-full h-11 text-xs font-bold bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 transition-all rounded-lg gap-2 disabled:opacity-40 cursor-pointer"
                 >
                   <CheckCircle2 size={16} />
-                  <span>{isAr ? 'إصدار وحفظ الفاتورة' : 'Issue Invoice'}</span>
+                  <span>
+                    {isSubmitting
+                      ? getTranslation(lang, 'ui.salesInvoiceForm.issuingBtn')
+                      : (isAr ? 'إصدار وحفظ الفاتورة' : 'Issue Invoice')}
+                  </span>
                 </Button>
 
                 <Button

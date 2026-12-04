@@ -1,12 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Search, Plus, Eye, EyeOff, X, Package, Layers, AlertTriangle, 
   AlertOctagon, DollarSign, CheckCircle2, LayoutGrid, List, MapPin, 
-  TrendingUp, Download, Printer, Copy, Check, ChevronDown, ChevronUp,
+  Download, Printer, Copy, Check, ChevronDown, ChevronUp,
   Edit3, History, ArrowLeftRight, ChevronLeft, ChevronRight, Filter,
   Tag, Shield, Lock, Unlock, Barcode as BarcodeIcon, Building2,
   ArrowUpDown, ArrowUp, ArrowDown, FolderTree, Trash2, Scale, Upload
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { TransactionDetail } from '../TransactionModal';
 import EditProductModal from '../modals/EditProductModal';
@@ -18,8 +18,15 @@ import BulkImportProductsModal from '../modals/BulkImportProductsModal';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../../lib/localeHelpers';
 import { useSettings } from '../../context/settings-context';
 import { usePermissions } from '../../hooks/usePermissions';
+import { getTenantAuthHeaders } from '../../lib/api-client';
+import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
-import { saveStoredProducts } from '../../services/storageService';
+import { formatLatinNumber, toLatinDigits } from '../../lib/formatters';
+import PageHero from '@/components/shared/PageHero';
+import { heroGhostButton, heroPill, heroPillActive, heroPrimaryButton } from '@/components/shared/page-hero-styles';
+import KpiCard from '@/components/dashboard/KpiCard';
+import { cn } from '@/lib/utils';
+import { saveStoredProducts, projectProductForWarehouse } from '../../services/storageService';
 import { ModalBackdropPortal } from '../ui/dialog';
 
 interface InventoryViewProps {
@@ -28,6 +35,7 @@ interface InventoryViewProps {
   lang: 'en' | 'ar';
   onOpenAddModal: (preselectedWarehouseId?: string) => void;
   onOpenProductDetails: (product: Product) => void;
+  onOpenSerialTracking?: (product: Product) => void;
   onOpenQuickTransfer?: (product: Product) => void;
   onUpdateProducts?: (products: Product[]) => void;
   transactions?: TransactionDetail[];
@@ -36,6 +44,7 @@ interface InventoryViewProps {
   selectedWarehouseId?: string;
   onSelectWarehouse?: (warehouseId: string) => void;
   onEditWarehouse?: (warehouseId: string) => void;
+  onOpenOpeningBalance?: () => void;
   warehouses?: Warehouse[];
 }
 
@@ -44,6 +53,7 @@ export default function InventoryView({
   lang, 
   onOpenAddModal, 
   onOpenProductDetails,
+  onOpenSerialTracking,
   onOpenQuickTransfer,
   onUpdateProducts,
   transactions = [],
@@ -52,11 +62,21 @@ export default function InventoryView({
   selectedWarehouseId = 'ALL',
   onSelectWarehouse,
   onEditWarehouse,
+  onOpenOpeningBalance,
   warehouses = []
 }: InventoryViewProps) {
   const isAr = lang === 'ar';
   const { formatMoney, currencySymbol } = useSettings();
-  const { hasPermission } = usePermissions();
+  const {
+    hasPermission,
+    canViewPrices,
+    canViewValuation,
+    canBulkImportCatalog,
+    canManageOpeningBalance,
+    isSuperAdmin,
+    role,
+    currentUser
+  } = usePermissions();
 
   const handleDeleteProduct = async (product: Product) => {
     if (!hasPermission('inventory.items.delete')) {
@@ -71,15 +91,17 @@ export default function InventoryView({
     if (!confirmed) return;
 
     try {
-      const token = localStorage.getItem('token') || localStorage.getItem('zilox_token');
-      await fetch(`/api/products/${product.id}`, {
+      const res = await fetch(`/api/products/${product.id}`, {
         method: 'DELETE',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
-        }
+        headers: getTenantAuthHeaders()
       });
+      if (!res.ok) {
+        toast.error(isAr ? 'فشل حذف المنتج من الخادم.' : 'Failed to delete product on server.');
+        return;
+      }
     } catch {
-      // offline resilience fallback
+      toast.error(isAr ? 'تعذّر الاتصال بالخادم.' : 'Network error.');
+      return;
     }
 
     const nextProducts = products.filter(item => item.id !== product.id);
@@ -90,8 +112,20 @@ export default function InventoryView({
   };
 
   // 1. Critical Financial Security: Hide Cost & Margin by default; permanently locked if not permitted
+  const isStorekeeperRole = role === 'Storekeeper';
+  const effectiveCanViewCostPrice = canViewCostPrice && hasPermission('inventory.cost_price.view');
+  const effectiveCanViewPrices = canViewPrices;
+  const effectiveCanViewValuation = canViewValuation;
   const [showCostMargin, setShowCostMargin] = useState<boolean>(false);
-  const effectiveShowCostMargin = canViewCostPrice ? showCostMargin : false;
+  const effectiveShowCostMargin = effectiveCanViewCostPrice ? showCostMargin : false;
+  const canAdjustStock = !isReadOnly && !isStorekeeperRole && hasPermission('inventory.stock.adjust') && hasPermission('inventory.stock.approve_adjustment');
+  const canManageCategories = !isReadOnly && !isStorekeeperRole && hasPermission('inventory.categories.manage');
+  const canExportCatalog =
+    !isReadOnly &&
+    !isStorekeeperRole &&
+    (isSuperAdmin || hasPermission('reports.inventory.view') || hasPermission('system.settings.manage'));
+  const showAllWarehousesPill =
+    warehouses.length > 1 && !(isStorekeeperRole && !currentUser?.allBranches);
 
 
   // 2. Search & Category Filter
@@ -120,24 +154,135 @@ export default function InventoryView({
 
   // 6. Row Action Modals State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [assignShelfProduct, setAssignShelfProduct] = useState<Product | null>(null);
+  const [assignShelfOptions, setAssignShelfOptions] = useState<Array<{ id: string; name: string; code?: string | null; zone?: string | null }>>([]);
+  const [selectedAssignShelfId, setSelectedAssignShelfId] = useState<string>('');
+  const [isLoadingShelves, setIsLoadingShelves] = useState<boolean>(false);
+  const [isSavingShelfAssign, setIsSavingShelfAssign] = useState<boolean>(false);
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<string>('');
 
+  const catTr = (key: string) => getTranslation(lang, `ui.inventoryCatalog.${key}`);
+
   // Active warehouse object for isolation banner and specs
+  const effectiveSelectedWarehouseId = useMemo(() => {
+    if (selectedWarehouseId && selectedWarehouseId !== 'ALL') return selectedWarehouseId;
+    if (!showAllWarehousesPill && warehouses.length > 0) return warehouses[0].id;
+    return 'ALL';
+  }, [selectedWarehouseId, showAllWarehousesPill, warehouses]);
+
   const activeWh = useMemo(() => {
-    if (!selectedWarehouseId || selectedWarehouseId === 'ALL') return null;
-    return warehouses.find(w => w.id === selectedWarehouseId) || null;
-  }, [warehouses, selectedWarehouseId]);
+    if (!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') return null;
+    return warehouses.find(w => w.id === effectiveSelectedWarehouseId) || null;
+  }, [warehouses, effectiveSelectedWarehouseId]);
+
+  useEffect(() => {
+    if (!assignShelfProduct) return;
+    let cancelled = false;
+    const targetWhId = assignShelfProduct.warehouseId || (effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : warehouses[0]?.id);
+    if (!targetWhId) {
+      setAssignShelfOptions([]);
+      setSelectedAssignShelfId('');
+      return;
+    }
+
+    const loadShelves = async () => {
+      setIsLoadingShelves(true);
+      try {
+        const res = await fetch(`/api/warehouses/${encodeURIComponent(targetWhId)}/shelves`, {
+          headers: getTenantAuthHeaders()
+        });
+        const body = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (!res.ok) {
+          toast.error(getTranslation(lang, `errors.ERR.INVENTORY.${body?.errorCode || 'ERR_UNKNOWN'}`, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')));
+          setAssignShelfOptions([]);
+          return;
+        }
+        const list = Array.isArray(body) ? body : (Array.isArray(body?.data) ? body.data : []);
+        const mapped = list
+          .filter((s: { id?: string; name?: string; code?: string | null; zone?: string | null }) => s && (s.name || s.code))
+          .map((s: { id: string; name: string; code?: string | null; zone?: string | null }) => ({
+            id: String(s.id),
+            name: String(s.name || s.code || ''),
+            code: s.code ? String(s.code) : null,
+            zone: s.zone ? String(s.zone) : null
+          }));
+        setAssignShelfOptions(mapped);
+        const curShelf = (assignShelfProduct.shelf || '').trim().toLowerCase();
+        const currentMatch = mapped.find((s: { id: string; name: string; code?: string | null }) =>
+          (s.code && s.code.trim().toLowerCase() === curShelf) || s.name.trim().toLowerCase() === curShelf
+        );
+        setSelectedAssignShelfId(currentMatch?.id || mapped[0]?.id || '');
+      } catch {
+        if (!cancelled) {
+          toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+          setAssignShelfOptions([]);
+        }
+      } finally {
+        if (!cancelled) setIsLoadingShelves(false);
+      }
+    };
+
+    void loadShelves();
+    return () => {
+      cancelled = true;
+    };
+  }, [assignShelfProduct, effectiveSelectedWarehouseId, warehouses, lang]);
+
+  const handleConfirmAssignShelf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignShelfProduct || !selectedAssignShelfId || isSavingShelfAssign) return;
+    const targetWhId = assignShelfProduct.warehouseId || (effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : warehouses[0]?.id);
+    if (!targetWhId) return;
+
+    setIsSavingShelfAssign(true);
+    try {
+      const res = await fetch(
+        `/api/warehouses/${encodeURIComponent(targetWhId)}/shelves/${encodeURIComponent(selectedAssignShelfId)}/assign-items`,
+        {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({ productIds: [assignShelfProduct.id] })
+        }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(getTranslation(lang, `errors.ERR.INVENTORY.${body?.errorCode || 'ERR_SHELF_ASSIGN_FAILED'}`, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN')));
+        return;
+      }
+
+      const chosen = assignShelfOptions.find(s => s.id === selectedAssignShelfId);
+      const nextShelfCode = (chosen?.code || chosen?.name || assignShelfProduct.shelf || '').trim();
+      if (onUpdateProducts && nextShelfCode) {
+        const updatedList = products.map(item =>
+          item.id === assignShelfProduct.id ? { ...item, shelf: nextShelfCode } : item
+        );
+        saveStoredProducts(updatedList);
+        onUpdateProducts(updatedList);
+      }
+      toast.success(catTr('assignShelfSuccess').replace('{shelf}', nextShelfCode || '—'));
+      setAssignShelfProduct(null);
+      window.dispatchEvent(new CustomEvent('zilox_shelves_updated'));
+      window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+    } finally {
+      setIsSavingShelfAssign(false);
+    }
+  };
 
   // Products strictly isolated to physical items (exclude virtual Bundles so users never adjust physical shelf stock for a bundle)
   const physicalProducts = useMemo(() => products.filter(p => !p.isBundle), [products]);
 
   const baseProducts = useMemo(() => {
-    if (!selectedWarehouseId || selectedWarehouseId === 'ALL') return physicalProducts;
-    return physicalProducts.filter(p => p.warehouseId === selectedWarehouseId);
-  }, [physicalProducts, selectedWarehouseId]);
+    if (!effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL') return physicalProducts;
+    return physicalProducts
+      .map(p => projectProductForWarehouse(p, effectiveSelectedWarehouseId, activeWh))
+      .filter((p): p is Product => p !== null);
+  }, [physicalProducts, effectiveSelectedWarehouseId, activeWh]);
 
   const categories = useMemo(() => {
     const rawCats = Array.from(new Set(baseProducts.map(p => p.category)));
@@ -157,6 +302,23 @@ export default function InventoryView({
 
   // Multi-Warehouse real allocation lookup
   const getWarehouseBreakdown = (p: Product) => {
+    if (Array.isArray(p.warehouseStocks) && p.warehouseStocks.length > 0) {
+      const totalMatchingStock = p.warehouseStocks.reduce((sum, ws) => sum + Math.max(0, Number(ws.quantity) || 0), 0);
+      return p.warehouseStocks.map(ws => {
+        const wh = warehouses.find(w => w.id === ws.warehouseId);
+        const whName = ws.warehouseName || wh?.nameAr || ws.warehouseId;
+        const qty = Math.max(0, Number(ws.quantity) || 0);
+        const pct = totalMatchingStock > 0 ? Math.round((qty / totalMatchingStock) * 100) : 0;
+        return {
+          id: ws.warehouseId,
+          name: whName,
+          shelf: ws.shelfLocation || '—',
+          stock: qty,
+          percent: pct
+        };
+      });
+    }
+
     const matchingProducts = products.filter(item => item.sku === p.sku || item.id === p.id);
     const totalMatchingStock = matchingProducts.reduce((sum, item) => sum + item.currentStock, 0);
 
@@ -206,22 +368,23 @@ export default function InventoryView({
 
   // Sorted list
   const sorted = useMemo(() => {
+    const activeSortKey = !effectiveCanViewPrices && sortKey === 'price' ? 'name' : sortKey;
     return [...filtered].sort((a, b) => {
       let result = 0;
-      if (sortKey === 'name') {
+      if (activeSortKey === 'name') {
         const nameA = a.nameAr;
         const nameB = b.nameAr;
         result = nameA.localeCompare(nameB, 'ar');
-      } else if (sortKey === 'stock') {
+      } else if (activeSortKey === 'stock') {
         result = a.currentStock - b.currentStock;
-      } else if (sortKey === 'price') {
+      } else if (activeSortKey === 'price') {
         result = a.sellingPrice - b.sellingPrice;
-      } else if (sortKey === 'category') {
+      } else if (activeSortKey === 'category') {
         result = a.category.localeCompare(b.category);
       }
       return sortDirection === 'asc' ? result : -result;
     });
-  }, [filtered, sortKey, sortDirection, isAr]);
+  }, [filtered, sortKey, sortDirection, effectiveCanViewPrices]);
 
   // Paginated list
   const totalPages = Math.ceil(sorted.length / pageSize) || 1;
@@ -258,6 +421,7 @@ export default function InventoryView({
 
   // Export to Excel / CSV
   const handleExportExcel = () => {
+    if (!canExportCatalog) return;
     const targetProducts = selectedIds.length > 0 
       ? products.filter(p => selectedIds.includes(p.id)) 
       : sorted;
@@ -333,17 +497,17 @@ export default function InventoryView({
         </style>
       </head>
       <body>
-        <div class="brand">LOGISTOCK ERP • WAREHOUSE</div>
+        <div class="brand">ZILOX ERP • WAREHOUSE</div>
         <div class="title" dir="auto">${p.nameAr}</div>
-        <div class="sku">SKU: <strong>${p.sku}</strong> | REF: ${p.shelf}</div>
+        <div class="sku" dir="ltr">SKU: <strong>${toLatinDigits(p.sku || '')}</strong> | REF: ${toLatinDigits(p.shelf || '')}</div>
         <div class="barcode-wrap">
           <svg viewBox="0 0 100 28" width="80%" height="38" preserveAspectRatio="none">
             <rect width="100%" height="100%" fill="#fff"/>
             <path d="M4 0h2v28H4z M8 0h3v28H8z M13 0h1v28h-1z M16 0h4v28h-4z M22 0h2v28h-2z M26 0h1v28h-1z M29 0h3v28h-3z M34 0h2v28h-2z M38 0h4v28h-4z M44 0h1v28h-1z M47 0h3v28h-3z M52 0h2v28h-2z M56 0h4v28h-4z M62 0h1v28h-1z M65 0h2v28h-2z M69 0h3v28h-3z M74 0h2v28h-2z M78 0h4v28h-4z M84 0h1v28h-1z M87 0h3v28h-3z M92 0h2v28h-2z M96 0h2v28h-2z" fill="#000"/>
           </svg>
         </div>
-        <div class="barcode-num">${p.barcode}</div>
-        <div class="loc">LOC: ${p.warehouseName} [${p.shelf}]</div>
+        <div class="barcode-num" dir="ltr">${toLatinDigits(p.barcode?.trim() || p.sku || '')}</div>
+        <div class="loc">LOC: ${p.warehouseName} [${toLatinDigits(p.shelf || '')}]</div>
       </body>
       </html>
     `);
@@ -410,17 +574,9 @@ export default function InventoryView({
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     if (uuidRegex.test(updatedProduct.id)) {
       try {
-        const token =
-          localStorage.getItem('zilox_auth_token') ||
-          localStorage.getItem('logistock_erp_jwt_token') ||
-          localStorage.getItem('token') ||
-          localStorage.getItem('zilox_token');
-        await fetch(`/api/products/${updatedProduct.id}`, {
+        const res = await fetch(`/api/products/${updatedProduct.id}`, {
           method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
+          headers: getTenantAuthHeaders(),
           body: JSON.stringify({
             id: updatedProduct.id,
             name: updatedProduct.nameAr || updatedProduct.nameEn,
@@ -437,8 +593,13 @@ export default function InventoryView({
             isActive: true,
           }),
         });
+        if (!res.ok) {
+          toast.error(isAr ? 'فشل تحديث بيانات المنتج على الخادم.' : 'Failed to update product on server.');
+          return;
+        }
       } catch {
-        // offline resilience
+        toast.error(isAr ? 'تعذّر الاتصال بالخادم.' : 'Network error.');
+        return;
       }
     }
   };
@@ -452,82 +613,177 @@ export default function InventoryView({
 
   return (
     <div className="view-content-wrapper fade-in" dir={isAr ? 'rtl' : 'ltr'}>
-      {/* 1. Top Header Bar: Clean Corporate Card */}
-      <div className="view-header-bar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div style={{
-            width: '42px',
-            height: '42px',
-            borderRadius: '10px',
-            background: 'var(--primary-light)',
-            color: 'var(--primary)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0
-          }}>
-            <Package size={22} />
-          </div>
-          <div>
-            <h2 className="view-title">
-              {isAr ? 'دليل البضائع والمخزون' : 'Inventory & Items Catalog'}
-            </h2>
-            <p className="view-subtitle">
-              {isAr ? 'كتالوج الأصناف والأسعار، تتبع الأرصدة، وعزل المخزون حسب كل مستودع وفرع' : 'Central catalog for SKUs, pricing, safety stock, and strict per-warehouse inventory isolation'}
-            </p>
-          </div>
-        </div>
-
-        <div className="view-header-actions">
-          {!isReadOnly && hasPermission('inventory.items.create') && (
-            <>
-              <button 
-                type="button" 
-                className="btn-add-primary" 
-                onClick={() => onOpenAddModal(selectedWarehouseId !== 'ALL' ? selectedWarehouseId : undefined)}
+      {/* 1. Page header (title, actions, warehouse scope), then the stock figures */}
+      <PageHero
+        className="mb-5"
+        icon={Package}
+        title={isAr ? 'دليل البضائع والمخزون' : 'Inventory & Items Catalog'}
+        subtitle={(isStorekeeperRole || !effectiveCanViewPrices)
+          ? catTr('storekeeperSubtitle')
+          : (isAr ? 'كتالوج الأصناف والأسعار، تتبع الأرصدة، وعزل المخزون حسب كل مستودع وفرع' : 'Central catalog for SKUs, pricing, safety stock, and strict per-warehouse inventory isolation')}
+        actions={
+          <>
+            {!isReadOnly && !isStorekeeperRole && hasPermission('inventory.items.create') && (
+              <button
+                type="button"
+                className={heroPrimaryButton}
+                onClick={() => onOpenAddModal(effectiveSelectedWarehouseId !== 'ALL' ? effectiveSelectedWarehouseId : undefined)}
                 title={activeWh ? (isAr ? `إضافة بضاعة مباشرة إلى ${activeWh.nameAr}` : `Add item directly to ${activeWh.nameAr}`) : undefined}
               >
                 <Plus size={15} />
                 <span>{activeWh ? (isAr ? `إضافة بضاعة لـ ${activeWh.nameAr}` : `Add to ${activeWh.nameEn || activeWh.nameAr}`) : (isAr ? 'إضافة صنف جديد' : 'New Item')}</span>
               </button>
+            )}
+            {!isReadOnly && !isStorekeeperRole && canBulkImportCatalog && (
               <button
                 type="button"
-                className="btn-secondary-flat"
+                className={heroGhostButton}
                 onClick={() => setIsBulkImportOpen(true)}
                 title={getTranslation(lang, 'bulkImport.buttonLabel')}
               >
                 <Upload size={15} />
                 <span>{getTranslation(lang, 'bulkImport.buttonLabel')}</span>
               </button>
-            </>
-          )}
-          <button type="button" className="btn-secondary-flat" onClick={handleExportPdf} title={isAr ? 'طباعة وحفظ كتقرير' : 'Print / Export PDF'}>
+            )}
+            {!isReadOnly && !isStorekeeperRole && canManageOpeningBalance && onOpenOpeningBalance && (
+              <button
+                type="button"
+                className={heroGhostButton}
+                onClick={onOpenOpeningBalance}
+                title={getTranslation(lang, 'openingBalance.buttonLabel')}
+              >
+                <Layers size={15} />
+                <span>{getTranslation(lang, 'openingBalance.buttonLabel')}</span>
+              </button>
+            )}
+            <button type="button" className={heroGhostButton} onClick={handleExportPdf} title={isAr ? 'طباعة وحفظ كتقرير' : 'Print / Export PDF'}>
+              <Printer size={15} />
+              <span>{isAr ? 'طباعة التقرير' : 'Export PDF'}</span>
+            </button>
+            {canExportCatalog && (
+              <button type="button" className={heroGhostButton} onClick={handleExportExcel} title={isAr ? 'تصدير كامل بيانات الأصناف لملف إكسل' : 'Export catalog to Excel'}>
+                <Download size={15} />
+                <span>{isAr ? 'تصدير إكسل' : 'Export Excel'}</span>
+              </button>
+            )}
+          </>
+        }
+      >
+        {/* Warehouse scope: every figure and row below follows this selection */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-muted-foreground">
+            <Building2 size={14} />
+            <span>{isAr ? 'عزل المخزون حسب المستودع:' : 'Filter by Warehouse:'}</span>
+            {activeWh && effectiveSelectedWarehouseId !== 'ALL' && (
+              <>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-700 ring-1 ring-inset ring-emerald-500/25 dark:text-emerald-300">
+                  <CheckCircle2 size={12} />
+                  <span dir="auto">{isAr ? `مستودع نشط: [${activeWh.nameAr}]` : `Active: [${activeWh.nameAr}]`}</span>
+                </span>
+                {onEditWarehouse && !isStorekeeperRole && hasPermission('warehouses.manage') && (
+                  <button
+                    type="button"
+                    onClick={() => onEditWarehouse(activeWh.id)}
+                    className={cn(heroGhostButton, 'h-7 px-2.5 text-[11px]')}
+                    title={isAr ? `تعديل مواصفات وبيانات مستودع ${activeWh.nameAr}` : `Edit ${activeWh.nameAr}`}
+                  >
+                    <Edit3 size={12} />
+                    <span>{isAr ? 'تعديل هذا المستودع' : 'Edit Hub'}</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
 
-            <Printer size={15} />
-            <span>{isAr ? 'طباعة التقرير' : 'Export PDF'}</span>
-          </button>
-          <button type="button" className="btn-secondary-flat" onClick={handleExportExcel} title={isAr ? 'تصدير كامل بيانات الأصناف لملف إكسل' : 'Export catalog to Excel'}>
-            <Download size={15} />
-            <span>{isAr ? 'تصدير إكسل' : 'Export Excel'}</span>
-          </button>
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {showAllWarehousesPill && (() => {
+              const isActive = !effectiveSelectedWarehouseId || effectiveSelectedWarehouseId === 'ALL';
+              return (
+                <button
+                  type="button"
+                  aria-pressed={isActive}
+                  className={cn(heroPill, isActive && heroPillActive)}
+                  onClick={() => onSelectWarehouse && onSelectWarehouse('ALL')}
+                >
+                  <span>{isAr ? 'كافة المستودعات' : 'All Warehouses'}</span>
+                  <span className={cn('rounded-full px-1.5 text-[10px] font-bold tabular-nums', isActive ? 'bg-primary/15 text-primary dark:text-indigo-200' : 'bg-muted text-muted-foreground')}>
+                    {formatLatinNumber(products.length)}
+                  </span>
+                </button>
+              );
+            })()}
+            {warehouses.map(w => {
+              const isSelected = effectiveSelectedWarehouseId === w.id;
+              const hubCount = physicalProducts.filter(p => projectProductForWarehouse(p, w.id, w) !== null).length;
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={cn(heroPill, isSelected && heroPillActive)}
+                  onClick={() => onSelectWarehouse && onSelectWarehouse(w.id)}
+                >
+                  <span dir="auto">{w.nameAr}</span>
+                  <span className={cn('rounded-full px-1.5 text-[10px] font-bold tabular-nums', isSelected ? 'bg-primary/15 text-primary dark:text-indigo-200' : 'bg-muted text-muted-foreground')}>
+                    {formatLatinNumber(hubCount)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
+      </PageHero>
+
+      <div className={cn('mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2', effectiveCanViewValuation ? 'xl:grid-cols-4' : 'xl:grid-cols-3')}>
+        <KpiCard
+          variant="lead"
+          icon={Package}
+          tone="primary"
+          label={isAr ? 'إجمالي الأصناف والوحدات' : 'Isolated SKUs'}
+          value={formatLatinNumber(baseProducts.length)}
+          unit={isAr ? 'صنف' : 'SKUs'}
+          footer={<span><bdi dir="ltr">{formatLatinNumber(totalUnits)}</bdi> {isAr ? 'وحدة مسجلة بالمخزن' : 'units in stock'}</span>}
+        />
+
+        {effectiveCanViewValuation && (
+          <KpiCard
+            icon={DollarSign}
+            tone="emerald"
+            label={isAr ? 'إجمالي تقييم المخزون' : 'Inventory Valuation'}
+            value={formatMoney(totalValuation)}
+            footer={effectiveShowCostMargin ? (isAr ? 'تقييم بسعر التكلفة' : 'At Cost Price') : (isAr ? 'مُقدّر بسعر البيع المعتمد' : 'At Retail Value')}
+          />
+        )}
+
+        <KpiCard
+          icon={AlertTriangle}
+          tone="amber"
+          label={isAr ? 'أصناف قرب النفاد' : 'Low Stock Warning'}
+          value={formatLatinNumber(lowStockCount)}
+          unit={isAr ? 'أصناف' : 'items'}
+          valueClassName={lowStockCount > 0 ? 'text-amber-600 dark:text-amber-400' : undefined}
+          selected={statusFilter === 'LOW'}
+          onClick={() => setStatusFilter(statusFilter === 'LOW' ? 'ALL' : 'LOW')}
+          footer={isAr ? 'تحت حد الأمان المطلوب' : 'Below safety limit'}
+        />
+
+        <KpiCard
+          icon={AlertOctagon}
+          tone="rose"
+          label={isAr ? 'أصناف نافدة الرصيد' : 'Out of Stock'}
+          value={formatLatinNumber(outOfStockCount)}
+          unit={isAr ? 'صنف' : 'items'}
+          valueClassName={outOfStockCount > 0 ? 'text-rose-600 dark:text-rose-400' : undefined}
+          selected={statusFilter === 'OUT'}
+          onClick={() => setStatusFilter(statusFilter === 'OUT' ? 'ALL' : 'OUT')}
+          footer={isAr ? 'الرصيد صفر - بحاجة لتوريد' : 'Needs restock'}
+        />
       </div>
 
       {/* RBAC Mode Notice for Cashiers */}
       {isReadOnly && (
-        <div style={{
-          background: 'var(--primary-light)',
-          border: '1px solid var(--primary-border)',
-          borderRadius: '10px',
-          padding: '10px 16px',
-          margin: '0 0 16px 0',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          fontSize: '12px',
-          color: 'var(--primary)'
-        }}>
-          <Tag size={16} />
+        <div className="mb-4 flex items-center gap-2.5 rounded-2xl border border-primary/20 bg-primary/10 px-4 py-3 text-xs font-semibold text-primary dark:text-indigo-300">
+          <Tag size={16} className="shrink-0" />
           <span>
             {isAr
               ? 'وضع الكاشير وموظف البيع: صلاحية بحث وعرض فقط للتأكد من التوفر وسعر البيع — تم حجب أسعار التكلفة وأوامر التعديل لحماية السرية التجارية.'
@@ -535,153 +791,6 @@ export default function InventoryView({
           </span>
         </div>
       )}
-
-      {/* Multi-Warehouse Stock Isolation Selector Bar (Sleek Compact Enterprise) */}
-      <div className="wh-isolation-selector-panel">
-        <div className="wh-isolation-title-group">
-          <div className="wh-isolation-icon-box">
-            <Building2 size={16} />
-          </div>
-          <span className="wh-isolation-title">
-            {isAr ? 'عزل المخزون حسب المستودع:' : 'Filter by Warehouse:'}
-          </span>
-          {activeWh && selectedWarehouseId !== 'ALL' && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-              <span className="wh-isolation-active-badge">
-                <CheckCircle2 size={12} />
-                <span dir="auto">{isAr ? `مستودع نشط: [${activeWh.nameAr}]` : `Active: [${activeWh.nameAr}]`}</span>
-              </span>
-              {onEditWarehouse && (
-                <button
-                  type="button"
-                  onClick={() => onEditWarehouse(activeWh.id)}
-                  style={{
-                    background: 'var(--card)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '6px',
-                    padding: '3px 9px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    color: 'var(--primary)',
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
-                  }}
-                  title={isAr ? `تعديل مواصفات وبيانات مستودع ${activeWh.nameAr}` : `Edit ${activeWh.nameAr}`}
-                >
-                  <Edit3 size={12} />
-                  <span>{isAr ? 'تعديل هذا المستودع' : 'Edit Hub'}</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Warehouse Quick Pills Switcher */}
-        <div className="wh-pills-container">
-          {/* ALL Warehouses Pill */}
-          <button
-            type="button"
-            className={`wh-pill-btn ${(!selectedWarehouseId || selectedWarehouseId === 'ALL') ? 'active' : ''}`}
-            onClick={() => onSelectWarehouse && onSelectWarehouse('ALL')}
-          >
-            <span>{isAr ? 'كافة المستودعات' : 'All Warehouses'}</span>
-            <span className="wh-pill-badge">{products.length}</span>
-          </button>
-
-          {/* Each individual warehouse */}
-          {warehouses.map(w => {
-            const isSelected = selectedWarehouseId === w.id;
-            const hubCount = products.filter(p => p.warehouseId === w.id).length;
-
-            return (
-              <button
-                key={w.id}
-                type="button"
-                className={`wh-pill-btn ${isSelected ? 'active' : ''}`}
-                onClick={() => onSelectWarehouse && onSelectWarehouse(w.id)}
-              >
-                <span dir="auto">{w.nameAr}</span>
-                <span className="wh-pill-badge">{hubCount}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Top KPI Metrics Row (Balanced CSS Grid with Clean Soft Icon Boxes) */}
-      <div className="inventory-kpi-row">
-        <div className="inv-kpi-card">
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label">{isAr ? 'إجمالي الأصناف والوحدات' : 'Isolated SKUs'}</span>
-            <div className="inv-kpi-val-row">
-              <span className="inv-kpi-val"><bdi dir="ltr">{baseProducts.length}</bdi></span>
-              <span className="inv-kpi-unit">{isAr ? 'صنف' : 'SKUs'}</span>
-            </div>
-            <span className="inv-kpi-sub">
-              (<bdi dir="ltr">{totalUnits.toLocaleString()}</bdi> {isAr ? 'وحدة مسجلة بالمخزن' : 'units in stock'})
-            </span>
-          </div>
-          <div className="inv-kpi-icon-box cyan">
-            <Package size={22} />
-          </div>
-        </div>
-
-        <div className="inv-kpi-card">
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label">{isAr ? 'إجمالي تقييم المخزون' : 'Inventory Valuation'}</span>
-            <div className="inv-kpi-val-row">
-              <span className="inv-kpi-val text-emerald">
-                <bdi dir="ltr">{formatMoney(totalValuation, true)}</bdi>
-              </span>
-            </div>
-            <span className="inv-kpi-sub">
-              {effectiveShowCostMargin ? (isAr ? 'تقييم بسعر التكلفة' : 'At Cost Price') : (isAr ? 'مُقدّر بسعر البيع المعتمد' : 'At Retail Value')}
-            </span>
-          </div>
-          <div className="inv-kpi-icon-box emerald">
-            <DollarSign size={22} />
-          </div>
-        </div>
-
-        <div 
-          className={`inv-kpi-card clickable ${statusFilter === 'LOW' ? 'active-filter-low' : ''}`} 
-          onClick={() => setStatusFilter(statusFilter === 'LOW' ? 'ALL' : 'LOW')} 
-          title={isAr ? 'تصفية الأصناف قرب النفاد' : 'Filter low stock items'}
-        >
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label">{isAr ? 'أصناف قرب النفاد' : 'Low Stock Warning'}</span>
-            <div className="inv-kpi-val-row">
-              <span className="inv-kpi-val text-amber"><bdi dir="ltr">{lowStockCount}</bdi></span>
-              <span className="inv-kpi-unit text-amber">{isAr ? 'أصناف' : 'items'}</span>
-            </div>
-            <span className="inv-kpi-sub">{isAr ? 'تحت حد الأمان المطلوب' : 'Below safety limit'}</span>
-          </div>
-          <div className="inv-kpi-icon-box amber">
-            <AlertTriangle size={22} />
-          </div>
-        </div>
-
-        <div 
-          className={`inv-kpi-card clickable ${statusFilter === 'OUT' ? 'active-filter-out' : ''}`} 
-          onClick={() => setStatusFilter(statusFilter === 'OUT' ? 'ALL' : 'OUT')} 
-          title={isAr ? 'تصفية الأصناف نافدة الرصيد' : 'Filter out of stock items'}
-        >
-          <div className="inv-kpi-data">
-            <span className="inv-kpi-label">{isAr ? 'أصناف نافدة الرصيد' : 'Out of Stock'}</span>
-            <div className="inv-kpi-val-row">
-              <span className="inv-kpi-val text-red"><bdi dir="ltr">{outOfStockCount}</bdi></span>
-              <span className="inv-kpi-unit text-red">{isAr ? 'صنف' : 'items'}</span>
-            </div>
-            <span className="inv-kpi-sub">{isAr ? 'الرصيد صفر - بحاجة لتوريد' : 'Needs restock'}</span>
-          </div>
-          <div className="inv-kpi-icon-box red">
-            <AlertOctagon size={22} />
-          </div>
-        </div>
-      </div>
 
       {/* 2. Modern Filter & Search Panel with Searchable Category Dropdown */}
       <div className="inventory-filter-panel">
@@ -768,7 +877,8 @@ export default function InventoryView({
                       </div>
                     );
                   })}
-                <div 
+                {canManageCategories && (
+                <div
                   className="category-dropdown-manage-action"
                   onClick={() => {
                     setIsCatDropdownOpen(false);
@@ -792,11 +902,13 @@ export default function InventoryView({
                   <FolderTree size={14} />
                   <span>{isAr ? 'إدارة وتعديل أسماء التصنيفات' : 'Manage & Rename Categories'}</span>
                 </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Manage Categories Trigger Button */}
+          {/* Manage Categories Trigger Button (Hidden unless CategoriesManage) */}
+          {canManageCategories && (
           <button
             type="button"
             className="category-manage-btn"
@@ -821,6 +933,7 @@ export default function InventoryView({
             <FolderTree size={15} />
             <span>{isAr ? 'تعديل التصنيفات' : 'Categories'}</span>
           </button>
+          )}
 
           {/* Quick Status Filter Tabs (Modern Pill Chips) */}
           <div className="inventory-status-chips">
@@ -904,22 +1017,26 @@ export default function InventoryView({
               <BarcodeIcon size={14} />
               <span>{isAr ? 'طباعة باركودات دفعة واحدة' : 'Batch Print Labels'}</span>
             </button>
-            <button 
-              type="button" 
-              className="btn-bulk-action"
-              onClick={handleExportExcel}
-            >
-              <Download size={14} />
-              <span>{isAr ? 'تصدير المحدد' : 'Export Selected'}</span>
-            </button>
-            <button 
-              type="button" 
-              className="btn-bulk-action"
-              onClick={() => setIsBulkCatModalOpen(true)}
-            >
-              <Tag size={14} />
-              <span>{isAr ? 'تغيير التصنيف للمحدد' : 'Bulk Category Change'}</span>
-            </button>
+            {canExportCatalog && (
+              <button
+                type="button"
+                className="btn-bulk-action"
+                onClick={handleExportExcel}
+              >
+                <Download size={14} />
+                <span>{isAr ? 'تصدير المحدد' : 'Export Selected'}</span>
+              </button>
+            )}
+            {canManageCategories && (
+              <button
+                type="button"
+                className="btn-bulk-action"
+                onClick={() => setIsBulkCatModalOpen(true)}
+              >
+                <Tag size={14} />
+                <span>{isAr ? 'تغيير التصنيف للمحدد' : 'Bulk Category Change'}</span>
+              </button>
+            )}
             <button 
               type="button" 
               className="btn-bulk-action"
@@ -975,7 +1092,8 @@ export default function InventoryView({
                   <th className="th-location">
                     <span>{isAr ? 'المستودع وتوزيع الأرفف' : 'Warehouse & Multi-Hub Shelf'}</span>
                   </th>
-                  {/* Financial Security Column with Eye Toggle */}
+                  {/* Financial Security Column with Eye Toggle (Hidden when lacking PricesView permission) */}
+                  {effectiveCanViewPrices && (
                   <th className="th-price">
                     <div className="th-price-header-flex">
                       <span className="th-sortable" onClick={() => handleSort('price')}>
@@ -1012,6 +1130,7 @@ export default function InventoryView({
                       )}
                     </div>
                   </th>
+                  )}
                   <th className="th-stock th-sortable" onClick={() => handleSort('stock')}>
                     <span className="th-sort-flex">
                       <span>{isAr ? 'الرصيد والحالة' : 'Stock & Status'}</span>
@@ -1032,7 +1151,7 @@ export default function InventoryView({
               <tbody>
                 {paginated.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="empty-table-cell">
+                    <td colSpan={effectiveCanViewPrices ? 7 : 6} className="empty-table-cell">
                       <Package size={36} className="text-muted" />
                       <h4>{isAr ? 'لا توجد أصناف تطابق معايير البحث الحالية' : 'No products match current search criteria'}</h4>
                       <p>{isAr ? 'جرّب تعديل كلمات البحث أو اختيار تصنيف آخر' : 'Try adjusting your search terms or clearing the filter'}</p>
@@ -1074,9 +1193,9 @@ export default function InventoryView({
                               </div>
                               <div className="inv-identifiers-row" style={{ marginTop: '4px', display: 'flex', gap: '6px' }}>
                                 {/* Clean Monospace SKU with Copy */}
-                                <div className="sku-mono-box" dir="ltr" title={isAr ? 'رمز الصنف (SKU)' : 'SKU Code'}>
+                                <div className="sku-mono-box tabular-nums" dir="ltr" title={isAr ? 'رمز الصنف (SKU)' : 'SKU Code'}>
                                   <span style={{ fontSize: '0.68rem', fontWeight: 700, opacity: 0.7, marginRight: '3px' }}>SKU:</span>
-                                  <span>{p.sku}</span>
+                                  <span>{toLatinDigits(p.sku || '')}</span>
                                   <button 
                                     type="button" 
                                     className="btn-copy-sku" 
@@ -1087,19 +1206,27 @@ export default function InventoryView({
                                   </button>
                                 </div>
 
-                                {/* Clean Monospace Barcode with Copy */}
-                                <div className="barcode-mono-box" dir="ltr" title={isAr ? 'الباركود الدولي' : 'Barcode'}>
-                                  <span style={{ fontSize: '0.68rem', fontWeight: 700, opacity: 0.7, marginRight: '3px' }}>{isAr ? 'باركود:' : 'BAR:'}</span>
-                                  <span>{p.barcode}</span>
-                                  <button 
-                                    type="button" 
-                                    className="btn-copy-sku" 
-                                    onClick={(e) => handleCopyCode(p.barcode, e)}
-                                    title={isAr ? 'نسخ رقم الباركود' : 'Copy Barcode'}
-                                  >
-                                    {copiedCode === p.barcode ? <Check size={11} color="#10b981" /> : <Copy size={11} />}
-                                  </button>
-                                </div>
+                                {/* Optional Factory Barcode with Copy */}
+                                {Boolean(p.barcode?.trim()) && (
+                                  <div className="barcode-mono-box tabular-nums" dir="ltr" title={isAr ? 'الباركود المصنعي' : 'Factory Barcode'}>
+                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, opacity: 0.7, marginRight: '3px' }}>{isAr ? 'باركود:' : 'BAR:'}</span>
+                                    <span>{toLatinDigits(p.barcode)}</span>
+                                    <button 
+                                      type="button" 
+                                      className="btn-copy-sku" 
+                                      onClick={(e) => handleCopyCode(p.barcode, e)}
+                                      title={isAr ? 'نسخ رقم الباركود' : 'Copy Barcode'}
+                                    >
+                                      {copiedCode === p.barcode ? <Check size={11} color="#10b981" /> : <Copy size={11} />}
+                                    </button>
+                                  </div>
+                                )}
+                                {Number(p.warrantyMonths) > 0 && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[10px] font-semibold tabular-nums">
+                                    <Shield size={10} />
+                                    <span>{getTranslation(lang, 'serialTracking.warrantyBadge').replace('{months}', String(p.warrantyMonths))}</span>
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1119,7 +1246,7 @@ export default function InventoryView({
                                 </strong>
                               </div>
                               <span className="inv-shelf-chip">
-                                <span className="shelf-label">{isAr ? 'الرف المعتمد' : 'Shelf'}:</span> {p.shelf}
+                                <span className="shelf-label">{isAr ? 'الرف المعتمد' : 'Shelf'}:</span> {p.shelf ? p.shelf : (isAr ? 'غير مسكّن' : 'Unassigned')}
                               </span>
                               <button 
                                 type="button" 
@@ -1138,6 +1265,7 @@ export default function InventoryView({
                           </td>
 
                           {/* Pricing & Margin: Confidential Protection */}
+                          {effectiveCanViewPrices && (
                           <td className="td-price">
                             <div className="inv-price-stack">
                               <div className="inv-sell-row">
@@ -1145,7 +1273,7 @@ export default function InventoryView({
                                   {formatMoney(price)}
                                 </strong>
                               </div>
-                              {effectiveShowCostMargin ? (
+                              {effectiveShowCostMargin && (
                                 <div className="inv-cost-sub" style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <span>{isAr ? 'التكلفة:' : 'Cost:'} <strong style={{ color: '#ef4444' }}>{formatMoney(cost)}</strong></span>
@@ -1159,16 +1287,10 @@ export default function InventoryView({
                                     {isAr ? 'أقل سعر مسموح:' : 'Floor:'} <strong>{formatMoney(p.minSellingPrice || Math.round(price * 0.88))}</strong>
                                   </span>
                                 </div>
-                              ) : (
-                                <div style={{ marginTop: '3px' }}>
-                                  <span className="confidential-cost-masked" title={isAr ? 'التكلفة وهوامش الربح محجوبة لحماية السرية التجارية' : 'Cost & Margin masked for security'}>
-                                    <Lock size={10} />
-                                    <span>{isAr ? 'التكلفة محجوبة' : 'Cost Confidential'}</span>
-                                  </span>
-                                </div>
                               )}
                             </div>
                           </td>
+                          )}
 
                           {/* In Stock & Status Badge */}
                           <td className="td-stock">
@@ -1178,7 +1300,7 @@ export default function InventoryView({
                                   {p.currentStock.toLocaleString()}
                                 </span>
                                 <span className="inv-unit-text">{localizeUnit(p.unit, lang)}</span>
-                                {!isReadOnly && hasPermission('inventory.items.edit') && (
+                                {canAdjustStock && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1208,73 +1330,118 @@ export default function InventoryView({
                           {/* 4 Operational Row Actions */}
                           <td className="td-actions text-center" onClick={e => e.stopPropagation()}>
                             <div className="row-actions-flex">
-                              {/* 1. Print Thermal Label */}
-                              <button 
-                                type="button" 
-                                className="row-action-icon-btn emerald"
-                                onClick={(e) => handlePrintSingleLabel(p, e)}
-                                title={isAr ? 'طباعة ليبل الباركود فوراً' : 'Print Barcode Label'}
-                              >
-                                <BarcodeIcon size={14} />
-                              </button>
+                              {isStorekeeperRole ? (
+                                <>
+                                  {/* 1. Assign / Change Shelf */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn"
+                                    onClick={() => setAssignShelfProduct(p)}
+                                    title={catTr('assignShelfAction')}
+                                  >
+                                    <MapPin size={14} />
+                                  </button>
 
-                              {/* 2. Edit Item (Guarded by inventory.items.edit) */}
-                              {!isReadOnly && hasPermission('inventory.items.edit') && (
-                                <button 
-                                  type="button" 
-                                  className="row-action-icon-btn"
-                                  onClick={() => setEditingProduct(p)}
-                                  title={isAr ? 'تعديل بيانات الصنف' : 'Edit Item'}
-                                >
-                                  <Edit3 size={14} />
-                                </button>
+                                  {/* 2. Serial & Warranty Tracking */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn cyan"
+                                    onClick={() => onOpenSerialTracking ? onOpenSerialTracking(p) : onOpenProductDetails(p)}
+                                    title={catTr('serialTrackingAction')}
+                                  >
+                                    <Shield size={14} />
+                                  </button>
+
+                                  {/* 3. Stock History Ledger */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn purple"
+                                    onClick={() => setHistoryProduct(p)}
+                                    title={catTr('stockHistoryAction')}
+                                  >
+                                    <History size={14} />
+                                  </button>
+
+                                  {/* 4. Print Thermal Label */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn emerald"
+                                    onClick={(e) => handlePrintSingleLabel(p, e)}
+                                    title={catTr('printBarcodeAction')}
+                                  >
+                                    <BarcodeIcon size={14} />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  {/* 1. Print Thermal Label */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn emerald"
+                                    onClick={(e) => handlePrintSingleLabel(p, e)}
+                                    title={isAr ? 'طباعة ليبل الباركود فوراً' : 'Print Barcode Label'}
+                                  >
+                                    <BarcodeIcon size={14} />
+                                  </button>
+
+                                  {/* 2. Edit Item (Guarded by inventory.items.edit) */}
+                                  {!isReadOnly && hasPermission('inventory.items.edit') && (
+                                    <button
+                                      type="button"
+                                      className="row-action-icon-btn"
+                                      onClick={() => setEditingProduct(p)}
+                                      title={isAr ? 'تعديل بيانات الصنف' : 'Edit Item'}
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                  )}
+
+                                  {/* 2.2 Stock Adjustment Action (Strict Audit Control) */}
+                                  {canAdjustStock && (
+                                    <button
+                                      type="button"
+                                      className="row-action-icon-btn cyan"
+                                      onClick={() => setAdjustingProduct(p)}
+                                      title={isAr ? 'تسوية مخزنية (Stock Adjustment)' : 'Stock Adjustment'}
+                                    >
+                                      <Scale size={14} />
+                                    </button>
+                                  )}
+
+                                  {/* 2.5 Delete Item (Guarded by inventory.items.delete) */}
+                                  {hasPermission('inventory.items.delete') && (
+                                    <button
+                                      type="button"
+                                      className="row-action-icon-btn red"
+                                      onClick={() => handleDeleteProduct(p)}
+                                      title={isAr ? 'حذف الصنف نهائياً' : 'Delete Product'}
+                                      style={{ color: '#f87171' }}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+
+                                  {/* 3. Stock History Ledger */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn purple"
+                                    onClick={() => setHistoryProduct(p)}
+                                    title={isAr ? 'كارت حركة وسجل الصنف' : 'Stock Movement Ledger'}
+                                  >
+                                    <History size={14} />
+                                  </button>
+
+                                  {/* 4. Quick Inter-Warehouse Transfer */}
+                                  <button
+                                    type="button"
+                                    className="row-action-icon-btn"
+                                    onClick={() => onOpenQuickTransfer ? onOpenQuickTransfer(p) : onOpenProductDetails(p)}
+                                    title={isAr ? 'تحويل لمستودع آخر' : 'Inter-Warehouse Transfer'}
+                                  >
+                                    <ArrowLeftRight size={14} />
+                                  </button>
+                                </>
                               )}
-
-                              {/* 2.2 Stock Adjustment Action (Strict Audit Control) */}
-                              {!isReadOnly && hasPermission('inventory.items.edit') && (
-                                <button 
-                                  type="button" 
-                                  className="row-action-icon-btn cyan"
-                                  onClick={() => setAdjustingProduct(p)}
-                                  title={isAr ? 'تسوية مخزنية (Stock Adjustment)' : 'Stock Adjustment'}
-                                >
-                                  <Scale size={14} />
-                                </button>
-                              )}
-
-                              {/* 2.5 Delete Item (Guarded by inventory.items.delete) */}
-                              {hasPermission('inventory.items.delete') && (
-                                <button 
-                                  type="button" 
-                                  className="row-action-icon-btn red"
-                                  onClick={() => handleDeleteProduct(p)}
-                                  title={isAr ? 'حذف الصنف نهائياً' : 'Delete Product'}
-                                  style={{ color: '#f87171' }}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              )}
-
-                              {/* 3. Stock History Ledger */}
-                              <button 
-                                type="button" 
-                                className="row-action-icon-btn purple"
-                                onClick={() => setHistoryProduct(p)}
-                                title={isAr ? 'كارت حركة وسجل الصنف' : 'Stock Movement Ledger'}
-                              >
-                                <History size={14} />
-                              </button>
-
-                              {/* 4. Quick Inter-Warehouse Transfer */}
-                              <button 
-                                type="button" 
-                                className="row-action-icon-btn"
-                                onClick={() => onOpenQuickTransfer ? onOpenQuickTransfer(p) : onOpenProductDetails(p)}
-                                title={isAr ? 'تحويل لمستودع آخر' : 'Inter-Warehouse Transfer'}
-                              >
-                                <ArrowLeftRight size={14} />
-                              </button>
-
                             </div>
                           </td>
                         </tr>
@@ -1282,7 +1449,7 @@ export default function InventoryView({
                         {/* Multi-Warehouse Breakdown Drawer Row */}
                         {isBreakdownOpen && (
                           <tr className="wh-breakdown-drawer-row fade-in">
-                            <td colSpan={7} style={{ padding: '0' }}>
+                            <td colSpan={effectiveCanViewPrices ? 7 : 6} style={{ padding: '0' }}>
                               <div className="wh-breakdown-content">
                                 {breakdown.map((b, idx) => (
                                   <div key={idx} className="wh-breakdown-box">
@@ -1427,6 +1594,12 @@ export default function InventoryView({
                         >
                           <Copy size={11} />
                         </button>
+                        {Number(p.warrantyMonths) > 0 && (
+                          <span className="inline-flex items-center gap-1 ms-1.5 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[10px] font-semibold tabular-nums">
+                            <Shield size={10} />
+                            <span>{getTranslation(lang, 'serialTracking.warrantyBadge').replace('{months}', String(p.warrantyMonths))}</span>
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1449,16 +1622,18 @@ export default function InventoryView({
 
                   {/* Card Specs: Clean Distinct Rows with Minimalist Icons */}
                   <div className="inv-card-specs-list">
-                    {/* Selling Price Row */}
-                    <div className="inv-card-spec-row">
-                      <div className="spec-row-label">
-                        <Tag size={13} className="spec-row-icon" />
-                        <span>{isAr ? 'سعر البيع' : 'Selling Price'}</span>
+                    {/* Selling Price Row (Hidden when lacking PricesView permission) */}
+                    {effectiveCanViewPrices && (
+                      <div className="inv-card-spec-row">
+                        <div className="spec-row-label">
+                          <Tag size={13} className="spec-row-icon" />
+                          <span>{isAr ? 'سعر البيع' : 'Selling Price'}</span>
+                        </div>
+                        <div className="spec-row-value price-highlight">
+                          <bdi dir="ltr">{formatMoney(price)}</bdi>
+                        </div>
                       </div>
-                      <div className="spec-row-value price-highlight">
-                        <bdi dir="ltr">{formatMoney(price)}</bdi>
-                      </div>
-                    </div>
+                    )}
 
                     {/* Physical Stock Quantity Row */}
                     <div className="inv-card-spec-row">
@@ -1525,21 +1700,107 @@ export default function InventoryView({
       )}
 
       {/* Row Action Modals (Mounted only when active item is selected to maintain strict hook lifecycle) */}
-      {editingProduct && (
+      {!isStorekeeperRole && editingProduct && (
         <EditProductModal
           product={editingProduct}
           isOpen={true}
           onClose={() => setEditingProduct(null)}
           lang={lang}
           onSave={handleSaveProductEdit}
-          onOpenAdjustment={(prod) => {
+          onOpenAdjustment={canAdjustStock ? (prod) => {
             setEditingProduct(null);
             setAdjustingProduct(prod);
-          }}
+          } : undefined}
         />
       )}
 
-      {adjustingProduct && (
+      {assignShelfProduct && (
+        <ModalBackdropPortal onClose={() => setAssignShelfProduct(null)} dir={isAr ? 'rtl' : 'ltr'}>
+          <div className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b border-border bg-muted/40 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <MapPin size={16} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-foreground m-0 truncate">
+                    {catTr('assignShelfTitle')}
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground m-0 truncate">
+                    <bdi dir="auto">{assignShelfProduct.nameAr}</bdi> • <span dir="ltr">{assignShelfProduct.sku}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignShelfProduct(null)}
+                className="w-8 h-8 rounded-lg border border-border bg-card hover:bg-muted text-muted-foreground inline-flex items-center justify-center cursor-pointer"
+                aria-label={catTr('cancelBtn')}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmAssignShelf} className="p-5 space-y-4">
+              <div className="text-xs text-muted-foreground flex items-center justify-between px-3 py-2 rounded-xl bg-muted/40 border border-border">
+                <span>{catTr('currentShelfLabel')}</span>
+                <strong dir="ltr" className="text-foreground tabular-nums">{assignShelfProduct.shelf || '—'}</strong>
+              </div>
+
+              {isLoadingShelves ? (
+                <div className="h-10 rounded-xl bg-muted animate-pulse" />
+              ) : assignShelfOptions.length === 0 ? (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  {catTr('noShelvesFound')}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-foreground">
+                    {catTr('selectShelfLabel')}
+                  </label>
+                  <select
+                    value={selectedAssignShelfId}
+                    onChange={(e) => setSelectedAssignShelfId(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary"
+                    required
+                  >
+                    {assignShelfOptions.map(s => {
+                      const labelText = s.code && s.name && s.code !== s.name
+                        ? `${s.code} — ${s.name}`
+                        : (s.code || s.name);
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {labelText}{s.zone ? ` (${s.zone})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setAssignShelfProduct(null)}
+                  className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold cursor-pointer"
+                >
+                  {catTr('cancelBtn')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoadingShelves || isSavingShelfAssign || !selectedAssignShelfId}
+                  className="btn-add-primary h-9 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 size={14} />
+                  <span>{isSavingShelfAssign ? catTr('assignShelfSavingBtn') : catTr('assignShelfSaveBtn')}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalBackdropPortal>
+      )}
+
+      {canAdjustStock && adjustingProduct && (
         <StockAdjustmentModal
           product={adjustingProduct}
           isOpen={true}
@@ -1573,7 +1834,7 @@ export default function InventoryView({
       />
 
       {/* Bulk Category Change Modal */}
-      {isBulkCatModalOpen && (
+      {canManageCategories && isBulkCatModalOpen && (
         <ModalBackdropPortal onClose={() => setIsBulkCatModalOpen(false)} dir={isAr ? 'rtl' : 'ltr'}>
           <div className="modal-content glass-panel" style={{ maxWidth: '480px' }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
@@ -1620,7 +1881,8 @@ export default function InventoryView({
         </ModalBackdropPortal>
       )}
 
-      {/* Manage Categories Modal */}
+      {/* Manage Categories Modal (Mounted only with CategoriesManage permission) */}
+      {canManageCategories && (
       <ManageCategoriesModal
         isOpen={isManageCategoriesOpen}
         onClose={() => setIsManageCategoriesOpen(false)}
@@ -1628,20 +1890,23 @@ export default function InventoryView({
         onUpdateProducts={onUpdateProducts}
         lang={lang}
       />
+      )}
 
       {/* Bulk Excel / CSV Import Modal */}
-      <BulkImportProductsModal
-        isOpen={isBulkImportOpen}
-        onClose={() => setIsBulkImportOpen(false)}
-        lang={lang}
-        existingProducts={products}
-        warehouses={warehouses}
-        onImported={(nextProducts) => {
-          if (onUpdateProducts) {
-            onUpdateProducts(nextProducts);
-          }
-        }}
-      />
+      {canBulkImportCatalog && (
+        <BulkImportProductsModal
+          isOpen={isBulkImportOpen}
+          onClose={() => setIsBulkImportOpen(false)}
+          lang={lang}
+          existingProducts={products}
+          warehouses={warehouses}
+          onImported={(nextProducts) => {
+            if (onUpdateProducts) {
+              onUpdateProducts(nextProducts);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

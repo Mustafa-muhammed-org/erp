@@ -7,6 +7,18 @@ export interface ProductQuantityTierRule {
   updatedAt?: string;
 }
 
+export interface WarehouseStockBreakdown {
+  warehouseId: string;
+  warehouseName?: string;
+  quantity: number;
+  reservedQuantity?: number;
+  availableQuantity?: number;
+  shelfId?: string | null;
+  shelfLocation?: string | null;
+}
+
+import type { CreateDeliveryInfoForInvoicePayload } from '../services/deliveryService';
+
 export interface Product {
   id: string;
   sku: string;
@@ -22,10 +34,14 @@ export interface Product {
   unit: string;
   unitEn?: string;
   currentStock: number;
+  internalStock?: number;
+  linkedStock?: number;
+  sellableStock?: number;
   minStockAlert: number;
   warehouseId: string;
   warehouseName: string;
   warehouseNameEn?: string;
+  warehouseStocks?: WarehouseStockBreakdown[];
   status: 'available' | 'low' | 'out_of_stock';
   shelf: string;
   updatedAt: string;
@@ -36,6 +52,7 @@ export interface Product {
 }
 
 export type WarehouseStorageType = 'Standard' | 'ColdStorage';
+export type WarehouseLocationType = 'StoreInternal' | 'RealWarehouse';
 
 export function normalizeWarehouseStorageType(raw?: string | null): WarehouseStorageType {
   const clean = (raw || '').trim().toLowerCase();
@@ -51,6 +68,13 @@ export interface Warehouse {
   nameAr: string;
   nameEn: string;
   type?: 'STORE' | 'WAREHOUSE'; // STORE for direct POS sale, WAREHOUSE for dispatch order
+  branchId?: string | null;
+  branchName?: string;
+  isStoreInternal?: boolean;
+  locationType?: WarehouseLocationType;
+  ownerBranchId?: string | null;
+  ownerBranchName?: string;
+  linkedBranchIds?: string[];
   country?: string;
   countryCode?: string;
   state?: string;
@@ -114,6 +138,9 @@ export interface SalesInvoice {
   customerPhone?: string;
   customerAddress?: string;
   customerTaxNo?: string;
+  warehouseId?: string;
+  targetWarehouseId?: string;
+  branchId?: string;
   warehouseName: string;
   items?: InvoiceLineItem[];
   itemsCount: number;
@@ -121,7 +148,12 @@ export interface SalesInvoice {
   tax: number;
   discount?: number;
   total: number;
-  paymentMethod?: 'cash' | 'card' | 'credit' | 'bank_transfer' | 'installment' | 'zain_cash' | 'qi_card';
+  paymentMethod?: 'cash' | 'card' | 'credit' | 'bank_transfer' | 'installment' | 'zain_cash' | 'qi_card' | 'cod';
+  delivery?: CreateDeliveryInfoForInvoicePayload;
+  deliveryShipmentId?: string;
+  deliveryShipmentNumber?: string;
+  deliveryTrackingNumber?: string;
+  deliveryStatus?: string;
   installmentContractId?: string;
   shiftId?: string | null;
   sourceModule?: 'POS' | 'STANDARD_INVOICE' | 'INVOICE';
@@ -129,6 +161,8 @@ export interface SalesInvoice {
   treasuryAccountName?: string;
   dispenseMode?: 'IN_STORE' | 'WAREHOUSE_DISPATCH';
   fulfillmentStatus?: 'FULFILLED' | 'PENDING_DISPATCH';
+  returnStatus?: 'NONE' | 'PARTIAL_RETURN' | 'FULL_RETURN';
+  returnedAmount?: number;
   dispatchOrderId?: string;
   receiptDispenseNotice?: string;
   status: 'paid' | 'pending' | 'credit' | 'refunded';

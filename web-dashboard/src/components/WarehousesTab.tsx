@@ -1,5 +1,5 @@
 import React from 'react';
-import { Warehouse as WarehouseIcon, MapPin, User, Phone, Box, CheckCircle, Edit3 } from 'lucide-react';
+import { Warehouse as WarehouseIcon, MapPin, User, Phone, Box, CheckCircle, Edit3 } from '@/components/shared/icons';
 import { Warehouse as WarehouseType } from '../types/warehouse';
 
 interface WarehousesTabProps {

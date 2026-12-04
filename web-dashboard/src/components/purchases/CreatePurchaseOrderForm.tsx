@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { 
   Clock, Plus, Trash2, ArrowRight, Building2, Calendar, 
   AlertCircle, CheckCircle2, Package, Sparkles
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { PurchaseOrder, PurchaseOrderItem } from '../../types/purchases';
 import { getStoredSuppliers, saveStoredPurchaseOrders, getStoredPurchaseOrders } from '../../services/storageService';

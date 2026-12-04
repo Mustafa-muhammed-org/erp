@@ -30,7 +30,6 @@ public sealed record CreateSalesInvoiceCommand(
     string PaymentMethod,
     List<SalesItemRequestDto> Items,
     string? ShiftId = null,
-    Guid? TreasuryAccountId = null,
     InvoiceSource Source = InvoiceSource.StandardInvoice,
     decimal RedeemPoints = 0.0000m,
     decimal InvoiceDiscountAmount = 0.0000m
@@ -61,7 +60,6 @@ public sealed class CreateSalesInvoiceCommandHandler
                 CashierName = cmd.CashierName,
                 ShiftId = cmd.ShiftId,
                 Source = cmd.Source,
-                TreasuryAccountId = cmd.TreasuryAccountId,
                 PaymentMethod = cmd.PaymentMethod,
                 InvoiceDiscountAmount = cmd.InvoiceDiscountAmount,
                 RedeemPoints = cmd.RedeemPoints,

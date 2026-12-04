@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -31,6 +32,7 @@ public class LoyaltyRewardsController : ControllerBase
         return Ok(ApiResponse<List<LoyaltyRewardDto>>.Ok(rewards));
     }
 
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpPost]
     public async Task<ActionResult<ApiResponse<LoyaltyRewardDto>>> CreateReward(
         [FromBody] UpsertLoyaltyRewardRequestDto request,
@@ -52,6 +54,7 @@ public class LoyaltyRewardsController : ControllerBase
         }
     }
 
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<ApiResponse<LoyaltyRewardDto>>> UpdateReward(
         [FromRoute] Guid id,
@@ -74,6 +77,7 @@ public class LoyaltyRewardsController : ControllerBase
         }
     }
 
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpPatch("{id:guid}/toggle")]
     public async Task<ActionResult<ApiResponse<LoyaltyRewardDto>>> ToggleReward(
         [FromRoute] Guid id,
@@ -95,6 +99,7 @@ public class LoyaltyRewardsController : ControllerBase
         }
     }
 
+    [HasPermission(Permissions.System.SettingsManage)]
     [HttpDelete("{id:guid}")]
     public async Task<ActionResult<ApiResponse<object>>> DeleteReward(
         [FromRoute] Guid id,

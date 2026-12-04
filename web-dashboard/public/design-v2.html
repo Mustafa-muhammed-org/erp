@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ZiloX بهوية Inbex — معاينة</title>
+<style>
+  @font-face { font-family: 'Thmanyah Sans'; font-weight: 400; src: url('/src/assets/fonts/thmanyah-sans-regular.woff2') format('woff2'); }
+  @font-face { font-family: 'Thmanyah Sans'; font-weight: 500; src: url('/src/assets/fonts/thmanyah-sans-medium.woff2') format('woff2'); }
+  @font-face { font-family: 'Thmanyah Sans'; font-weight: 600 700; src: url('/src/assets/fonts/thmanyah-sans-bold.woff2') format('woff2'); }
+  @font-face { font-family: 'Thmanyah Sans'; font-weight: 800 900; src: url('/src/assets/fonts/thmanyah-sans-black.woff2') format('woff2'); }
+
+  /* Firmont / Inbex tokens (design-system skill §2) */
+  .app {
+    --primary: oklch(0.51 0.31 282.5);
+    --primary-text: oklch(0.51 0.31 282.5);
+    --chart-1: oklch(0.75 0.15 282.5);
+    --chart-3: oklch(0.51 0.31 282.5);
+    --canvas: linear-gradient(180deg, #E8E3FB 0%, #EFEBF7 40%, #EFF0EB 100%);
+    --rail: linear-gradient(180deg, var(--primary) 0%, #5b00f5 40%, #8741f7 65%, #EFF0EB 100%);
+    --rail-fg: #fff;
+    --rail-foot: oklch(0.27 0 0);
+    --panel: oklch(1 0 0);
+    --module: color-mix(in oklch, white 80%, transparent);
+    --strip: color-mix(in oklch, oklch(0.985 0 0) 60%, transparent);
+    --card: color-mix(in oklch, oklch(0.985 0 0) 70%, transparent);
+    --line: color-mix(in oklch, oklch(0.92 0.004 286) 70%, transparent);
+    --card-solid: oklch(0.975 0.002 286);
+    --fg: oklch(0.145 0 0);
+    --fg-2: oklch(0.44 0.01 286);
+    --muted: oklch(0.7 0.01 286);
+    --seg: color-mix(in oklch, oklch(0.967 0.001 286) 90%, transparent);
+    --seg-on: oklch(1 0 0);
+    --tile: oklch(1 0 0);
+    --good: oklch(0.6 0.15 160); --warn: oklch(0.67 0.16 70); --bad: oklch(0.6 0.22 18);
+  }
+  .app.dark {
+    --primary-text: oklch(0.68 0.2 290);
+    --canvas: linear-gradient(180deg, #312742 0%, #1c152a 35%, #0d0915 68%, #000000 100%);
+    --rail: linear-gradient(180deg, oklch(0.36 0.20 282.5) 0%, #15111e 50%, #000000 100%);
+    --rail-foot: #fff;
+    --panel: oklch(0.18 0 0);
+    --module: color-mix(in oklch, oklch(0.205 0 0) 70%, transparent);
+    --strip: color-mix(in oklch, oklch(0.14 0 0) 30%, transparent);
+    --card: color-mix(in oklch, oklch(0.21 0.005 286) 60%, transparent);
+    --line: oklch(1 0 0 / 6%);
+    --card-solid: oklch(0.22 0.004 286);
+    --fg: oklch(0.985 0 0);
+    --fg-2: oklch(0.72 0.01 286);
+    --muted: oklch(0.55 0.01 286);
+    --seg: color-mix(in oklch, oklch(0.27 0.006 286) 80%, transparent);
+    --seg-on: oklch(0.37 0.01 286);
+    --tile: color-mix(in oklch, oklch(0.27 0.006 286) 70%, transparent);
+    --good: oklch(0.72 0.15 160); --warn: oklch(0.78 0.15 75); --bad: oklch(0.7 0.19 20);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font-family: 'Thmanyah Sans', system-ui, sans-serif; background: #cfd0ca; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; }
+  b, strong, h1, h2, h3 { letter-spacing: -0.01em; }
+  .num { font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; display: inline-block; }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* Preview controls (not part of the design) */
+  .pv { position: sticky; top: 0; z-index: 60; display: flex; align-items: center; gap: 14px; padding: 10px 24px; background: rgba(255,255,255,.92); backdrop-filter: blur(10px); border-bottom: 1px solid #ddd; font-size: 12px; }
+  .pv h1 { margin: 0; font-size: 14px; font-weight: 800; }
+  .pv p { margin: 0; color: #777; }
+  .pv .grp { display: flex; gap: 3px; padding: 3px; background: #f0f0ee; border-radius: 11px; }
+  .pv .grp:first-of-type { margin-inline-start: auto; }
+  .pv .grp button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; color: #555; cursor: pointer; }
+  .pv .grp button[aria-pressed="true"] { background: #18181b; color: #fff; }
+  .stage { padding: 24px; display: flex; justify-content: center; }
+
+  /* ── Shell: canvas gradient, p-2 gap-2 ── */
+  .app { width: 1440px; max-width: 100%; height: 900px; border-radius: 22px; overflow: hidden; box-shadow: 0 30px 80px -30px rgba(20,0,60,.45); background: var(--canvas); color: var(--fg); display: flex; gap: 8px; padding: 8px; font-size: 12px; }
+
+  /* Level 1 — brand-gradient rail (66 px, as AppSidebar today) */
+  .rail { position: relative; width: 66px; flex: none; border-radius: 16px; background: var(--rail); display: flex; flex-direction: column; align-items: center; padding: 12px 2px; gap: 2px; }
+  .ws { width: 32px; height: 32px; border-radius: 10px; background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.25); color: #fff; display: grid; place-items: center; font-weight: 900; font-size: 13px; margin-bottom: 10px; }
+  .ri { position: relative; z-index: 1; width: 100%; border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; padding: 4px 0; cursor: pointer; }
+  .ri .box { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: var(--rail-fg); transition: color .15s, background-color .15s; }
+  .ri:hover .box { background: rgba(255,255,255,.15); }
+  .ri.on .box { color: var(--primary); background: transparent; }
+  .ri .box svg.i { width: 18px; height: 18px; }
+  .ri span.l { margin-top: 2px; max-width: 62px; font-size: 9.5px; line-height: 1.15; letter-spacing: -0.04em; text-align: center; color: rgba(255,255,255,.72); font-weight: 500; }
+  .ri.on span.l { color: #fff; font-weight: 700; }
+  .rail-tile { position: absolute; z-index: 0; top: 0; inset-inline-start: 16px; width: 34px; height: 34px; border-radius: 10px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.18), 0 6px 16px -6px rgba(20,0,60,.45); transition: transform .32s cubic-bezier(0.22, 1, 0.36, 1); }
+  .rail .foot { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--rail-foot); }
+  .rail .foot .box { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; }
+  .rail .foot .av { width: 28px; height: 28px; border-radius: 50%; background: linear-gradient(135deg, #c19aff, #6000FF); box-shadow: 0 0 0 2px rgba(255,255,255,.6); }
+
+  /* Level 2 — module panel */
+  .module { width: 232px; flex: none; border-radius: 16px; border: 1px solid var(--line); background: var(--module); backdrop-filter: blur(20px); display: flex; flex-direction: column; padding: 14px 10px; }
+  .module .mh { display: flex; align-items: center; gap: 10px; padding: 2px 6px 14px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+  .icon-tile { width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; flex: none; background: color-mix(in oklch, var(--primary) 10%, transparent); border: 1px solid color-mix(in oklch, var(--primary) 20%, transparent); color: var(--primary-text); }
+  .module h2 { margin: 0; font-size: 14px; font-weight: 700; }
+  .module .mh p { margin: 1px 0 0; font-size: 11px; color: var(--muted); }
+  .ml { position: relative; display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 12px; border-radius: 12px; font-size: 12px; font-weight: 500; color: var(--fg-2); cursor: pointer; transition: background-color .15s, color .15s; }
+  .ml:hover { background: color-mix(in oklch, var(--fg) 4%, transparent); color: var(--fg); }
+  .ml.on { background: color-mix(in oklch, var(--primary) 10%, transparent); color: var(--primary-text); font-weight: 700; }
+  .ml.on::before { content: ''; position: absolute; inset-inline-start: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--primary); }
+  .chip-sm { font-size: 9px; font-weight: 800; padding: 1px 6px; border-radius: 999px; background: color-mix(in oklch, var(--primary) 10%, transparent); color: var(--primary-text); border: 1px solid color-mix(in oklch, var(--primary) 20%, transparent); }
+
+  /* Main panel */
+  .main { flex: 1; min-width: 0; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
+  .hdr { display: flex; align-items: center; gap: 12px; padding: 18px 28px 12px; }
+  .hdr h1 { margin: 0; font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .hdr p { margin: 2px 0 0; font-size: 11px; color: var(--fg-2); display: flex; align-items: center; gap: 6px; }
+  .live { width: 6px; height: 6px; border-radius: 50%; background: var(--good); animation: pulse 2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .search { margin-inline-start: auto; display: flex; align-items: center; gap: 8px; width: 320px; flex: 0 1 320px; min-width: 160px; height: 36px; padding: 0 12px; border-radius: 12px; background: var(--seg); border: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .search .ph { overflow: hidden; text-overflow: ellipsis; }
+  .kbd { margin-inline-start: auto; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: var(--tile); border: 1px solid var(--line); color: var(--fg-2); }
+  .ib { position: relative; width: 36px; height: 36px; border-radius: 12px; border: 0; background: var(--seg); color: var(--fg-2); display: grid; place-items: center; cursor: pointer; }
+  .ib .dot { position: absolute; top: 8px; inset-inline-end: 9px; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); }
+
+  .strip { display: flex; align-items: center; gap: 10px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; padding: 0 28px 4px; }
+  .sel { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 12px; border: 0; background: var(--seg); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .sel span { color: var(--muted); font-weight: 500; }
+  .sel svg.i { width: 14px; height: 14px; color: var(--muted); }
+  .seg { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg); }
+  .seg button { white-space: nowrap; border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--fg-2); cursor: pointer; transition: background-color .15s, color .15s; }
+  .seg button:hover { color: var(--fg); }
+  .seg button.on { background: var(--seg-on); color: var(--fg); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .vsep { width: 1px; height: 20px; background: var(--line); }
+  .tint { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; font-weight: 700; border: 1px solid; }
+  .tint.good { background: color-mix(in oklch, var(--good) 10%, transparent); border-color: color-mix(in oklch, var(--good) 22%, transparent); color: var(--good); }
+  .tint.warn { background: color-mix(in oklch, var(--warn) 10%, transparent); border-color: color-mix(in oklch, var(--warn) 24%, transparent); color: color-mix(in oklch, var(--warn) 80%, var(--fg)); }
+  .tint.bad { background: color-mix(in oklch, var(--bad) 10%, transparent); border-color: color-mix(in oklch, var(--bad) 22%, transparent); color: var(--bad); }
+  .tint.brand { background: color-mix(in oklch, var(--primary) 10%, transparent); border-color: color-mix(in oklch, var(--primary) 20%, transparent); color: var(--primary-text); }
+  .shift { flex: none; margin-inline-start: auto; height: 32px; padding: 0 12px; font-size: 12px; }
+  .shift i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .tag { font-size: 10px; padding: 2px 8px; }
+
+  .body { flex: 1; overflow-y: auto; padding: 20px 28px 36px; display: flex; flex-direction: column; gap: 24px; scrollbar-width: thin; }
+  .alert { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; font-size: 12px; font-weight: 600; border-radius: 14px; border: 0 !important; }
+  .alert .act { margin-inline-start: auto; height: 28px; padding: 0 12px; border-radius: 10px; border: 0; color: inherit; background: color-mix(in oklch, currentColor 12%, transparent) !important; background: transparent; font-size: 11px; font-weight: 800; cursor: pointer; }
+
+  .greet h2 { margin: 0; font-size: 18px; font-weight: 800; }
+  .greet p { margin: 3px 0 0; font-size: 11px; color: var(--fg-2); }
+
+  .card { border-radius: 18px; background: var(--card-solid); }
+  .kpis { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1fr; gap: 12px; }
+  .kpi { padding: 18px; display: flex; flex-direction: column; min-height: 132px; transition: border-color .2s; }
+    .kpi .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kpi h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--fg-2); }
+  .kpi .top svg.i { color: var(--muted); opacity: .7; }
+  .kpi .val { margin-top: 10px; display: flex; align-items: baseline; gap: 6px; }
+  .kpi .val b { font-size: 24px; font-weight: 900; line-height: 1; }
+  .kpi .val span { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .kpi .sub { margin-top: auto; padding-top: 12px; font-size: 11px; color: var(--fg-2); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .kpi.lead { background: linear-gradient(160deg, var(--primary), #4300b3); border-color: transparent; color: #fff; }
+  .kpi.lead h3, .kpi.lead .top svg.i, .kpi.lead .val span { color: rgba(255,255,255,.75); }
+  .kpi.lead .sub { color: rgba(255,255,255,.85); }
+  .kpi.lead .sub a { color: #fff; font-weight: 700; margin-inline-start: auto; cursor: pointer; }
+  .kpi.lead .val b { font-size: 28px; }
+  .split { display: flex; width: 100%; height: 6px; border-radius: 6px; overflow: hidden; gap: 2px; }
+  .split span:first-child { background: var(--chart-3); border-radius: 6px; }
+  .split span:last-child { background: var(--chart-1); border-radius: 6px; }
+  .lg { display: flex; justify-content: space-between; width: 100%; }
+  .lg i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-inline-end: 5px; vertical-align: middle; }
+  .eye { border: 0; background: transparent; color: var(--muted); padding: 2px; border-radius: 6px; cursor: pointer; display: grid; }
+  .eye:hover { color: var(--fg); background: var(--seg); }
+  .locked { margin-top: 12px; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 10px; background: var(--seg); border: 1px dashed var(--line); color: var(--muted); font-size: 11px; font-weight: 700; width: max-content; }
+  .locked svg.i { width: 13px; height: 13px; }
+
+  .panel-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px 6px; }
+  .panel-h h3 { margin: 0; font-size: 13px; font-weight: 700; }
+  .panel-h p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+  .panel-h .link { font-size: 11px; font-weight: 700; color: var(--primary-text); cursor: pointer; }
+
+  .ops { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  .op { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 12px; border-radius: 14px; border: 0; background: var(--card-solid); font-size: 12px; font-weight: 700; cursor: pointer; text-align: start; transition: background-color .15s, transform .15s; }
+  .op:hover { background: color-mix(in oklch, var(--primary) 7%, var(--card-solid)); }
+  .op:active { transform: scale(.98); }
+  .op .oi { display: grid; place-items: center; color: var(--primary-text); }
+  .op.primary { background: var(--primary); border-color: transparent; color: #fff; }
+  .op.primary .oi { color: #fff; }
+  .op .k { margin-inline-start: auto; font-size: 10px; opacity: .7; }
+
+  .row { display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; }
+  .chart { padding: 16px 16px 12px; }
+  .bars { position: relative; display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; height: 170px; align-items: end; }
+  .bars::before { content: ''; position: absolute; inset: 0 0 22px; background: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 37px); pointer-events: none; }
+  .day { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+  .pair { display: flex; gap: 3px; align-items: flex-end; height: calc(100% - 22px); }
+  .pair span { width: 12px; border-radius: 4px 4px 2px 2px; }
+  .pair .in { background: var(--chart-3); }
+  .pair .out { background: var(--chart-1); }
+  .day small { font-size: 10px; color: var(--muted); font-weight: 600; }
+  .day.today small { color: var(--primary-text); font-weight: 800; }
+  .key { display: flex; gap: 12px; font-size: 11px; color: var(--fg-2); }
+  .key i { display: inline-block; width: 8px; height: 8px; border-radius: 3px; margin-inline-end: 5px; vertical-align: middle; }
+
+  .rows { padding: 4px 0; }
+  .rows > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 18px; }
+  .rows > div:last-child { border-bottom: 0; }
+  .rows span { font-size: 12px; color: var(--fg-2); display: flex; align-items: center; gap: 8px; }
+  .rows b { font-size: 15px; font-weight: 900; }
+  .btns { display: flex; gap: 8px; padding: 4px 18px 16px; }
+  .btn { height: 32px; padding: 0 12px; border-radius: 12px; border: 0; background: var(--panel); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .btn:hover { background: var(--tile); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: start; font-size: 11px; font-weight: 600; color: var(--muted); padding: 12px 18px 8px; }
+  td { padding: 11px 18px; border-top: 1px solid var(--line); }
+  td, th { white-space: nowrap; }
+  .app:not(.single) .row { grid-template-columns: 1fr; }
+    tbody tr:hover td { background: color-mix(in oklch, var(--fg) 2.5%, transparent); }
+  td.n { font-weight: 800; }
+  .code { font-size: 11px; font-weight: 700; color: var(--fg-2); letter-spacing: .02em; }
+  .bar { display: inline-block; height: 5px; border-radius: 5px; background: var(--chart-3); vertical-align: middle; margin-inline-end: 8px; opacity: .85; }
+  .partner { display: flex; align-items: center; gap: 10px; padding: 11px 18px; }
+  .partner .pa { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 800; background: color-mix(in oklch, var(--primary) 12%, transparent); color: var(--primary-text); }
+  .partner .pn { flex: 1; }
+  .partner .pn b { display: block; font-size: 12px; }
+  .partner .pn small { font-size: 11px; color: var(--muted); }
+  .partner .ps { font-size: 13px; font-weight: 900; }
+
+  .app.single .module { display: none; }
+  .mv { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--fg-2); }
+  .mv::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .mv.in { color: var(--good); } .mv.out { color: color-mix(in oklch, var(--warn) 85%, var(--fg)); } .mv.trf { color: var(--primary-text); }
+  .app.cashier .admin-only { display: none !important; }
+  .app:not(.cashier) .cashier-only { display: none !important; }
+
+  .notes { max-width: 1440px; margin: 0 auto; padding: 0 24px 40px; font-size: 13px; line-height: 1.9; color: #444; }
+  .notes b { color: #111; }
+  @media (prefers-reduced-motion: reduce) { .rail-tile { transition: none; } .live { animation: none; } }
+</style>
+</head>
+<body>
+  <div class="pv">
+    <div>
+      <h1>ZiloX بهوية Inbex — نفس العائلة</h1>
+      <p>هيكل النظام الحقيقي كما هو · الأرقام توضيحية فقط</p>
+    </div>
+    <div class="grp" id="role"><button aria-pressed="true" data-v="admin">المدير العام</button><button aria-pressed="false" data-v="cashier">كاشير (صلاحيات محدودة)</button></div>
+    <div class="grp" id="theme"><button aria-pressed="true" data-v="light">فاتح</button><button aria-pressed="false" data-v="dark">داكن</button></div>
+  </div>
+
+  <div class="stage">
+    <div class="app" id="app">
+      <!-- Level 1 -->
+      <nav class="rail" id="rail" aria-label="الأقسام">
+        <div class="ws" title="مساحة العمل">ز</div>
+        <span class="rail-tile" id="tile" aria-hidden="true"></span>
+        <div id="railItems" style="display:flex;flex-direction:column;gap:2px;width:100%"></div>
+        <div class="foot">
+          <div class="box" title="الوضع الداكن"><svg class="i" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></div>
+          <div class="av" title="الحساب"></div>
+        </div>
+      </nav>
+
+      <!-- Level 2 -->
+      <aside class="module" id="module"></aside>
+
+      <!-- Main -->
+      <main class="main">
+        <header class="hdr">
+          <div class="icon-tile" id="hdrIcon"></div>
+          <div>
+            <h1><span id="title">الرئيسية</span> <i class="live" title="تحديث مباشر"></i></h1>
+          </div>
+          <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="ph">انتقل لأي شاشة، ابحث بفاتورة، أو امسح الرقم التسلسلي…</span><span class="kbd">⌘K</span></div>
+          <button class="ib" title="التنبيهات والإشعارات"><svg class="i" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg><span class="dot"></span></button>
+        </header>
+
+        <div class="strip">
+          <button class="sel"><svg class="i" viewBox="0 0 24 24"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg><span>الفرع</span>BR-01 — الفرع الرئيسي<svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="seg" id="periods" role="group" aria-label="الفترة">
+            <button class="on">اليوم</button><button>هذا الأسبوع</button><button>هذا الشهر</button><button>الشهر السابق</button><button>هذه السنة</button><button>فترة مخصصة</button>
+          </div>
+          <div class="vsep"></div>
+          <button class="sel"><svg class="i" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7"/></svg><span>المخزن</span>كل المستودعات<svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+          <span class="tint good shift"><i></i>الوردية مفتوحة · كاشير ١</span>
+        </div>
+
+        <div class="body">
+          <div class="alert tint warn admin-only">
+            <svg class="i" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            <span>مصروفان دوريان مستحقان اليوم</span>
+            <button class="act">تأكيد الدفع</button>
+          </div>
+
+          <div class="greet">
+            <h2>صباح الخير يا عمار</h2>
+            <p>نظرة سريعة على أداء منشأتك · <span id="periodName">اليوم</span></p>
+          </div>
+
+          <section class="kpis">
+            <div class="card kpi lead">
+              <div class="top"><h3>مبيعات الفترة</h3></div>
+              <div class="val"><b class="num">1,248,500</b><span>د.ع</span></div>
+              <div class="sub"><span><b class="num">38</b> فاتورة</span><a>عرض الفواتير</a></div>
+            </div>
+            <div class="card kpi">
+              <div class="top"><h3>صافي الربح</h3><span class="tint good tag admin-only">هامش الربح <span class="num">17%</span></span></div>
+              <div class="val admin-only"><b class="num">214,300</b><span>د.ع</span></div>
+              
+              <span class="locked cashier-only"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>محجوب حسب صلاحيتك</span>
+            </div>
+            <div class="card kpi">
+              <div class="top"><h3>رصيد الخزينة</h3></div>
+              <div class="val"><b class="num">3,910,000</b><span>د.ع</span></div>
+              <div class="sub">
+                <div class="split"><span style="width:64%"></span><span style="width:36%"></span></div>
+                <div class="lg"><span><i style="background:var(--chart-3)"></i>كاش <span class="num">2,502,400</span></span><span><i style="background:var(--chart-1)"></i>بنك <span class="num">1,407,600</span></span></div>
+              </div>
+            </div>
+            <div class="card kpi">
+              <div class="top"><h3>قيمة المخزون والنواقص</h3>
+                <button class="eye admin-only" title="إخفاء القيمة"><svg class="i" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+              </div>
+              <div class="val admin-only"><b class="num">48,215,000</b><span>د.ع</span></div>
+              <span class="locked cashier-only"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>القيمة سرّية</span>
+              <div class="sub"><span class="tint warn tag">٧ صنف ناقص</span></div>
+            </div>
+          </section>
+
+          <section class="ops">
+              <button class="op primary"><span class="oi"><svg class="i" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></span>نقطة البيع<span class="k">F2</span></button>
+              <button class="op admin-only"><span class="oi"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>صنف جديد</button>
+              <button class="op admin-only"><span class="oi"><svg class="i" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4zM12 11v10"/></svg></span>توريد بضاعة</button>
+              <button class="op admin-only"><span class="oi"><svg class="i" viewBox="0 0 24 24"><path d="M7 7h13l-3-3M17 17H4l3 3"/></svg></span>تحويل مخزني</button>
+              <button class="op admin-only"><span class="oi"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span>مصروف جديد</button>
+              <button class="op"><span class="oi"><svg class="i" viewBox="0 0 24 24"><path d="M4 6v12M8 6v12M11 6v12M15 6v12M18 6v12M21 6v12"/></svg></span>فحص سيريال</button>
+            </section>
+
+          <section class="row">
+            <div class="card">
+              <div class="panel-h">
+                <div><h3>حركة المخزون الأسبوعية</h3></div>
+                <div class="key"><span><i style="background:var(--chart-3)"></i>وارد</span><span><i style="background:var(--chart-1)"></i>صادر</span></div>
+              </div>
+              <div class="chart">
+                <div class="bars">
+                  <div class="day"><div class="pair"><span class="in" style="height:40%"></span><span class="out" style="height:55%"></span></div><small>السبت</small></div>
+                  <div class="day"><div class="pair"><span class="in" style="height:70%"></span><span class="out" style="height:48%"></span></div><small>الأحد</small></div>
+                  <div class="day"><div class="pair"><span class="in" style="height:30%"></span><span class="out" style="height:62%"></span></div><small>الاثنين</small></div>
+                  <div class="day"><div class="pair"><span class="in" style="height:55%"></span><span class="out" style="height:58%"></span></div><small>الثلاثاء</small></div>
+                  <div class="day"><div class="pair"><span class="in" style="height:85%"></span><span class="out" style="height:40%"></span></div><small>الأربعاء</small></div>
+                  <div class="day"><div class="pair"><span class="in" style="height:25%"></span><span class="out" style="height:70%"></span></div><small>الخميس</small></div>
+                  <div class="day today"><div class="pair"><span class="in" style="height:45%"></span><span class="out" style="height:80%"></span></div><small>اليوم</small></div>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="panel-h"><div><h3>الديون والأقساط المستحقة</h3></div></div>
+              <div class="rows">
+                <div><span>إجمالي ديون العملاء <span class="tint warn tag">١٤ عميل</span></span><b class="num">2,640,000</b></div>
+                <div><span>الأقساط المتأخرة <span class="tint bad tag">٣ أقساط</span></span><b class="num">450,000</b></div>
+                <div><span>إجمالي الأقساط المتبقية</span><b class="num">5,120,000</b></div>
+              </div>
+              <div class="btns"><button class="btn">ذمم العملاء</button><button class="btn">سجل الأقساط</button></div>
+            </div>
+          </section>
+
+          <section class="row admin-only">
+            <div class="card" style="overflow:hidden">
+              <div class="panel-h"><div><h3>المؤشرات الموحدة ومقارنة الفروع</h3></div></div>
+              <table>
+                <thead><tr><th>الفرع</th><th>المبيعات</th><th>صافي الربح</th><th>السيولة</th><th>الفواتير</th></tr></thead>
+                <tbody>
+                  <tr><td><span class="code">BR-01</span> الفرع الرئيسي</td><td class="n"><span class="bar" style="width:72px"></span><span class="num">1,248,500</span></td><td class="num">214,300</td><td class="num">3,910,000</td><td class="num">38</td></tr>
+                  <tr><td><span class="code">BR-02</span> فرع الكرادة</td><td class="n"><span class="bar" style="width:50px"></span><span class="num">860,000</span></td><td class="num">131,900</td><td class="num">1,240,000</td><td class="num">24</td></tr>
+                  <tr><td><span class="code">BR-03</span> فرع البصرة</td><td class="n"><span class="bar" style="width:30px"></span><span class="num">512,000</span></td><td class="num">70,400</td><td class="num">880,500</td><td class="num">15</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="card">
+              <div class="panel-h"><div><h3>الشركاء وتوزيع الأرباح</h3></div><span class="link">التفاصيل</span></div>
+              <div class="partner"><span class="pa">ع</span><div class="pn"><b>عمار</b><small>حصة <span class="num">60%</span></small></div><span class="ps num">128,580</span></div>
+              <div class="partner"><span class="pa">م</span><div class="pn"><b>مصطفى</b><small>حصة <span class="num">40%</span></small></div><span class="ps num">85,720</span></div>
+            </div>
+          </section>
+
+          <section class="card" style="overflow:hidden">
+            <div class="panel-h"><div><h3>أحدث حركات المخزون والعمليات التشغيلية</h3></div><span class="link">عرض الكل</span></div>
+            <table>
+              <thead><tr><th>المرجع</th><th>النوع</th><th>الصنف</th><th>الكمية</th><th>المستودع</th><th>الوقت</th></tr></thead>
+              <tbody>
+                <tr><td><span class="code num">INV-1042</span></td><td><span class="mv out">صادر</span></td><td>شاحن ٢٠ واط</td><td class="n num">−3</td><td>مخزن الفرع الرئيسي</td><td class="num">10:42</td></tr>
+                <tr><td><span class="code num">GRN-0318</span></td><td><span class="mv in">وارد</span></td><td>سماعة بلوتوث</td><td class="n num">+40</td><td>مستودع البصرة</td><td class="num">09:15</td></tr>
+                <tr><td><span class="code num">TRF-0077</span></td><td><span class="mv trf">مناقلة</span></td><td>كيبل Type-C</td><td class="n num">+25</td><td>مخزن الفرع الرئيسي</td><td class="num">08:50</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="notes">
+    <b>شنو تنظّف:</b> شلت أغلب الحدود والخطوط (الكروت صارت سطوح هادئة بدون إطار)، شلت الوصف تحت كل عنوان، رأس الصفحة صار سطر واحد، شريط الفلاتر بدون خلفية، العمليات السريعة صارت صف أزرار بدون كارت، أنواع الحركات صارت نقطة ملونة بدل شارة، ومسافات أوسع بين الأقسام. بالرئيسية العمود الثاني يختفي لأن ما بيه غير صفحة وحدة.<br>
+    <b>ما انشال شي من النظام:</b> نفس الأقسام والصفحات والفلاتر والصلاحيات وكل ويدجتات الرئيسية.
+  </div>
+
+<script>
+  const I = {
+    home: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-5h4v5"/>',
+    pos: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+    sales: '<path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 1.9-1.4L21 8H6"/>',
+    purchases: '<path d="M3 7h13v10H3zM16 10h3l2 3v4h-5"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
+    warehouse: '<path d="M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10"/>',
+    finance: '<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M16 12h2M3 10h18"/>',
+    system: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  };
+  const SECTIONS = [
+    { key: 'home', title: 'الرئيسية', desc: 'لوحة القيادة', pages: ['لوحة القيادة والمؤشرات'] },
+    { key: 'pos', title: 'نقاط البيع', desc: 'البيع المباشر', pages: ['شاشة البيع', 'الورديات'] },
+    { key: 'sales', title: 'المبيعات', desc: 'الفواتير والعملاء', pages: ['فواتير المبيعات', 'عروض الأسعار', 'تسعير الكميات والحزم', 'إدارة الأقساط', 'المرتجعات', 'العملاء', ['الشحن والتوصيل', 'COD']] },
+    { key: 'purchases', title: 'المشتريات', desc: 'الموردون والتوريد', pages: ['فواتير المشتريات', 'مرتجعات المشتريات', 'أوامر الشراء', 'الموردون'] },
+    { key: 'warehouse', title: 'المخزون', desc: 'الأصناف والمستودعات', pages: ['المنتجات', 'الأرقام التسلسلية والضمان', 'المناقلات المخزنية', 'الجرد والتسويات', 'الرصيد الافتتاحي', 'المستودعات والرفوف', 'استلام البضائع الواردة', 'أوامر التجهيز والصرف'] },
+    { key: 'finance', title: 'الخزينة والمالية', desc: 'الصناديق والسندات', pages: ['الصناديق والبنوك', 'المصروفات التشغيلية', 'سندات القبض والصرف', 'الشركاء وتوزيع الأرباح'], admin: true },
+    { key: 'system', title: 'الإدارة والتقارير', desc: 'الفروع والصلاحيات', pages: ['التقارير والتحليلات الذكية', 'إدارة الفروع', 'المستخدمون والصلاحيات', 'سجل التدقيق والرقابة', 'الإعدادات العامة'], admin: true },
+  ];
+  const app = document.getElementById('app');
+  const railItems = document.getElementById('railItems');
+  const tile = document.getElementById('tile');
+  const mod = document.getElementById('module');
+  let active = 'home';
+
+  SECTIONS.forEach(s => {
+    const b = document.createElement('button');
+    b.className = 'ri' + (s.admin ? ' admin-only' : '');
+    b.dataset.key = s.key;
+    b.title = s.title;
+    b.innerHTML = `<span class="box"><svg class="i" viewBox="0 0 24 24">${I[s.key]}</svg></span><span class="l">${s.title}</span>`;
+    b.addEventListener('click', () => { active = s.key; render(); });
+    railItems.appendChild(b);
+  });
+
+  function moveTile() {
+    const btn = railItems.querySelector(`.ri[data-key="${active}"] .box`);
+    if (!btn) return;
+    const rail = document.getElementById('rail').getBoundingClientRect();
+    const r = btn.getBoundingClientRect();
+    tile.style.transform = `translateY(${r.top - rail.top}px)`;
+  }
+
+  function render() {
+    const s = SECTIONS.find(x => x.key === active);
+    railItems.querySelectorAll('.ri').forEach(b => b.classList.toggle('on', b.dataset.key === active));
+    app.classList.toggle('single', s.pages.length === 1);
+    moveTile();
+    const icon = `<svg class="i" viewBox="0 0 24 24" style="width:18px;height:18px">${I[s.key]}</svg>`;
+    mod.innerHTML = `<div class="mh"><div class="icon-tile">${icon}</div><div><h2>${s.title}</h2><p>${s.desc} · ${s.pages.length} ${s.pages.length > 2 ? 'صفحات' : 'صفحة'}</p></div></div>` +
+      s.pages.map((p, i) => {
+        const [name, badge] = Array.isArray(p) ? p : [p];
+        return `<a class="ml${i === 0 ? ' on' : ''}">${name}${badge ? `<span class="chip-sm">${badge}</span>` : ''}</a>`;
+      }).join('');
+    mod.querySelectorAll('.ml').forEach(a => a.addEventListener('click', () => {
+      mod.querySelectorAll('.ml').forEach(x => x.classList.toggle('on', x === a));
+      document.getElementById('title').textContent = s.key === 'home' ? 'الرئيسية' : a.firstChild.textContent;
+    }));
+    document.getElementById('hdrIcon').innerHTML = icon;
+    const first = Array.isArray(s.pages[0]) ? s.pages[0][0] : s.pages[0];
+    document.getElementById('title').textContent = s.key === 'home' ? 'الرئيسية' : first;
+  }
+
+  function group(id, fn) {
+    const el = document.getElementById(id);
+    el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      el.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      fn(b.dataset.v);
+    }));
+  }
+  group('role', v => {
+    app.classList.toggle('cashier', v === 'cashier');
+    if (v === 'cashier' && SECTIONS.find(s => s.key === active).admin) active = 'home';
+    render();
+  });
+  group('theme', v => app.classList.toggle('dark', v === 'dark'));
+  document.querySelectorAll('#periods button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#periods button').forEach(x => x.classList.toggle('on', x === b));
+    document.getElementById('periodName').textContent = b.textContent;
+  }));
+  document.fonts.ready.then(render);
+  render();
+</script>
+</body>
+</html>

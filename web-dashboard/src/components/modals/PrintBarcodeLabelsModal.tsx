@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { X, Printer, Barcode, CheckCircle2, Copy } from 'lucide-react';
+import { X, Printer, Barcode, CheckCircle2, Copy } from '@/components/shared/icons';
 import { PurchaseInvoiceItem } from '../../types/purchases';
 import BarcodeSvg from '../BarcodeSvg';
 import { ModalBackdropPortal } from '../ui/dialog';
+import { toLatinDigits } from '../../lib/formatters';
 
 interface PrintBarcodeLabelsModalProps {
   items: PurchaseInvoiceItem[];
@@ -52,20 +53,22 @@ export default function PrintBarcodeLabelsModal({
 
     const stickersHtml = items.map(item => {
       const count = quantities[item.id] || 1;
+      const skuCode = toLatinDigits(item.sku || '');
+      const labelCode = toLatinDigits(item.barcode?.trim() || item.sku || '');
       const singleSticker = `
         <div class="sticker-card">
           <div class="store-brand">ZILOX ERP • WAREHOUSE & INVENTORY</div>
           <div class="product-title" dir="auto">${item.nameAr}</div>
-          <div class="sku-row">SKU: <strong>${item.sku}</strong> | الوحدة: ${item.uom}</div>
+          <div class="sku-row" dir="ltr">SKU: <strong>${skuCode}</strong> | ${item.uom}</div>
           <div class="barcode-graphic">
             <svg viewBox="0 0 100 28" width="100%" height="40" preserveAspectRatio="none">
               <rect width="100%" height="100%" fill="#fff"/>
               <path d="M4 0h2v28H4z M8 0h3v28H8z M13 0h1v28h-1z M16 0h4v28h-4z M22 0h2v28h-2z M26 0h1v28h-1z M29 0h3v28h-3z M34 0h2v28h-2z M38 0h4v28h-4z M44 0h1v28h-1z M47 0h3v28h-3z M52 0h2v28h-2z M56 0h4v28h-4z M62 0h1v28h-1z M65 0h2v28h-2z M69 0h3v28h-3z M74 0h2v28h-2z M78 0h4v28h-4z M84 0h1v28h-1z M87 0h3v28h-3z M92 0h2v28h-2z M96 0h2v28h-2z" fill="#000"/>
             </svg>
           </div>
-          <div class="barcode-number">${item.barcode}</div>
-          <div class="price-row">سعر البيع: $${item.newSellingPrice || item.currentSellingPrice || 0}</div>
-          <div class="location-shelf">المستودع: ${warehouseName || 'المخزن الرئيسي'}</div>
+          <div class="barcode-number" dir="ltr">${labelCode}</div>
+          <div class="price-row" dir="ltr">${toLatinDigits(String(item.newSellingPrice || item.currentSellingPrice || 0))}</div>
+          <div class="location-shelf">${warehouseName || ''}</div>
         </div>
       `;
       return Array(count).fill(singleSticker).join('');
@@ -228,17 +231,17 @@ export default function PrintBarcodeLabelsModal({
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <div className="bg-white p-2.5 rounded-lg border border-border text-center shrink-0" style={{ width: '134px' }}>
-                      <BarcodeSvg value={item.barcode} width={110} height={24} color="#000000" />
-                      <div style={{ fontSize: '10px', fontFamily: 'monospace', fontWeight: 700, color: '#0f172a', letterSpacing: '1px', marginTop: '2px' }}>
-                        {item.barcode}
+                      <BarcodeSvg value={toLatinDigits(item.barcode?.trim() || item.sku || '')} width={110} height={24} color="#000000" />
+                      <div dir="ltr" style={{ fontSize: '10px', fontFamily: 'monospace', fontWeight: 700, color: '#0f172a', letterSpacing: '1px', marginTop: '2px' }}>
+                        {toLatinDigits(item.barcode?.trim() || item.sku || '')}
                       </div>
                     </div>
                     <div>
                       <h4 style={{ margin: '0 0 4px 0', fontSize: '13px', fontWeight: 700, color: 'var(--foreground)' }}>{item.nameAr}</h4>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: 'var(--muted-foreground)', fontFamily: 'monospace' }}>
-                        <span style={{ background: 'var(--muted)', padding: '2px 6px', borderRadius: '4px', border: '1px solid var(--border)', color: 'var(--foreground)' }}>SKU: {item.sku}</span>
-                        <span>الوحدة: {item.uom}</span>
-                        <span style={{ color: 'var(--badge-emerald-fg)', fontWeight: 700 }}>سعر البيع: ${item.newSellingPrice || item.currentSellingPrice || 0}</span>
+                        <span dir="ltr" style={{ background: 'var(--muted)', padding: '2px 6px', borderRadius: '4px', border: '1px solid var(--border)', color: 'var(--foreground)' }}>SKU: {toLatinDigits(item.sku || '')}</span>
+                        <span>{item.uom}</span>
+                        <span dir="ltr" style={{ color: 'var(--badge-emerald-fg)', fontWeight: 700 }}>{toLatinDigits(String(item.newSellingPrice || item.currentSellingPrice || 0))}</span>
                       </div>
                     </div>
                   </div>

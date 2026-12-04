@@ -1,17 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Security.Claims;
+using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
+[HasPermission(Permissions.Inventory.TransfersManage)]
 [RequiresPlanFeature(PlanFeatureKeys.DispatchOrders)]
 [ApiController]
 [Route("api/warehouse/dispatches")]
+[Route("api/warehouse/dispatch-orders")]
 [Route("api/v1/warehouse/dispatches")]
 public class WarehouseDispatchController : ControllerBase
 {
@@ -26,18 +34,102 @@ public class WarehouseDispatchController : ControllerBase
         _logger = logger;
     }
 
+    public static IReadOnlyList<WarehouseDispatchOrderDto> RedactDispatchOrdersForPrincipal(
+        IEnumerable<WarehouseDispatchOrderDto> orders,
+        ClaimsPrincipal user)
+    {
+        if (ProductsController.HasPriceViewPermission(user))
+        {
+            return orders.ToList();
+        }
+
+        return orders.Select(o => new WarehouseDispatchOrderDto
+        {
+            Id = o.Id,
+            InvoiceId = o.InvoiceId,
+            InvoiceNumber = o.InvoiceNumber,
+            WarehouseId = o.WarehouseId,
+            WarehouseName = o.WarehouseName,
+            CustomerName = o.CustomerName,
+            CashierName = o.CashierName,
+            ItemsSnapshot = StripPricesFromSnapshot(o.ItemsSnapshot),
+            TotalQuantity = o.TotalQuantity,
+            Status = o.Status,
+            Notes = o.Notes,
+            CreatedAt = o.CreatedAt,
+            FulfilledAt = o.FulfilledAt,
+            FulfilledBy = o.FulfilledBy
+        }).ToList();
+    }
+
+    private static string StripPricesFromSnapshot(string snapshotJson)
+    {
+        if (string.IsNullOrWhiteSpace(snapshotJson)) return "[]";
+        try
+        {
+            using var doc = JsonDocument.Parse(snapshotJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return "[]";
+            var cleaned = new List<Dictionary<string, object?>>();
+            foreach (var elem in doc.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.Object) continue;
+                var row = new Dictionary<string, object?>();
+                foreach (var prop in elem.EnumerateObject())
+                {
+                    if (string.Equals(prop.Name, "unitPrice", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(prop.Name, "totalPrice", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(prop.Name, "lineTotal", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(prop.Name, "unitCost", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    row[prop.Name] = prop.Value.ValueKind switch
+                    {
+                        JsonValueKind.Number => prop.Value.TryGetDecimal(out var d) ? d : (object?)prop.Value.GetRawText(),
+                        JsonValueKind.String => prop.Value.GetString(),
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        JsonValueKind.Null => null,
+                        _ => prop.Value.GetRawText()
+                    };
+                }
+                cleaned.Add(row);
+            }
+            return JsonSerializer.Serialize(cleaned);
+        }
+        catch
+        {
+            return snapshotJson;
+        }
+    }
+
     /// <summary>
-    /// GET /api/warehouse/dispatches/queue
-    /// Retrieves pending dispatch orders awaiting warehouse keeper approval.
+    /// GET /api/warehouse/dispatches/queue or /api/warehouse/dispatch-orders
+    /// Retrieves dispatch orders awaiting warehouse keeper approval or completed history.
     /// </summary>
     [HttpGet]
     [HttpGet("queue")]
-    public async Task<ActionResult<IEnumerable<WarehouseDispatchOrderDto>>> GetDispatchQueue([FromQuery] Guid? warehouseId)
+    public async Task<ActionResult<IEnumerable<WarehouseDispatchOrderDto>>> GetDispatchQueue(
+        [FromQuery] Guid? warehouseId,
+        [FromQuery] string? status = null)
     {
         try
         {
-            var queue = await _discountEngine.GetPendingDispatchOrdersAsync(warehouseId);
-            return Ok(queue);
+            var queue = await _discountEngine.GetPendingDispatchOrdersAsync(warehouseId, status);
+            return Ok(RedactDispatchOrdersForPrincipal(queue, User));
+        }
+        catch (ApplicationException ex)
+        {
+            var errorCode = ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED")
+                ? "ERR_WAREHOUSE_ACCESS_DENIED"
+                : ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED")
+                ? "ERR_BRANCH_ACCESS_DENIED"
+                : "ERR_DISPATCH_QUEUE_FORBIDDEN";
+            return StatusCode(403, new
+            {
+                errorCode,
+                message = ex.Message
+            });
         }
         catch (Exception ex)
         {
@@ -68,6 +160,14 @@ public class WarehouseDispatchController : ControllerBase
         }
         catch (ApplicationException ex)
         {
+            if (ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED") || ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED"))
+            {
+                return StatusCode(403, new
+                {
+                    errorCode = ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED") ? "ERR_WAREHOUSE_ACCESS_DENIED" : "ERR_BRANCH_ACCESS_DENIED",
+                    message = ex.Message
+                });
+            }
             return BadRequest(new
             {
                 errorCode = "ERR_DISPATCH_APPROVAL_FAILED",

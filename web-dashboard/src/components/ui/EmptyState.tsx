@@ -1,5 +1,5 @@
 import React from 'react';
-import { Inbox } from 'lucide-react';
+import { Inbox } from '@/components/shared/icons';
 import { getTranslation } from '../../lib/i18n';
 
 export interface EmptyStateProps {

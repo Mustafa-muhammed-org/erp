@@ -59,6 +59,12 @@ export const RoleBadge: React.FC<RoleBadgeProps> = ({
       colorClasses = 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/30';
       break;
 
+    case 'Driver':
+      // Delivery Driver - Subtle Purple Tint
+      label = isAr ? 'سائق توصيل' : 'Delivery Driver';
+      colorClasses = 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30';
+      break;
+
     default:
       if (normRole.toLowerCase().includes('admin') || normRole.toLowerCase().includes('owner')) {
         label = isAr ? 'المدير العام' : 'General Manager';

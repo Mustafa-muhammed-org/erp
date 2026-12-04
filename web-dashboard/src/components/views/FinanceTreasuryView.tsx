@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Wallet,
-  DollarSign,
   ArrowDownLeft,
   ArrowUpRight,
   Search,
@@ -16,24 +15,35 @@ import {
   X,
   AlertCircle,
   MessageCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
+import { LayoutGroup, motion } from 'motion/react';
+import PageHero, { LeadPanel } from '@/components/shared/PageHero';
+import { heroGhostButton, heroPrimaryButton } from '@/components/shared/page-hero-styles';
+import KpiCard from '@/components/dashboard/KpiCard';
+import { cn } from '@/lib/utils';
 import {
   fetchTreasuryAccountsList,
   fetchTreasuryVouchers,
   createReceiptVoucher,
   createPaymentVoucher,
   transferTreasuryFunds,
-  createTreasuryAccount,
-  updateTreasuryAccount,
   toggleTreasuryAccountActive,
   formatTreasuryErrorMessage,
+  normalizeAccountSubtype,
+  fetchVoucherCustomersList,
+  fetchVoucherSuppliersList,
   TreasuryAccountRecord,
-  TreasuryAccountType,
-  TreasuryVoucherRecord
+  TreasuryVoucherRecord,
+  TreasuryVoucherPartyType,
+  VoucherCustomerOption,
+  VoucherSupplierOption
 } from '../../services/treasuryService';
+import { AddFinancialAccountModal } from '../treasury/AddFinancialAccountModal';
 import { useSettings } from '../../context/settings-context';
+import { useBranch } from '../../context/BranchContext';
+import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDate, formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
+import { formatLatinDate, formatLatinDateTime, formatLatinNumber, formatLatinPercent } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getStoredAuthSession } from '../../services/storageService';
 import { formatReceiptVoucherWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
@@ -43,9 +53,12 @@ interface FinanceTreasuryViewProps {
   initialTab?: 'ACCOUNTS' | 'VOUCHERS';
 }
 
+const glideSpring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const;
+
 export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: FinanceTreasuryViewProps) {
   const isAr = lang === 'ar';
   const { financialSettings, settings, formatMoney } = useSettings();
+  const { activeBranchId, isAllBranchesMode } = useBranch();
   const isIqdBase = financialSettings.baseCurrency.code === 'IQD' || settings?.baseCurrency === 'IQD';
 
   const [accounts, setAccounts] = useState<TreasuryAccountRecord[]>([]);
@@ -60,6 +73,12 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   const [voucherModalMode, setVoucherModalMode] = useState<'RECEIPT' | 'PAYMENT' | null>(null);
   const [voucherAccountId, setVoucherAccountId] = useState('');
   const [voucherAmount, setVoucherAmount] = useState<number>(0);
+  const [voucherPartyType, setVoucherPartyType] = useState<TreasuryVoucherPartyType>('Customer');
+  const [voucherCustomerId, setVoucherCustomerId] = useState('');
+  const [voucherSupplierId, setVoucherSupplierId] = useState('');
+  const [voucherPartySearch, setVoucherPartySearch] = useState('');
+  const [voucherCustomers, setVoucherCustomers] = useState<VoucherCustomerOption[]>([]);
+  const [voucherSuppliers, setVoucherSuppliers] = useState<VoucherSupplierOption[]>([]);
   const [voucherPartyName, setVoucherPartyName] = useState('');
   const [voucherReference, setVoucherReference] = useState('');
   const [voucherNotes, setVoucherNotes] = useState('');
@@ -81,12 +100,6 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   // Add / Edit Account Modal State
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<TreasuryAccountRecord | null>(null);
-  const [accName, setAccName] = useState('');
-  const [accType, setAccType] = useState<TreasuryAccountType>('Cashbox');
-  const [accCurrency, setAccCurrency] = useState(financialSettings.baseCurrency.code || 'IQD');
-  const [accInitialBalance, setAccInitialBalance] = useState<number>(0);
-  const [accError, setAccError] = useState('');
-  const [isSavingAccount, setIsSavingAccount] = useState(false);
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab);
@@ -98,13 +111,18 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   };
 
   const loadTreasuryData = useCallback(async () => {
+    setAccounts([]);
+    setVouchers([]);
+    if (isAllBranchesMode) {
+      return;
+    }
     const [accList, voucherRes] = await Promise.all([
       fetchTreasuryAccountsList(true),
       fetchTreasuryVouchers({ page: 1, pageSize: 100 })
     ]);
     setAccounts(accList);
     setVouchers(voucherRes.items);
-  }, []);
+  }, [activeBranchId, isAllBranchesMode]);
 
   useEffect(() => {
     loadTreasuryData();
@@ -130,10 +148,12 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
     return acc.nameEn || acc.name;
   };
 
-  const getAccountTypeLabel = (type: TreasuryAccountType) => {
-    if (type === 'BankAccount') return getTranslation(lang, 'finance.accountTypeBank');
-    if (type === 'DigitalWallet') return getTranslation(lang, 'finance.accountTypeWallet');
-    return getTranslation(lang, 'finance.accountTypeCashbox');
+  const getAccountTypeLabel = (acc: TreasuryAccountRecord) => {
+    const subtype = normalizeAccountSubtype(acc.accountSubtype, acc.accountType, acc.code, acc.name);
+    if (subtype === 'ZAINCASH') return getTranslation(lang, 'finance.typeCardZainTitle');
+    if (subtype === 'QICARD') return getTranslation(lang, 'finance.typeCardQiTitle');
+    if (subtype === 'BANK') return getTranslation(lang, 'finance.typeCardBankTitle');
+    return getTranslation(lang, 'finance.typeCardCashTitle');
   };
 
   // Liquidity totals from ACTIVE accounts only
@@ -149,16 +169,43 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
     .reduce((sum, a) => sum + (a.currentBalance || 0), 0);
 
   const convertSecondary = (val: number) => (isIqdBase ? val / 1520 : val * 1520);
+  const liquidityMix = [
+    { id: 'cash', label: getTranslation(lang, 'finance.vaultCashLabel'), value: cashVaultsPrimary, bar: 'bg-amber-300' },
+    { id: 'bank', label: getTranslation(lang, 'finance.bankBalancesLabel'), value: bankBalancesPrimary, bar: 'bg-sky-300' },
+    { id: 'wallet', label: getTranslation(lang, 'finance.walletBalancesLabel'), value: walletBalancesPrimary, bar: 'bg-white' },
+  ];
+  const liquidityPositiveTotal = liquidityMix.reduce((sum, part) => sum + Math.max(part.value, 0), 0);
+  const sectionTabs: { id: 'ACCOUNTS' | 'VOUCHERS'; label: string }[] = [
+    { id: 'ACCOUNTS', label: getTranslation(lang, 'finance.tabAccounts') },
+    { id: 'VOUCHERS', label: getTranslation(lang, 'finance.tabVouchers') },
+  ];
+  const fv = (key: string) => getTranslation(lang, `ui.financeView.${key}`);
 
-  const openVoucherModal = (mode: 'RECEIPT' | 'PAYMENT') => {
+  const openVoucherModal = async (mode: 'RECEIPT' | 'PAYMENT') => {
     setVoucherModalMode(mode);
     setVoucherAccountId(activeAccounts[0]?.id || '');
     setVoucherAmount(0);
+    setVoucherPartyType(mode === 'RECEIPT' ? 'Customer' : 'Supplier');
+    setVoucherCustomerId('');
+    setVoucherSupplierId('');
+    setVoucherPartySearch('');
     setVoucherPartyName('');
     setVoucherReference('');
     setVoucherNotes('');
     setVoucherDate(new Date().toISOString().slice(0, 10));
     setVoucherError('');
+
+    try {
+      if (mode === 'RECEIPT') {
+        const list = await fetchVoucherCustomersList();
+        setVoucherCustomers(list);
+      } else {
+        const list = await fetchVoucherSuppliersList();
+        setVoucherSuppliers(list);
+      }
+    } catch (err: any) {
+      setVoucherError(formatTreasuryErrorMessage(err, lang));
+    }
   };
 
   const handleSubmitVoucher = async (e: React.FormEvent) => {
@@ -174,19 +221,42 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
       setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_INVALID_AMOUNT' }, lang));
       return;
     }
+    if (voucherModalMode === 'RECEIPT' && voucherPartyType === 'Customer' && !voucherCustomerId) {
+      setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_CUSTOMER_REQUIRED' }, lang));
+      return;
+    }
+    if (voucherModalMode === 'PAYMENT' && voucherPartyType === 'Supplier' && !voucherSupplierId) {
+      setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_SUPPLIER_REQUIRED' }, lang));
+      return;
+    }
 
     const chosenAcc = activeAccounts.find(a => a.id === voucherAccountId);
     if (voucherModalMode === 'PAYMENT' && chosenAcc && chosenAcc.currentBalance < voucherAmount) {
       setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_INSUFFICIENT_TREASURY_BALANCE' }, lang));
       return;
     }
+    if (voucherModalMode === 'PAYMENT' && voucherPartyType === 'Supplier') {
+      const chosenSup = voucherSuppliers.find(s => s.id === voucherSupplierId);
+      if (chosenSup && voucherAmount > chosenSup.currentBalance) {
+        setVoucherError(formatTreasuryErrorMessage({ errorCode: 'ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE' }, lang));
+        return;
+      }
+    }
 
     setIsSubmittingVoucher(true);
     try {
+      const effectivePartyType: TreasuryVoucherPartyType =
+        voucherModalMode === 'RECEIPT'
+          ? (voucherPartyType === 'Customer' ? 'Customer' : 'General')
+          : (voucherPartyType === 'Supplier' ? 'Supplier' : 'General');
+
       const payload = {
         accountId: voucherAccountId,
         amount: voucherAmount,
-        partyName: voucherPartyName.trim() || undefined,
+        partyType: effectivePartyType,
+        customerId: effectivePartyType === 'Customer' ? voucherCustomerId : null,
+        supplierId: effectivePartyType === 'Supplier' ? voucherSupplierId : null,
+        partyName: effectivePartyType === 'General' ? (voucherPartyName.trim() || undefined) : undefined,
         reference: voucherReference.trim() || undefined,
         notes: voucherNotes.trim() || undefined,
         voucherDate
@@ -274,59 +344,12 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
   const openCreateAccountModal = () => {
     setEditingAccount(null);
-    setAccName('');
-    setAccType('DigitalWallet');
-    setAccCurrency(financialSettings.baseCurrency.code || 'IQD');
-    setAccInitialBalance(0);
-    setAccError('');
     setAccountModalOpen(true);
   };
 
   const openEditAccountModal = (acc: TreasuryAccountRecord) => {
     setEditingAccount(acc);
-    setAccName(acc.name);
-    setAccType(acc.accountType);
-    setAccCurrency(acc.currency || financialSettings.baseCurrency.code || 'IQD');
-    setAccInitialBalance(acc.currentBalance);
-    setAccError('');
     setAccountModalOpen(true);
-  };
-
-  const handleSaveAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSavingAccount) return;
-    setAccError('');
-
-    if (!accName.trim()) {
-      setAccError(formatTreasuryErrorMessage({ errorCode: 'ERR_TREASURY_ACCOUNT_NAME_REQUIRED' }, lang));
-      return;
-    }
-
-    setIsSavingAccount(true);
-    try {
-      if (editingAccount) {
-        await updateTreasuryAccount(editingAccount.id, {
-          name: accName.trim(),
-          accountType: accType,
-          currency: accCurrency
-        });
-        showToast(getTranslation(lang, 'finance.accountUpdatedToast'));
-      } else {
-        await createTreasuryAccount({
-          name: accName.trim(),
-          accountType: accType,
-          currency: accCurrency,
-          initialBalance: accInitialBalance
-        });
-        showToast(getTranslation(lang, 'finance.accountCreatedToast'));
-      }
-      await loadTreasuryData();
-      setAccountModalOpen(false);
-    } catch (err: any) {
-      setAccError(formatTreasuryErrorMessage(err, lang));
-    } finally {
-      setIsSavingAccount(false);
-    }
   };
 
   const handleToggleAccountVisibility = async (acc: TreasuryAccountRecord) => {
@@ -396,6 +419,14 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   const selectedVoucherAccount = activeAccounts.find(a => a.id === voucherAccountId) || null;
   const selectedTransferSource = activeAccounts.find(a => a.id === transferFromId) || null;
 
+  if (isAllBranchesMode) {
+    return (
+      <div className="view-content-wrapper fade-in">
+        <BranchRequiredNotice lang={lang} />
+      </div>
+    );
+  }
+
   return (
     <div className="view-content-wrapper fade-in">
       {toastMsg && (
@@ -405,116 +436,131 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
         </div>
       )}
 
-      {/* Module Context Header */}
-      <div className="module-header-clean">
-        <div className="module-context-box">
-          <p className="module-context-subtitle">
-            <Wallet size={15} style={{ color: 'var(--primary)' }} />
-            <span>{getTranslation(lang, 'finance.moduleSubtitle')}</span>
-          </p>
-        </div>
+      {/* Page header (title, vouchers), then total liquidity and where it sits beside the balance tiles */}
+      <PageHero
+        className="mb-5"
+        icon={Wallet}
+        title={fv('title')}
+        subtitle={getTranslation(lang, 'finance.moduleSubtitle')}
+        actions={
+          <>
+            <button type="button" className={heroPrimaryButton} onClick={() => openVoucherModal('RECEIPT')}>
+              <ArrowDownLeft size={15} />
+              <span>{getTranslation(lang, 'finance.receiptVoucher')}</span>
+            </button>
+            <button type="button" className={heroGhostButton} onClick={() => openVoucherModal('PAYMENT')}>
+              <ArrowUpRight size={15} />
+              <span>{getTranslation(lang, 'finance.paymentVoucher')}</span>
+            </button>
+            <button type="button" className={heroGhostButton} onClick={openTransferModal} disabled={activeAccounts.length < 2}>
+              <ArrowRightLeft size={15} />
+              <span>{getTranslation(lang, 'finance.transferFundsBtn')}</span>
+            </button>
+          </>
+        }
+      />
 
-        <div className="module-actions-wrap">
-          <button
-            type="button"
-            className="btn-clean-primary"
-            onClick={() => openVoucherModal('RECEIPT')}
-          >
-            <ArrowDownLeft size={15} />
-            <span>{getTranslation(lang, 'finance.receiptVoucher')}</span>
-          </button>
-          <button
-            type="button"
-            className="btn-clean-secondary"
-            onClick={() => openVoucherModal('PAYMENT')}
-          >
-            <ArrowUpRight size={15} />
-            <span>{getTranslation(lang, 'finance.paymentVoucher')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 4 KPI Cards */}
-      <div className="module-kpi-grid">
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.totalLiquidityLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums" style={{ color: '#34d399' }}>
-              {formatMoney(totalLiquidityPrimary)}
-            </div>
-            {financialSettings.isMultiCurrencyEnabled && financialSettings.secondaryCurrency && (
-              <div style={{ fontSize: '11px', color: '#b45309', fontWeight: 600, marginTop: '2px' }}>
-                ≈ {formatLatinNumber(convertSecondary(totalLiquidityPrimary), {
-                  minimumFractionDigits: financialSettings.secondaryCurrency.decimals,
-                  maximumFractionDigits: financialSettings.secondaryCurrency.decimals
-                })} {financialSettings.secondaryCurrency.symbol}
+      <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <LeadPanel className="md:col-span-2 xl:col-span-6 xl:row-span-2">
+          <div className="mt-auto space-y-5">
+            <div>
+              <span className="text-xs font-semibold text-indigo-100">{getTranslation(lang, 'finance.totalLiquidityLabel')}</span>
+              <div className="mt-1.5 flex flex-wrap items-end gap-x-3 gap-y-2">
+                <span dir="ltr" className="text-[2rem] font-black leading-none tracking-[-0.04em] tabular-nums sm:text-[2.5rem]">
+                  {formatMoney(totalLiquidityPrimary)}
+                </span>
+                {financialSettings.isMultiCurrencyEnabled && financialSettings.secondaryCurrency && (
+                  <span dir="ltr" className="mb-1 inline-flex items-center rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold tabular-nums ring-1 ring-inset ring-white/20">
+                    ≈ {formatLatinNumber(convertSecondary(totalLiquidityPrimary), {
+                      minimumFractionDigits: financialSettings.secondaryCurrency.decimals,
+                      maximumFractionDigits: financialSettings.secondaryCurrency.decimals
+                    })} {financialSettings.secondaryCurrency.symbol}
+                  </span>
+                )}
               </div>
-            )}
-          </div>
-          <div className="module-kpi-icon emerald">
-            {isIqdBase ? (
-              <span style={{ fontWeight: 800, fontSize: '13px', color: '#059669' }}>د.ع</span>
-            ) : (
-              <DollarSign size={20} />
-            )}
-          </div>
-        </div>
+            </div>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.vaultCashLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums">
-              {formatMoney(cashVaultsPrimary)}
+            {/* Where the money sits: share of each account type, from positive balances only. The tiles beside the hero show the true balances. */}
+            <div className="space-y-2.5">
+              <span className="text-[11px] font-semibold text-indigo-100">{fv('liquidityMix')}</span>
+              <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-white/15" aria-hidden>
+                {liquidityMix.map(part => (
+                  <span
+                    key={part.id}
+                    className={cn('h-full transition-[width] duration-500 ease-out-quint', part.bar)}
+                    style={{ width: `${liquidityPositiveTotal > 0 ? (Math.max(part.value, 0) / liquidityPositiveTotal) * 100 : 0}%` }}
+                  />
+                ))}
+              </div>
+              <ul className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 text-[11px] font-medium text-indigo-100">
+                {liquidityMix.map(part => (
+                  <li key={part.id} className="inline-flex items-center gap-1.5">
+                    <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', part.bar)} aria-hidden />
+                    <span>{part.label}</span>
+                    <bdi dir="ltr" className="font-bold text-white tabular-nums">
+                      {liquidityPositiveTotal > 0 ? formatLatinPercent((Math.max(part.value, 0) / liquidityPositiveTotal) * 100, 0) : '—'}
+                    </bdi>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
-          <div className="module-kpi-icon amber">
-            <Wallet size={20} />
-          </div>
-        </div>
+        </LeadPanel>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.bankBalancesLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums" style={{ color: 'var(--primary)' }}>
-              {formatMoney(bankBalancesPrimary)}
-            </div>
-          </div>
-          <div className="module-kpi-icon cyan">
-            <Landmark size={20} />
-          </div>
-        </div>
-
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.walletBalancesLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums">
-              {formatMoney(walletBalancesPrimary)}
-            </div>
-          </div>
-          <div className="module-kpi-icon indigo">
-            <CreditCard size={20} />
-          </div>
-        </div>
+        <KpiCard
+          className="xl:col-span-3"
+          icon={Wallet}
+          tone="amber"
+          label={getTranslation(lang, 'finance.vaultCashLabel')}
+          value={formatMoney(cashVaultsPrimary)}
+        />
+        <KpiCard
+          className="xl:col-span-3"
+          icon={Landmark}
+          tone="sky"
+          label={getTranslation(lang, 'finance.bankBalancesLabel')}
+          value={formatMoney(bankBalancesPrimary)}
+        />
+        <KpiCard
+          className="md:col-span-2 xl:col-span-6"
+          icon={CreditCard}
+          tone="primary"
+          label={getTranslation(lang, 'finance.walletBalancesLabel')}
+          value={formatMoney(walletBalancesPrimary)}
+        />
       </div>
 
       {/* Toolbar */}
       <div className="module-toolbar flex-wrap gap-3">
-        <div className="module-filter-pills">
-          <button
-            type="button"
-            className={`filter-pill ${activeTab === 'ACCOUNTS' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ACCOUNTS')}
+        <LayoutGroup id="finance-sections">
+          <div
+            role="tablist"
+            aria-label={fv('sectionsLabel')}
+            className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-border/60 bg-muted/60 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            {getTranslation(lang, 'finance.tabAccounts')}
-          </button>
-          <button
-            type="button"
-            className={`filter-pill ${activeTab === 'VOUCHERS' ? 'active' : ''}`}
-            onClick={() => setActiveTab('VOUCHERS')}
-          >
-            {getTranslation(lang, 'finance.tabVouchers')}
-          </button>
-        </div>
+            {sectionTabs.map(tab => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    'relative inline-flex h-8 shrink-0 cursor-pointer items-center rounded-xl border-0 bg-transparent px-3.5 text-xs font-semibold transition-colors duration-150',
+                    active ? 'text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {active && (
+                    <motion.span layoutId="finance-sections-pill" transition={glideSpring} className="absolute inset-0 rounded-xl bg-primary shadow-xs" />
+                  )}
+                  <span className="relative">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
 
         {activeTab === 'ACCOUNTS' && (
           <div className="flex flex-wrap items-center gap-2 ms-auto">
@@ -530,15 +576,6 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={openTransferModal}
-              disabled={activeAccounts.length < 2}
-              className="h-9 px-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer transition-colors"
-            >
-              <ArrowRightLeft size={14} className="text-primary" />
-              <span>{getTranslation(lang, 'finance.transferFundsBtn')}</span>
-            </button>
             <button
               type="button"
               onClick={openCreateAccountModal}
@@ -577,19 +614,26 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
       {/* Tab 1: Treasury Accounts Cards */}
       {activeTab === 'ACCOUNTS' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '16px' }}>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
           {displayedAccounts.map(acc => (
             <div
               key={acc.id}
-              className={`module-kpi-card transition-opacity ${!acc.isActive ? 'opacity-60' : ''}`}
-              style={{ flexDirection: 'column', alignItems: 'stretch', padding: '18px', gap: '12px' }}
+              className={cn(
+                'flex flex-col gap-3 rounded-2xl border border-border bg-muted/60 p-5 shadow-2xs dark:bg-muted/50 transition-[border-color,opacity] duration-200 hover:border-primary/25',
+                !acc.isActive && 'opacity-60'
+              )}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-muted-foreground">
-                  {getAccountTypeLabel(acc.accountType)}
+                  {getAccountTypeLabel(acc)}
                 </span>
 
                 <div className="flex items-center gap-1.5">
+                  {acc.isDefaultPos && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/10 text-primary border border-primary/20">
+                      {getTranslation(lang, 'finance.defaultPosBadge')}
+                    </span>
+                  )}
                   {!acc.isActive && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-muted text-muted-foreground border border-border">
                       {getTranslation(lang, 'finance.hiddenAccountBadge')}
@@ -603,11 +647,18 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
               <div>
                 <h3 className="m-0 text-sm font-extrabold text-foreground">
-                  {getAccountDisplayName(acc)}
+                  <bdi dir="auto">{getAccountDisplayName(acc)}</bdi>
                 </h3>
-                {acc.code && (
-                  <span className="text-[11px] font-mono text-primary font-semibold">{acc.code}</span>
-                )}
+                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                  {acc.code && (
+                    <span dir="ltr" className="text-[11px] font-semibold text-primary">{acc.code}</span>
+                  )}
+                  {acc.walletOrAccountNumber && (
+                    <span dir="ltr" className="text-[11px] text-muted-foreground tabular-nums">
+                      • {acc.walletOrAccountNumber}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="border-t border-border pt-2.5 mt-1 flex items-end justify-between gap-2">
@@ -686,7 +737,19 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                           </span>
                         </td>
                         <td className="font-semibold text-foreground text-xs">
-                          <bdi dir="auto">{v.partyName || '—'}</bdi>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <bdi dir="auto">{v.partyName || '—'}</bdi>
+                            {v.partyType === 'Customer' && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[10px] font-bold">
+                                {getTranslation(lang, 'finance.partyBadgeCustomer')}
+                              </span>
+                            )}
+                            {v.partyType === 'Supplier' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 text-[10px] font-bold">
+                                {getTranslation(lang, 'finance.partyBadgeSupplier')}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="text-xs text-muted-foreground">
                           <bdi dir="auto">{v.cashBoxName || '—'}</bdi>
@@ -837,18 +900,187 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <label className="block text-xs font-semibold text-foreground">
-                  {getTranslation(lang, voucherModalMode === 'RECEIPT' ? 'finance.payerLabel' : 'finance.payeeLabel')}
+                  {getTranslation(lang, 'finance.partyTypeLabel')}
                 </label>
-                <input
-                  type="text"
-                  value={voucherPartyName}
-                  onChange={e => setVoucherPartyName(e.target.value)}
-                  placeholder={getTranslation(lang, 'finance.partyPlaceholder')}
-                  className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  {voucherModalMode === 'RECEIPT' ? (
+                    <button
+                      type="button"
+                      data-testid="voucher-party-type-customer"
+                      onClick={() => setVoucherPartyType('Customer')}
+                      className={`h-9 px-3 rounded-lg border text-xs font-bold transition-colors ${
+                        voucherPartyType === 'Customer'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-background text-foreground border-border hover:bg-muted'
+                      }`}
+                    >
+                      {getTranslation(lang, 'finance.partyTypeCustomer')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="voucher-party-type-supplier"
+                      onClick={() => setVoucherPartyType('Supplier')}
+                      className={`h-9 px-3 rounded-lg border text-xs font-bold transition-colors ${
+                        voucherPartyType === 'Supplier'
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-background text-foreground border-border hover:bg-muted'
+                      }`}
+                    >
+                      {getTranslation(lang, 'finance.partyTypeSupplier')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="voucher-party-type-general"
+                    onClick={() => setVoucherPartyType('General')}
+                    className={`h-9 px-3 rounded-lg border text-xs font-bold transition-colors ${
+                      voucherPartyType === 'General'
+                        ? 'bg-slate-800 dark:bg-zinc-200 text-white dark:text-zinc-900 border-slate-800 dark:border-zinc-200'
+                        : 'bg-background text-foreground border-border hover:bg-muted'
+                    }`}
+                  >
+                    {getTranslation(lang, 'finance.partyTypeGeneral')}
+                  </button>
+                </div>
               </div>
+
+              {voucherModalMode === 'RECEIPT' && voucherPartyType === 'Customer' ? (() => {
+                const term = voucherPartySearch.trim().toLowerCase();
+                const filteredCustomers = voucherCustomers.filter(c =>
+                  !term ||
+                  c.name.toLowerCase().includes(term) ||
+                  c.code.toLowerCase().includes(term) ||
+                  c.phone.toLowerCase().includes(term)
+                );
+                const selectedCust = voucherCustomers.find(c => c.id === voucherCustomerId) || null;
+                const nextBal = selectedCust ? selectedCust.currentBalance - (voucherAmount || 0) : 0;
+                return (
+                  <div className="space-y-2 p-3 rounded-xl border border-border bg-muted/30">
+                    <label className="block text-xs font-semibold text-foreground">
+                      {getTranslation(lang, 'finance.selectCustomerLabel')} <span className="text-destructive">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={voucherPartySearch}
+                      onChange={e => setVoucherPartySearch(e.target.value)}
+                      placeholder={getTranslation(lang, 'finance.partySearchPlaceholder')}
+                      className="h-8 w-full px-2.5 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                    />
+                    <select
+                      data-testid="voucher-customer-select"
+                      value={voucherCustomerId}
+                      onChange={e => setVoucherCustomerId(e.target.value)}
+                      required
+                      className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'finance.selectCustomerPlaceholder')}</option>
+                      {filteredCustomers.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {c.phone ? `(${c.phone})` : ''} — {formatMoney(c.currentBalance)}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedCust && (
+                      <div className="text-[11px] flex flex-wrap items-center justify-between gap-2 pt-1 text-muted-foreground">
+                        <span>
+                          {selectedCust.currentBalance >= 0
+                            ? getTranslation(lang, 'finance.currentDebtLabel')
+                            : getTranslation(lang, 'finance.advanceCreditLabel')}
+                          :{' '}
+                          <strong className="font-mono tabular-nums text-foreground" dir="ltr">
+                            {formatMoney(Math.abs(selectedCust.currentBalance))}
+                          </strong>
+                        </span>
+                        {voucherAmount > 0 && (
+                          <span>
+                            {getTranslation(lang, 'finance.balanceAfterVoucherLabel')}:{' '}
+                            <strong
+                              className={`font-mono tabular-nums ${nextBal > 0 ? 'text-amber-600' : 'text-emerald-600'}`}
+                              dir="ltr"
+                            >
+                              {nextBal < 0
+                                ? `${formatMoney(Math.abs(nextBal))} (+)`
+                                : formatMoney(nextBal)}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : voucherModalMode === 'PAYMENT' && voucherPartyType === 'Supplier' ? (() => {
+                const term = voucherPartySearch.trim().toLowerCase();
+                const filteredSuppliers = voucherSuppliers.filter(s =>
+                  !term ||
+                  s.companyName.toLowerCase().includes(term) ||
+                  s.code.toLowerCase().includes(term) ||
+                  s.phone.toLowerCase().includes(term)
+                );
+                const selectedSup = voucherSuppliers.find(s => s.id === voucherSupplierId) || null;
+                const nextBal = selectedSup ? selectedSup.currentBalance - (voucherAmount || 0) : 0;
+                return (
+                  <div className="space-y-2 p-3 rounded-xl border border-border bg-muted/30">
+                    <label className="block text-xs font-semibold text-foreground">
+                      {getTranslation(lang, 'finance.selectSupplierLabel')} <span className="text-destructive">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={voucherPartySearch}
+                      onChange={e => setVoucherPartySearch(e.target.value)}
+                      placeholder={getTranslation(lang, 'finance.partySearchPlaceholder')}
+                      className="h-8 w-full px-2.5 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                    />
+                    <select
+                      data-testid="voucher-supplier-select"
+                      value={voucherSupplierId}
+                      onChange={e => setVoucherSupplierId(e.target.value)}
+                      required
+                      className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary cursor-pointer"
+                    >
+                      <option value="">{getTranslation(lang, 'finance.selectSupplierPlaceholder')}</option>
+                      {filteredSuppliers.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {s.companyName} {s.phone ? `(${s.phone})` : ''} — {formatMoney(s.currentBalance)}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedSup && (
+                      <div className="text-[11px] flex flex-wrap items-center justify-between gap-2 pt-1 text-muted-foreground">
+                        <span>
+                          {getTranslation(lang, 'finance.supplierPayableLabel')}:{' '}
+                          <strong className="font-mono tabular-nums text-foreground" dir="ltr">
+                            {formatMoney(selectedSup.currentBalance)}
+                          </strong>
+                        </span>
+                        {voucherAmount > 0 && (
+                          <span>
+                            {getTranslation(lang, 'finance.balanceAfterVoucherLabel')}:{' '}
+                            <strong className="font-mono tabular-nums text-emerald-600" dir="ltr">
+                              {formatMoney(nextBal)}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : (
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-foreground">
+                    {getTranslation(lang, voucherModalMode === 'RECEIPT' ? 'finance.payerLabel' : 'finance.payeeLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={voucherPartyName}
+                    onChange={e => setVoucherPartyName(e.target.value)}
+                    placeholder={getTranslation(lang, 'finance.partyPlaceholder')}
+                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-foreground">
@@ -883,7 +1115,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                   onClick={() => setVoucherModalMode(null)}
                   className="px-4 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-bold"
                 >
-                  {getTranslation(lang, 'actions.cancel')}
+                  {getTranslation(lang, 'common.actions.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1015,7 +1247,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                   onClick={() => setIsTransferModalOpen(false)}
                   className="px-4 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-bold"
                 >
-                  {getTranslation(lang, 'actions.cancel')}
+                  {getTranslation(lang, 'common.actions.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1030,110 +1262,15 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
         </ModalBackdropPortal>
       )}
 
-      {/* Add / Edit Account Modal */}
-      {accountModalOpen && (
-        <ModalBackdropPortal onClose={() => !isSavingAccount && setAccountModalOpen(false)} dir={isAr ? 'rtl' : 'ltr'}>
-          <div className="bg-card border border-border rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4 text-foreground" onClick={e => e.stopPropagation()}>
-            <div className="flex justify-between items-center border-b border-border pb-3">
-              <h3 className="font-extrabold text-sm m-0">
-                {getTranslation(lang, editingAccount ? 'finance.editAccountModalTitle' : 'finance.addAccountModalTitle')}
-              </h3>
-              <button type="button" onClick={() => !isSavingAccount && setAccountModalOpen(false)} className="p-1 hover:bg-muted rounded-lg">
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAccount} className="space-y-3">
-              {accError && (
-                <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold flex items-center gap-2">
-                  <AlertCircle size={15} className="shrink-0" />
-                  <span>{accError}</span>
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-foreground">
-                  {getTranslation(lang, 'finance.accountNameLabel')} <span className="text-destructive">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={accName}
-                  onChange={e => setAccName(e.target.value)}
-                  placeholder={getTranslation(lang, 'finance.accountNamePlaceholder')}
-                  className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs outline-none focus:border-primary"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-foreground">
-                    {getTranslation(lang, 'finance.accountTypeLabel')}
-                  </label>
-                  <select
-                    value={accType}
-                    onChange={e => setAccType(e.target.value as TreasuryAccountType)}
-                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-semibold outline-none focus:border-primary cursor-pointer"
-                  >
-                    <option value="Cashbox">{getTranslation(lang, 'finance.accountTypeCashbox')}</option>
-                    <option value="BankAccount">{getTranslation(lang, 'finance.accountTypeBank')}</option>
-                    <option value="DigitalWallet">{getTranslation(lang, 'finance.accountTypeWallet')}</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-foreground">
-                    {getTranslation(lang, 'finance.accountCurrencyLabel')}
-                  </label>
-                  <select
-                    value={accCurrency}
-                    onChange={e => setAccCurrency(e.target.value)}
-                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground text-xs font-mono font-semibold outline-none focus:border-primary cursor-pointer"
-                  >
-                    <option value="IQD">IQD</option>
-                    <option value="USD">USD</option>
-                  </select>
-                </div>
-              </div>
-
-              {!editingAccount && (
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-foreground">
-                    {getTranslation(lang, 'finance.openingBalanceLabel')}
-                  </label>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    step="0.01"
-                    value={accInitialBalance || ''}
-                    onChange={e => setAccInitialBalance(Math.max(0, parseFloat(e.target.value) || 0))}
-                    className="h-9 w-full px-3 rounded-lg border border-border bg-background text-foreground font-mono tabular-nums font-bold text-xs outline-none focus:border-primary"
-                  />
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  disabled={isSavingAccount}
-                  onClick={() => setAccountModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-bold"
-                >
-                  {getTranslation(lang, 'actions.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingAccount}
-                  className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold disabled:opacity-50"
-                >
-                  {getTranslation(lang, 'actions.save')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </ModalBackdropPortal>
-      )}
+      {/* Add / Edit Account Modal (Redesigned Sleek Fintech Modal) */}
+      <AddFinancialAccountModal
+        isOpen={accountModalOpen}
+        lang={lang}
+        defaultCurrency={financialSettings.baseCurrency.code || 'IQD'}
+        editingAccount={editingAccount}
+        onClose={() => setAccountModalOpen(false)}
+        onSuccess={loadTreasuryData}
+      />
     </div>
   );
 }

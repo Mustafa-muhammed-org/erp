@@ -1,9 +1,10 @@
 import React from 'react';
-import { X, History, Package, ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, Calculator, Printer } from 'lucide-react';
+import { X, History, Package, ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, Calculator, Printer } from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { TransactionDetail } from '../TransactionModal';
 import { localizeWarehouse, localizeUnit, localizeTxType } from '../../lib/localeHelpers';
 import { useSettings } from '../../context/settings-context';
+import { usePermissions } from '../../hooks/usePermissions';
 import { formatMovementDate } from '../../utils/dateFormatter';
 import { ModalBackdropPortal } from '../ui/dialog';
 
@@ -22,9 +23,11 @@ export default function StockHistoryModal({
   lang = 'ar',
   transactions
 }: StockHistoryModalProps) {
-  if (!isOpen || !product) return null;
   const isAr = lang === 'ar';
   const { formatMoney } = useSettings();
+  const { canViewPrices } = usePermissions();
+
+  if (!isOpen || !product) return null;
 
   // Filter transactions related to this product (by sku or name)
   const productTx = transactions.filter(t => 
@@ -66,10 +69,12 @@ export default function StockHistoryModal({
               <span className="lbl">{isAr ? 'الموقع المخزني المعتمد' : 'Primary Location'}</span>
               <strong className="val">{localizeWarehouse(product.warehouseName, lang)} ({product.shelf})</strong>
             </div>
-            <div className="ledger-stat-item">
-              <span className="lbl">{isAr ? 'سعر البيع المعتمد' : 'Selling Price'}</span>
-              <strong className="val">{formatMoney(product.sellingPrice)}</strong>
-            </div>
+            {canViewPrices && (
+              <div className="ledger-stat-item">
+                <span className="lbl">{isAr ? 'سعر البيع المعتمد' : 'Selling Price'}</span>
+                <strong className="val">{formatMoney(product.sellingPrice)}</strong>
+              </div>
+            )}
             <div className="ledger-stat-item">
               <span className="lbl">{isAr ? 'إجمالي الحركات الموثقة' : 'Recorded Logs'}</span>
               <strong className="val">{productTx.length} {isAr ? 'حركات' : 'vouchers'}</strong>
@@ -102,7 +107,8 @@ export default function StockHistoryModal({
                       <td style={{ fontFamily: 'monospace', color: '#64748b' }}>{tx.id.startsWith('#') ? tx.id : `#${tx.id}`}</td>
                       <td>
                         <span className={`tx-type-badge tx-type-${(tx.type || 'inbound').toLowerCase()}`}>
-                          {tx.type === 'Inbound' ? (isAr ? 'وارد' : 'Inbound') :
+                          {tx.rawType?.toLowerCase() === 'openingbalance' ? (isAr ? 'رصيد افتتاحي' : 'Opening Balance') :
+                           tx.type === 'Inbound' ? (isAr ? 'وارد' : 'Inbound') :
                            tx.type === 'Outbound' ? (isAr ? 'صادر' : 'Outbound') :
                            tx.type === 'Transfer' ? (isAr ? 'تحويل' : 'Transfer') :
                            tx.type === 'Adjustment' ? (isAr ? 'تسوية' : 'Adjustment') : tx.type}

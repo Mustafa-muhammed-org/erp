@@ -16,12 +16,15 @@ import {
   Filter,
   Package,
   ExternalLink,
-  Trash2
-} from 'lucide-react';
+  Trash2,
+  Compass,
+  LayoutGrid
+} from '@/components/shared/icons';
 import { Warehouse, Product, normalizeWarehouseStorageType } from '../../types/warehouse';
 import EditWarehouseModal from '../modals/EditWarehouseModal';
 import AddWarehouseModal from '../modals/AddWarehouseModal';
 import WarehouseLiveLayout, { RackBayItem } from './WarehouseLiveLayout';
+import { WarehouseFloorPlanView } from '../warehouses/floor-plan/WarehouseFloorPlanView';
 import {
   GLOBAL_COUNTRIES,
   getCountryByCode
@@ -29,6 +32,10 @@ import {
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
+import { usePermissions } from '../../hooks/usePermissions';
+import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
+import { toLatinDigits } from '../../lib/formatters';
+import { projectProductForWarehouse } from '../../services/storageService';
 
 export interface WarehousesRacksViewProps {
   lang: 'en' | 'ar';
@@ -60,6 +67,7 @@ export interface WarehousesRacksViewProps {
     phone: string;
     capacity: number;
     status?: 'active' | 'maintenance';
+    linkedBranchIds?: string[];
   }) => void;
   onUpdateWarehouse: (id: string, updates: Partial<Warehouse>) => void;
   onOpenAddGoods?: (mode: 'new_product' | 'restock', warehouseId: string) => void;
@@ -71,9 +79,10 @@ function computeWarehouseMetrics(
   allProducts: Product[],
   liveRacksForWh?: RackBayItem[]
 ) {
-  const whProducts = allProducts.filter(
-    p => !p.isBundle && (p.warehouseId === wh.id || p.warehouseId === wh.code)
-  );
+  const whProducts = allProducts
+    .filter(p => !p.isBundle)
+    .map(p => projectProductForWarehouse(p, wh.id, wh))
+    .filter((p): p is Product => p !== null);
   const storedStock = whProducts.reduce((sum, p) => sum + Math.max(0, Number(p.currentStock) || 0), 0);
 
   const distinctShelves = new Set<string>();
@@ -131,10 +140,24 @@ export default function WarehousesRacksView({
   const isAr = lang === 'ar';
   const tr = useCallback((k: string) => getTranslation(lang, `ui.warehouses.${k}`), [lang]);
   const { formatMoney, settings } = useSettings();
+  const {
+    hasPermission,
+    canManageWarehousesStructure,
+    canViewValuation,
+    canViewPrices,
+    role,
+    currentUser
+  } = usePermissions();
+  const effectiveCanViewValuation = canViewValuation;
+  const canPurchasesManage = hasPermission('purchases.manage');
+  const canCreateItems = hasPermission('inventory.items.create');
+  const isStorekeeperSingleScope = (role === 'Storekeeper' && !currentUser?.allBranches) || warehouses.length <= 1;
 
   const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [liveRacksByWarehouse, setLiveRacksByWarehouse] = useState<Record<string, RackBayItem[]>>({});
+  const [serverInventoryByWh, setServerInventoryByWh] = useState<Record<string, Product[]>>({});
+  const [rackLayoutTab, setRackLayoutTab] = useState<'CARDS' | 'FLOOR_PLAN'>('CARDS');
 
   const [selectedWhId, setSelectedWhId] = useState<string>(() => {
     if (selectedWarehouseId && selectedWarehouseId !== 'ALL') return selectedWarehouseId;
@@ -190,12 +213,73 @@ export default function WarehousesRacksView({
 
   const activeWh = warehouses.find(w => w.id === selectedWhId) || filteredWarehouses[0] || warehouses[0] || null;
 
+  React.useEffect(() => {
+    const whId = activeWh?.id;
+    const whNameAr = activeWh?.nameAr || '';
+    const whNameEn = activeWh?.nameEn || whNameAr;
+    if (!whId || !getStoredJwtToken()) return;
+    let cancelled = false;
+
+    const loadIsolatedWarehouseInventory = () => {
+      fetch(`/api/warehouses/${encodeURIComponent(whId)}/inventory`, {
+        headers: getTenantAuthHeaders()
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then((rows: any[] | null) => {
+          if (cancelled || !Array.isArray(rows)) return;
+          const mapped: Product[] = rows.map(r => {
+            const qty = Math.max(0, Number(r.quantity) || 0);
+            const minLevel = Number(r.minStockLevel ?? 5);
+            return {
+              id: String(r.productId || r.id || ''),
+              sku: String(r.sku || ''),
+              barcode: String(r.barcode || ''),
+              nameAr: String(r.name || ''),
+              nameEn: String(r.name || ''),
+              category: String(r.categoryName || 'عام'),
+              categoryEn: String(r.categoryName || 'General'),
+              costPrice: Number(r.costPrice) || 0,
+              sellingPrice: Number(r.sellingPrice) || 0,
+              minStockAlert: minLevel,
+              unit: String(r.unitOfMeasure || 'قطعة'),
+              unitEn: String(r.unitOfMeasure || 'Piece'),
+              currentStock: qty,
+              warehouseId: String(r.warehouseId || whId),
+              warehouseName: String(r.warehouseName || whNameAr),
+              warehouseNameEn: whNameEn,
+              shelf: r.shelfLocation ? String(r.shelfLocation) : '',
+              status: qty <= 0 ? 'out_of_stock' : qty <= minLevel ? 'low' : 'available',
+              updatedAt: String(r.updatedAt || '')
+            };
+          });
+          setServerInventoryByWh(prev => ({ ...prev, [whId]: mapped }));
+        })
+        .catch(() => {
+          // Keep projected prop products on network failure
+        });
+    };
+
+    loadIsolatedWarehouseInventory();
+    const onInventoryChanged = () => loadIsolatedWarehouseInventory();
+    window.addEventListener('zilox_realtime_inventory', onInventoryChanged);
+    window.addEventListener('zilox_shelves_updated', onInventoryChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('zilox_realtime_inventory', onInventoryChanged);
+      window.removeEventListener('zilox_shelves_updated', onInventoryChanged);
+    };
+  }, [activeWh?.id, activeWh?.nameAr, activeWh?.nameEn, products.length]);
+
   const activeWhProducts = useMemo(() => {
     if (!activeWh) return [] as Product[];
-    return products.filter(
-      p => !p.isBundle && (p.warehouseId === activeWh.id || p.warehouseId === activeWh.code)
-    );
-  }, [activeWh, products]);
+    if (Object.prototype.hasOwnProperty.call(serverInventoryByWh, activeWh.id)) {
+      return serverInventoryByWh[activeWh.id];
+    }
+    return products
+      .filter(p => !p.isBundle)
+      .map(p => projectProductForWarehouse(p, activeWh.id, activeWh))
+      .filter((p): p is Product => p !== null);
+  }, [activeWh, products, serverInventoryByWh]);
 
   const activeMetrics = useMemo(() => {
     if (!activeWh) {
@@ -208,8 +292,18 @@ export default function WarehousesRacksView({
         occupancyPct: 0
       };
     }
-    return computeWarehouseMetrics(activeWh, products, liveRacksByWarehouse[activeWh.id]);
-  }, [activeWh, products, liveRacksByWarehouse]);
+    const baseMetrics = computeWarehouseMetrics(activeWh, products, liveRacksByWarehouse[activeWh.id]);
+    if (Object.prototype.hasOwnProperty.call(serverInventoryByWh, activeWh.id)) {
+      const serverProducts = serverInventoryByWh[activeWh.id];
+      const serverStock = serverProducts.reduce((sum, p) => sum + Math.max(0, Number(p.currentStock) || 0), 0);
+      return {
+        ...baseMetrics,
+        whProducts: serverProducts,
+        storedStock: serverStock
+      };
+    }
+    return baseMetrics;
+  }, [activeWh, products, liveRacksByWarehouse, serverInventoryByWh]);
 
   const activeWhTotalStock = activeMetrics.storedStock;
   const hasStockOrProducts = activeWhProducts.length > 0;
@@ -274,146 +368,152 @@ export default function WarehousesRacksView({
 
         {/* Action Buttons Toolbar */}
         <div className="view-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              className="btn-add-primary"
-              onClick={() => {
-                if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
-                  openUpgradeModal(
-                    tenantPlan === 'Starter' ? 'Pro' : 'Enterprise',
-                    'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
-                    { current: warehouses.length, max: planUsage.maxWarehouses }
-                  );
-                  return;
-                }
-                setIsAddModalOpen(true);
-              }}
-              title={tr('addWarehouseTitle')}
-            >
-              <Plus size={18} />
-              <span>{tr('addWarehouseBtn')}</span>
-            </button>
+          {canManageWarehousesStructure && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn-add-primary"
+                onClick={() => {
+                  if (planUsage.maxWarehouses !== null && warehouses.length >= planUsage.maxWarehouses) {
+                    openUpgradeModal(
+                      'Enterprise',
+                      'ERR_PLAN_WAREHOUSE_LIMIT_REACHED',
+                      { current: warehouses.length, max: planUsage.maxWarehouses }
+                    );
+                    return;
+                  }
+                  setIsAddModalOpen(true);
+                }}
+                title={tr('addWarehouseTitle')}
+              >
+                <Plus size={18} />
+                <span>{tr('addWarehouseBtn')}</span>
+              </button>
 
-            {activeWh && (
-              <>
-                <button
-                  type="button"
-                  className="btn-secondary-flat"
-                  onClick={() => setIsEditModalOpen(true)}
-                  title={tr('editHubTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr))}
-                  style={{
-                    borderColor: 'var(--primary-border)',
-                    color: 'var(--primary)',
-                    background: 'var(--primary-light)',
-                    fontWeight: 700
-                  }}
-                >
-                  <Edit3 size={15} />
-                  <span>{tr('editHubBtn')}</span>
-                </button>
-
-                {onDeleteWarehouse && (
+              {activeWh && (
+                <>
                   <button
                     type="button"
                     className="btn-secondary-flat"
-                    onClick={() => {
-                      if (!activeWh) return;
-                      const whDisplayName = isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr);
-
-                      if (isOnlyWarehouse) {
-                        alert(tr('deleteProtectedLast'));
-                        return;
-                      }
-
-                      if (activeWhTotalStock > 0) {
-                        alert(
-                          tr('deleteProtectedStock')
-                            .replace('{name}', whDisplayName)
-                            .replace('{items}', String(activeWhProducts.length))
-                            .replace('{stock}', activeWhTotalStock.toLocaleString())
-                        );
-                        return;
-                      }
-
-                      if (hasStockOrProducts) {
-                        alert(
-                          tr('deleteProtectedCatalog')
-                            .replace('{name}', whDisplayName)
-                            .replace('{items}', String(activeWhProducts.length))
-                        );
-                        return;
-                      }
-
-                      if (window.confirm(tr('deleteConfirm').replace('{name}', whDisplayName))) {
-                        onDeleteWarehouse(activeWh.id);
-                      }
-                    }}
-                    title={
-                      hasStockOrProducts
-                        ? tr('deleteProtectedStockTitle')
-                            .replace('{items}', String(activeWhProducts.length))
-                            .replace('{stock}', activeWhTotalStock.toLocaleString())
-                        : (isOnlyWarehouse
-                            ? tr('deleteProtectedSingleTitle')
-                            : tr('deleteTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr)))
-                    }
+                    onClick={() => setIsEditModalOpen(true)}
+                    title={tr('editHubTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr))}
                     style={{
-                      borderColor: hasStockOrProducts ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.3)',
-                      color: '#ef4444',
-                      background: hasStockOrProducts ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.05)',
-                      fontWeight: 700,
-                      gap: '6px'
+                      borderColor: 'var(--primary-border)',
+                      color: 'var(--primary)',
+                      background: 'var(--primary-light)',
+                      fontWeight: 700
                     }}
                   >
-                    <Trash2 size={15} />
-                    <span>{tr('deleteHubBtn')}</span>
-                    {hasStockOrProducts && (
-                      <span style={{
-                        fontSize: '11px',
-                        padding: '1px 6px',
-                        borderRadius: '4px',
-                        background: 'rgba(239, 68, 68, 0.15)',
-                        color: '#dc2626',
-                        fontWeight: 800
-                      }}>
-                        {tr('itemsCountBadge').replace('{count}', String(activeWhProducts.length))}
-                      </span>
-                    )}
+                    <Edit3 size={15} />
+                    <span>{tr('editHubBtn')}</span>
                   </button>
-                )}
-              </>
-            )}
-          </div>
 
-          {onOpenAddGoods && activeWh && (
+                  {onDeleteWarehouse && !activeWh.isStoreInternal && activeWh.locationType !== 'StoreInternal' && (
+                    <button
+                      type="button"
+                      className="btn-secondary-flat"
+                      onClick={() => {
+                        if (!activeWh) return;
+                        const whDisplayName = isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr);
+
+                        if (isOnlyWarehouse) {
+                          alert(tr('deleteProtectedLast'));
+                          return;
+                        }
+
+                        if (activeWhTotalStock > 0) {
+                          alert(
+                            tr('deleteProtectedStock')
+                              .replace('{name}', whDisplayName)
+                              .replace('{items}', String(activeWhProducts.length))
+                              .replace('{stock}', activeWhTotalStock.toLocaleString())
+                          );
+                          return;
+                        }
+
+                        if (hasStockOrProducts) {
+                          alert(
+                            tr('deleteProtectedCatalog')
+                              .replace('{name}', whDisplayName)
+                              .replace('{items}', String(activeWhProducts.length))
+                          );
+                          return;
+                        }
+
+                        if (window.confirm(tr('deleteConfirm').replace('{name}', whDisplayName))) {
+                          onDeleteWarehouse(activeWh.id);
+                        }
+                      }}
+                      title={
+                        hasStockOrProducts
+                          ? tr('deleteProtectedStockTitle')
+                              .replace('{items}', String(activeWhProducts.length))
+                              .replace('{stock}', activeWhTotalStock.toLocaleString())
+                          : (isOnlyWarehouse
+                              ? tr('deleteProtectedSingleTitle')
+                              : tr('deleteTitle').replace('{name}', isAr ? activeWh.nameAr : (activeWh.nameEn || activeWh.nameAr)))
+                      }
+                      style={{
+                        borderColor: hasStockOrProducts ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.3)',
+                        color: '#ef4444',
+                        background: hasStockOrProducts ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.05)',
+                        fontWeight: 700,
+                        gap: '6px'
+                      }}
+                    >
+                      <Trash2 size={15} />
+                      <span>{tr('deleteHubBtn')}</span>
+                      {hasStockOrProducts && (
+                        <span style={{
+                          fontSize: '11px',
+                          padding: '1px 6px',
+                          borderRadius: '4px',
+                          background: 'rgba(239, 68, 68, 0.15)',
+                          color: '#dc2626',
+                          fontWeight: 800
+                        }}>
+                          {tr('itemsCountBadge').replace('{count}', String(activeWhProducts.length))}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {onOpenAddGoods && activeWh && (canPurchasesManage || canCreateItems) && (
             <div style={{
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              borderRight: isAr ? '1px solid var(--border)' : undefined,
-              borderLeft: !isAr ? '1px solid var(--border)' : undefined,
-              paddingRight: isAr ? '8px' : undefined,
-              paddingLeft: !isAr ? '8px' : undefined
+              borderRight: isAr && canManageWarehousesStructure ? '1px solid var(--border)' : undefined,
+              borderLeft: !isAr && canManageWarehousesStructure ? '1px solid var(--border)' : undefined,
+              paddingRight: isAr && canManageWarehousesStructure ? '8px' : undefined,
+              paddingLeft: !isAr && canManageWarehousesStructure ? '8px' : undefined
             }}>
-              <button
-                type="button"
-                className="btn-secondary-flat"
-                onClick={() => onOpenAddGoods('restock', activeWh.id)}
-                title={tr('inboundRestockTitle')}
-              >
-                <ArrowDownToLine size={15} />
-                <span>{tr('inboundRestockBtn')}</span>
-              </button>
-              <button
-                type="button"
-                className="btn-secondary-flat"
-                onClick={() => onOpenAddGoods('new_product', activeWh.id)}
-                title={tr('addItemSkuTitle')}
-              >
-                <Boxes size={15} />
-                <span>{tr('addItemSkuBtn')}</span>
-              </button>
+              {canPurchasesManage && (
+                <button
+                  type="button"
+                  className="btn-secondary-flat"
+                  onClick={() => onOpenAddGoods('restock', activeWh.id)}
+                  title={tr('inboundRestockTitle')}
+                >
+                  <ArrowDownToLine size={15} />
+                  <span>{tr('inboundRestockBtn')}</span>
+                </button>
+              )}
+              {canCreateItems && (
+                <button
+                  type="button"
+                  className="btn-secondary-flat"
+                  onClick={() => onOpenAddGoods('new_product', activeWh.id)}
+                  title={tr('addItemSkuTitle')}
+                >
+                  <Boxes size={15} />
+                  <span>{tr('addItemSkuBtn')}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -447,28 +547,31 @@ export default function WarehousesRacksView({
           <p style={{ color: '#64748b', fontSize: '0.9rem', maxWidth: '480px', margin: '0 auto 1.5rem auto', lineHeight: '1.6' }}>
             {tr('emptySubtitle')}
           </p>
-          <button
-            type="button"
-            onClick={() => setIsAddModalOpen(true)}
-            className="btn btn-primary"
-            style={{
-              padding: '10px 24px',
-              fontSize: '0.92rem',
-              fontWeight: 700,
-              borderRadius: '10px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px',
-              cursor: 'pointer'
-            }}
-          >
-            <Plus size={18} />
-            <span>{tr('addWarehouseTitle')}</span>
-          </button>
+          {canManageWarehousesStructure && (
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="btn btn-primary"
+              style={{
+                padding: '10px 24px',
+                fontSize: '0.92rem',
+                fontWeight: 700,
+                borderRadius: '10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                cursor: 'pointer'
+              }}
+            >
+              <Plus size={18} />
+              <span>{tr('addWarehouseTitle')}</span>
+            </button>
+          )}
         </div>
       ) : activeWh ? (
         <>
           {/* Global Filter Bar: Countries + Search */}
+          {!isStorekeeperSingleScope && (
           <div
             className="glass-panel"
             style={{
@@ -570,8 +673,10 @@ export default function WarehousesRacksView({
               />
             </div>
           </div>
+          )}
 
           {/* Hubs Selector Tabs Row */}
+          {!isStorekeeperSingleScope && (
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', margin: '0.5rem 0 1.25rem 0' }}>
             {filteredWarehouses.map(h => {
               const tabMetrics = computeWarehouseMetrics(h, products, liveRacksByWarehouse[h.id]);
@@ -615,6 +720,20 @@ export default function WarehousesRacksView({
                   <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>
                     <bdi dir="auto">{isAr ? h.nameAr : (h.nameEn || h.nameAr)}</bdi>
                   </span>
+                  <span style={{
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    background: isSelected
+                      ? 'rgba(255, 255, 255, 0.22)'
+                      : (h.isStoreInternal || h.locationType === 'StoreInternal' ? 'var(--badge-emerald-bg)' : 'var(--badge-blue-bg)'),
+                    color: isSelected
+                      ? '#ffffff'
+                      : (h.isStoreInternal || h.locationType === 'StoreInternal' ? 'var(--badge-emerald-fg)' : 'var(--badge-blue-fg)')
+                  }}>
+                    {getTranslation(lang, (h.isStoreInternal || h.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}
+                  </span>
                   <span
                     className="wh-occ-tag"
                     dir="ltr"
@@ -639,6 +758,7 @@ export default function WarehousesRacksView({
               );
             })}
           </div>
+          )}
 
           {/* Selected Hub Details Summary Card (No duplicate edit button inside) */}
           <div
@@ -679,6 +799,22 @@ export default function WarehousesRacksView({
                 }}>
                   {activeWh.status === 'active' ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
                   {activeWh.status === 'active' ? tr('statusActive') : tr('statusMaintenance')}
+                </span>
+
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  background: (activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'var(--badge-emerald-bg)' : 'var(--badge-blue-bg)',
+                  border: `1px solid ${(activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'var(--badge-emerald-border)' : 'var(--badge-blue-border)'}`,
+                  color: (activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'var(--badge-emerald-fg)' : 'var(--badge-blue-fg)',
+                  padding: '3px 10px',
+                  borderRadius: '6px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700
+                }}>
+                  <Building2 size={13} />
+                  {getTranslation(lang, (activeWh.isStoreInternal || activeWh.locationType === 'StoreInternal') ? 'branches.storeInternalBadge' : 'branches.realWarehouseBadge')}
                 </span>
 
                 <span style={{
@@ -750,7 +886,7 @@ export default function WarehousesRacksView({
               </div>
 
               {/* Practical Warehouse Inventory KPIs */}
-              <div className={canViewCostPrice ? 'grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5' : 'grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5'}>
+              <div className={effectiveCanViewValuation ? 'grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5' : 'grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5'}>
                 <div className="bg-muted border border-border rounded-lg p-3">
                   <div className="text-xs font-semibold text-muted-foreground">{tr('totalStockUnitsLabel')}</div>
                   <div className="text-lg font-extrabold text-foreground mt-1 tabular-nums">
@@ -767,7 +903,7 @@ export default function WarehousesRacksView({
                   </div>
                 </div>
 
-                {canViewCostPrice && (
+                {effectiveCanViewValuation && (
                   <div className="bg-muted border border-border rounded-lg p-3">
                     <div className="text-xs font-semibold text-muted-foreground">{tr('stockValuationLabel')}</div>
                     <div className="text-lg font-extrabold mt-1 tabular-nums" style={{ color: 'var(--badge-emerald-fg)' }}>
@@ -790,16 +926,50 @@ export default function WarehousesRacksView({
             </div>
           </div>
 
-          {/* Visual Live Rack Grid */}
-          <WarehouseLiveLayout
-            warehouse={activeWh}
-            products={activeWhProducts}
-            lang={lang}
-            onConfigureRacks={() => setIsEditModalOpen(true)}
-            onOpenRestock={() => onOpenAddGoods?.('restock', activeWh.id)}
-            onNavigateToInventory={onNavigateToInventory}
-            onRacksLoaded={handleRacksLoaded}
-          />
+          {/* Dual View Switcher: Shelf Cards vs 2D Floor Plan */}
+          <div className="mt-6 flex items-center justify-end">
+            <div className="inline-flex items-center p-1 rounded-xl bg-muted border border-border">
+              <button
+                type="button"
+                onClick={() => setRackLayoutTab('CARDS')}
+                className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  rackLayoutTab === 'CARDS'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <LayoutGrid size={13} />
+                <span>{tr('racksViewTab')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRackLayoutTab('FLOOR_PLAN')}
+                className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  rackLayoutTab === 'FLOOR_PLAN'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Compass size={13} />
+                <span>{tr('floorPlanViewTab')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Visual Live Rack Grid or 2D Floor Plan */}
+          {rackLayoutTab === 'FLOOR_PLAN' ? (
+            <WarehouseFloorPlanView warehouse={activeWh} lang={lang} />
+          ) : (
+            <WarehouseLiveLayout
+              warehouse={activeWh}
+              products={activeWhProducts}
+              lang={lang}
+              onConfigureRacks={() => setIsEditModalOpen(true)}
+              onOpenRestock={() => onOpenAddGoods?.('restock', activeWh.id)}
+              onNavigateToInventory={onNavigateToInventory}
+              onRacksLoaded={handleRacksLoaded}
+            />
+          )}
 
           {/* Live Goods Stored in this Active Warehouse */}
           <div
@@ -863,7 +1033,7 @@ export default function WarehousesRacksView({
                   </button>
                 )}
 
-                {onOpenAddGoods && (
+                {onOpenAddGoods && canCreateItems && (
                   <button
                     type="button"
                     onClick={() => onOpenAddGoods('new_product', activeWh.id)}
@@ -904,7 +1074,7 @@ export default function WarehousesRacksView({
                 <p style={{ margin: '0 0 14px', fontSize: '0.82rem', color: 'var(--muted-foreground)' }}>
                   {tr('noGoodsSubtitle')}
                 </p>
-                {onOpenAddGoods && (
+                {onOpenAddGoods && canCreateItems && (
                   <button
                     type="button"
                     onClick={() => onOpenAddGoods('new_product', activeWh.id)}
@@ -933,7 +1103,9 @@ export default function WarehousesRacksView({
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colCategory')}</th>
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colShelfBin')}</th>
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colCurrentStock')}</th>
-                      <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colSellingPrice')}</th>
+                      {canViewPrices && (
+                        <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colSellingPrice')}</th>
+                      )}
                       <th style={{ padding: '10px 14px', color: 'var(--muted-foreground)', fontWeight: 600 }}>{tr('colStatus')}</th>
                     </tr>
                   </thead>
@@ -965,8 +1137,8 @@ export default function WarehousesRacksView({
                             </span>
                           </td>
                           <td style={{ padding: '12px 14px' }}>
-                            <span dir="ltr" style={{ background: 'var(--muted)', border: '1px solid var(--border)', padding: '2px 8px', borderRadius: '4px', fontFamily: 'monospace', color: 'var(--badge-amber-fg)', fontSize: '0.78rem', fontWeight: 700 }}>
-                              {p.shelf}
+                            <span dir="ltr" style={{ background: 'var(--muted)', border: '1px solid var(--border)', padding: '2px 8px', borderRadius: '4px', fontFamily: 'monospace', color: p.shelf ? 'var(--badge-amber-fg)' : 'var(--muted-foreground)', fontSize: '0.78rem', fontWeight: 700 }}>
+                              {p.shelf ? toLatinDigits(p.shelf) : (isAr ? 'غير مسكّن' : 'Unassigned')}
                             </span>
                           </td>
                           <td style={{ padding: '12px 14px' }}>
@@ -975,9 +1147,11 @@ export default function WarehousesRacksView({
                             </strong>{' '}
                             <span style={{ fontSize: '0.75rem', color: 'var(--muted-foreground)' }}>{p.unit}</span>
                           </td>
-                          <td style={{ padding: '12px 14px' }}>
-                            <strong dir="ltr" style={{ color: 'var(--foreground)', fontVariantNumeric: 'tabular-nums' }}>{formatMoney(p.sellingPrice)}</strong>
-                          </td>
+                          {canViewPrices && (
+                            <td style={{ padding: '12px 14px' }}>
+                              <strong dir="ltr" style={{ color: 'var(--foreground)', fontVariantNumeric: 'tabular-nums' }}>{formatMoney(p.sellingPrice)}</strong>
+                            </td>
+                          )}
                           <td style={{ padding: '12px 14px' }}>
                             <span style={{
                               background: isOut ? 'var(--badge-red-bg)' : isLow ? 'var(--badge-amber-bg)' : 'var(--badge-emerald-bg)',
@@ -1002,22 +1176,26 @@ export default function WarehousesRacksView({
         </>
       ) : null}
 
-      <AddWarehouseModal
-        isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        onAddWarehouse={onAddWarehouse}
-        lang={lang}
-        initialCountryCode={selectedCountryFilter !== 'ALL' ? selectedCountryFilter : tenantDefaultCountryCode}
-        totalWarehousesCount={warehouses.length}
-      />
+      {canManageWarehousesStructure && (
+        <>
+          <AddWarehouseModal
+            isOpen={isAddModalOpen}
+            onClose={() => setIsAddModalOpen(false)}
+            onAddWarehouse={onAddWarehouse}
+            lang={lang}
+            initialCountryCode={selectedCountryFilter !== 'ALL' ? selectedCountryFilter : tenantDefaultCountryCode}
+            totalWarehousesCount={warehouses.length}
+          />
 
-      <EditWarehouseModal
-        isOpen={isEditModalOpen}
-        onClose={() => setIsEditModalOpen(false)}
-        warehouse={activeWh}
-        lang={lang}
-        onUpdateWarehouse={onUpdateWarehouse}
-      />
+          <EditWarehouseModal
+            isOpen={isEditModalOpen}
+            onClose={() => setIsEditModalOpen(false)}
+            warehouse={activeWh}
+            lang={lang}
+            onUpdateWarehouse={onUpdateWarehouse}
+          />
+        </>
+      )}
     </div>
   );
 }

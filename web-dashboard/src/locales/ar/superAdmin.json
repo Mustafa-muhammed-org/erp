@@ -1,0 +1,287 @@
+{
+  "brand": {
+    "title": "منصة ZiloX",
+    "badge": "إدارة المنصة المركزية",
+    "roleSubtitle": "مالك المنصة",
+    "navGroupTitle": "أقسام التحكم المركزي",
+    "clusterHealthy": "النظام متصل ومستقر",
+    "logout": "تسجيل الخروج",
+    "toggleTheme": "تبديل المظهر الفاتح/الداكن",
+    "lightMode": "فاتح",
+    "darkMode": "داكن",
+    "switchLang": "English"
+  },
+  "nav": {
+    "tenants": "المنشآت والشركات المشتركة",
+    "tenantsBadge": "أساسي",
+    "users": "كافة المستخدمين والحسابات",
+    "usersBadge": "مباشر",
+    "plans": "الباقات وتراخيص الاستخدام",
+    "billing": "إيرادات المنصة والتحصيل",
+    "health": "صحة الخوادم وقواعد البيانات",
+    "healthBadge": "متصل"
+  },
+  "impersonation": {
+    "bannerTitle": "أنت تتصفح النظام بصلاحية مالك المنصة",
+    "returnBtn": "العودة للوحة السوبر أدمن",
+    "enteredToast": "تم الدخول إلى حساب منشأة \"{name}\" بصلاحية الدعم الفني.",
+    "returnedToast": "تمت العودة إلى لوحة تحكم مالك المنصة."
+  },
+  "tenants": {
+    "title": "المنشآت والشركات المشتركة",
+    "subtitle": "إدارة الاشتراكات، الباقات، الحصص، وحالة التفعيل لجميع المنشآت المسجلة",
+    "kpis": {
+      "totalTenants": "إجمالي المنشآت",
+      "totalBranchesHint": "{count} فرع ومخزن مسجل",
+      "activeAndTrial": "النشطة والتجريبية",
+      "suspendedCount": "{count} معلّق",
+      "expiringSoon": "توشك على الانتهاء",
+      "expiringHint": "خلال 7 أيام قادمة",
+      "totalEmployees": "إجمالي الموظفين",
+      "employeesHint": "في المنشآت النشطة والتجريبية"
+    },
+    "filters": {
+      "searchPlaceholder": "بحث باسم المنشأة، المعرّف، أو اسم المدير...",
+      "allStatuses": "كافة الحالات",
+      "allPlans": "كافة الباقات"
+    },
+    "actions": {
+      "refresh": "تحديث",
+      "addTenant": "إضافة منشأة جديدة",
+      "impersonate": "دخول للدعم الفني",
+      "renewOrChangePlan": "تجديد وتغيير الباقة",
+      "editQuotas": "تعديل الحصص والحدود",
+      "resetOwnerPassword": "تصفير كلمة مرور المدير",
+      "suspend": "تعليق المنشأة",
+      "activate": "تفعيل المنشأة",
+      "delete": "حذف المنشأة",
+      "save": "حفظ التغييرات",
+      "cancel": "إلغاء",
+      "confirmDelete": "تأكيد الحذف النهائي"
+    },
+    "status": {
+      "active": "نشط",
+      "trial": "تجريبي",
+      "expired": "منتهي",
+      "suspended": "معلّق"
+    },
+    "columns": {
+      "tenant": "المنشأة والمعرّف",
+      "region": "الدولة والعملة",
+      "planExpiry": "الباقة والانتهاء",
+      "quotas": "الفروع والموظفون",
+      "status": "الحالة",
+      "actions": "إجراءات"
+    },
+    "labels": {
+      "expiresOn": "ينتهي في",
+      "lifetime": "مدى الحياة",
+      "branchesUnit": "فرع",
+      "usersUnit": "موظف",
+      "unlimited": "غير محدود",
+      "emptyState": "لا توجد منشآت مطابقة لخيارات البحث.",
+      "monthly": "شهري",
+      "annual": "سنوي"
+    },
+    "modals": {
+      "renewTitle": "تجديد وتغيير باقة المنشأة",
+      "renewPlanLabel": "اختيار الباقة",
+      "renewCycleLabel": "دورة الفوترة",
+      "renewStatusLabel": "حالة المنشأة",
+      "renewExpiryLabel": "تاريخ الانتهاء",
+      "quotasTitle": "تعديل حصص وحدود المنشأة",
+      "maxBranchesLabel": "الحد الأقصى للفروع والمستودعات",
+      "maxUsersLabel": "الحد الأقصى للموظفين",
+      "resetPwTitle": "تصفير كلمة مرور مدير المنشأة",
+      "resetPwDesc": "أدخل كلمة مرور جديدة عملية لمدير منشأة \"{name}\" (6 خانات على الأقل).",
+      "newPasswordLabel": "كلمة المرور الجديدة",
+      "deleteTitle": "حذف المنشأة نهائياً",
+      "deleteWarning": "سيتم حذف المنشأة \"{name}\" وكافة مستخدميها وبياناتها المرتبطة نهائياً. اكتب معرّف المنشأة للتأكيد:",
+      "confirmSlugPlaceholder": "اكتب معرّف المنشأة هنا"
+    },
+    "toasts": {
+      "planUpdated": "تم تحديث الباقة والصلاحيات بنجاح.",
+      "quotasUpdated": "تم تحديث حصص الفروع والمستخدمين.",
+      "statusUpdated": "تم تحديث حالة المنشأة بنجاح.",
+      "passwordReset": "تم تعيين كلمة المرور الجديدة للمدير بنجاح.",
+      "tenantDeleted": "تم حذف المنشأة وجميع سجلاتها بنجاح."
+    }
+  },
+  "users": {
+    "title": "كافة المستخدمين والحسابات",
+    "subtitle": "دليل شامل لجميع الحسابات والموظفين عبر كافة المنشآت المسجلة",
+    "kpis": {
+      "total": "إجمالي الحسابات",
+      "active": "الحسابات النشطة",
+      "owners": "مدراء المنشآت",
+      "cashiers": "الكاشير"
+    },
+    "filters": {
+      "searchPlaceholder": "بحث بالاسم، اسم المستخدم، الهاتف، أو المنشأة...",
+      "allTenants": "كافة المنشآت",
+      "allRoles": "كافة الأدوار",
+      "allStatuses": "كافة الحالات",
+      "activeOnly": "نشط فقط",
+      "inactiveOnly": "معطل فقط"
+    },
+    "columns": {
+      "user": "المستخدم",
+      "usernamePhone": "الحساب والهاتف",
+      "tenant": "المنشأة",
+      "role": "الدور الوظيفي",
+      "status": "الحالة",
+      "lastLogin": "آخر دخول",
+      "actions": "إجراءات"
+    },
+    "roles": {
+      "PlatformSuperAdmin": "مالك المنصة",
+      "SuperAdmin": "مدير منشأة",
+      "BranchManager": "مدير فرع",
+      "Accountant": "محاسب",
+      "Storekeeper": "أمين مخزن",
+      "Cashier": "كاشير"
+    },
+    "status": {
+      "active": "نشط",
+      "inactive": "معطل"
+    },
+    "actions": {
+      "resetPassword": "إصدار رمز استعادة كلمة المرور",
+      "disable": "تعطيل",
+      "enable": "تفعيل"
+    },
+    "modals": {
+      "resetPwTitle": "تصفير كلمة مرور المستخدم",
+      "resetPwDesc": "أدخل كلمة مرور جديدة لحساب \"{name}\" (6 خانات على الأقل)."
+    },
+    "labels": {
+      "neverLoggedIn": "لم يسجل دخولاً بعد",
+      "platformAccount": "إدارة المنصة",
+      "emptyState": "لا توجد حسابات مستخدمين مطابقة للبحث."
+    },
+    "toasts": {
+      "passwordReset": "تم تصفير كلمة المرور بنجاح.",
+      "statusUpdated": "تم تحديث حالة الحساب بنجاح."
+    }
+  },
+  "plans": {
+    "title": "الباقات وتراخيص الاستخدام",
+    "subtitle": "إدارة تسعير الباقات، حدود الفروع والموظفين، وتفعيل الميزات مع مزامنة فورية للمنشآت",
+    "tierNames": {
+      "Starter": "الباقة الأساسية",
+      "Business": "باقة الأعمال",
+      "Enterprise": "باقة المؤسسات"
+    },
+    "fields": {
+      "monthlyIqd": "السعر الشهري (IQD)",
+      "annualIqd": "السعر السنوي (IQD)",
+      "monthlyUsd": "السعر الشهري (USD)",
+      "annualUsd": "السعر السنوي (USD)",
+      "maxUsers": "الحد الأقصى للموظفين",
+      "maxWarehouses": "الحد الأقصى للمخازن",
+      "maxBranches": "الحد الأقصى للفروع",
+      "aiRequests": "طلبات الذكاء الاصطناعي / شهر",
+      "includedFeatures": "الميزات المشمولة",
+      "subscribers": "منشأة مشتركة"
+    },
+    "actions": {
+      "saveAndSync": "حفظ ومزامنة جميع المنشآت",
+      "saving": "جاري الحفظ والمزامنة..."
+    },
+    "labels": {
+      "unlimitedPlaceholder": "0 = غير محدود",
+      "enterpriseLockedAll": "جميع الميزات مفتوحة تلقائياً في باقة المؤسسات"
+    },
+    "toasts": {
+      "savedAndSynced": "تم حفظ الباقة ومزامنة {count} منشأة مشترك بها."
+    }
+  },
+  "billing": {
+    "title": "إيرادات المنصة والتحصيل",
+    "subtitle": "متابعة التحصيلات المالية للاشتراكات، التجديدات القادمة، وإصدار وصولات الدفع",
+    "kpis": {
+      "monthlyRevenue": "إيرادات الشهر",
+      "activeSubscriptions": "الاشتراكات النشطة",
+      "upcomingRenewals": "مستحقات التجديد القادمة"
+    },
+    "actions": {
+      "recordPayment": "تسجيل دفعة اشتراك",
+      "submitPayment": "تأكيد وتسجيل الدفعة"
+    },
+    "columns": {
+      "tenant": "المنشأة",
+      "plan": "الباقة",
+      "amount": "المبلغ",
+      "method": "طريقة الدفع",
+      "date": "التاريخ",
+      "receipt": "رقم الوصل"
+    },
+    "methods": {
+      "ZainCash": "زين كاش",
+      "QiCard": "كي كارد",
+      "Cash": "نقدي",
+      "BankTransfer": "تحويل مصرفي"
+    },
+    "modal": {
+      "title": "تسجيل دفعة اشتراك جديدة",
+      "selectTenant": "اختر المنشأة",
+      "planTier": "الباقة",
+      "cycle": "دورة الاشتراك",
+      "amount": "المبلغ المستلم",
+      "currency": "العملة",
+      "method": "طريقة الدفع",
+      "receipt": "رقم الوصل (اختياري)",
+      "notes": "ملاحظات",
+      "renewFlag": "تمديد صلاحية اشتراك المنشأة وتفعيلها تلقائياً"
+    },
+    "labels": {
+      "emptyPayments": "لا توجد دفعات اشتراك مسجلة حتى الآن.",
+      "upcomingTitle": "اشتراكات مستحقة خلال 14 يوماً"
+    },
+    "toasts": {
+      "paymentRecorded": "تم تسجيل دفعة الاشتراك وإصدار الوصل بنجاح."
+    }
+  },
+  "health": {
+    "title": "صحة الخوادم وقواعد البيانات",
+    "subtitle": "مراقبة فورية لأداء الخادم، قاعدة البيانات، الكاش، والنسخ الاحتياطي الشامل",
+    "cards": {
+      "apiTitle": "خادم .NET Core API",
+      "dbTitle": "قاعدة بيانات PostgreSQL",
+      "redisTitle": "ذاكرة التخزين Redis Cache",
+      "storageTitle": "حجم البيانات والمنشآت"
+    },
+    "labels": {
+      "healthy": "متصل ويعمل بكفاءة",
+      "unhealthy": "غير متصل",
+      "notConfigured": "غير مفعّل في هذه البيئة",
+      "uptime": "مدة التشغيل",
+      "memory": "استهلاك الذاكرة",
+      "latency": "زمن الاستجابة",
+      "dbSize": "حجم قاعدة البيانات",
+      "activeTenants": "المنشآت النشطة",
+      "totalUsers": "إجمالي المستخدمين",
+      "minutes": "دقيقة",
+      "ms": "مللي ثانية",
+      "mb": "م.ب"
+    },
+    "actions": {
+      "downloadFullBackup": "تحميل نسخة احتياطية كاملة للمنظومة"
+    },
+    "toasts": {
+      "backupDownloaded": "تم تحميل النسخة الاحتياطية الكاملة للمنظومة بنجاح.",
+      "backupFailed": "تعذر تصدير النسخة الاحتياطية للمنظومة."
+    }
+  },
+  "errors": {
+    "ERR_FORBIDDEN_PERMISSION_DENIED": "هذه العملية مخصصة لمالك المنصة فقط.",
+    "ERR_TENANT_NOT_FOUND": "المنشأة المطلوبة غير موجودة.",
+    "ERR_USER_NOT_FOUND": "حساب المستخدم المطلوب غير موجود.",
+    "ERR_CONFIRMATION_SLUG_MISMATCH": "معرّف المنشأة المدخل غير مطابق للمطلوب لتأكيد الحذف.",
+    "ERR_TENANT_DELETE_FAILED": "تعذر حذف المنشأة؛ يرجى مراجعة السجلات المرتبطة.",
+    "ERR_SUBSCRIPTION_UPDATE_FAILED": "تعذر تحديث بيانات الباقة أو التجديد.",
+    "ERR_INVALID_PAYMENT_PAYLOAD": "يرجى تحديد المنشأة وإدخال مبلغ صحيح أكبر من الصفر.",
+    "ERR_PAYMENT_RECORD_FAILED": "تعذر تسجيل دفعة الاشتراك في قاعدة البيانات.",
+    "ERR_LOAD_FAILED": "تعذر تحميل البيانات من الخادم."
+  }
+}

@@ -1,12 +1,17 @@
 using System.Security.Claims;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
+using ERP.Warehouse.Api.Services;
 
 namespace ERP.Warehouse.Api.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/suppliers")]
 [Route("api/v1/suppliers")]
@@ -14,11 +19,22 @@ public class SuppliersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ILogger<SuppliersController> _logger;
+    private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
-    public SuppliersController(AppDbContext context, ILogger<SuppliersController> logger)
+    public SuppliersController(
+        AppDbContext context,
+        ILogger<SuppliersController> logger,
+        IAuditLogService auditLogService,
+        ITenantSequenceGenerator sequenceGenerator,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _logger = logger;
+        _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
+        _realtimePublisher = realtimePublisher;
     }
 
     private string CurrentActorName =>
@@ -28,6 +44,7 @@ public class SuppliersController : ControllerBase
         ?? "System";
 
     [HttpGet]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<ActionResult<IEnumerable<object>>> GetSuppliers([FromQuery] string? search = null)
     {
         var tenantId = _context.CurrentTenantId;
@@ -64,6 +81,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpPost]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<IActionResult> CreateSupplier([FromBody] CreateSupplierDto dto)
     {
         if (string.IsNullOrWhiteSpace(dto.CompanyName))
@@ -89,6 +107,21 @@ public class SuppliersController : ControllerBase
         };
 
         _context.Suppliers.Add(supplier);
+        _auditLogService.QueueLog(
+            action: "SUPPLIER_CREATE",
+            entityName: "suppliers",
+            entityId: supplier.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                code = supplier.Code,
+                companyName = supplier.CompanyName,
+                contactPerson = supplier.ContactPerson,
+                phone = supplier.Phone
+            },
+            tenantIdOverride: tenantId,
+            userIdOverride: CurrentActorName,
+            usernameOverride: CurrentActorName);
         await _context.SaveChangesAsync();
 
         return Ok(new
@@ -106,6 +139,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpGet("{id:guid}/ledger")]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<IActionResult> GetSupplierLedger(Guid id)
     {
         var tenantId = _context.CurrentTenantId;
@@ -148,6 +182,7 @@ public class SuppliersController : ControllerBase
     /// and logs SupplierLedger PAYMENT_VOUCHER.
     /// </summary>
     [HttpPost("{id:guid}/payments")]
+    [HasPermission(Permissions.Purchases.SuppliersManage)]
     public async Task<IActionResult> SettleSupplierDebt(Guid id, [FromBody] SupplierPaymentRequestDto dto)
     {
         var roundedAmount = Math.Round(dto.Amount, 4, MidpointRounding.AwayFromZero);
@@ -217,9 +252,11 @@ public class SuppliersController : ControllerBase
             supplier.CurrentBalance = Math.Round(supplier.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             supplier.UpdatedAt = DateTime.UtcNow;
 
+            var seqTenantId = tenantId ?? supplier.TenantId ?? cashBox.TenantId
+                ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
             var voucherNo = !string.IsNullOrWhiteSpace(dto.ReferenceNumber)
                 ? dto.ReferenceNumber.Trim()
-                : $"SUP-PAY-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+                : await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.PaymentVoucher);
 
             var notes = string.IsNullOrWhiteSpace(dto.Notes)
                 ? $"{voucherNo} - {supplier.CompanyName}"
@@ -280,6 +317,11 @@ public class SuppliersController : ControllerBase
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            if (_realtimePublisher != null && seqTenantId != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, voucherNo);
+            }
 
             return Ok(new
             {

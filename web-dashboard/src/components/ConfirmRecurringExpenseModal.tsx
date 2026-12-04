@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, CalendarClock, AlertTriangle, X } from 'lucide-react';
+import { CheckCircle2, CalendarClock, AlertTriangle, X } from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { RecurringExpenseRule } from '../types/businessModules';
 import { getTranslation } from '../lib/i18n';

@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ERP.Warehouse.Api.Authorization;
 using ERP.Warehouse.Api.Data;
+using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
 
@@ -21,8 +24,25 @@ public class UpsertWarehouseRequest
     public string? StorageType { get; set; }
     public string? Type { get; set; }
     public decimal? Capacity { get; set; }
+    public Guid? BranchId { get; set; }
+    public List<Guid>? LinkedBranchIds { get; set; }
 }
 
+public sealed record CreateWarehouseRequestDto(
+    string Name,
+    string? Code = null,
+    string? Location = null,
+    string? ManagerName = null,
+    string? ContactPhone = null,
+    string? StorageType = null,
+    string? Type = null,
+    decimal? TotalCapacity = null,
+    Guid? BranchId = null,
+    List<Guid>? LinkedBranchIds = null);
+
+public sealed record SetWarehouseBranchesRequestDto(List<Guid> BranchIds);
+
+[Authorize]
 [ApiController]
 [Route("api/v1/[controller]")]
 [Route("api/[controller]")]
@@ -30,73 +50,119 @@ public class WarehousesController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ITenantPlanService _planService;
+    private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
-    public WarehousesController(AppDbContext context, ITenantPlanService planService)
+    public WarehousesController(
+        AppDbContext context,
+        ITenantPlanService planService,
+        IAuditLogService auditLogService,
+        ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
+        IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
         _planService = planService;
+        _auditLogService = auditLogService;
+        _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
+        _realtimePublisher = realtimePublisher;
     }
 
     /// <summary>
     /// GET /api/v1/warehouses
-    /// Returns warehouses strictly scoped to the authenticated tenant.
+    /// Returns warehouses scoped to the authenticated tenant and active branch context.
     /// </summary>
     [HttpGet]
-    public async Task<ActionResult<IEnumerable<object>>> GetWarehouses()
+    public async Task<ActionResult<IEnumerable<object>>> GetWarehouses(
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] bool allBranches = false,
+        [FromQuery] bool includeRealWarehouses = false)
     {
-        // 1. Extract tenant_id from user claims
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value 
-                         ?? User.FindFirst("TenantId")?.Value 
-                         ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
-
-        Guid? tenantGuid = null;
-        if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(
+            allBranches ? null : branchId,
+            requireSingleBranch: false,
+            allowAllBranchesMode: true);
+        if (!branchAccess.Success)
         {
-            tenantGuid = parsedGuid;
-        }
-
-        // 2. Query warehouses scoped by TenantId
-        var query = _context.Warehouses.AsQueryable();
-        Guid? resolvedTenantId = tenantGuid;
-
-        if (tenantGuid.HasValue)
-        {
-            query = query.Where(w => w.TenantId == tenantGuid.Value);
-        }
-        else if (!string.IsNullOrEmpty(tenantIdClaim))
-        {
-            // If tenant slug was passed
-            var matchedTenant = await _context.Tenants
-                .FirstOrDefaultAsync(t => t.Slug == tenantIdClaim.ToLower());
-            if (matchedTenant != null)
+            return StatusCode(branchAccess.HttpStatusCode, new
             {
-                resolvedTenantId = matchedTenant.Id;
-                query = query.Where(w => w.TenantId == matchedTenant.Id);
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        if (allBranches && !branchAccess.AllBranchesAllowed)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_BRANCH_ACCESS_DENIED",
+                domain = "BRANCH"
+            });
+        }
+
+        var resolvedTenantId = branchAccess.TenantId;
+        var query = _context.Warehouses
+            .AsNoTracking()
+            .Where(w => w.TenantId == resolvedTenantId && w.IsActive);
+
+        var explicitRestriction = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(resolvedTenantId);
+        if (explicitRestriction != null)
+        {
+            query = query.Where(w => explicitRestriction.Contains(w.Id));
+        }
+        else if (!allBranches)
+        {
+            if (branchAccess.EffectiveBranchId.HasValue)
+            {
+                var isStorekeeper = User.IsInRole(nameof(UserRole.Storekeeper));
+                var includeUnlinked = includeRealWarehouses || !isStorekeeper;
+                var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+                    resolvedTenantId,
+                    branchAccess.EffectiveBranchId.Value,
+                    applyUserWarehouseRestriction: true,
+                    includeUnlinkedRealWarehouses: includeUnlinked);
+                var accessibleIds = scope.AccessibleWarehouseIds;
+                if (includeRealWarehouses)
+                {
+                    query = query.Where(w =>
+                        accessibleIds.Contains(w.Id) ||
+                        (!w.IsStoreInternal && w.LocationType != WarehouseLocationType.StoreInternal));
+                }
+                else
+                {
+                    query = query.Where(w => accessibleIds.Contains(w.Id));
+                }
+            }
+            else if (!branchAccess.AllBranchesAllowed)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_BRANCH_ACCESS_DENIED",
+                    domain = "BRANCH"
+                });
             }
         }
 
         var warehouseEntities = await query
-            .Where(w => w.IsActive)
-            .OrderBy(w => w.Code)
+            .OrderByDescending(w => w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal)
+            .ThenBy(w => w.Code)
             .ToListAsync();
-
-        // A tenant with no warehouse row gets its default main warehouse persisted, so that
-        // dependent features (shelves, stock, invoices) can resolve it by id/code.
-        if (warehouseEntities.Count == 0 && resolvedTenantId.HasValue)
-        {
-            var defaultWarehouse = await EnsureDefaultWarehouseAsync(resolvedTenantId.Value);
-            if (defaultWarehouse != null)
-            {
-                warehouseEntities.Add(defaultWarehouse);
-            }
-        }
 
         var warehouseIds = warehouseEntities.Select(w => w.Id).ToList();
-        var stockRows = await _context.WarehouseStocks
-            .AsNoTracking()
-            .Where(ws => warehouseIds.Contains(ws.WarehouseId))
-            .Select(ws => new { ws.WarehouseId, ws.Quantity, ws.ShelfLocation })
-            .ToListAsync();
+        var stockRows = warehouseIds.Count > 0
+            ? await _context.WarehouseStocks
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(ws => warehouseIds.Contains(ws.WarehouseId) && (ws.TenantId == resolvedTenantId || ws.TenantId == null))
+                .Select(ws => new { ws.WarehouseId, ws.Quantity, ws.ShelfLocation })
+                .ToListAsync()
+            : new();
 
         var stockStats = stockRows
             .GroupBy(ws => ws.WarehouseId)
@@ -113,18 +179,114 @@ public class WarehousesController : ControllerBase
                         .Count()
                 });
 
+        var branchNames = await _context.Branches
+            .AsNoTracking()
+            .Where(b => b.TenantId == resolvedTenantId)
+            .ToDictionaryAsync(b => b.Id, b => b.Name);
+
+        var linkRows = warehouseIds.Count > 0
+            ? await _context.BranchWarehouseLinks
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(l => l.TenantId == resolvedTenantId && warehouseIds.Contains(l.WarehouseId))
+                .Select(l => new { l.WarehouseId, l.BranchId })
+                .ToListAsync()
+            : new();
+        var linkedBranchesByWh = linkRows
+            .GroupBy(x => x.WarehouseId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.BranchId).Distinct().ToList());
+
+        var tenantStaff = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.TenantId == resolvedTenantId && u.IsActive && (u.Role == UserRole.Storekeeper || u.Role == UserRole.BranchManager))
+            .Select(u => new { u.Id, u.FullName, u.Role, u.BranchId, u.DefaultWarehouseId })
+            .ToListAsync();
+
+        var staffById = tenantStaff.ToDictionary(u => u.Id);
+        var userWarehouseLinks = warehouseIds.Count > 0
+            ? await _context.UserWarehouses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(uw => uw.TenantId == resolvedTenantId && warehouseIds.Contains(uw.WarehouseId))
+                .Select(uw => new { uw.WarehouseId, uw.UserId })
+                .ToListAsync()
+            : new();
+        var userBranchLinks = await _context.UserBranches
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(ub => ub.TenantId == resolvedTenantId)
+            .Select(ub => new { ub.BranchId, ub.UserId })
+            .ToListAsync();
+
+        string? ResolveAssignedManagerName(ERP.Warehouse.Api.Models.Warehouse w)
+        {
+            if (!string.IsNullOrWhiteSpace(w.ManagerName)) return w.ManagerName;
+
+            var whStaff = userWarehouseLinks
+                .Where(uw => uw.WarehouseId == w.Id && staffById.ContainsKey(uw.UserId))
+                .Select(uw => staffById[uw.UserId])
+                .OrderByDescending(u => u.Role == UserRole.Storekeeper)
+                .ThenBy(u => u.FullName)
+                .ToList();
+            if (whStaff.Count > 0)
+            {
+                return string.Join("، ", whStaff.Select(u => u.FullName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct());
+            }
+
+            var directMatch = tenantStaff
+                .Where(u =>
+                    string.Equals(u.BranchId, w.Id.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(u.DefaultWarehouseId, w.Id.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(u.DefaultWarehouseId, w.Code, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(u => u.Role == UserRole.Storekeeper)
+                .FirstOrDefault();
+            if (directMatch != null && !string.IsNullOrWhiteSpace(directMatch.FullName))
+            {
+                return directMatch.FullName;
+            }
+
+            var ownerBranch = w.OwnerBranchId ?? w.BranchId;
+            if (ownerBranch.HasValue)
+            {
+                var brStaff = userBranchLinks
+                    .Where(ub => ub.BranchId == ownerBranch.Value && staffById.ContainsKey(ub.UserId))
+                    .Select(ub => staffById[ub.UserId])
+                    .OrderByDescending(u => u.Role == UserRole.Storekeeper)
+                    .FirstOrDefault();
+                if (brStaff != null && !string.IsNullOrWhiteSpace(brStaff.FullName))
+                {
+                    return brStaff.FullName;
+                }
+            }
+
+            return null;
+        }
+
         var warehouses = warehouseEntities.Select(w =>
         {
             stockStats.TryGetValue(w.Id, out var stats);
+            linkedBranchesByWh.TryGetValue(w.Id, out var linkedBranchIds);
+            var isInternal = w.IsStoreInternal || w.LocationType == WarehouseLocationType.StoreInternal;
             return new
             {
                 id = w.Id.ToString(),
+                branchId = w.OwnerBranchId ?? w.BranchId,
+                branchName = (w.OwnerBranchId ?? w.BranchId).HasValue
+                    ? branchNames.GetValueOrDefault((w.OwnerBranchId ?? w.BranchId)!.Value, string.Empty)
+                    : string.Empty,
+                isStoreInternal = isInternal,
+                locationType = isInternal ? nameof(WarehouseLocationType.StoreInternal) : nameof(WarehouseLocationType.RealWarehouse),
+                ownerBranchId = w.OwnerBranchId,
+                ownerBranchName = w.OwnerBranchId.HasValue ? branchNames.GetValueOrDefault(w.OwnerBranchId.Value, string.Empty) : string.Empty,
+                linkedBranchIds = linkedBranchIds ?? new List<Guid>(),
+                type = w.Type,
                 code = w.Code,
                 name = w.Name,
                 nameAr = w.Name,
                 nameEn = w.Name,
                 location = w.Location,
-                manager = w.ManagerName,
+                manager = ResolveAssignedManagerName(w),
                 phone = w.ContactPhone,
                 storageType = WarehouseStorageTypes.Normalize(w.StorageType),
                 totalCapacity = w.TotalCapacity,
@@ -134,32 +296,6 @@ public class WarehousesController : ControllerBase
                 isActive = w.IsActive
             };
         }).ToList();
-
-        // If newly created tenant doesn't have an explicit DB warehouse row yet, return clean default main warehouse
-        if (warehouses.Count == 0 && (tenantGuid.HasValue || !string.IsNullOrEmpty(tenantIdClaim)))
-        {
-            var defaultWh = new
-            {
-                id = "WH-01",
-                code = "WH-01",
-                name = "المستودع الرئيسي",
-                nameAr = "المستودع الرئيسي",
-                nameEn = "Main Warehouse",
-                countryCode = "IQ",
-                currency = "IQD",
-                timezone = "Asia/Baghdad (UTC+3)",
-                location = "بغداد",
-                manager = string.Empty,
-                phone = string.Empty,
-                storageType = WarehouseStorageTypes.Standard,
-                totalCapacity = 10000m,
-                occupied = 0,
-                itemsCount = 0,
-                racksCount = 0,
-                isActive = true
-            };
-            return Ok(new[] { defaultWh });
-        }
 
         return Ok(warehouses);
     }
@@ -171,7 +307,7 @@ public class WarehousesController : ControllerBase
     [HttpGet("{id}")]
     public async Task<ActionResult<object>> GetWarehouseById(string id)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+        var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
@@ -199,9 +335,39 @@ public class WarehousesController : ControllerBase
             return NotFound(new { message = "المستودع غير موجود أو لا ينتمي للمنشأة الحالية" });
         }
 
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!access.Success)
+        {
+            return StatusCode(access.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = access.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = access.Domain ?? "BRANCH"
+            });
+        }
+
+        if (!access.AllBranchesAllowed)
+        {
+            var scope = await _branchContext.ResolveAccessibleWarehousesAsync(access.TenantId, access.EffectiveBranchId);
+            if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                    domain = "INVENTORY"
+                });
+            }
+        }
+
+        var isInternalById = warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal;
         return Ok(new
         {
             id = warehouse.Id.ToString(),
+            branchId = warehouse.OwnerBranchId ?? warehouse.BranchId,
+            isStoreInternal = isInternalById,
+            locationType = isInternalById ? nameof(WarehouseLocationType.StoreInternal) : nameof(WarehouseLocationType.RealWarehouse),
+            ownerBranchId = warehouse.OwnerBranchId,
             code = warehouse.Code,
             name = warehouse.Name,
             nameAr = warehouse.Name,
@@ -216,78 +382,393 @@ public class WarehousesController : ControllerBase
     }
 
     /// <summary>
+    /// GET /api/warehouses/{id}/inventory
+    /// Returns strictly isolated WarehouseStock items and real shelf assignments for a specific warehouseId and tenant.
+    /// Never falls back to global tenant stock or another warehouse.
+    /// </summary>
+    [HttpGet("{id}/inventory")]
+    [HasPermission(Permissions.Inventory.ItemsView)]
+    public async Task<ActionResult<IEnumerable<object>>> GetWarehouseInventory(string id, [FromQuery] bool includeZero = false)
+    {
+        var access = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!access.Success)
+        {
+            return StatusCode(access.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = access.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = access.Domain ?? "BRANCH"
+            });
+        }
+
+        var tenantId = access.TenantId;
+        var whQuery = _context.Warehouses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(w => w.TenantId == tenantId && w.IsActive);
+
+        ERP.Warehouse.Api.Models.Warehouse? warehouse = Guid.TryParse(id, out var whGuid)
+            ? await whQuery.FirstOrDefaultAsync(w => w.Id == whGuid)
+            : await whQuery.FirstOrDefaultAsync(w => w.Code == id);
+
+        if (warehouse == null)
+        {
+            return NotFound(new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_FOUND",
+                domain = "INVENTORY"
+            });
+        }
+
+        var isRestrictedStorekeeper = !access.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            tenantId,
+            access.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+
+        if (!scope.AccessibleWarehouseIds.Contains(warehouse.Id))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                domain = "INVENTORY"
+            });
+        }
+
+        var canViewCost = ProductsController.HasCostPricePermission(User);
+        var canViewPrices = ProductsController.HasPriceViewPermission(User);
+
+        var stockQuery = _context.WarehouseStocks
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Include(ws => ws.Product)
+                .ThenInclude(p => p!.Category)
+            .Include(ws => ws.Shelf)
+            .Where(ws => ws.WarehouseId == warehouse.Id
+                      && (ws.TenantId == tenantId || ws.TenantId == null)
+                      && ws.Product != null
+                      && ws.Product.TenantId == tenantId
+                      && ws.Product.IsActive
+                      && !ws.Product.IsBundle);
+
+        if (!includeZero)
+        {
+            stockQuery = stockQuery.Where(ws => ws.Quantity > 0);
+        }
+
+        var rows = await stockQuery
+            .OrderBy(ws => ws.Product!.Name)
+            .ToListAsync();
+
+        var result = rows.Select(ws =>
+        {
+            var prod = ws.Product!;
+            var resolvedShelf = ws.Shelf != null
+                ? (!string.IsNullOrWhiteSpace(ws.Shelf.Code) ? ws.Shelf.Code : ws.Shelf.Name)
+                : (!string.IsNullOrWhiteSpace(ws.ShelfLocation) ? ws.ShelfLocation : null);
+
+            return new
+            {
+                id = prod.Id,
+                productId = prod.Id,
+                warehouseId = warehouse.Id,
+                warehouseCode = warehouse.Code,
+                warehouseName = warehouse.Name,
+                sku = prod.Sku,
+                barcode = prod.Barcode,
+                name = prod.Name,
+                categoryName = prod.Category != null ? prod.Category.Name : "عام",
+                unitOfMeasure = prod.UnitOfMeasure,
+                minStockLevel = prod.MinStockLevel,
+                quantity = ws.Quantity,
+                reservedQuantity = ws.ReservedQuantity,
+                availableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity),
+                shelfId = ws.ShelfId,
+                shelfLocation = resolvedShelf,
+                costPrice = canViewCost ? (decimal?)prod.CostPrice : null,
+                sellingPrice = canViewPrices ? (decimal?)prod.SellingPrice : null,
+                updatedAt = ws.LastCountedAt
+            };
+        }).ToList();
+
+        return Ok(result);
+    }
+
+    /// <summary>
     /// POST /api/v1/warehouses
     /// Creates a new warehouse strictly assigned to the caller's tenant.
     /// </summary>
     [HttpPost]
-    public async Task<ActionResult<object>> CreateWarehouse([FromBody] ERP.Warehouse.Api.Models.Warehouse input)
+    [HasPermission(Permissions.Warehouses.Manage)]
+    public async Task<ActionResult<object>> CreateWarehouse([FromBody] CreateWarehouseRequestDto input)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
-        Guid? tenantGuid = null;
-        if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
+        if (input == null || string.IsNullOrWhiteSpace(input.Name))
         {
-            tenantGuid = parsedGuid;
+            return BadRequest(new { success = false, errorCode = "ERR_WAREHOUSE_NAME_REQUIRED" });
         }
 
-        if (!tenantGuid.HasValue)
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(
+            input.BranchId,
+            requireSingleBranch: false,
+            allowAllBranchesMode: true);
+        if (!branchAccess.Success)
         {
-            var tenantSlugClaim = User.FindFirst("tenant_slug")?.Value ?? Request.Headers["X-Tenant-Slug"].FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(tenantSlugClaim))
+            return StatusCode(branchAccess.HttpStatusCode, new
             {
-                var matchedTenant = await _context.Tenants
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(t => t.Slug.ToLower() == tenantSlugClaim.Trim().ToLower());
-                if (matchedTenant != null)
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var tenantGuid = branchAccess.TenantId;
+        var isBranch = string.Equals(input.Type, "BRANCH", StringComparison.OrdinalIgnoreCase);
+        var quotaCheck = isBranch
+            ? await _planService.CheckBranchQuotaAsync(tenantGuid)
+            : await _planService.CheckWarehouseQuotaAsync(tenantGuid);
+
+        if (!quotaCheck.IsAllowed)
+        {
+            return StatusCode(403, new
+            {
+                success = false,
+                errorCode = quotaCheck.ErrorCode,
+                details = new
                 {
-                    tenantGuid = matchedTenant.Id;
+                    currentCount = quotaCheck.CurrentCount,
+                    maxAllowed = quotaCheck.MaxAllowed,
+                    requiredPlan = quotaCheck.RequiredPlan
                 }
-            }
+            });
         }
 
-        if (tenantGuid.HasValue)
+        var linkedBranchIds = (input.LinkedBranchIds ?? new List<Guid>())
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList();
+        if (linkedBranchIds.Count == 0 && (input.BranchId ?? branchAccess.EffectiveBranchId) is { } singleBid && singleBid != Guid.Empty)
         {
-            var isBranch = string.Equals(input.Type, "BRANCH", StringComparison.OrdinalIgnoreCase);
-            var quotaCheck = isBranch
-                ? await _planService.CheckBranchQuotaAsync(tenantGuid.Value)
-                : await _planService.CheckWarehouseQuotaAsync(tenantGuid.Value);
+            linkedBranchIds.Add(singleBid);
+        }
 
-            if (!quotaCheck.IsAllowed)
+        if (!branchAccess.AllBranchesAllowed && linkedBranchIds.Any(id => !branchAccess.AllowedBranchIds.Contains(id)))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
             {
-                return StatusCode(403, new
-                {
-                    success = false,
-                    errorCode = quotaCheck.ErrorCode,
-                    details = new
-                    {
-                        currentCount = quotaCheck.CurrentCount,
-                        maxAllowed = quotaCheck.MaxAllowed,
-                        requiredPlan = quotaCheck.RequiredPlan
-                    }
-                });
+                success = false,
+                errorCode = "ERR_BRANCH_ACCESS_DENIED",
+                domain = "BRANCH"
+            });
+        }
+
+        if (linkedBranchIds.Count > 0)
+        {
+            var validBranchCount = await _context.Branches
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .CountAsync(b => b.TenantId == tenantGuid && b.IsActive && linkedBranchIds.Contains(b.Id));
+            if (validBranchCount != linkedBranchIds.Count)
+            {
+                return NotFound(new { success = false, errorCode = "ERR_BRANCH_NOT_FOUND", domain = "BRANCH" });
             }
         }
 
-        input.Id = Guid.NewGuid();
-        if (tenantGuid.HasValue)
-        {
-            input.TenantId = tenantGuid.Value;
-        }
-        input.CreatedAt = DateTime.UtcNow;
-        input.UpdatedAt = DateTime.UtcNow;
-        input.StorageType = WarehouseStorageTypes.Normalize(input.StorageType);
-        input.IsActive = true;
+        await using var tx = await _context.Database.BeginTransactionAsync();
 
-        _context.Warehouses.Add(input);
+        var resolvedCode = string.IsNullOrWhiteSpace(input.Code) || input.Code.Trim().StartsWith("WH-LOC-", StringComparison.OrdinalIgnoreCase)
+            ? await _sequenceGenerator.NextCodeAsync(
+                tenantGuid,
+                isBranch ? SequenceEntityType.Branch : SequenceEntityType.Warehouse)
+            : input.Code.Trim().ToUpperInvariant();
+
+        var duplicateCode = await _context.Warehouses
+            .IgnoreQueryFilters()
+            .AnyAsync(w => w.TenantId == tenantGuid && w.Code == resolvedCode);
+        if (duplicateCode)
+        {
+            await tx.RollbackAsync();
+            return Conflict(new { success = false, errorCode = "ERR_WAREHOUSE_CODE_ALREADY_EXISTS" });
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        var entity = new ERP.Warehouse.Api.Models.Warehouse
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenantGuid,
+            BranchId = linkedBranchIds.FirstOrDefault() != Guid.Empty ? linkedBranchIds.First() : branchAccess.EffectiveBranchId,
+            IsStoreInternal = false,
+            LocationType = WarehouseLocationType.RealWarehouse,
+            OwnerBranchId = null,
+            Code = resolvedCode,
+            Name = input.Name.Trim(),
+            Location = string.IsNullOrWhiteSpace(input.Location) ? null : input.Location.Trim(),
+            ManagerName = string.IsNullOrWhiteSpace(input.ManagerName) ? null : input.ManagerName.Trim(),
+            ContactPhone = string.IsNullOrWhiteSpace(input.ContactPhone) ? null : input.ContactPhone.Trim(),
+            StorageType = WarehouseStorageTypes.Normalize(input.StorageType),
+            Type = "WAREHOUSE",
+            TotalCapacity = input.TotalCapacity.HasValue && input.TotalCapacity.Value > 0 ? input.TotalCapacity.Value : 10000m,
+            IsActive = true,
+            CreatedAt = nowUtc,
+            UpdatedAt = nowUtc
+        };
+
+        _context.Warehouses.Add(entity);
         await _context.SaveChangesAsync();
 
-        return CreatedAtAction(nameof(GetWarehouseById), new { id = input.Id.ToString() }, new
+        foreach (var bid in linkedBranchIds)
         {
-            id = input.Id.ToString(),
-            code = input.Code,
-            name = input.Name,
-            location = input.Location,
-            storageType = input.StorageType,
-            isActive = input.IsActive
+            _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantGuid,
+                BranchId = bid,
+                WarehouseId = entity.Id,
+                CreatedAtUtc = nowUtc
+            });
+        }
+
+        _auditLogService.QueueLog(
+            action: "WAREHOUSE_CREATE",
+            entityName: "warehouses",
+            entityId: entity.Id.ToString(),
+            oldValues: null,
+            newValues: new
+            {
+                code = entity.Code,
+                name = entity.Name,
+                location = entity.Location,
+                storageType = entity.StorageType,
+                warehouseType = entity.Type,
+                isStoreInternal = entity.IsStoreInternal,
+                locationType = nameof(WarehouseLocationType.RealWarehouse),
+                linkedBranchIds,
+                isActive = entity.IsActive
+            },
+            tenantIdOverride: tenantGuid);
+
+        await _context.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(tenantGuid, RealtimeEventTypes.InventoryUpdated, entity.Id.ToString());
+        }
+
+        return CreatedAtAction(nameof(GetWarehouseById), new { id = entity.Id.ToString() }, new
+        {
+            id = entity.Id.ToString(),
+            code = entity.Code,
+            name = entity.Name,
+            location = entity.Location,
+            storageType = entity.StorageType,
+            type = entity.Type,
+            isStoreInternal = entity.IsStoreInternal,
+            locationType = nameof(WarehouseLocationType.RealWarehouse),
+            linkedBranchIds,
+            isActive = entity.IsActive
+        });
+    }
+
+    [HttpPut("{id:guid}/branches")]
+    [HasPermission(Permissions.Warehouses.Manage)]
+    public async Task<IActionResult> SetWarehouseBranches(
+        Guid id,
+        [FromBody] SetWarehouseBranchesRequestDto request,
+        CancellationToken ct = default)
+    {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, ct, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        if (!branchAccess.AllBranchesAllowed)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_BRANCH_ACCESS_DENIED",
+                domain = "BRANCH"
+            });
+        }
+
+        var warehouse = await _context.Warehouses
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(w => w.Id == id && w.TenantId == branchAccess.TenantId, ct);
+        if (warehouse == null)
+        {
+            return NotFound(new { success = false, errorCode = "ERR_WAREHOUSE_NOT_FOUND", domain = "INVENTORY" });
+        }
+
+        if (warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE", domain = "BRANCH" });
+        }
+
+        var branchIds = (request?.BranchIds ?? new List<Guid>()).Where(b => b != Guid.Empty).Distinct().ToList();
+        if (branchIds.Count > 0)
+        {
+            var validCount = await _context.Branches
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .CountAsync(b => b.TenantId == branchAccess.TenantId && b.IsActive && branchIds.Contains(b.Id), ct);
+            if (validCount != branchIds.Count)
+            {
+                return NotFound(new { success = false, errorCode = "ERR_BRANCH_NOT_FOUND", domain = "BRANCH" });
+            }
+        }
+
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+        var existingLinks = await _context.BranchWarehouseLinks
+            .IgnoreQueryFilters()
+            .Where(l => l.TenantId == branchAccess.TenantId && l.WarehouseId == warehouse.Id)
+            .ToListAsync(ct);
+
+        _context.BranchWarehouseLinks.RemoveRange(existingLinks);
+        var nowUtc = DateTime.UtcNow;
+        foreach (var bid in branchIds)
+        {
+            _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+            {
+                Id = Guid.NewGuid(),
+                TenantId = branchAccess.TenantId,
+                BranchId = bid,
+                WarehouseId = warehouse.Id,
+                CreatedAtUtc = nowUtc
+            });
+        }
+
+        warehouse.BranchId = branchIds.FirstOrDefault() != Guid.Empty ? branchIds.First() : null;
+        warehouse.UpdatedAt = nowUtc;
+
+        _auditLogService.QueueLog(
+            action: "WAREHOUSE_BRANCH_LINKS_UPDATED",
+            entityName: "warehouses",
+            entityId: warehouse.Id.ToString(),
+            newValues: new { warehouse.Code, warehouse.Name, linkedBranchIds = branchIds },
+            tenantIdOverride: branchAccess.TenantId);
+
+        await _context.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishTenantEventAsync(branchAccess.TenantId, RealtimeEventTypes.InventoryUpdated, warehouse.Id.ToString(), ct);
+        }
+
+        return Ok(new
+        {
+            success = true,
+            warehouseId = warehouse.Id,
+            linkedBranchIds = branchIds
         });
     }
 
@@ -297,9 +778,10 @@ public class WarehousesController : ControllerBase
     /// In accordance with ERP audit standards and accidental data loss prevention, prevents deleting active repositories.
     /// </summary>
     [HttpDelete("{id}")]
+    [HasPermission(Permissions.Warehouses.Manage)]
     public async Task<IActionResult> DeleteWarehouse(string id)
     {
-        var tenantIdClaim = User.FindFirst("tenant_id")?.Value ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+        var tenantIdClaim = User.FindFirst("tenant_id")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
@@ -330,6 +812,40 @@ public class WarehousesController : ControllerBase
                 errorCode = "ERR_WAREHOUSE_NOT_FOUND",
                 message = "المستودع المطلوب حذفه غير موجود أو لا ينتمي للمنشأة الحالية."
             });
+        }
+
+        if (warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal)
+        {
+            return Conflict(new
+            {
+                success = false,
+                errorCode = "ERR_INTERNAL_WAREHOUSE_LOCKED",
+                domain = "INVENTORY"
+            });
+        }
+
+        var delAccess = await _branchContext.ResolveBranchContextAsync(null, requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!delAccess.Success)
+        {
+            return StatusCode(delAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = delAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = delAccess.Domain ?? "BRANCH"
+            });
+        }
+        if (!delAccess.AllBranchesAllowed)
+        {
+            var delScope = await _branchContext.ResolveAccessibleWarehousesAsync(delAccess.TenantId, delAccess.EffectiveBranchId);
+            if (!delScope.AccessibleWarehouseIds.Contains(warehouse.Id))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                    domain = "INVENTORY"
+                });
+            }
         }
 
         // 1. Prevent deleting the last active warehouse
@@ -388,6 +904,13 @@ public class WarehousesController : ControllerBase
         // 4. Safe Soft-Delete: deactivate warehouse rather than destroying relational historical data
         warehouse.IsActive = false;
         warehouse.UpdatedAt = DateTime.UtcNow;
+        _auditLogService.QueueLog(
+            action: "WAREHOUSE_DELETE",
+            entityName: "warehouses",
+            entityId: warehouse.Id.ToString(),
+            oldValues: new { code = warehouse.Code, name = warehouse.Name, isActive = true },
+            newValues: new { code = warehouse.Code, name = warehouse.Name, isActive = false },
+            tenantIdOverride: warehouse.TenantId ?? tenantGuid);
         await _context.SaveChangesAsync();
 
         return Ok(new
@@ -404,6 +927,7 @@ public class WarehousesController : ControllerBase
     /// under the caller's tenant (subject to the plan quota) instead of failing.
     /// </summary>
     [HttpPut("{idOrCode}")]
+    [HasPermission(Permissions.Warehouses.Manage)]
     public async Task<ActionResult<object>> UpsertWarehouse(string idOrCode, [FromBody] UpsertWarehouseRequest? request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Name))
@@ -449,13 +973,67 @@ public class WarehousesController : ControllerBase
                 });
             }
 
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
+            if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+            {
+                return StatusCode(branchAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                    domain = branchAccess.Domain ?? "BRANCH"
+                });
+            }
+
             warehouse = new ERP.Warehouse.Api.Models.Warehouse
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId.Value,
+                BranchId = branchAccess.EffectiveBranchId.Value,
+                IsStoreInternal = false,
+                LocationType = WarehouseLocationType.RealWarehouse,
+                OwnerBranchId = null,
+                Type = "WAREHOUSE",
                 CreatedAt = DateTime.UtcNow
             };
             _context.Warehouses.Add(warehouse);
+            _context.BranchWarehouseLinks.Add(new BranchWarehouseLink
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId.Value,
+                BranchId = branchAccess.EffectiveBranchId.Value,
+                WarehouseId = warehouse.Id,
+                CreatedAtUtc = DateTime.UtcNow
+            });
+        }
+        else
+        {
+            var editAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: false, allowAllBranchesMode: true);
+            if (!editAccess.Success)
+            {
+                return StatusCode(editAccess.HttpStatusCode, new
+                {
+                    success = false,
+                    errorCode = editAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    domain = editAccess.Domain ?? "BRANCH"
+                });
+            }
+            if (!editAccess.AllBranchesAllowed)
+            {
+                var editScope = await _branchContext.ResolveAccessibleWarehousesAsync(editAccess.TenantId, editAccess.EffectiveBranchId);
+                if (!editScope.AccessibleWarehouseIds.Contains(warehouse!.Id))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        errorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                        domain = "INVENTORY"
+                    });
+                }
+            }
+            if (request.BranchId.HasValue && editAccess.EffectiveBranchId.HasValue)
+            {
+                warehouse!.BranchId = editAccess.EffectiveBranchId.Value;
+            }
         }
 
         var targetCode = newCode ?? warehouse!.Code;
@@ -464,6 +1042,18 @@ public class WarehousesController : ControllerBase
         {
             return Conflict(new { success = false, errorCode = "ERR_WAREHOUSE_CODE_ALREADY_EXISTS" });
         }
+
+        var oldSnapshot = isNew ? null : new
+        {
+            code = warehouse!.Code,
+            name = warehouse.Name,
+            location = warehouse.Location,
+            managerName = warehouse.ManagerName,
+            contactPhone = warehouse.ContactPhone,
+            storageType = warehouse.StorageType,
+            warehouseType = warehouse.Type,
+            totalCapacity = warehouse.TotalCapacity
+        };
 
         warehouse!.Code = targetCode;
         warehouse.Name = request.Name.Trim();
@@ -482,6 +1072,24 @@ public class WarehousesController : ControllerBase
         warehouse.IsActive = true;
         warehouse.UpdatedAt = DateTime.UtcNow;
 
+        _auditLogService.QueueLog(
+            action: isNew ? "WAREHOUSE_CREATE" : "WAREHOUSE_UPDATE",
+            entityName: "warehouses",
+            entityId: warehouse.Id.ToString(),
+            oldValues: oldSnapshot,
+            newValues: new
+            {
+                code = warehouse.Code,
+                name = warehouse.Name,
+                location = warehouse.Location,
+                managerName = warehouse.ManagerName,
+                contactPhone = warehouse.ContactPhone,
+                storageType = warehouse.StorageType,
+                warehouseType = warehouse.Type,
+                totalCapacity = warehouse.TotalCapacity
+            },
+            tenantIdOverride: tenantId.Value);
+
         await _context.SaveChangesAsync();
 
         return Ok(new
@@ -496,6 +1104,10 @@ public class WarehousesController : ControllerBase
             phone = warehouse.ContactPhone,
             storageType = warehouse.StorageType,
             totalCapacity = warehouse.TotalCapacity,
+            isStoreInternal = warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal,
+            locationType = (warehouse.IsStoreInternal || warehouse.LocationType == WarehouseLocationType.StoreInternal)
+                ? nameof(WarehouseLocationType.StoreInternal)
+                : nameof(WarehouseLocationType.RealWarehouse),
             isActive = warehouse.IsActive
         });
     }
@@ -510,9 +1122,7 @@ public class WarehousesController : ControllerBase
         {
             User.FindFirst("tenant_id")?.Value,
             User.FindFirst("TenantId")?.Value,
-            Request.Headers["X-Tenant-Id"].FirstOrDefault(),
-            User.FindFirst("tenant_slug")?.Value,
-            Request.Headers["X-Tenant-Slug"].FirstOrDefault()
+            User.FindFirst("tenant_slug")?.Value
         };
 
         foreach (var raw in candidates)
@@ -530,51 +1140,5 @@ public class WarehousesController : ControllerBase
         }
 
         return null;
-    }
-
-    private const string DefaultWarehouseCode = "WH-01";
-
-    /// <summary>
-    /// Persists (or reactivates) the tenant's default main warehouse. Returns null when the
-    /// tenant row does not exist, since the warehouse would violate the tenant foreign key.
-    /// </summary>
-    private async Task<ERP.Warehouse.Api.Models.Warehouse?> EnsureDefaultWarehouseAsync(Guid tenantId)
-    {
-        if (!await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId))
-        {
-            return null;
-        }
-
-        var existing = await _context.Warehouses
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(w => w.TenantId == tenantId && w.Code == DefaultWarehouseCode);
-
-        var nowUtc = DateTime.UtcNow;
-        if (existing != null)
-        {
-            existing.IsActive = true;
-            existing.UpdatedAt = nowUtc;
-        }
-        else
-        {
-            existing = new ERP.Warehouse.Api.Models.Warehouse
-            {
-                Id = Guid.NewGuid(),
-                TenantId = tenantId,
-                Code = DefaultWarehouseCode,
-                Name = "المستودع الرئيسي",
-                Location = "بغداد",
-                Type = "WAREHOUSE",
-                StorageType = WarehouseStorageTypes.Standard,
-                TotalCapacity = 10000m,
-                IsActive = true,
-                CreatedAt = nowUtc,
-                UpdatedAt = nowUtc
-            };
-            _context.Warehouses.Add(existing);
-        }
-
-        await _context.SaveChangesAsync();
-        return existing;
     }
 }

@@ -298,6 +298,10 @@ EXECUTE FUNCTION fn_set_updated_at();
 CREATE OR REPLACE FUNCTION fn_prevent_ledger_modification()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('erp.internal_system_reset', true) = 'active' THEN
+        RETURN OLD;
+    END IF;
+
     RAISE EXCEPTION 'ERR_LEDGER_IMMUTABLE'
         USING ERRCODE = 'P0001',
               DETAIL = 'ERR_LEDGER_IMMUTABLE';
@@ -504,6 +508,10 @@ EXECUTE FUNCTION fn_process_sales_invoice_credit();
 CREATE OR REPLACE FUNCTION prevent_audit_tampering()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('erp.internal_system_reset', true) = 'active' THEN
+        RETURN OLD;
+    END IF;
+
     RAISE EXCEPTION 'ERR.DATABASE.SECURITY.IMMUTABLE_AUDIT_LOG_MODIFICATION_PROHIBITED';
 END;
 $$ LANGUAGE plpgsql;
@@ -2255,3 +2263,134 @@ CREATE INDEX IF NOT EXISTS ix_treasury_transactions_supplier
 
 -- User avatar (mapped by User.AvatarUrl)
 ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(255) NULL;
+
+-- Secure Refresh Tokens (14-day sliding rotation, SHA-256 hashed)
+CREATE TABLE IF NOT EXISTS user_refresh_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tenant_id UUID NULL REFERENCES tenants(id),
+    token_hash VARCHAR(128) NOT NULL,
+    family_id UUID NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_at TIMESTAMPTZ NULL,
+    replaced_by_hash VARCHAR(128) NULL,
+    revoked_reason VARCHAR(100) NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_refresh_tokens_token_hash
+    ON user_refresh_tokens (token_hash);
+
+CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_tenant_user_active
+    ON user_refresh_tokens (tenant_id, user_id, expires_at DESC)
+    WHERE revoked_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS ix_user_refresh_tokens_user_active
+    ON user_refresh_tokens (user_id, expires_at DESC)
+    WHERE revoked_at IS NULL;
+
+-- Instant Session Revocation Security Stamps
+ALTER TABLE IF EXISTS users
+    ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
+
+ALTER TABLE IF EXISTS tenants
+    ADD COLUMN IF NOT EXISTS security_stamp VARCHAR(64) NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', '');
+
+-- Email Verification & 6-Digit Password Reset OTP
+ALTER TABLE IF EXISTS users
+    ADD COLUMN IF NOT EXISTS email_confirmed BOOLEAN NOT NULL DEFAULT TRUE;
+
+CREATE TABLE IF NOT EXISTS otp_verifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(150) NOT NULL,
+    purpose VARCHAR(32) NOT NULL CHECK (purpose IN ('EmailVerification', 'PasswordReset')),
+    code_hash VARCHAR(128) NOT NULL,
+    expires_at_utc TIMESTAMPTZ NOT NULL,
+    attempts_count INT NOT NULL DEFAULT 0 CHECK (attempts_count >= 0),
+    is_used BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_otp_verifications_email_purpose_created
+    ON otp_verifications (email, purpose, created_at_utc DESC);
+
+CREATE INDEX IF NOT EXISTS ix_otp_verifications_active_lookup
+    ON otp_verifications (email, purpose, is_used, expires_at_utc DESC)
+    WHERE is_used = FALSE;
+
+-- Multi-Branch Architecture (Branches, UserBranch Assignments, Inter-Branch Transfers)
+CREATE TABLE IF NOT EXISTS branches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    code VARCHAR(30) NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    city VARCHAR(120) NULL,
+    address VARCHAR(300) NULL,
+    phone VARCHAR(50) NULL,
+    default_warehouse_id UUID NULL,
+    default_cash_box_id UUID NULL,
+    is_main_branch BOOLEAN NOT NULL DEFAULT FALSE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_branches_tenant_code UNIQUE (tenant_id, code)
+);
+CREATE INDEX IF NOT EXISTS ix_branches_tenant_active ON branches (tenant_id, is_active);
+
+ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS all_branches BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS user_branches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+    created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_user_branches_user_branch UNIQUE (user_id, branch_id)
+);
+CREATE INDEX IF NOT EXISTS ix_user_branches_tenant_user ON user_branches (tenant_id, user_id);
+CREATE INDEX IF NOT EXISTS ix_user_branches_tenant_branch ON user_branches (tenant_id, branch_id);
+
+ALTER TABLE IF EXISTS warehouses ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+ALTER TABLE IF EXISTS cash_boxes ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+ALTER TABLE IF EXISTS sales_invoices ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+ALTER TABLE IF EXISTS rma_return_requests ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+ALTER TABLE IF EXISTS purchase_bills ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+ALTER TABLE IF EXISTS treasury_transactions ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+ALTER TABLE IF EXISTS stock_movements ADD COLUMN IF NOT EXISTS branch_id UUID NULL REFERENCES branches(id) ON DELETE RESTRICT;
+
+CREATE TABLE IF NOT EXISTS stock_transfers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    transfer_number VARCHAR(50) NOT NULL,
+    from_branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+    from_warehouse_id UUID NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+    to_branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+    to_warehouse_id UUID NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+    status VARCHAR(24) NOT NULL DEFAULT 'InTransit'
+        CHECK (status IN ('InTransit', 'Completed', 'Cancelled')),
+    notes VARCHAR(500) NULL,
+    dispatched_by_user_id UUID NULL,
+    dispatched_by VARCHAR(150) NOT NULL DEFAULT 'System',
+    dispatched_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    received_by_user_id UUID NULL,
+    received_by VARCHAR(150) NULL,
+    received_at_utc TIMESTAMPTZ NULL,
+    cancelled_by_user_id UUID NULL,
+    cancelled_by VARCHAR(150) NULL,
+    cancelled_at_utc TIMESTAMPTZ NULL,
+    cancel_reason VARCHAR(500) NULL,
+    created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_stock_transfers_tenant_number UNIQUE (tenant_id, transfer_number)
+);
+CREATE INDEX IF NOT EXISTS ix_stock_transfers_tenant_status ON stock_transfers (tenant_id, status, created_at_utc DESC);
+CREATE INDEX IF NOT EXISTS ix_stock_transfers_from_branch ON stock_transfers (tenant_id, from_branch_id, status);
+CREATE INDEX IF NOT EXISTS ix_stock_transfers_to_branch ON stock_transfers (tenant_id, to_branch_id, status);
+
+CREATE TABLE IF NOT EXISTS stock_transfer_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    transfer_id UUID NOT NULL REFERENCES stock_transfers(id) ON DELETE CASCADE,
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    quantity INT NOT NULL CHECK (quantity > 0),
+    unit_cost NUMERIC(18, 4) NOT NULL DEFAULT 0.0000
+);
+CREATE INDEX IF NOT EXISTS ix_stock_transfer_items_transfer ON stock_transfer_items (transfer_id);

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { QrCode, X, Search, CheckCircle, AlertCircle, Plus, Minus, MapPin, Tag, DollarSign, Package, Scale, Lock } from 'lucide-react';
+import { QrCode, X, Search, CheckCircle, AlertCircle, Plus, Minus, MapPin, Tag, DollarSign, Package, Scale, Lock } from '@/components/shared/icons';
 import { toLatinDigits } from '../lib/formatters';
 import { resolveLatinDigitFromKeyboardEvent } from '../utils/arabicNumeralConverter';
 import { Product } from '../types/warehouse';
 import { useSettings } from '../context/settings-context';
+import { usePermissions } from '../hooks/usePermissions';
 import { ModalBackdropPortal } from './ui/dialog';
 
 interface BarcodeScannerModalProps {
@@ -25,14 +26,16 @@ export default function BarcodeScannerModal({
   onAdjustStock,
   onOpenAdjustment
 }: BarcodeScannerModalProps) {
-  if (!isOpen) return null;
-
   const isAr = lang === 'ar';
   const { formatMoney } = useSettings();
+  const { hasPermission } = usePermissions();
+  const canAdjustStock = hasPermission('inventory.stock.adjust');
   const [barcodeInput, setBarcodeInput] = useState(initialBarcode || '8806091234567');
   const [scannedProduct, setScannedProduct] = useState<Product | undefined>(
     products.find(p => p.barcode === (initialBarcode || '8806091234567'))
   );
+
+  if (!isOpen) return null;
 
   const handleScanLookup = (code: string) => {
     const trimmed = toLatinDigits(code).trim();
@@ -190,7 +193,8 @@ export default function BarcodeScannerModal({
               </div>
             </div>
 
-            {/* Action Buttons */}
+            {/* Action Buttons (Only shown to users holding inventory.stock.adjust permission) */}
+            {canAdjustStock && (
             <div className="scanned-controls-footer" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {onOpenAdjustment ? (
                 <button 
@@ -240,6 +244,7 @@ export default function BarcodeScannerModal({
                 </div>
               )}
             </div>
+            )}
           </div>
         ) : (
           <div className="scanner-empty-card fade-in">

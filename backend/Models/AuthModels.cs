@@ -12,7 +12,8 @@ public enum UserRole
     BranchManager,
     Accountant,
     Storekeeper,
-    Cashier
+    Cashier,
+    Driver
 }
 
 public class UserProfileDto
@@ -33,13 +34,35 @@ public class UserProfileDto
     public List<string> AssignedBranches { get; set; } = new();
     public bool IsReadOnlyCatalog { get; set; }
     public List<string> PermissionsList { get; set; } = new();
+    public List<string> Permissions => PermissionsList;
     public string DefaultRoute { get; set; } = "/dashboard";
     public bool CanViewCostPrice { get; set; }
     public string? AvatarUrl { get; set; }
+    public bool EmailConfirmed { get; set; } = true;
+    public bool AllBranches { get; set; } = false;
+    public Guid? ActiveBranchId { get; set; }
+    public List<Guid> AssignedBranchIds { get; set; } = new();
+    public List<Guid> AssignedWarehouseIds { get; set; } = new();
+    public List<UserBranchSummaryDto> Branches { get; set; } = new();
     public BusinessPreset BusinessPreset { get; set; } = BusinessPreset.Custom;
     public string BusinessPresetName { get; set; } = string.Empty;
     public CompanyFeatures Features { get; set; } = new();
+    public AuthEntitlementsDto? Entitlements { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SecurityStamp { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? TenantSecurityStamp { get; set; }
 }
+
+public sealed record UserBranchSummaryDto(
+    Guid Id,
+    string Code,
+    string Name,
+    bool IsMainBranch,
+    bool IsActive,
+    Guid? DefaultWarehouseId,
+    Guid? DefaultCashBoxId,
+    bool AllowLinkedWarehouseSales = false);
 
 public class NavigationPermissionItemDto
 {
@@ -73,11 +96,15 @@ public class UserAccountDto
     public string RoleNameAr { get; set; } = string.Empty;
     public string? BranchId { get; set; } = null;
     public string? BranchName { get; set; } = null;
+    public bool AllBranches { get; set; } = false;
+    public List<Guid> AssignedBranchIds { get; set; } = new();
+    public List<Guid> AssignedWarehouseIds { get; set; } = new();
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }
     public string? Notes { get; set; }
     public string? AvatarUrl { get; set; }
+    public List<string> Permissions { get; set; } = new();
 }
 
 public class CreateUserAccountRequestDto
@@ -90,9 +117,28 @@ public class CreateUserAccountRequestDto
     public string Phone { get; set; } = string.Empty;
     public UserRole Role { get; set; } = UserRole.Cashier;
     public string BranchId { get; set; } = "WH-01";
+    public bool AllBranches { get; set; } = false;
+    public List<Guid>? AssignedBranchIds { get; set; }
+    public List<Guid>? AssignedWarehouseIds { get; set; }
     public string? Notes { get; set; }
     public string? AvatarUrl { get; set; }
 }
+
+public class UpdateUserAccountRequestDto
+{
+    public string? FullName { get; set; }
+    public string? Email { get; set; }
+    public string? Phone { get; set; }
+    public UserRole? Role { get; set; }
+    public string? BranchId { get; set; }
+    public bool AllBranches { get; set; } = false;
+    public List<Guid>? AssignedBranchIds { get; set; }
+    public List<Guid>? AssignedWarehouseIds { get; set; }
+    public string? Notes { get; set; }
+    public bool ResetPermissionsToRoleDefaults { get; set; } = true;
+}
+
+public sealed record UpdateUserBranchesRequestDto(bool AllBranches, List<Guid>? AssignedBranchIds, List<Guid>? AssignedWarehouseIds = null);
 
 public class UpdateAvatarRequestDto
 {

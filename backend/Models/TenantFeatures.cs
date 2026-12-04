@@ -67,6 +67,19 @@ public class CompanyFeatures
     [JsonPropertyName("enableExpenses")]
     public bool EnableExpenses { get; set; } = true;
 
+    [JsonPropertyName("enablePrepSlipPrint")]
+    public bool EnablePrepSlipPrint { get; set; } = false;
+
+    [JsonPropertyName("prepPrinterName")]
+    public string? PrepPrinterName { get; set; }
+
+    [JsonPropertyName("prepSlipPaperWidth")]
+    public string PrepSlipPaperWidth { get; set; } = "80mm";
+
+    /// <summary>Days a customer may exchange or return goods. 0 = final sale (printed invoices show the final-sale strip).</summary>
+    [JsonPropertyName("returnPolicyDays")]
+    public int ReturnPolicyDays { get; set; } = 0;
+
     public CompanyFeatures Clone()
     {
         return new CompanyFeatures
@@ -84,7 +97,11 @@ public class CompanyFeatures
             EnableQuotations = this.EnableQuotations,
             EnablePriceLists = this.EnablePriceLists,
             EnablePurchaseReturns = this.EnablePurchaseReturns,
-            EnableExpenses = this.EnableExpenses
+            EnableExpenses = this.EnableExpenses,
+            EnablePrepSlipPrint = this.EnablePrepSlipPrint,
+            PrepPrinterName = this.PrepPrinterName,
+            PrepSlipPaperWidth = this.PrepSlipPaperWidth,
+            ReturnPolicyDays = this.ReturnPolicyDays
         };
     }
 }
@@ -107,6 +124,12 @@ public class UpdateFeaturesRequestDto
     public bool? EnableCreditLimits { get; set; }
     public bool? EnableBarcodeScales { get; set; }
     public bool? EnableExpiryDates { get; set; }
+    public bool? EnablePrepSlipPrint { get; set; }
+    public string? PrepPrinterName { get; set; }
+    public string? PrepSlipPaperWidth { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Range(0, 365)]
+    public int? ReturnPolicyDays { get; set; }
 }
 
 public class TenantFeaturesResponseDto

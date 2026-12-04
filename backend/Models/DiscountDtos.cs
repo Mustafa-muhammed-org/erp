@@ -110,7 +110,9 @@ public class ManagerOverrideResponse
 public class CreatePosInvoiceRequest
 {
     public Guid WarehouseId { get; set; }
+    public Guid? BranchId { get; set; }
     public string DispenseMode { get; set; } = "IN_STORE"; // IN_STORE, WAREHOUSE_DISPATCH
+    public string? FulfillmentMode { get; set; } // Optional alias e.g. WarehouseDispatch
     public Guid? TargetWarehouseId { get; set; }
     public Guid? CustomerId { get; set; }
     public string? CustomerName { get; set; }
@@ -119,11 +121,15 @@ public class CreatePosInvoiceRequest
     public string? ShiftId { get; set; }
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public InvoiceSource Source { get; set; } = InvoiceSource.POS;
-    public Guid? TreasuryAccountId { get; set; }
     public string PaymentMethod { get; set; } = "CASH"; // CASH, CREDIT, INSTALLMENT, CARD
     public decimal InvoiceDiscountAmount { get; set; } = 0.0000m;
+    public string? ManagerOverridePin { get; set; }
     public decimal RedeemPoints { get; set; } = 0.0000m;
+    public string? CustomerLoyaltyPin { get; set; }
+    public string? ApplyPointsPolicy { get; set; } // Default | FreezeUntilPaid | NoPoints
+    public string? PrepNotes { get; set; }
     public PosInstallmentPlanRequest? InstallmentPlan { get; set; }
+    public CreateDeliveryInfoForInvoiceDto? Delivery { get; set; }
     public List<PosInvoiceItemRequest> Items { get; set; } = new();
 }
 
@@ -134,7 +140,6 @@ public class PosInstallmentPlanRequest
     public DateTime? FirstDueDate { get; set; }
     public string? GuarantorName { get; set; }
     public string? GuarantorPhone { get; set; }
-    public Guid? TreasuryAccountId { get; set; }
 }
 
 public class PosInvoiceItemRequest
@@ -162,6 +167,10 @@ public class PosInvoiceResponse
     public string FulfillmentStatus { get; set; } = "FULFILLED"; // FULFILLED, PENDING_DISPATCH
     public Guid? DispatchOrderId { get; set; }
     public string? ReceiptDispenseNotice { get; set; }
+    public Guid? DeliveryShipmentId { get; set; }
+    public string? DeliveryShipmentNumber { get; set; }
+    public string? DeliveryTrackingNumber { get; set; }
+    public string? DeliveryStatus { get; set; }
     public decimal Subtotal { get; set; }
     public decimal TaxAmount { get; set; }
     public decimal DiscountAmount { get; set; }
@@ -180,13 +189,22 @@ public class PosInvoiceResponse
     public DateTime CreatedAt { get; set; }
     public int DiscounterItemsCount { get; set; }
     public int OverriddenItemsCount { get; set; }
+    public Guid? BranchId { get; set; }
+    public string? BranchName { get; set; }
+    public Guid WarehouseId { get; set; }
+    public string? WarehouseName { get; set; }
+    public int? DailyPrepNumber { get; set; }
+    public string? DailyPrepNumberFormatted { get; set; }
+    public string? PrepNotes { get; set; }
     public List<PosInvoiceItemResponse> Items { get; set; } = new();
 }
 
 public class PosInvoiceItemResponse
 {
     public Guid ProductId { get; set; }
+    public string? Sku { get; set; }
     public string ProductName { get; set; } = string.Empty;
+    public string? ShelfLocation { get; set; }
     public int Quantity { get; set; }
     public decimal OriginalPrice { get; set; }
     public decimal DiscountAmount { get; set; }
@@ -224,6 +242,7 @@ public class PosCategoryDto
     public string Name { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public string? Description { get; set; }
+    public bool IsDefault { get; set; }
 }
 
 public class WarehouseDispatchOrderDto

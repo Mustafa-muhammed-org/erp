@@ -26,9 +26,10 @@ export function usePermissions(userOverride?: UserProfile | null) {
   }, [userRole, activeSession?.id, activeSession?.username]);
 
   const permissionsSet = useMemo(() => {
-    const list = activeSession?.permissions || [];
-    return new Set<string>(list.map(p => p.toLowerCase().trim()));
-  }, [activeSession?.permissions]);
+    const rawList = activeSession?.permissions ?? activeSession?.permissionsList;
+    const list = Array.isArray(rawList) ? rawList : [];
+    return new Set<string>(list.map(p => String(p).toLowerCase().trim()));
+  }, [activeSession?.permissions, activeSession?.permissionsList]);
 
   /**
    * Evaluates if the current user possesses the specified granular permission code.
@@ -83,6 +84,66 @@ export function usePermissions(userOverride?: UserProfile | null) {
     );
   }, [isSuperAdmin, hasPermission, userRole]);
 
+  const canViewPrices = useMemo(() => {
+    if (isSuperAdmin) return true;
+    if (
+      hasPermission('inventory.prices.view') ||
+      hasPermission('inventory.view_prices') ||
+      canViewCostPrice
+    ) {
+      return true;
+    }
+    if (userRole === 'Storekeeper' || userRole === 'Driver') {
+      return false;
+    }
+    return userRole === 'Cashier' || userRole === 'BranchManager' || userRole === 'Accountant';
+  }, [isSuperAdmin, hasPermission, canViewCostPrice, userRole]);
+
+  const canViewValuation = useMemo(() => {
+    if (isSuperAdmin) return true;
+    if (userRole === 'Driver') return false;
+    if (
+      hasPermission('inventory.valuation.view') ||
+      hasPermission('inventory.view_valuation') ||
+      canViewCostPrice
+    ) {
+      return true;
+    }
+    if (userRole === 'Storekeeper' || userRole === 'Cashier') {
+      return false;
+    }
+    return userRole === 'BranchManager' || userRole === 'Accountant';
+  }, [isSuperAdmin, hasPermission, canViewCostPrice, userRole]);
+
+  const canManageWarehousesStructure = useMemo(() => {
+    return isSuperAdmin || hasPermission('warehouses.manage');
+  }, [isSuperAdmin, hasPermission]);
+
+  const canBulkImportCatalog = useMemo(() => {
+    return isSuperAdmin || (userRole !== 'Storekeeper' && userRole !== 'Driver' && hasPermission('inventory.items.import'));
+  }, [isSuperAdmin, userRole, hasPermission]);
+
+  const canApproveStockAdjustments = useMemo(() => {
+    return isSuperAdmin || hasPermission('inventory.stock.approve_adjustment');
+  }, [isSuperAdmin, hasPermission]);
+
+  const canReceiveGoods = useMemo(() => {
+    return isSuperAdmin || hasPermission('inventory.receiving.manage');
+  }, [isSuperAdmin, hasPermission]);
+
+  const canManageOpeningBalance = useMemo(() => {
+    if (userRole === 'SuperAdmin' || userRole === 'PlatformSuperAdmin' || isSuperAdmin) {
+      return true;
+    }
+    if (userRole === 'Storekeeper' || userRole === 'Cashier' || userRole === 'BranchManager' || userRole === 'Driver') {
+      return false;
+    }
+    if (userRole === 'Accountant') {
+      return hasPermission('inventory.opening_balance.manage');
+    }
+    return false;
+  }, [isSuperAdmin, userRole, hasPermission]);
+
   return {
     hasPermission,
     hasAnyPermission,
@@ -90,6 +151,13 @@ export function usePermissions(userOverride?: UserProfile | null) {
     can: hasPermission,
     isSuperAdmin,
     canViewCostPrice,
+    canViewPrices,
+    canViewValuation,
+    canManageWarehousesStructure,
+    canBulkImportCatalog,
+    canApproveStockAdjustments,
+    canReceiveGoods,
+    canManageOpeningBalance,
     role: userRole,
     permissions: activeSession?.permissions || [],
     currentUser: activeSession
@@ -172,6 +240,8 @@ function checkAliases(target: string, perms: Set<string>): boolean {
       return perms.has('inventory.items.edit') || perms.has('inventory.manage');
     case 'inventory.items.delete':
       return perms.has('inventory.items.delete') || perms.has('inventory.manage');
+    case 'inventory.items.import':
+      return perms.has('inventory.items.import') || perms.has('permissions.inventory.items.import');
 
     case 'inventory.cost_price.view':
     case 'inventory.cost.view':
@@ -179,6 +249,48 @@ function checkAliases(target: string, perms: Set<string>): boolean {
         perms.has('inventory.cost_price.view') ||
         perms.has('inventory.cost.view') ||
         perms.has('permissions.inventory.costprice.view')
+      );
+
+    case 'inventory.prices.view':
+    case 'inventory.view_prices':
+      return (
+        perms.has('inventory.prices.view') ||
+        perms.has('inventory.view_prices') ||
+        perms.has('permissions.inventory.prices.view') ||
+        perms.has('inventory.cost_price.view')
+      );
+
+    case 'inventory.valuation.view':
+    case 'inventory.view_valuation':
+      return (
+        perms.has('inventory.valuation.view') ||
+        perms.has('inventory.view_valuation') ||
+        perms.has('permissions.inventory.valuation.view') ||
+        perms.has('inventory.cost_price.view')
+      );
+
+    case 'inventory.stock.adjust':
+      return (
+        perms.has('inventory.stock.adjust') ||
+        perms.has('permissions.inventory.stockadjust')
+      );
+
+    case 'inventory.stock.approve_adjustment':
+      return (
+        perms.has('inventory.stock.approve_adjustment') ||
+        perms.has('permissions.inventory.approveadjustment')
+      );
+
+    case 'warehouses.manage':
+      return (
+        perms.has('warehouses.manage') ||
+        perms.has('permissions.warehouses.manage')
+      );
+
+    case 'inventory.categories.manage':
+      return (
+        perms.has('inventory.categories.manage') ||
+        perms.has('permissions.inventory.categoriesmanage')
       );
 
     case 'transfers.manage':
@@ -202,6 +314,15 @@ function checkAliases(target: string, perms: Set<string>): boolean {
         perms.has('inventory.warehouses.manage') ||
         perms.has('inventory.manage')
       );
+
+    case 'inventory.receiving.manage':
+      return (
+        perms.has('inventory.receiving.manage') ||
+        perms.has('permissions.inventory.receivingmanage')
+      );
+
+    case 'inventory.opening_balance.manage':
+      return perms.has('inventory.opening_balance.manage');
 
     // Treasury
     case 'finance.ledger':
@@ -239,23 +360,30 @@ function checkAliases(target: string, perms: Set<string>): boolean {
     // New Core Modules
     case 'quotations.manage':
     case 'sales.quotations.view':
-      return perms.has('sales.quotations.view') || perms.has('quotations.manage') || perms.has('invoices.manage');
+      return perms.has('sales.quotations.view') || perms.has('sales.quotations.create') || perms.has('quotations.manage');
 
     case 'pricelists.manage':
     case 'sales.pricelists.view':
-      return perms.has('sales.pricelists.view') || perms.has('pricelists.manage') || perms.has('invoices.manage');
+      return perms.has('sales.pricelists.view') || perms.has('sales.pricelists.manage') || perms.has('pricelists.manage');
 
     case 'purchases.returns':
     case 'purchases.returns.view':
-      return perms.has('purchases.returns.view') || perms.has('purchases.returns') || perms.has('purchases.manage');
+      return perms.has('purchases.returns.view') || perms.has('purchases.returns.create') || perms.has('purchases.returns') || perms.has('purchases.manage');
 
     case 'serials.manage':
     case 'inventory.serials.view':
-      return perms.has('inventory.serials.view') || perms.has('serials.manage') || perms.has('inventory.view');
+    case 'inventory.serials.manage':
+      return perms.has('inventory.serials.view') || perms.has('inventory.serials.manage') || perms.has('serials.manage');
 
     case 'expenses.manage':
     case 'treasury.expenses.view':
-      return perms.has('treasury.expenses.view') || perms.has('expenses.manage') || perms.has('finance.ledger');
+      return perms.has('treasury.expenses.view') || perms.has('treasury.expenses.create') || perms.has('treasury.expenses.approve') || perms.has('expenses.manage') || perms.has('finance.ledger');
+
+    case 'delivery.orders.view_assigned':
+      return perms.has('delivery.orders.view_assigned') || perms.has('delivery.orders.view_all') || perms.has('logistics.dispatch');
+
+    case 'delivery.orders.view_all':
+      return perms.has('delivery.orders.view_all') || perms.has('logistics.dispatch');
 
     default:
       return false;

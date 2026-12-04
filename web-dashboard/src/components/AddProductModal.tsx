@@ -3,12 +3,13 @@ import {
   X, Plus, Package, Barcode, Warehouse, ArrowDownToLine, 
   CheckCircle2, Sparkles, RefreshCw, Layers, DollarSign, 
   TrendingUp, Truck, FileText, Check, Search, Tag, AlertTriangle
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse as WarehouseType } from '../types/warehouse';
 import BarcodeSvg from './BarcodeSvg';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
 import { useSettings } from '../context/settings-context';
 import { useTenantFeatures } from '../hooks/useAuth';
+import { usePermissions } from '../hooks/usePermissions';
 import { validateProductPricing } from '../schemas/ProductValidationSchema';
 import {
   getStoredCategories,
@@ -17,9 +18,12 @@ import {
   validateQuantityTierRanges
 } from '../services/storageService';
 import { getTranslation } from '../lib/i18n';
-import { apiClient } from '../lib/api-client';
-import { ChevronDown, Trash2 } from 'lucide-react';
+import { apiClient, getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
+import { fetchNextSequencePreviews } from '../services/sequenceService';
+import { toLatinDigits } from '../lib/formatters';
+import { ChevronDown, Trash2 } from '@/components/shared/icons';
 import { ModalBackdropPortal } from './ui/dialog';
+import { toast } from 'sonner';
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -44,18 +48,17 @@ export default function AddProductModal({
   onAddProduct,
   onRestockProduct
 }: AddProductModalProps) {
-  if (!isOpen) return null;
-
   const isAr = lang === 'ar';
   const localeKey: 'ar' | 'en' = lang === 'en' ? 'en' : 'ar';
   const { currencySymbol } = useSettings();
   const { isFeatureEnabled } = useTenantFeatures();
+  const { canViewCostPrice, canViewPrices, canApproveStockAdjustments } = usePermissions();
   const isSerialModuleEnabled = isFeatureEnabled('enableSerialNumbers');
-  const [activeTab, setActiveTab] = useState<'new_product' | 'restock'>(initialMode);
+  const [activeTab, setActiveTab] = useState<'new_product' | 'restock'>('new_product');
 
-  // Sync mode if initialMode changes
+  // Sync mode: direct restock tab is disabled outside purchases / approved stocktakes
   useEffect(() => {
-    setActiveTab(initialMode);
+    setActiveTab('new_product');
   }, [initialMode, isOpen]);
 
   // Dynamic Categories: Loaded from user storage + active products
@@ -72,8 +75,9 @@ export default function AddProductModal({
   // ---------------- New Product Form State ----------------
   const [nameAr, setNameAr] = useState('');
   const [nameEn, setNameEn] = useState('');
-  const [sku, setSku] = useState(`SKU-${Math.floor(1000 + Math.random() * 9000)}`);
-  const [barcode, setBarcode] = useState(`${Math.floor(1000000000000 + Math.random() * 9000000000000)}`);
+  const [autoSkuPreview, setAutoSkuPreview] = useState('PRD-1001');
+  const [barcode, setBarcode] = useState('');
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [category, setCategory] = useState<string>(() => {
     const fromStorage = getStoredCategories().map(c => c.name?.trim()).filter(Boolean);
     const fromProducts = Array.from(new Set((products || []).map(p => p.category?.trim()).filter(Boolean)));
@@ -117,11 +121,11 @@ export default function AddProductModal({
   };
   const [warehouseId, setWarehouseId] = useState(initialWarehouseId || warehouses[0]?.id || '');
   const [shelf, setShelf] = useState('A-02-04');
-  const [costPrice, setCostPrice] = useState(120);
-  const [sellingPrice, setSellingPrice] = useState(175);
-  const [minSellingPrice, setMinSellingPrice] = useState(150);
+  const [costPrice, setCostPrice] = useState(() => (canViewCostPrice && canViewPrices ? 120 : 0));
+  const [sellingPrice, setSellingPrice] = useState(() => (canViewPrices ? 175 : 0));
+  const [minSellingPrice, setMinSellingPrice] = useState(() => (canViewPrices ? 150 : 0));
   const [unit, setUnit] = useState('قطعة');
-  const [currentStock, setCurrentStock] = useState(30);
+  const [currentStock, setCurrentStock] = useState(0);
   const [minStockAlert, setMinStockAlert] = useState(10);
   const [requiresSerialNumber, setRequiresSerialNumber] = useState(false);
   const [warrantyMonths, setWarrantyMonths] = useState(0);
@@ -150,17 +154,21 @@ export default function AddProductModal({
     }
   }, [warehouses, warehouseId, restockWarehouseId]);
 
-  // Auto-generate SKU
-  const handleGenerateSku = () => {
-    const code = Math.floor(1000 + Math.random() * 9000);
-    setSku(`PRD-${code}`);
-  };
-
-  // Auto-generate Barcode
-  const handleGenerateBarcode = () => {
-    const code = `${Math.floor(6000000000000 + Math.random() * 3999999999999)}`;
-    setBarcode(code);
-  };
+  // Fetch read-only server sequence preview for SKU badge when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    fetchNextSequencePreviews()
+      .then((previews) => {
+        if (!cancelled && previews.Product) {
+          setAutoSkuPreview(previews.Product);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   // Calculated profit margin for new product
   const profitMargin = useMemo(() => {
@@ -185,6 +193,8 @@ export default function AddProductModal({
     return products.find(p => p.id === restockProductId && !p.isBundle) || products.find(p => !p.isBundle);
   }, [products, restockProductId]);
 
+  if (!isOpen) return null;
+
   // Quick suppliers presets
   const quickSuppliers = [
     'سامسونج إلكترونيكس الشرق الأوسط',
@@ -194,73 +204,139 @@ export default function AddProductModal({
     'أنكر للحلول التقنية'
   ];
 
-  // Submit New Product
-  const handleSubmitNewProduct = (e: React.FormEvent) => {
+  // Submit New Product (Server-First)
+  const handleSubmitNewProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProduct) return;
+    setNewProdError('');
     if (!nameAr.trim()) {
-      setNewProdError(isAr ? 'يرجى إدخال اسم المنتج باللغة العربية' : 'Please enter product name');
-      return;
-    }
-    if (!sku.trim()) {
-      setNewProdError(isAr ? 'يرجى إدخال كود الصنف SKU' : 'Please enter SKU code');
+      setNewProdError(getTranslation(localeKey, 'errors.ERR.COMMON.ERR_INVALID_PRODUCT_DATA'));
       return;
     }
 
-    // Strict 3-Tier Pricing Validation
-    const pricingVal = validateProductPricing({
-      costPrice: Number(costPrice) || 0,
-      sellingPrice: Number(sellingPrice) || 0,
-      minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88)
-    }, lang as any);
+    // Strict 3-Tier Pricing Validation (skipped when user has no price visibility)
+    if (canViewPrices) {
+      const pricingVal = validateProductPricing({
+        costPrice: canViewCostPrice ? (Number(costPrice) || 0) : 0,
+        sellingPrice: Number(sellingPrice) || 0,
+        minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88)
+      }, lang as any);
 
-    if (!pricingVal.isValid) {
-      setNewProdError(pricingVal.errorMessage || '');
-      return;
-    }
-
-    const parsedTiers = tierDrafts
-      .filter(t => t.minQty.trim() !== '' || t.unitPrice.trim() !== '')
-      .map(t => ({
-        minQty: Number(t.minQty),
-        maxQty: t.maxQty.trim() !== '' ? Number(t.maxQty) : null,
-        unitPrice: Number(t.unitPrice),
-      }));
-
-    if (parsedTiers.length > 0) {
-      const tierCheck = validateQuantityTierRanges(parsedTiers);
-      if (!tierCheck.valid) {
-        const errKey = tierCheck.errorCode ? `errors.${tierCheck.errorCode}` : 'errors.ERR_INVALID_QTY_RANGE';
-        setNewProdError(getTranslation(lang === 'en' ? 'en' : 'ar', errKey));
+      if (!pricingVal.isValid) {
+        setNewProdError(pricingVal.errorMessage || '');
         return;
       }
     }
 
+    const parsedTiers = canViewPrices
+      ? tierDrafts
+          .filter(t => t.minQty.trim() !== '' || t.unitPrice.trim() !== '')
+          .map(t => ({
+            minQty: Number(t.minQty),
+            maxQty: t.maxQty.trim() !== '' ? Number(t.maxQty) : null,
+            unitPrice: Number(t.unitPrice),
+          }))
+      : [];
+
+    if (canViewPrices && parsedTiers.length > 0) {
+      const tierCheck = validateQuantityTierRanges(parsedTiers);
+      if (!tierCheck.valid) {
+        const errKey = tierCheck.errorCode ? `errors.${tierCheck.errorCode}` : 'errors.ERR_INVALID_QTY_RANGE';
+        setNewProdError(getTranslation(localeKey, errKey));
+        return;
+      }
+    }
+
+    const effectiveCostPrice = canViewCostPrice && canViewPrices ? (Number(costPrice) || 0) : 0;
+    const effectiveSellingPrice = canViewPrices ? (Number(sellingPrice) || 0) : 0;
+    const effectiveMinSellingPrice = canViewPrices
+      ? (Number(minSellingPrice) || Math.round(effectiveSellingPrice * 0.88))
+      : 0;
+
     const selectedWh = warehouses.find(w => w.id === warehouseId);
-    const resolvedWhName = selectedWh?.nameAr ? localizeWarehouse(selectedWh.nameAr, lang === 'en' ? 'en' : 'ar') : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
+    const resolvedWhName = selectedWh?.nameAr ? localizeWarehouse(selectedWh.nameAr, localeKey) : (isAr ? 'المستودع الرئيسي' : 'Main Warehouse');
     const resolvedWhNameEn = selectedWh?.nameEn ? localizeWarehouse(selectedWh.nameEn, 'en') : 'Main Warehouse';
 
+    setIsSavingProduct(true);
+    let serverProductId = '';
+    let serverSku = autoSkuPreview;
+    let serverBarcode = toLatinDigits(barcode).trim();
+    try {
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const validWarehouseId = uuidRegex.test(warehouseId || '') ? warehouseId : undefined;
+      const token = getStoredJwtToken();
+      const res = await fetch('/api/products', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : getTenantAuthHeaders())
+        },
+        body: JSON.stringify({
+          barcode: serverBarcode || null,
+          name: nameAr.trim(),
+          description: nameEn.trim() || nameAr.trim(),
+          categoryName: category.trim(),
+          costPrice: effectiveCostPrice,
+          sellingPrice: effectiveSellingPrice,
+          minSellingPrice: effectiveMinSellingPrice,
+          minStockLevel: Number(minStockAlert) || 5,
+          unit: unit || 'Piece',
+          requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
+          warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
+          initialStock: canApproveStockAdjustments ? (Number(currentStock) || 0) : 0,
+          warehouseId: validWarehouseId,
+          shelfLocation: shelf.trim() || 'A-01-01',
+        }),
+      });
+      const created = await res.json().catch(() => null);
+      if (!res.ok || !created?.id) {
+        const domain = created?.domain || 'COMMON';
+        const code = created?.errorCode || 'ERR_UNKNOWN';
+        const msg = getTranslation(
+          localeKey,
+          `errors.ERR.${domain}.${code}`,
+          getTranslation(localeKey, `errors.${code}`, getTranslation(localeKey, 'errors.ERR.COMMON.ERR_UNKNOWN'))
+        );
+        setNewProdError(msg);
+        toast.error(msg);
+        return;
+      }
+      serverProductId = String(created.id);
+      serverSku = toLatinDigits(String(created.sku || autoSkuPreview));
+      serverBarcode = toLatinDigits(String(created.barcode || serverBarcode || ''));
+    } catch {
+      const netMsg = getTranslation(localeKey, 'errors.ERR.COMMON.ERR_NETWORK');
+      setNewProdError(netMsg);
+      toast.error(netMsg);
+      return;
+    } finally {
+      setIsSavingProduct(false);
+    }
+
     const newProd: Product = {
-      id: `PRD-${Math.floor(1000 + Math.random() * 9000)}`,
-      sku: sku.toUpperCase().trim(),
-      barcode: barcode.trim(),
+      id: serverProductId,
+      sku: serverSku,
+      barcode: serverBarcode,
       nameAr: nameAr.trim(),
       nameEn: nameEn.trim() || nameAr.trim(),
       category,
       categoryEn: localizeCategory(category, 'en'),
-      costPrice: Number(costPrice) || 0,
-      sellingPrice: Number(sellingPrice) || 0,
-      minSellingPrice: Number(minSellingPrice) || Math.round(Number(sellingPrice) * 0.88),
+      costPrice: effectiveCostPrice,
+      sellingPrice: effectiveSellingPrice,
+      minSellingPrice: effectiveMinSellingPrice,
       unit,
       unitEn: localizeUnit(unit, 'en'),
-      currentStock: Number(currentStock) || 0,
+      currentStock: canApproveStockAdjustments ? (Number(currentStock) || 0) : 0,
       minStockAlert: Number(minStockAlert) || 5,
       warehouseId,
       warehouseName: resolvedWhName,
       warehouseNameEn: resolvedWhNameEn,
-      status: Number(currentStock) > Number(minStockAlert) ? 'available' : Number(currentStock) > 0 ? 'low' : 'out_of_stock',
+      status: canApproveStockAdjustments && Number(currentStock) > 0
+        ? (Number(currentStock) > Number(minStockAlert) ? 'available' : 'low')
+        : 'out_of_stock',
       shelf: shelf.trim() || 'A-01-01',
       requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
-      warrantyMonths: isSerialModuleEnabled && requiresSerialNumber ? Math.max(0, Number(warrantyMonths) || 0) : (isSerialModuleEnabled ? Math.max(0, Number(warrantyMonths) || 0) : 0),
+      warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
       updatedAt: new Date().toISOString().slice(0, 10),
       quantityTiers: parsedTiers.map((t, idx) => ({
         id: `TIER-${Date.now()}-${idx}`,
@@ -298,8 +374,8 @@ export default function AddProductModal({
     onClose();
   };
 
-  // Submit Restock
-  const handleSubmitRestock = (e: React.FormEvent) => {
+  // Submit Restock (Server-First)
+  const handleSubmitRestock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedRestockProduct) {
       setRestockError(isAr ? 'يرجى اختيار المنتج المراد توريده' : 'Please select a product');
@@ -307,6 +383,29 @@ export default function AddProductModal({
     }
     if (restockQty <= 0) {
       setRestockError(isAr ? 'الكمية المستلمة يجب أن تكون 1 على الأقل' : 'Quantity must be at least 1');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/inventory/adjustments', {
+        method: 'POST',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          productId: selectedRestockProduct.id,
+          warehouseId: restockWarehouseId,
+          adjustmentType: 'SURPLUS',
+          quantity: Number(restockQty),
+          reason: restockSupplier ? `Restock from ${restockSupplier}` : 'Stock Restock',
+          notes: restockPo || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        setRestockError(err?.message || (isAr ? 'فشل تحديث الرصيد على الخادم.' : 'Failed to update stock on server.'));
+        return;
+      }
+    } catch {
+      setRestockError(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
       return;
     }
 
@@ -339,8 +438,6 @@ export default function AddProductModal({
                 <span className="goods-tag-pill">
                   {isAr ? 'إدارة المستودعات والمخزون' : 'Warehouse & Stock Ops'}
                 </span>
-                <span className="meta-bullet">•</span>
-                <span className="goods-code-text">ERP-INV-2026</span>
               </div>
               <h2 className="goods-modal-title">
                 {isAr ? 'إضافة بضاعة أو أصناف جديدة للمستودع' : 'Add Goods or Register New SKU'}
@@ -353,40 +450,28 @@ export default function AddProductModal({
           </button>
         </div>
 
-        {/* Big Dual-Mode Navigation Tabs */}
+        {/* Single-Mode Catalog Registration Header Notice */}
         <div className="goods-mode-tabs-container">
-          <button
-            type="button"
-            className={`goods-mode-tab-btn ${activeTab === 'new_product' ? 'active emerald-active' : ''}`}
-            onClick={() => setActiveTab('new_product')}
-          >
+          <div className="goods-mode-tab-btn active emerald-active" style={{ cursor: 'default' }}>
             <Package size={17} />
             <div className="tab-btn-text">
-              <strong>{isAr ? '1. تعريف صنف جديد كلياً بالدليل' : '1. Register New SKU / Catalog Item'}</strong>
-              <small>{isAr ? 'إنشاء كود SKU، باركود، تسعير، ورصيد افتتاحي' : 'Create new SKU code, barcode, pricing & initial stock'}</small>
+              <strong>{isAr ? 'تعريف صنف جديد بالدليل (SKU)' : 'Register New SKU / Catalog Item'}</strong>
+              <small>
+                {canApproveStockAdjustments
+                  ? (isAr ? 'إنشاء كود SKU والباركود، مع إمكانية إدخال رصيد افتتاحي للمالك/المدير فقط' : 'Create SKU & barcode (Opening balance restricted to Owner/Admin)')
+                  : (isAr ? 'تُضاف الكميات للمستودع حصراً عبر فواتير المشتريات واستلام البضائع الواردة' : 'Quantities enter stock exclusively through Purchase Receiving or approved stocktakes')}
+              </small>
             </div>
-          </button>
-
-          <button
-            type="button"
-            className={`goods-mode-tab-btn ${activeTab === 'restock' ? 'active cyan-active' : ''}`}
-            onClick={() => setActiveTab('restock')}
-          >
-            <ArrowDownToLine size={17} />
-            <div className="tab-btn-text">
-              <strong>{isAr ? '2. استلام وتوريد بضاعة للمستودع (وارد)' : '2. Inbound Restock & Goods Receipt'}</strong>
-              <small>{isAr ? 'زيادة رصيد مادة موجودة عبر أمر شراء أو شحنة مورد' : 'Increase stock of existing item via PO or supplier shipment'}</small>
-            </div>
-          </button>
+          </div>
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="goods-modal-scroll-body">
+        <div className="goods-modal-scroll-body pb-6">
           {/* ============================================================== */}
           {/* TAB 1: NEW PRODUCT / CATALOG SKU                               */}
           {/* ============================================================== */}
           {activeTab === 'new_product' && (
-            <form onSubmit={handleSubmitNewProduct} className="goods-tab-form fade-in">
+            <form onSubmit={handleSubmitNewProduct} className="goods-tab-form fade-in pb-4">
               {newProdError && (
                 <div className="goods-alert-banner">
                   <AlertTriangle size={16} />
@@ -416,52 +501,40 @@ export default function AddProductModal({
                   />
                 </div>
 
-                {/* SKU & Barcode Generation Row */}
+                {/* Read-Only Auto-Generated SKU & Optional Barcode Row */}
                 <div className="form-grid-2" style={{ marginTop: '12px' }}>
                   <div className="goods-input-group">
                     <div className="label-with-action">
-                      <label>{isAr ? 'رمز الصنف الفريد *' : 'Unique SKU Code *'}</label>
-                      <button 
-                        type="button" 
-                        className="btn-tiny-generate" 
-                        onClick={handleGenerateSku}
-                        title={isAr ? 'توليد تلقائي' : 'Auto Generate'}
-                      >
-                        <RefreshCw size={11} />
-                        <span>{isAr ? 'توليد كود' : 'Generate'}</span>
-                      </button>
+                      <label>{getTranslation(localeKey, 'common.autoCode.skuLabel')}</label>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-primary/10 text-primary border border-primary/20">
+                        {getTranslation(localeKey, 'common.autoCode.systemGenerated')}
+                      </span>
                     </div>
-                    <input 
-                      type="text" 
-                      required
-                      value={sku}
-                      onChange={(e) => setSku(e.target.value)}
-                      className="goods-text-input font-mono"
+                    <input
+                      type="text"
+                      readOnly
+                      dir="ltr"
+                      value={getTranslation(localeKey, 'common.autoCode.badgeFormat').replace('{code}', autoSkuPreview)}
+                      title={getTranslation(localeKey, 'common.autoCode.skuHint')}
+                      className="goods-text-input font-semibold bg-muted/50 text-foreground cursor-default select-all tabular-nums"
                     />
                   </div>
 
                   <div className="goods-input-group">
                     <div className="label-with-action">
-                      <label>{isAr ? 'الباركود الدولي' : 'Barcode'}</label>
-                      <button 
-                        type="button" 
-                        className="btn-tiny-generate" 
-                        onClick={handleGenerateBarcode}
-                        title={isAr ? 'توليد باركود تلقائي' : 'Generate Barcode'}
-                      >
-                        <RefreshCw size={11} />
-                        <span>{isAr ? 'توليد باركود' : 'New Barcode'}</span>
-                      </button>
+                      <label>{getTranslation(localeKey, 'common.autoCode.barcodeLabel')}</label>
                     </div>
                     <div className="barcode-input-container">
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
+                        dir="ltr"
                         value={barcode}
-                        onChange={(e) => setBarcode(e.target.value)}
-                        className="goods-text-input font-mono"
+                        placeholder={getTranslation(localeKey, 'common.autoCode.barcodePlaceholder')}
+                        onChange={(e) => setBarcode(toLatinDigits(e.target.value))}
+                        className="goods-text-input tabular-nums"
                       />
                       <div className="mini-barcode-box" title="Live Barcode Preview">
-                        <BarcodeSvg value={barcode} width={65} height={20} color="#000000" />
+                        <BarcodeSvg value={barcode.trim() || autoSkuPreview} width={65} height={20} color="#000000" />
                       </div>
                     </div>
                   </div>
@@ -487,7 +560,7 @@ export default function AddProductModal({
                       }}
                     >
                       <Plus size={12} />
-                      <span>{isAddingNewCat ? (isAr ? 'إلغاء' : 'Cancel') : (isAr ? '+ إضافة تصنيف جديد' : '+ New Category')}</span>
+                      <span>{isAddingNewCat ? (isAr ? 'إلغاء' : 'Cancel') : (isAr ? 'إضافة تصنيف جديد' : 'New Category')}</span>
                     </button>
                   </div>
 
@@ -543,65 +616,79 @@ export default function AddProductModal({
                   <h4>{isAr ? 'موقع التخزين والمستودع' : 'Warehouse Location & Shelf'}</h4>
                 </div>
 
-                <div className="form-grid-3">
+                <div className="form-grid-3 gap-3.5">
                   <div className="goods-input-group">
                     <label>{isAr ? 'المستودع المستهدف' : 'Target Warehouse'}</label>
-                    <select 
-                      value={warehouseId}
-                      onChange={(e) => setWarehouseId(e.target.value)}
-                      className="goods-select-input"
-                    >
-                      {warehouses.map(w => (
-                        <option key={w.id} value={w.id}>
-                          {w.nameAr}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <select
+                        value={warehouseId}
+                        onChange={(e) => setWarehouseId(e.target.value)}
+                        className="goods-select-input appearance-none w-full pe-8"
+                      >
+                        {warehouses.map(w => (
+                          <option key={w.id} value={w.id}>
+                            {w.nameAr}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+                    </div>
                   </div>
 
                   <div className="goods-input-group">
                     <label>{isAr ? 'موقع الرف والقاطع' : 'Shelf / Rack Code'}</label>
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
+                      dir="ltr"
                       placeholder="e.g. A-02-04"
                       value={shelf}
                       onChange={(e) => setShelf(e.target.value)}
-                      className="goods-text-input font-mono"
+                      className="goods-text-input tabular-nums"
                     />
                   </div>
 
                   <div className="goods-input-group">
                     <label>{isAr ? 'وحدة القياس' : 'Unit of Measure'}</label>
-                    <select 
-                      value={unit}
-                      onChange={(e) => setUnit(e.target.value)}
-                      className="goods-select-input"
-                    >
-                      <option value="قطعة">{isAr ? 'قطعة' : 'Piece'}</option>
-                      <option value="صندوق">{isAr ? 'صندوق' : 'Box'}</option>
-                      <option value="طرد">{isAr ? 'طرد' : 'Package'}</option>
-                      <option value="جهاز">{isAr ? 'جهاز' : 'Unit / Device'}</option>
-                      <option value="بكرة">{isAr ? 'بكرة' : 'Roll'}</option>
-                      <option value="متر">{isAr ? 'متر' : 'Meter'}</option>
-                      <option value="كجم">{isAr ? 'كيلوغرام' : 'Kg'}</option>
-                    </select>
+                    <div className="relative">
+                      <select
+                        value={unit}
+                        onChange={(e) => setUnit(e.target.value)}
+                        className="goods-select-input appearance-none w-full pe-8"
+                      >
+                        <option value="قطعة">{isAr ? 'قطعة' : 'Piece'}</option>
+                        <option value="صندوق">{isAr ? 'صندوق' : 'Box'}</option>
+                        <option value="طرد">{isAr ? 'طرد' : 'Package'}</option>
+                        <option value="جهاز">{isAr ? 'جهاز' : 'Unit / Device'}</option>
+                        <option value="بكرة">{isAr ? 'بكرة' : 'Roll'}</option>
+                        <option value="متر">{isAr ? 'متر' : 'Meter'}</option>
+                        <option value="كجم">{isAr ? 'كيلوغرام' : 'Kg'}</option>
+                      </select>
+                      <ChevronDown size={14} className="absolute top-1/2 -translate-y-1/2 end-2.5 text-muted-foreground pointer-events-none" />
+                    </div>
                   </div>
                 </div>
               </div>
 
-              {/* Section 3: 3-Figure Pricing Scheme & Stock Balances */}
+              {/* Section 3: Pricing Scheme (hidden when no price permission) & Stock Balances */}
               <div className="goods-form-section">
                 <div className="section-title-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <DollarSign size={15} className="text-amber" />
-                    <h4>{isAr ? 'نظام التسعير الثلاثي وحماية هامش الربح' : '3-Tier Pricing & Profit Shield'}</h4>
+                    <h4>
+                      {canViewPrices
+                        ? (isAr ? 'نظام التسعير الثلاثي وحماية هامش الربح' : '3-Tier Pricing & Profit Shield')
+                        : (isAr ? 'أرصدة المخزون والضمان' : 'Stock Balances & Warranty')}
+                    </h4>
                   </div>
-                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                    {isAr ? ' سعر التكلفة والحد الأدنى مشفّرين عن الكاشير' : ' Cost & floor price hidden from cashier'}
-                  </span>
+                  {canViewPrices && canViewCostPrice && (
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      {isAr ? ' سعر التكلفة والحد الأدنى مشفّرين عن الكاشير' : ' Cost & floor price hidden from cashier'}
+                    </span>
+                  )}
                 </div>
 
                 {/* Clean Theme-Adaptive 3-Tier Pricing Card */}
+                {canViewPrices && (
                 <div 
                   className="p-4 rounded-xl border border-border bg-card space-y-4"
                   style={{
@@ -615,7 +702,7 @@ export default function AddProductModal({
                 >
                   {/* 3-Column Equal Grid */}
                   <div 
-                    className="grid grid-cols-1 md:grid-cols-3 gap-4"
+                    className={`grid grid-cols-1 ${canViewCostPrice ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4`}
                     style={{
                       display: 'grid',
                       gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
@@ -623,6 +710,7 @@ export default function AddProductModal({
                     }}
                   >
                     {/* 1. Cost Price */}
+                    {canViewCostPrice && (
                     <div>
                       <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#dc2626', marginBottom: '6px' }}>
                         {isAr ? 'سعر التكلفة (شراء)' : 'Cost Price (Purchasing)'}
@@ -652,6 +740,7 @@ export default function AddProductModal({
                         {isAr ? 'مخفي عن الكاشير والمبيعات' : 'Hidden from cashier & sales'}
                       </span>
                     </div>
+                    )}
 
                     {/* 2. Official Selling Price */}
                     <div>
@@ -723,6 +812,7 @@ export default function AddProductModal({
                   </div>
 
                   {/* Independent Calm Green Expected Profit Margin Badge */}
+                  {canViewCostPrice && (
                   <div 
                     style={{
                       display: 'flex',
@@ -741,32 +831,44 @@ export default function AddProductModal({
                         {isAr ? 'هامش الربح المتوقع:' : 'Expected Profit Margin:'}
                       </span>
                     </div>
-                    <span 
-                      style={{ 
-                        fontSize: '13px', 
-                        fontWeight: 800, 
-                        color: Number(profitMargin) >= 0 ? '#059669' : '#dc2626',
-                        fontFamily: 'monospace'
+                    <span
+                      dir="ltr"
+                      className="inline-block tabular-nums"
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 800,
+                        color: Number(profitMargin) >= 0 ? '#059669' : '#dc2626'
                       }}
                     >
                       {Number(profitMargin) >= 0 ? `+${profitMargin}%` : `${profitMargin}%`}
                     </span>
                   </div>
+                  )}
                 </div>
+                )}
 
-                {/* Initial Stock & Reorder Alert */}
+                {/* Opening Stock (Owner/Admin only) & Reorder Alert */}
                 <div className="form-grid-2">
-                  <div className="goods-input-group">
-                    <label>{isAr ? 'الكمية الافتتاحية الحالية' : 'Initial Stock'}</label>
-                    <input 
-                      type="number" 
-                      inputMode="numeric"
-                      min="0"
-                      value={currentStock}
-                      onChange={(e) => setCurrentStock(Number(e.target.value))}
-                      className="goods-text-input font-bold"
-                    />
-                  </div>
+                  {canApproveStockAdjustments ? (
+                    <div className="goods-input-group">
+                      <label>{isAr ? 'الكمية الافتتاحية (رصيد افتتاحي)' : 'Opening Balance (Owner/Admin)'}</label>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        value={currentStock}
+                        onChange={(e) => setCurrentStock(Math.max(0, Number(e.target.value) || 0))}
+                        className="goods-text-input font-bold"
+                      />
+                    </div>
+                  ) : (
+                    <div className="goods-input-group">
+                      <label>{isAr ? 'الكمية الافتتاحية' : 'Opening Balance'}</label>
+                      <div className="h-10 px-3 rounded-lg border border-border bg-muted/40 text-xs text-muted-foreground flex items-center">
+                        {isAr ? 'يبدأ برصيد 0 — يتم التوريد عبر استلام المشتريات' : 'Starts at 0 — stock increases via Purchase Receiving'}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="goods-input-group">
                     <label>{isAr ? 'حد التنبيه وإعادة الطلب' : 'Safety Reorder Alert'}</label>
@@ -781,10 +883,10 @@ export default function AddProductModal({
                   </div>
                 </div>
 
-                {/* Conditional Serial & Warranty Fields (Shown ONLY when EnableSerialTrackingModule is active) */}
-                {isSerialModuleEnabled && (
-                  <div className="rounded-xl border border-border bg-muted/30 p-3.5 mt-3 space-y-3">
-                    <div className="flex items-center justify-between gap-3">
+                {/* Warranty & Optional Serial Fields */}
+                <div className="rounded-xl border border-border bg-muted/30 p-3.5 mt-3 space-y-3">
+                  {isSerialModuleEnabled && (
+                    <div className="flex items-center justify-between gap-3 pb-2 border-b border-border/60">
                       <div>
                         <span className="block text-xs font-bold text-foreground">
                           {getTranslation(localeKey, 'serialTracking.requiresSerialTracking')}
@@ -806,42 +908,43 @@ export default function AddProductModal({
                         className="h-4 w-4 accent-primary cursor-pointer"
                       />
                     </div>
+                  )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                      <div className="goods-input-group">
-                        <label>{getTranslation(localeKey, 'serialTracking.warrantyMonthsLabel')}</label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="120"
-                          value={warrantyMonths}
-                          onChange={(e) => setWarrantyMonths(Math.max(0, Number(e.target.value) || 0))}
-                          className="goods-text-input font-mono font-bold"
-                        />
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap pb-1">
-                        {[0, 6, 12, 24].map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setWarrantyMonths(m)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer transition-colors ${
-                              warrantyMonths === m
-                                ? 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-card text-muted-foreground border-border hover:bg-muted'
-                            }`}
-                          >
-                            {m === 0
-                              ? getTranslation(localeKey, 'serialTracking.noWarranty')
-                              : `${m} ${getTranslation(localeKey, 'serialTracking.monthUnit')}`}
-                          </button>
-                        ))}
-                      </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div className="goods-input-group">
+                      <label>{getTranslation(localeKey, 'serialTracking.warrantyMonthsLabel')}</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="120"
+                        value={warrantyMonths}
+                        onChange={(e) => setWarrantyMonths(Math.max(0, Number(e.target.value) || 0))}
+                        className="goods-text-input font-mono font-bold"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap pb-1">
+                      {[0, 6, 12, 24].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setWarrantyMonths(m)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer transition-colors ${
+                            warrantyMonths === m
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-card text-muted-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          {m === 0
+                            ? getTranslation(localeKey, 'serialTracking.noWarranty')
+                            : `${m} ${getTranslation(localeKey, 'serialTracking.monthUnit')}`}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                )}
+                </div>
 
                 {/* Collapsible Quantity Pricing Tiers */}
+                {canViewPrices && (
                 <div className="rounded-xl border border-border bg-muted/25 overflow-hidden">
                   <button
                     type="button"
@@ -951,13 +1054,14 @@ export default function AddProductModal({
                     </div>
                   )}
                 </div>
+                )}
               </div>
 
               {/* Form Action Buttons */}
               <div className="goods-modal-actions">
-                <button type="submit" className="btn-modal-submit emerald-btn">
+                <button type="submit" disabled={isSavingProduct} className="btn-modal-submit emerald-btn disabled:opacity-60">
                   <Plus size={16} />
-                  <span>{isAr ? 'حفظ وإضافة الصنف للمستودع' : 'Save & Register SKU'}</span>
+                  <span>{isSavingProduct ? getTranslation(localeKey, 'common.saving') : (isAr ? 'حفظ وإضافة الصنف للمستودع' : 'Save & Register SKU')}</span>
                 </button>
                 <button type="button" className="btn-modal-cancel" onClick={onClose}>
                   {isAr ? 'إلغاء' : 'Cancel'}
@@ -1027,8 +1131,12 @@ export default function AddProductModal({
                         <span dir="auto">{isAr ? 'المستودع الحالي:' : 'Warehouse:'} {selectedRestockProduct.warehouseName}</span>
                         <span className="meta-bullet">•</span>
                         <span>{isAr ? 'التصنيف:' : 'Category:'} {selectedRestockProduct.category}</span>
-                        <span className="meta-bullet">•</span>
-                        <span>{isAr ? 'سعر الشراء:' : 'Cost:'} {currencySymbol} {selectedRestockProduct.costPrice}</span>
+                        {canViewCostPrice && (
+                          <>
+                            <span className="meta-bullet">•</span>
+                            <span>{isAr ? 'سعر الشراء:' : 'Cost:'} {currencySymbol} {selectedRestockProduct.costPrice}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="prev-stock-badge">

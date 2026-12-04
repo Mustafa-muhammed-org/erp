@@ -21,11 +21,22 @@ import {
   ChevronRight,
   RefreshCw,
   Loader2
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { checkSlugAvailabilityApi, registerSelfServiceTenant, SelfServiceRegisterInput } from '../../services/tenantService';
-import { UserProfile, UserAccount } from '../../types/rbac';
+import { UserProfile, UserAccount, PermissionKey } from '../../types/rbac';
 import { PRICING_TIERS, PlanTierId } from '../../lib/pricing-tiers';
 import { saveStoredJwtToken } from '../../lib/api-client';
+import { getRoleDefaultNav } from '../../auth/login-handler';
+import { getTranslation } from '../../lib/i18n';
+import OtpVerificationPanel from '../auth/OtpVerificationPanel';
+import { toLatinDigits } from '../../lib/formatters';
+import {
+  isValidPracticalUsername,
+  normalizePracticalPassword,
+  normalizePracticalUsername,
+  PRACTICAL_MIN_PASSWORD_LENGTH,
+  resolveAuthErrorMessage
+} from '../../lib/authValidation';
 import { toast } from 'sonner';
 
 interface SelfServiceRegisterViewProps {
@@ -136,8 +147,23 @@ export default function SelfServiceRegisterView({
   const [contactInfo, setContactInfo] = useState('');
 
   // UI Flow State
+  const lang: 'ar' | 'en' = 'ar';
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [pendingVerification, setPendingVerification] = useState<{
+    email: string;
+    initialCooldownSeconds: number;
+    initialErrorCode?: string;
+    fallbackAccount: UserAccount;
+  } | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    companyName?: string;
+    slug?: string;
+    adminFullName?: string;
+    adminUsername?: string;
+    adminPassword?: string;
+    contactInfo?: string;
+  }>({});
 
   // Auto-suggest slug when company name changes unless manually edited
   useEffect(() => {
@@ -198,34 +224,62 @@ export default function SelfServiceRegisterView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setFieldErrors({});
 
-    // Validations
+    const failField = (
+      field: 'companyName' | 'slug' | 'adminFullName' | 'adminUsername' | 'adminPassword' | 'contactInfo' | null,
+      errOrPayload: unknown
+    ) => {
+      const msg = resolveAuthErrorMessage(errOrPayload, lang, 'ERR_TENANT_REGISTER_FAILED');
+      setFormError(msg);
+      if (field) {
+        setFieldErrors(prev => ({ ...prev, [field]: msg }));
+      }
+      toast.error(msg);
+    };
+
     if (!companyName.trim()) {
-      setFormError('يرجى إدخال اسم الشركة أو المتجر.');
+      failField('companyName', 'ERR_COMPANY_NAME_REQUIRED');
       return;
     }
 
-    const cleanSlug = slug.trim().toLowerCase();
-    if (!cleanSlug || cleanSlug.length < 2) {
-      setFormError('يرجى تحديد رمز مختصر للمنشأة لا يقل عن حرفين (أحرف إنجليزية وأرقام فقط).');
+    const cleanSlug = toLatinDigits(slug).trim().toLowerCase();
+    if (!cleanSlug || !/^[a-z0-9_-]{2,30}$/.test(cleanSlug)) {
+      failField('slug', 'ERR_INVALID_TENANT_SLUG');
       return;
     }
 
     if (!adminFullName.trim()) {
-      setFormError('يرجى إدخال الاسم الكامل للمدير أو مالك المنشأة.');
+      failField('adminFullName', 'ERR_ADMIN_NAME_REQUIRED');
       return;
     }
 
-    const cleanAdmin = adminUsername.trim().toLowerCase().replace(/@.+$/, '');
+    let cleanAdmin = normalizePracticalUsername(adminUsername).toLowerCase();
+    const slugSuffix = `@${cleanSlug}`;
+    if (cleanAdmin.endsWith(slugSuffix) && cleanAdmin.length > slugSuffix.length) {
+      cleanAdmin = cleanAdmin.slice(0, -slugSuffix.length).trim();
+    }
+
     if (!cleanAdmin) {
-      setFormError('يرجى تحديد اسم المستخدم المفضل.');
+      failField('adminUsername', 'ERR_USERNAME_REQUIRED');
       return;
     }
 
-    if (!adminPassword || adminPassword.length < 4) {
-      setFormError('كلمة المرور يجب ألا تقل عن 4 خانات.');
+    if (!isValidPracticalUsername(cleanAdmin)) {
+      failField('adminUsername', 'ERR_INVALID_USERNAME');
       return;
     }
+
+    const cleanPassword = normalizePracticalPassword(adminPassword);
+    if (!cleanPassword || cleanPassword.length < PRACTICAL_MIN_PASSWORD_LENGTH) {
+      failField('adminPassword', {
+        errorCode: 'ERR_PASSWORD_TOO_SHORT',
+        details: { minLength: PRACTICAL_MIN_PASSWORD_LENGTH }
+      });
+      return;
+    }
+
+    const cleanContact = toLatinDigits(contactInfo).trim();
 
     setIsSubmitting(true);
 
@@ -243,11 +297,22 @@ export default function SelfServiceRegisterView({
         billingCycle: cycle,
         adminFullName: adminFullName.trim(),
         adminUsername: cleanAdmin,
-        adminPassword,
-        contactInfo: contactInfo.trim()
+        adminPassword: cleanPassword,
+        contactInfo: cleanContact
       };
 
       const result = await registerSelfServiceTenant(input);
+
+      if (result.success && result.requiresEmailVerification && result.email && result.userAccount) {
+        setIsSubmitting(false);
+        setPendingVerification({
+          email: result.email,
+          initialCooldownSeconds: result.verificationEmailSent ? 60 : 0,
+          initialErrorCode: result.verificationErrorCode,
+          fallbackAccount: result.userAccount
+        });
+        return;
+      }
 
       if (result.success && result.userProfile && result.userAccount) {
         // Successfully registered! Save JWT & directly hand off to active dashboard session
@@ -257,19 +322,71 @@ export default function SelfServiceRegisterView({
         const profileWithToken = result.token
           ? ({ ...result.userProfile, token: result.token } as UserProfile)
           : result.userProfile;
-        if (!result.savedOnServer) {
-          toast.warning('تعذّر الوصول إلى الخادم، فتم إنشاء المنشأة على هذا الجهاز فقط. ستتم مزامنتها مع الخادم تلقائياً عند تسجيل دخول المدير والخادم متاح.', { duration: 15000 });
+        if (result.savedOnServer === false) {
+          toast.warning(getTranslation(lang, 'errors.ERR.AUTH.ERR_TENANT_SYNC_FAILED').replace('{reason}', getTranslation(lang, 'auth.errors.ERR_NETWORK')), { duration: 12000 });
         }
         onRegisterSuccess(profileWithToken, result.userAccount);
       } else {
         setIsSubmitting(false);
-        setFormError(result.message || 'حدث خطأ أثناء إتمام عملية التسجيل.');
+        const code = String(result.errorCode || '');
+        const mappedField =
+          code.includes('SLUG') ? 'slug' :
+          code.includes('COMPANY') ? 'companyName' :
+          code.includes('ADMIN_NAME') ? 'adminFullName' :
+          code.includes('USERNAME') ? 'adminUsername' :
+          code.includes('PASSWORD') ? 'adminPassword' :
+          code.includes('PHONE') || code.includes('EMAIL') ? 'contactInfo' :
+          null;
+        failField(mappedField, result);
       }
     } catch (err: any) {
       setIsSubmitting(false);
-      setFormError(err?.message || 'حدث خطأ في الاتصال بالخادم. يرجى المحاولة مجدداً.');
+      failField(null, err?.message || 'ERR_NETWORK');
     }
   };
+
+  if (pendingVerification) {
+    return (
+      <div
+        className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4"
+        dir="rtl"
+      >
+        <div className="w-full max-w-[440px] rounded-2xl border border-zinc-800/80 bg-zinc-900/90 backdrop-blur-md p-8 shadow-2xl">
+          <OtpVerificationPanel
+            email={pendingVerification.email}
+            lang={lang}
+            initialCooldownSeconds={pendingVerification.initialCooldownSeconds}
+            initialErrorCode={pendingVerification.initialErrorCode}
+            onVerified={({ token, user }) => {
+              if (token) {
+                saveStoredJwtToken(token);
+              }
+              const resolvedPermissions = (Array.isArray(user.permissions)
+                ? user.permissions
+                : (Array.isArray((user as { permissionsList?: string[] }).permissionsList)
+                  ? (user as { permissionsList: string[] }).permissionsList
+                  : [])) as PermissionKey[];
+              const verifiedProfile: UserProfile = {
+                ...user,
+                permissions: resolvedPermissions,
+                ...(token ? { token } : {}),
+                defaultRoute: getRoleDefaultNav(user.role)
+              };
+              onRegisterSuccess(verifiedProfile, {
+                ...pendingVerification.fallbackAccount,
+                id: user.id || pendingVerification.fallbackAccount.id,
+                email: user.email || pendingVerification.email
+              });
+            }}
+            onBack={() => {
+              setPendingVerification(null);
+              onNavigateToLogin();
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div 
@@ -686,29 +803,39 @@ export default function SelfServiceRegisterView({
             {/* Field 2: Preferred Username + Live Preview */}
             <div>
               <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: '#d4d4d8', marginBottom: '0.4rem' }}>
-                اسم المستخدم المفضل <span style={{ color: '#ef4444' }}>*</span>
+                {getTranslation(lang, 'auth.fields.username')} <span style={{ color: '#ef4444' }}>*</span>
               </label>
               <input
                 type="text"
                 required
-                dir="ltr"
+                dir="auto"
                 value={adminUsername}
-                onChange={e => setAdminUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))}
-                placeholder="admin"
+                onChange={e => {
+                  setAdminUsername(toLatinDigits(e.target.value));
+                  if (fieldErrors.adminUsername) setFieldErrors(prev => ({ ...prev, adminUsername: undefined }));
+                }}
+                placeholder="admin / 07701234567 / أحمد.سالم"
                 style={{
                   width: '100%',
                   boxSizing: 'border-box',
                   padding: '0.8rem 1rem',
-                  textAlign: 'left',
-                  fontFamily: 'monospace',
                   backgroundColor: 'rgba(9, 9, 11, 0.65)',
-                  border: '1px solid rgba(63, 63, 70, 0.6)',
+                  border: fieldErrors.adminUsername ? '1px solid #ef4444' : '1px solid rgba(63, 63, 70, 0.6)',
                   borderRadius: '0.75rem',
                   color: '#f4f4f5',
                   fontSize: '0.92rem',
                   outline: 'none'
                 }}
               />
+              {fieldErrors.adminUsername ? (
+                <p style={{ color: '#f87171', fontSize: '0.78rem', marginTop: '0.35rem', marginBottom: 0 }}>
+                  {fieldErrors.adminUsername}
+                </p>
+              ) : (
+                <p style={{ color: '#a1a1aa', fontSize: '0.75rem', marginTop: '0.35rem', marginBottom: 0 }}>
+                  {getTranslation(lang, 'auth.hints.username')}
+                </p>
+              )}
 
               {/* Instant Live Identity Preview */}
               <div 
@@ -727,7 +854,7 @@ export default function SelfServiceRegisterView({
               >
                 <span>معاينة الدخول:</span>
                 <strong dir="ltr" style={{ fontFamily: 'monospace', color: '#34d399' }}>
-                  {adminUsername || 'admin'}@{slug || 'your_slug'}
+                  {(adminUsername || 'admin').includes('@') ? adminUsername : `${adminUsername || 'admin'}@${slug || 'your_slug'}`}
                 </strong>
               </div>
             </div>
@@ -736,7 +863,7 @@ export default function SelfServiceRegisterView({
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
                 <label style={{ fontSize: '0.85rem', fontWeight: 700, color: '#d4d4d8', margin: 0 }}>
-                  كلمة المرور الخاصة به <span style={{ color: '#ef4444' }}>*</span>
+                  {getTranslation(lang, 'auth.fields.password')} <span style={{ color: '#ef4444' }}>*</span>
                 </label>
                 <button
                   type="button"
@@ -754,7 +881,7 @@ export default function SelfServiceRegisterView({
                   }}
                 >
                   <KeyRound size={13} />
-                  <span>توليد تلقائي لكلمة المرور</span>
+                  <span>{getTranslation(lang, 'auth.actions.generatePassword')}</span>
                 </button>
               </div>
 
@@ -763,9 +890,11 @@ export default function SelfServiceRegisterView({
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="new-password"
-                  data-no-digit-normalize="true"
                   value={adminPassword}
-                  onChange={e => setAdminPassword(e.target.value)}
+                  onChange={e => {
+                    setAdminPassword(toLatinDigits(e.target.value));
+                    if (fieldErrors.adminPassword) setFieldErrors(prev => ({ ...prev, adminPassword: undefined }));
+                  }}
                   placeholder="••••••••"
                   dir="ltr"
                   style={{
@@ -775,7 +904,7 @@ export default function SelfServiceRegisterView({
                     textAlign: 'left',
                     fontFamily: showPassword ? 'monospace' : 'inherit',
                     backgroundColor: 'rgba(9, 9, 11, 0.65)',
-                    border: '1px solid rgba(63, 63, 70, 0.6)',
+                    border: fieldErrors.adminPassword ? '1px solid #ef4444' : '1px solid rgba(63, 63, 70, 0.6)',
                     borderRadius: '0.75rem',
                     color: '#f4f4f5',
                     fontSize: '0.92rem',
@@ -805,18 +934,30 @@ export default function SelfServiceRegisterView({
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
+              {fieldErrors.adminPassword ? (
+                <p style={{ color: '#f87171', fontSize: '0.78rem', marginTop: '0.35rem', marginBottom: 0 }}>
+                  {fieldErrors.adminPassword}
+                </p>
+              ) : (
+                <p style={{ color: '#a1a1aa', fontSize: '0.75rem', marginTop: '0.35rem', marginBottom: 0 }}>
+                  {getTranslation(lang, 'auth.hints.passwordMin6')}
+                </p>
+              )}
             </div>
 
             {/* Field 4: Contact Email or Phone */}
             <div>
               <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, color: '#d4d4d8', marginBottom: '0.4rem' }}>
-                رقم الهاتف أو البريد الإلكتروني للتواصل والإشعارات
+                {getTranslation(lang, 'auth.fields.contactInfo')}
               </label>
               <input
                 type="text"
                 value={contactInfo}
-                onChange={e => setContactInfo(e.target.value)}
-                placeholder="e.g. info@company.com or +1 (555) 000-0000"
+                onChange={e => {
+                  setContactInfo(toLatinDigits(e.target.value));
+                  if (fieldErrors.contactInfo) setFieldErrors(prev => ({ ...prev, contactInfo: undefined }));
+                }}
+                placeholder="e.g. info@company.com or 07701234567"
                 dir="ltr"
                 style={{
                   width: '100%',
@@ -824,13 +965,18 @@ export default function SelfServiceRegisterView({
                   padding: '0.8rem 1rem',
                   textAlign: 'left',
                   backgroundColor: 'rgba(9, 9, 11, 0.65)',
-                  border: '1px solid rgba(63, 63, 70, 0.6)',
+                  border: fieldErrors.contactInfo ? '1px solid #ef4444' : '1px solid rgba(63, 63, 70, 0.6)',
                   borderRadius: '0.75rem',
                   color: '#f4f4f5',
                   fontSize: '0.92rem',
                   outline: 'none'
                 }}
               />
+              {fieldErrors.contactInfo && (
+                <p style={{ color: '#f87171', fontSize: '0.78rem', marginTop: '0.35rem', marginBottom: 0 }}>
+                  {fieldErrors.contactInfo}
+                </p>
+              )}
             </div>
           </div>
 
@@ -850,7 +996,7 @@ export default function SelfServiceRegisterView({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#34d399', fontWeight: 800 }}>
               <ShieldCheck size={20} />
-              <span>جاهز للانطلاق — سيتم إنشاء المستودع الرئيسي وصندوق الكاش وحسابك آلياً</span>
+              <span>جاهز للانطلاق — سيتم إنشاء الفرع الرئيسي ومخزون المحل الداخلي وصندوق الكاش وحسابك آلياً</span>
             </div>
 
             <button

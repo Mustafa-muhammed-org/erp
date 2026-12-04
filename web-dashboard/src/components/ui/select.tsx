@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useState, useRef, useEffect } from 'react';
-import { ChevronDown, Check } from 'lucide-react';
+import React, { createContext, useContext, useState, useRef, useEffect, useMemo } from 'react';
+import { cn } from '@/lib/utils';
+import { ChevronDown, Check } from '@/components/shared/icons';
 
 interface SelectContextType {
   value: string;
@@ -12,6 +13,25 @@ interface SelectContextType {
 }
 
 const SelectContext = createContext<SelectContextType | null>(null);
+
+const UUID_LIKE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function collectSelectLabels(
+  nodes: React.ReactNode,
+  map: Record<string, React.ReactNode> = {}
+): Record<string, React.ReactNode> {
+  React.Children.forEach(nodes, (child) => {
+    if (!React.isValidElement(child)) return;
+    const props = child.props as { value?: unknown; children?: React.ReactNode };
+    if (typeof props.value === 'string' && props.children !== undefined && props.children !== null) {
+      map[props.value] = props.children;
+    }
+    if (props.children !== undefined && props.children !== null) {
+      collectSelectLabels(props.children, map);
+    }
+  });
+  return map;
+}
 
 export interface SelectProps {
   value?: string;
@@ -26,6 +46,8 @@ export function Select({ value: controlledValue, defaultValue = '', onValueChang
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [itemsMap, setItemsMap] = useState<Record<string, React.ReactNode>>({});
   const selectRef = useRef<HTMLDivElement>(null);
+
+  const staticLabels = useMemo(() => collectSelectLabels(children), [children]);
 
   const value = controlledValue !== undefined ? controlledValue : internalValue;
 
@@ -58,6 +80,8 @@ export function Select({ value: controlledValue, defaultValue = '', onValueChang
     };
   }, [isOpen]);
 
+  const resolvedLabel = staticLabels[value] ?? itemsMap[value] ?? null;
+
   return (
     <SelectContext.Provider
       value={{
@@ -66,7 +90,7 @@ export function Select({ value: controlledValue, defaultValue = '', onValueChang
         isOpen,
         setIsOpen,
         registerItem,
-        selectedLabel: itemsMap[value] || null,
+        selectedLabel: resolvedLabel,
         disabled
       }}
     >
@@ -98,7 +122,7 @@ export function SelectTrigger({ children, className = '', id, ...props }: Select
           ctx.setIsOpen(prev => !prev);
         }
       }}
-      className={`flex h-10 w-full items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-sm text-foreground shadow-xs ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-50 transition-colors ${className}`}
+      className={cn('flex h-10 w-full items-center justify-between rounded-xl border border-input bg-card px-3 py-2 text-[13px] text-foreground shadow-2xs placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 transition-[border-color,box-shadow] duration-150', className)}
       {...props}
     >
       <span className="truncate text-start flex-1">{children}</span>
@@ -116,12 +140,29 @@ export function SelectValue({ placeholder = 'Select...', className = '' }: Selec
   const ctx = useContext(SelectContext);
   if (!ctx) throw new Error('SelectValue must be used within Select');
 
-  const content = ctx.selectedLabel || ctx.value;
+  const safeFallback = ctx.value && !UUID_LIKE_REGEX.test(ctx.value) ? ctx.value : '';
+  const content = ctx.selectedLabel || safeFallback;
 
   return (
     <span className={`block truncate ${!content ? 'text-muted-foreground' : 'text-foreground font-medium'} ${className}`}>
       {content || placeholder}
     </span>
+  );
+}
+
+export function SelectGroup({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div role="group" className={`py-0.5 ${className}`}>
+      {children}
+    </div>
+  );
+}
+
+export function SelectLabel({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div className={`px-2.5 py-1 text-[11px] font-bold text-muted-foreground/80 tracking-wide select-none ${className}`}>
+      {children}
+    </div>
   );
 }
 
@@ -138,7 +179,7 @@ export function SelectContent({ className = '', children, ...props }: SelectCont
 
   return (
     <div
-      className={`absolute top-full z-50 mt-1.5 max-h-60 min-w-[8rem] w-full overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground p-1 shadow-xl animate-in fade-in-0 zoom-in-95 ${className}`}
+      className={`absolute top-full z-50 mt-1.5 max-h-60 min-w-[8rem] w-full overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground p-1 shadow-elevated animate-lift-in ${className}`}
       style={{
         backgroundColor: 'var(--popover, var(--card))',
         color: 'var(--popover-foreground, var(--foreground))',
@@ -177,7 +218,7 @@ export function SelectItem({ value, disabled = false, className = '', children, 
           ctx.onValueChange?.(value);
         }
       }}
-      className={`relative flex w-full cursor-pointer select-none items-center justify-between rounded-md py-2 px-3 text-sm outline-none transition-colors hover:bg-muted hover:text-foreground ${isSelected ? 'bg-muted/80 text-foreground font-semibold' : 'text-foreground/90'} ${disabled ? 'pointer-events-none opacity-50' : ''} ${className}`}
+      className={`relative flex w-full cursor-pointer select-none items-center justify-between rounded-lg py-2 px-3 text-[13px] outline-none transition-colors hover:bg-muted hover:text-foreground ${isSelected ? 'bg-primary/10 text-primary font-semibold' : 'text-foreground/90'} ${disabled ? 'pointer-events-none opacity-50' : ''} ${className}`}
       {...props}
     >
       <span className="truncate">{children}</span>

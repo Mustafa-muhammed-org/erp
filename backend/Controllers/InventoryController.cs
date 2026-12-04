@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
@@ -37,6 +38,7 @@ public class StockTransferRequest
     public List<Guid>? SerialIds { get; set; }
 }
 
+[Authorize]
 [ApiController]
 [Route("api/[controller]")]
 public class InventoryController : ControllerBase
@@ -46,17 +48,24 @@ public class InventoryController : ControllerBase
     private readonly IConnectionMultiplexer? _redis;
     private readonly ITenantFeatureService _tenantFeatureService;
     private readonly IAuditLogService _auditLogService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
+    private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InventoryController(
         AppDbContext context,
         IServiceProvider serviceProvider,
         ITenantFeatureService tenantFeatureService,
-        IAuditLogService auditLogService)
+        IAuditLogService auditLogService,
+        IBranchContextService branchContext)
     {
         _context = context;
         _redis = serviceProvider.GetService<IConnectionMultiplexer>();
         _tenantFeatureService = tenantFeatureService;
         _auditLogService = auditLogService;
+        _branchContext = branchContext;
+        _sequenceGenerator = serviceProvider.GetRequiredService<ITenantSequenceGenerator>();
+        _realtimePublisher = serviceProvider.GetService<IRealtimeEventPublisher>();
     }
 
     /// <summary>
@@ -65,12 +74,22 @@ public class InventoryController : ControllerBase
     /// Creates an immutable audit transaction and safely updates warehouse stock.
     /// </summary>
     [HttpPost("adjustments")]
-    [HasPermission(Permissions.Inventory.ItemsEdit)]
+    [HasPermission(Permissions.Inventory.StockAdjust)]
     public async Task<ActionResult> CreateStockAdjustment([FromBody] StockAdjustmentRequest request)
     {
         if (request == null)
         {
             return BadRequest(new { success = false, errorCode = "ERR_INVALID_PAYLOAD", message = "بيانات الطلب غير صالحة" });
+        }
+
+        if (!ProductsController.HasApproveAdjustmentPermission(User))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_STOCK_ADJUSTMENT_REQUIRES_APPROVAL",
+                domain = "INVENTORY"
+            });
         }
 
         if (request.Quantity <= 0)
@@ -106,6 +125,28 @@ public class InventoryController : ControllerBase
             });
         }
 
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: true);
+        if (!branchAccess.Success || !branchAccess.EffectiveBranchId.HasValue)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var branchScope = await _branchContext.ResolveAccessibleWarehousesAsync(branchAccess.TenantId, branchAccess.EffectiveBranchId.Value);
+        if (!branchScope.AccessibleWarehouseIds.Contains(request.WarehouseId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                domain = "BRANCH"
+            });
+        }
+
         var warehouse = await _context.Warehouses
             .FirstOrDefaultAsync(w => w.Id == request.WarehouseId && w.IsActive);
         if (warehouse == null)
@@ -118,10 +159,9 @@ public class InventoryController : ControllerBase
             });
         }
 
-        // Resolve Tenant and User
+        // Resolve Tenant and User from JWT claims only
         var tenantIdClaim = User.FindFirst("tenant_id")?.Value 
-                         ?? User.FindFirst("TenantId")?.Value 
-                         ?? Request.Headers["X-Tenant-Id"].FirstOrDefault();
+                         ?? User.FindFirst("TenantId")?.Value;
         Guid? tenantGuid = null;
         if (!string.IsNullOrEmpty(tenantIdClaim) && Guid.TryParse(tenantIdClaim, out var parsedGuid))
         {
@@ -201,6 +241,7 @@ public class InventoryController : ControllerBase
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantGuid,
+                BranchId = branchAccess.EffectiveBranchId.Value,
                 MovementNumber = $"ADJ-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString()[..6].ToUpper()}",
                 MovementType = normalizedType == "SURPLUS" ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT",
                 FromWarehouseId = normalizedType != "SURPLUS" ? request.WarehouseId : null,
@@ -249,6 +290,12 @@ public class InventoryController : ControllerBase
             await _context.SaveChangesAsync();
             await dbTransaction.CommitAsync();
 
+            var adjTenantId = tenantGuid ?? warehouse.TenantId ?? product.TenantId;
+            if (_realtimePublisher != null && adjTenantId.HasValue && adjTenantId.Value != Guid.Empty)
+            {
+                await _realtimePublisher.PublishTenantEventAsync(adjTenantId.Value, RealtimeEventTypes.InventoryUpdated, invTx.TransactionId.ToString());
+            }
+
             return Ok(new
             {
                 success = true,
@@ -294,10 +341,29 @@ public class InventoryController : ControllerBase
         [FromQuery] Guid? warehouseId,
         [FromQuery] int limit = 50)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var query = _context.InventoryTransactions
             .Include(t => t.Product)
             .Include(t => t.Warehouse)
-            .Where(t => t.TransactionType == "STOCK_ADJUSTMENT")
+            .Where(t => t.TransactionType == "STOCK_ADJUSTMENT" && accessibleWhIds.Contains(t.WarehouseId))
             .AsQueryable();
 
         if (productId.HasValue)
@@ -307,6 +373,15 @@ public class InventoryController : ControllerBase
 
         if (warehouseId.HasValue)
         {
+            if (!accessibleWhIds.Contains(warehouseId.Value))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                    domain = "BRANCH"
+                });
+            }
             query = query.Where(t => t.WarehouseId == warehouseId.Value);
         }
 
@@ -344,6 +419,25 @@ public class InventoryController : ControllerBase
         [FromQuery] Guid? warehouseId,
         [FromQuery] int limit = 100)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var cappedLimit = Math.Clamp(limit, 1, 500);
 
         var query = _context.StockMovements
@@ -352,8 +446,26 @@ public class InventoryController : ControllerBase
             .AsNoTracking()
             .AsQueryable();
 
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var effBranch = branchAccess.EffectiveBranchId.Value;
+            query = query.Where(m =>
+                m.BranchId == effBranch ||
+                (m.FromWarehouseId.HasValue && accessibleWhIds.Contains(m.FromWarehouseId.Value)) ||
+                (m.ToWarehouseId.HasValue && accessibleWhIds.Contains(m.ToWarehouseId.Value)));
+        }
+
         if (warehouseId.HasValue)
         {
+            if (!accessibleWhIds.Contains(warehouseId.Value))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                    domain = "BRANCH"
+                });
+            }
             query = query.Where(m => m.FromWarehouseId == warehouseId.Value || m.ToWarehouseId == warehouseId.Value);
         }
 
@@ -362,9 +474,32 @@ public class InventoryController : ControllerBase
             .Take(cappedLimit)
             .ToListAsync();
 
+        var canViewCost = ProductsController.HasCostPricePermission(User);
         var warehouseNames = await _context.Warehouses
+            .IgnoreQueryFilters()
             .AsNoTracking()
+            .Where(w => w.TenantId == branchAccess.TenantId)
             .ToDictionaryAsync(w => w.Id, w => w.Name);
+
+        var tenantUsers = await _context.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.TenantId == branchAccess.TenantId)
+            .Select(u => new { u.Id, u.Username, u.Email, u.FullName })
+            .ToListAsync();
+
+        var userFullNameLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in tenantUsers)
+        {
+            var displayName = !string.IsNullOrWhiteSpace(u.FullName) ? u.FullName.Trim() : null;
+            if (string.IsNullOrWhiteSpace(displayName)) continue;
+
+            userFullNameLookup[u.Id.ToString()] = displayName;
+            if (!string.IsNullOrWhiteSpace(u.Username))
+                userFullNameLookup[u.Username.Trim()] = displayName;
+            if (!string.IsNullOrWhiteSpace(u.Email))
+                userFullNameLookup[u.Email.Trim()] = displayName;
+        }
 
         var rows = new List<object>();
 
@@ -379,6 +514,10 @@ public class InventoryController : ControllerBase
                 : null;
 
             var normalizedType = NormalizeDashboardMovementType(m.MovementType);
+            var isOpeningBalance = string.Equals(m.MovementType, "OpeningBalance", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(m.MovementType, "OPENING_BALANCE", StringComparison.OrdinalIgnoreCase);
+            var (resolvedFrom, resolvedTo) = ResolveMovementRoute(m.MovementType, normalizedType, fromName, toName);
+            var resolvedOperator = ResolveMovementOperatorDisplayName(m.CreatedBy, userFullNameLookup);
 
             if (m.Items.Count == 0)
             {
@@ -393,15 +532,15 @@ public class InventoryController : ControllerBase
                     rawType = m.MovementType,
                     qty = 0,
                     unit = "قطعة",
-                    unitCost = 0m,
+                    unitCost = canViewCost ? (decimal?)0m : null,
                     location = toName ?? fromName ?? string.Empty,
-                    fromLocation = fromName ?? (normalizedType == "Inbound" ? "مورد / إرجاع" : string.Empty),
-                    toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
-                    status = normalizedType == "Outbound" ? "Dispatched" : "Received",
+                    fromLocation = resolvedFrom,
+                    toLocation = resolvedTo,
+                    status = isOpeningBalance ? "OpeningBalance" : (normalizedType == "Outbound" ? "Dispatched" : "Received"),
                     movementDate = utcDate,
                     createdAt = utcDate,
                     timestamp = utcDate,
-                    operatorName = m.CreatedBy ?? "System",
+                    operatorName = resolvedOperator,
                     referenceNo = m.ReferenceNumber,
                     notes = m.Notes
                 });
@@ -424,15 +563,15 @@ public class InventoryController : ControllerBase
                     rawType = m.MovementType,
                     qty = signedQty,
                     unit = item.Product?.UnitOfMeasure ?? "قطعة",
-                    unitCost = item.UnitCost,
+                    unitCost = canViewCost ? (decimal?)item.UnitCost : null,
                     location = toName ?? fromName ?? string.Empty,
-                    fromLocation = fromName ?? (normalizedType == "Inbound" ? "مورد / إرجاع" : string.Empty),
-                    toLocation = toName ?? (normalizedType == "Outbound" ? "عميل / صرف" : string.Empty),
-                    status = normalizedType == "Outbound" ? "Dispatched" : "Received",
+                    fromLocation = resolvedFrom,
+                    toLocation = resolvedTo,
+                    status = isOpeningBalance ? "OpeningBalance" : (normalizedType == "Outbound" ? "Dispatched" : "Received"),
                     movementDate = utcDate,
                     createdAt = utcDate,
                     timestamp = utcDate,
-                    operatorName = m.CreatedBy ?? "System",
+                    operatorName = resolvedOperator,
                     referenceNo = m.ReferenceNumber,
                     notes = m.Notes
                 });
@@ -450,16 +589,46 @@ public class InventoryController : ControllerBase
     [HasPermission(Permissions.Inventory.ItemsView)]
     public async Task<ActionResult> GetWeeklyMovementsSummary([FromQuery] int tzOffsetMinutes = 180)
     {
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+        var accessibleWhIds = scope.AccessibleWarehouseIds;
+
         var offset = TimeSpan.FromMinutes(Math.Clamp(tzOffsetMinutes, -720, 840));
         var localToday = DateTime.UtcNow.Add(offset).Date;
         var localWindowStart = localToday.AddDays(-6);
         var utcWindowStart = localWindowStart.Subtract(offset);
         var utcWindowEnd = localToday.AddDays(1).Subtract(offset);
 
-        var movements = await _context.StockMovements
+        var movQuery = _context.StockMovements
             .Include(m => m.Items)
             .AsNoTracking()
-            .Where(m => m.MovementDate >= utcWindowStart && m.MovementDate < utcWindowEnd)
+            .Where(m => m.MovementDate >= utcWindowStart && m.MovementDate < utcWindowEnd);
+
+        if (branchAccess.EffectiveBranchId.HasValue)
+        {
+            var effBranch = branchAccess.EffectiveBranchId.Value;
+            movQuery = movQuery.Where(m =>
+                m.BranchId == effBranch ||
+                (m.FromWarehouseId.HasValue && accessibleWhIds.Contains(m.FromWarehouseId.Value)) ||
+                (m.ToWarehouseId.HasValue && accessibleWhIds.Contains(m.ToWarehouseId.Value)));
+        }
+
+        var movements = await movQuery
             .OrderByDescending(m => m.MovementDate)
             .ToListAsync();
 
@@ -514,16 +683,70 @@ public class InventoryController : ControllerBase
             return BadRequest(new { errorCode = "ERR_WAREHOUSE_NOT_FOUND" });
         }
 
-        var tenantId = _context.CurrentTenantId;
+        var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+
+        var isRestrictedStorekeeper = !branchAccess.AllBranchesAllowed && User.IsInRole(nameof(UserRole.Storekeeper));
+        var scope = await _branchContext.ResolveAccessibleWarehousesAsync(
+            branchAccess.TenantId,
+            branchAccess.EffectiveBranchId,
+            applyUserWarehouseRestriction: true,
+            includeUnlinkedRealWarehouses: !isRestrictedStorekeeper);
+        if (!scope.AccessibleWarehouseIds.Contains(warehouseId))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                errorCode = "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH",
+                domain = "BRANCH"
+            });
+        }
+
+        var tenantId = branchAccess.TenantId;
+        var canViewCost = ProductsController.HasCostPricePermission(User);
+        var canViewPrices = ProductsController.HasPriceViewPermission(User);
+
         var rows = await _context.WarehouseStocks
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(ws => ws.WarehouseId == warehouseId && (!tenantId.HasValue || ws.TenantId == tenantId.Value))
+            .Include(ws => ws.Product)
+                .ThenInclude(p => p!.Category)
+            .Include(ws => ws.Warehouse)
+            .Where(ws => ws.WarehouseId == warehouseId
+                      && ws.Warehouse != null
+                      && ws.Warehouse.TenantId == tenantId
+                      && ws.Warehouse.IsActive
+                      && (ws.TenantId == tenantId || ws.TenantId == null)
+                      && ws.Product != null
+                      && ws.Product.TenantId == tenantId
+                      && ws.Product.IsActive)
+            .OrderBy(ws => ws.Product!.Name)
             .Select(ws => new
             {
                 productId = ws.ProductId,
+                warehouseId = ws.WarehouseId,
+                warehouseName = ws.Warehouse != null ? ws.Warehouse.Name : string.Empty,
+                sku = ws.Product!.Sku,
+                barcode = ws.Product.Barcode,
+                productName = ws.Product.Name,
+                unitOfMeasure = ws.Product.UnitOfMeasure,
+                categoryName = ws.Product.Category != null ? ws.Product.Category.Name : "عام",
+                minStockLevel = ws.Product.MinStockLevel,
+                shelfId = ws.ShelfId,
+                shelfLocation = ws.ShelfLocation,
                 quantity = ws.Quantity,
                 reservedQuantity = ws.ReservedQuantity,
-                availableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity)
+                availableQuantity = Math.Max(0, ws.Quantity - ws.ReservedQuantity),
+                costPrice = canViewCost ? (decimal?)ws.Product.CostPrice : null,
+                sellingPrice = canViewPrices ? (decimal?)ws.Product.SellingPrice : null
             })
             .ToListAsync();
 
@@ -724,15 +947,10 @@ public class InventoryController : ControllerBase
                     destStock.LastCountedAt = DateTime.UtcNow;
                 }
 
-                // Generate sequential TRF-YYYYMMDD-XXXX reference
-                var datePrefix = $"TRF-{DateTime.UtcNow:yyyyMMdd}-";
-                var todayTransfersCount = await _context.StockMovements
-                    .CountAsync(m =>
-                        (!tenantId.HasValue || m.TenantId == tenantId.Value) &&
-                        m.ReferenceNumber != null &&
-                        m.ReferenceNumber.StartsWith(datePrefix) &&
-                        m.MovementType == "TransferOut");
-                var transferRef = $"{datePrefix}{(todayTransfersCount + 1):D4}";
+                // Generate atomic sequential TRF-1001 reference scoped strictly to tenant
+                var seqTenantId = tenantId ?? sourceWh.TenantId ?? product.TenantId
+                    ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
+                var transferRef = await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.StockTransfer);
 
                 var driverName = string.IsNullOrWhiteSpace(request.DriverOrResponsibleName)
                     ? null
@@ -823,6 +1041,11 @@ public class InventoryController : ControllerBase
                 await _context.SaveChangesAsync();
                 await dbTransaction.CommitAsync();
 
+                if (_realtimePublisher != null)
+                {
+                    await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InventoryUpdated, transferRef);
+                }
+
                 return Ok(new
                 {
                     success = true,
@@ -863,16 +1086,90 @@ public class InventoryController : ControllerBase
         }
     }
 
-    private static string NormalizeDashboardMovementType(string? rawType)
+    public static string NormalizeDashboardMovementType(string? rawType)
     {
         var t = (rawType ?? string.Empty).Trim().ToUpperInvariant();
-        if (t is "INBOUND" or "IN" or "RECEIPT" or "INBOUND_PURCHASE" or "SALESRETURN" or "SALES_RETURN" or "ADJUSTMENT_IN" or "TRANSFERIN" or "TRANSFER_IN")
+        if (t is "INBOUND" or "IN" or "RECEIPT" or "INBOUND_PURCHASE" or "INBOUND_PURCHASE_RECEIPT" or "SALESRETURN" or "SALES_RETURN" or "ADJUSTMENT_IN" or "TRANSFERIN" or "TRANSFER_IN" or "OPENINGBALANCE" or "OPENING_BALANCE" or "OPENING_STOCK" or "STOCK ADJUSTMENT (SURPLUS)")
             return "Inbound";
-        if (t is "OUTBOUND" or "OUT" or "POS SALE" or "DISPATCH" or "SALE" or "ADJUSTMENT_OUT" or "TRANSFEROUT" or "TRANSFER_OUT")
+        if (t is "OUTBOUND" or "OUT" or "POS SALE" or "SALES INVOICE" or "WAREHOUSE DISPATCH RELEASE" or "DISPATCH" or "SALE" or "PURCHASE_CANCELLATION" or "ADJUSTMENT_OUT" or "TRANSFEROUT" or "TRANSFER_OUT" or "STOCK ADJUSTMENT (DEFICIT)")
             return "Outbound";
         if (t is "TRANSFER")
             return "Transfer";
+        if (t is "ADJUSTMENT")
+            return "Adjustment";
         return rawType ?? "Adjustment";
+    }
+
+    internal static (string FromLocation, string ToLocation) ResolveMovementRoute(
+        string? rawType,
+        string normalizedType,
+        string? fromWarehouseName,
+        string? toWarehouseName)
+    {
+        var rawUpper = (rawType ?? string.Empty).Trim().ToUpperInvariant();
+        var isOpeningBalance = rawUpper is "OPENINGBALANCE" or "OPENING_BALANCE" or "OPENING_STOCK";
+        var isDispatch = rawUpper is "WAREHOUSE DISPATCH RELEASE" or "DISPATCH";
+        var isSales = rawUpper is "SALES INVOICE" or "POS SALE" or "SALE";
+        var isSalesReturn = rawUpper is "SALESRETURN" or "SALES_RETURN";
+        var isPurchaseCancel = rawUpper is "PURCHASE_CANCELLATION";
+
+        if (string.Equals(normalizedType, "Outbound", StringComparison.OrdinalIgnoreCase))
+        {
+            var fromLoc = fromWarehouseName ?? toWarehouseName ?? string.Empty;
+            var toLoc = !string.IsNullOrWhiteSpace(toWarehouseName) && !string.Equals(toWarehouseName, fromLoc, StringComparison.OrdinalIgnoreCase)
+                ? toWarehouseName
+                : isDispatch
+                    ? "صرف وتجهيز"
+                    : isSales
+                        ? "عميل (مبيعات)"
+                        : isPurchaseCancel
+                            ? "مورد (إلغاء شراء)"
+                            : "عميل / صرف";
+            return (fromLoc, toLoc);
+        }
+
+        if (string.Equals(normalizedType, "Transfer", StringComparison.OrdinalIgnoreCase))
+        {
+            return (fromWarehouseName ?? string.Empty, toWarehouseName ?? string.Empty);
+        }
+
+        var inFrom = !string.IsNullOrWhiteSpace(fromWarehouseName) && !string.Equals(fromWarehouseName, toWarehouseName, StringComparison.OrdinalIgnoreCase)
+            ? fromWarehouseName
+            : isOpeningBalance
+                ? "رصيد افتتاحي / بضاعة أول المدة"
+                : isSalesReturn
+                    ? "عميل (مرتجع)"
+                    : "مورد معتمد";
+        var inTo = toWarehouseName ?? fromWarehouseName ?? string.Empty;
+        return (inFrom, inTo);
+    }
+
+    internal static string ResolveMovementOperatorDisplayName(
+        string? rawCreatedBy,
+        IReadOnlyDictionary<string, string> userLookup)
+    {
+        if (string.IsNullOrWhiteSpace(rawCreatedBy))
+        {
+            return "النظام";
+        }
+
+        var trimmed = rawCreatedBy.Trim();
+        if (string.Equals(trimmed, "System", StringComparison.OrdinalIgnoreCase))
+        {
+            return "النظام";
+        }
+
+        if (userLookup.TryGetValue(trimmed, out var matchedFullName) && !string.IsNullOrWhiteSpace(matchedFullName))
+        {
+            return matchedFullName;
+        }
+
+        if (Guid.TryParse(trimmed, out _) || trimmed.Contains('@'))
+        {
+            return "النظام";
+        }
+
+        return trimmed;
     }
 }
 
