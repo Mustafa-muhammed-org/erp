@@ -93,6 +93,10 @@ export default function EditProductModal({
   const [unit, setUnit] = useState('قطعة');
   const [requiresSerialNumber, setRequiresSerialNumber] = useState(false);
   const [warrantyMonths, setWarrantyMonths] = useState(0);
+  const [hasExpiryDate, setHasExpiryDate] = useState(false);
+  const [defaultShelfLifeDays, setDefaultShelfLifeDays] = useState('');
+  const [expiryAlertDaysWarning, setExpiryAlertDaysWarning] = useState('');
+  const [expiryAlertDaysCritical, setExpiryAlertDaysCritical] = useState('');
   const [tierDrafts, setTierDrafts] = useState<Array<{ id?: string; minQty: string; maxQty: string; unitPrice: string }>>([]);
   const [tierError, setTierError] = useState('');
 
@@ -118,6 +122,10 @@ export default function EditProductModal({
       setWarehouseId(product.warehouseId || warehouses[0]?.id || '');
       setRequiresSerialNumber(Boolean(product.requiresSerialNumber));
       setWarrantyMonths(Math.max(0, Number(product.warrantyMonths) || 0));
+      setHasExpiryDate(Boolean(product.hasExpiryDate));
+      setDefaultShelfLifeDays(product.defaultShelfLifeDays != null ? String(product.defaultShelfLifeDays) : '');
+      setExpiryAlertDaysWarning(product.expiryAlertDaysWarning != null ? String(product.expiryAlertDaysWarning) : '');
+      setExpiryAlertDaysCritical(product.expiryAlertDaysCritical != null ? String(product.expiryAlertDaysCritical) : '');
 
       const loadedCats = getStoredCategories();
       setCategoriesList(loadedCats);
@@ -310,6 +318,10 @@ export default function EditProductModal({
       warehouseNameEn: localizedWhNameEn,
       requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : product.requiresSerialNumber,
       warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
+      hasExpiryDate,
+      defaultShelfLifeDays: defaultShelfLifeDays ? Math.max(1, Number(defaultShelfLifeDays)) : null,
+      expiryAlertDaysWarning: expiryAlertDaysWarning !== '' ? Math.max(0, Number(expiryAlertDaysWarning)) : null,
+      expiryAlertDaysCritical: expiryAlertDaysCritical !== '' ? Math.max(0, Number(expiryAlertDaysCritical)) : null,
       quantityTiers: updatedTiers.map(nt => ({
         id: nt.id,
         productId: nt.productId,
@@ -925,6 +937,75 @@ export default function EditProductModal({
                       ))}
                     </div>
                   </div>
+                </div>
+                {/* Batch & Expiry Date Tracking Toggle */}
+                <div
+                  className="rounded-lg border border-border bg-muted/50 p-3.5 space-y-3"
+                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 35%, transparent)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-semibold text-foreground block">
+                        {t('inventory.expiry.trackExpiryToggle')}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground block">
+                        {t('inventory.expiry.trackExpiryHint')}
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={hasExpiryDate}
+                      onChange={(e) => setHasExpiryDate(e.target.checked)}
+                      className="h-4 w-4 accent-primary cursor-pointer"
+                    />
+                  </div>
+
+                  {hasExpiryDate && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-border/60">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-foreground block">
+                          {t('inventory.expiry.defaultShelfLifeDays')}
+                        </label>
+                        <Input
+                          type="number"
+                          min="1"
+                          placeholder="365"
+                          value={defaultShelfLifeDays}
+                          onChange={(e) => setDefaultShelfLifeDays(e.target.value)}
+                          dir="ltr"
+                          className="text-xs h-8 bg-background border-border"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-foreground block">
+                          {t('inventory.expiry.alertWarningDays')}
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          placeholder="60"
+                          value={expiryAlertDaysWarning}
+                          onChange={(e) => setExpiryAlertDaysWarning(e.target.value)}
+                          dir="ltr"
+                          className="text-xs h-8 bg-background border-border"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-foreground block">
+                          {t('inventory.expiry.alertCriticalDays')}
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          placeholder="30"
+                          value={expiryAlertDaysCritical}
+                          onChange={(e) => setExpiryAlertDaysCritical(e.target.value)}
+                          dir="ltr"
+                          className="text-xs h-8 bg-background border-border"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

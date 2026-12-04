@@ -215,6 +215,10 @@ public class PosTerminalController : ControllerBase
             var invoice = await _discountEngine.CreatePosInvoiceAsync(request);
             return CreatedAtAction(nameof(GetProducts), new { id = invoice.InvoiceId }, invoice);
         }
+        catch (BatchOperationException ex)
+        {
+            return StatusCode(ex.StatusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata));
+        }
         catch (ApplicationException ex)
         {
             var errorCode = ex.Message.Contains("ERR_BRANCH_REQUIRED")

@@ -105,6 +105,13 @@ import { ModalBackdropPortal } from '../ui/dialog';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { localizeWarehouse } from '../../lib/localeHelpers';
 import { isDesktopApp, printReceiptNative, printPrepSlipNative, openPrepSlipPrintWindow } from '../../services/desktopBridgeService';
+import {
+  fetchInventoryBatches,
+  fetchPosProductBatches,
+  lookupBatchByCode
+} from '../../services/batchService';
+import { playWarehouseAlertSound } from '../../services/warehouseAudioService';
+import type { InventoryBatchItem } from '../../types/batches';
 
 interface PosTerminalViewProps {
   products: Product[];
@@ -131,6 +138,13 @@ interface CartItem {
   discountValue?: number;
   pricingSource?: CartItemPricingSource;
   priceError?: string; // "تجاوزت الحد المسموح به للخصم على هذه المادة"
+  selectedBatchId?: string;
+  selectedBatchNumber?: string;
+  selectedBatchExpiry?: string;
+  selectedBatchDaysRemaining?: number;
+  clearanceDiscountPercent?: number;
+  clearanceBundleTag?: string | null;
+  allowExpiredSaleOverride?: boolean;
 }
 
 // EAN-13 Variable Weight Barcode Parser for Retail / Supermarket Scales
@@ -216,6 +230,7 @@ export default function PosTerminalView({
   const { branches, activeBranchId, activeBranch, isAllBranchesMode, switchBranch } = useBranch();
   const { hasPermission } = usePermissions(currentUser ?? undefined);
   const canOverridePriceFloor = hasPermission('pos.price.override');
+  const canOverrideExpiredSale = hasPermission('pos.expired_sale.override');
   const isIraqTenant = tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ';
 
   // Strictly use server-backed products passed from App.tsx (never fall back to localStorage demo items)
@@ -245,6 +260,12 @@ export default function PosTerminalView({
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false); // Single instance discount audit state
   const [isScaleModalOpen, setIsScaleModalOpen] = useState<boolean>(false);
   const [scaleTargetProduct, setScaleTargetProduct] = useState<Product | null>(null);
+  const [warehouseBatches, setWarehouseBatches] = useState<InventoryBatchItem[]>([]);
+  const [batchPickerProductId, setBatchPickerProductId] = useState<string | null>(null);
+  const [batchPickerOptions, setBatchPickerOptions] = useState<InventoryBatchItem[]>([]);
+  const [batchPickerLoading, setBatchPickerLoading] = useState<boolean>(false);
+  const [batchPickerError, setBatchPickerError] = useState<string | null>(null);
+  const [batchSyncError, setBatchSyncError] = useState<string | null>(null);
 
   // Available warehouses & Active selling warehouse binding (Strict Active + Branch Linking Filtering)
   const availableWarehouses = useMemo(() => {
@@ -308,6 +329,61 @@ export default function PosTerminalView({
     const resolution = validateAndResolveActiveWarehouse(availableWarehouses, selectedWarehouseId);
     return resolution.activeWarehouse;
   }, [availableWarehouses, selectedWarehouseId]);
+
+  const effectivePosBatchWarehouseId = selectedWarehouse?.id || selectedWarehouseId;
+
+  useEffect(() => {
+    const token = getStoredJwtToken();
+    if (!token || !effectivePosBatchWarehouseId) {
+      setWarehouseBatches([]);
+      return;
+    }
+
+    let cancelled = false;
+    const loadBatches = async () => {
+      try {
+        const list = await fetchInventoryBatches({
+          warehouseId: effectivePosBatchWarehouseId,
+          limit: 500
+        });
+        if (!cancelled) {
+          setWarehouseBatches(list);
+          setBatchSyncError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const code = err instanceof Error ? err.message : 'ERR_UNKNOWN';
+          setBatchSyncError(code);
+        }
+      }
+    };
+
+    void loadBatches();
+    const onRealtimeExpiry = () => {
+      void loadBatches();
+    };
+    window.addEventListener('zilox_realtime_expiry', onRealtimeExpiry);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('zilox_realtime_expiry', onRealtimeExpiry);
+    };
+  }, [effectivePosBatchWarehouseId]);
+
+  const batchesByProductId = useMemo(() => {
+    const map = new Map<string, InventoryBatchItem[]>();
+    for (const b of warehouseBatches) {
+      const arr = map.get(b.productId);
+      if (arr) {
+        arr.push(b);
+      } else {
+        map.set(b.productId, [b]);
+      }
+    }
+    for (const [, list] of map) {
+      list.sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+    }
+    return map;
+  }, [warehouseBatches]);
 
   // Multi-Tier Dispense: In-Store Direct vs Warehouse Dispatch
   const [dispenseMode, setDispenseMode] = useState<'IN_STORE' | 'WAREHOUSE_DISPATCH'>('IN_STORE');
@@ -947,7 +1023,12 @@ export default function PosTerminalView({
     return matchesSearch;
   });
 
-  const addToCart = (product: Product, quantityToAdd: number = 1, serialToAttach?: string) => {
+  const addToCart = (
+    product: Product,
+    quantityToAdd: number = 1,
+    serialToAttach?: string,
+    explicitBatch?: InventoryBatchItem
+  ) => {
     const cleanSerial = serialToAttach?.trim();
     if (cleanSerial) {
       const alreadyInCart = cart.some(item =>
@@ -956,6 +1037,45 @@ export default function PosTerminalView({
       if (alreadyInCart) {
         return;
       }
+    }
+
+    const productBatches = batchesByProductId.get(product.id) || [];
+    const sellableFefoBatch = productBatches.find(
+      b => b.status !== 'Expired' && b.status !== 'Quarantined' && b.status !== 'Depleted' && b.status !== 'WrittenOff' && b.availableQuantity > 0
+    );
+    const chosenBatch = explicitBatch || sellableFefoBatch;
+    const isExpiredBatch = Boolean(
+      explicitBatch
+        ? (explicitBatch.status === 'Expired' || explicitBatch.daysRemaining < 0)
+        : (product.hasExpiryDate && productBatches.length > 0 && !sellableFefoBatch && productBatches.some(b => b.status === 'Expired' && b.availableQuantity > 0))
+    );
+    const isQuarantinedBatch = Boolean(explicitBatch && explicitBatch.status === 'Quarantined');
+    const allowOverrideNow = Boolean(canOverrideExpiredSale && features?.allowExpiredSaleOverride === true);
+
+    if (isQuarantinedBatch) {
+      playWarehouseAlertSound('EXPIRY_CRITICAL_WARNING');
+      const qMsg = getTranslation(lang, 'errors.ERR.INVENTORY.ERR_BATCH_QUARANTINED');
+      setStockError(qMsg);
+      showPaymentToast(qMsg, 4500);
+      return;
+    }
+
+    if (isExpiredBatch && !allowOverrideNow) {
+      playWarehouseAlertSound('EXPIRY_CRITICAL_WARNING');
+      const expMsg = getTranslation(lang, 'errors.ERR.INVENTORY.ERR_BATCH_EXPIRED');
+      setStockError(expMsg);
+      showPaymentToast(expMsg, 4500);
+      return;
+    }
+
+    const warnWindowDays = Number(features?.posCriticalExpiryWarningDays ?? 15);
+    if (chosenBatch && !isExpiredBatch && (chosenBatch.alertLevel === 'Critical' || chosenBatch.daysRemaining <= warnWindowDays)) {
+      playWarehouseAlertSound('EXPIRY_CRITICAL_WARNING');
+      const warnMsg = getTranslation(lang, 'inventory.expiry.posNearExpiryWarn')
+        .replace('{name}', getProductName(product))
+        .replace('{days}', toLatinDigits(Math.max(0, chosenBatch.daysRemaining)))
+        .replace('{batch}', chosenBatch.batchNumber);
+      showPaymentToast(warnMsg, 4500);
     }
 
     // 1. Strict Stock Check against current available inventory (dynamic for bundles + shared cart components)
@@ -1012,6 +1132,15 @@ export default function PosTerminalView({
             ...item,
             quantity: nextQty,
             ...(nextTier ? { pricingSource: (nextTier.isTierApplied ? 'volume_tier' : 'retail') as CartItemPricingSource, priceError: undefined } : {}),
+            ...(explicitBatch ? {
+              selectedBatchId: explicitBatch.id,
+              selectedBatchNumber: explicitBatch.batchNumber,
+              selectedBatchExpiry: explicitBatch.expiryDate,
+              selectedBatchDaysRemaining: explicitBatch.daysRemaining,
+              clearanceDiscountPercent: explicitBatch.clearanceDiscountPercent ?? undefined,
+              clearanceBundleTag: explicitBatch.clearanceBundleTag ?? null,
+              allowExpiredSaleOverride: isExpiredBatch && allowOverrideNow
+            } : {}),
             serialNumbers: cleanSerial
               ? [...(item.serialNumbers || []), cleanSerial]
               : item.serialNumbers
@@ -1037,7 +1166,14 @@ export default function PosTerminalView({
           serialNumbers: cleanSerial ? [cleanSerial] : undefined,
           discountType: 'PERCENT',
           discountValue: 0,
-          pricingSource: initialTierRes.isTierApplied ? 'volume_tier' : 'retail'
+          pricingSource: initialTierRes.isTierApplied ? 'volume_tier' : 'retail',
+          selectedBatchId: explicitBatch?.id,
+          selectedBatchNumber: chosenBatch?.batchNumber,
+          selectedBatchExpiry: chosenBatch?.expiryDate,
+          selectedBatchDaysRemaining: chosenBatch?.daysRemaining,
+          clearanceDiscountPercent: chosenBatch?.clearanceDiscountPercent ?? undefined,
+          clearanceBundleTag: chosenBatch?.clearanceBundleTag ?? null,
+          allowExpiredSaleOverride: isExpiredBatch && allowOverrideNow
         }
       ];
     });
@@ -1133,7 +1269,32 @@ export default function PosTerminalView({
       return { pricingSource: 'volume_tier', unitPrice: tierRes.unitPrice, tierRes };
     }
 
+    if (item.clearanceDiscountPercent && item.clearanceDiscountPercent > 0) {
+      const discounted = Math.max(0, Math.round((tierRes.basePrice * (1 - item.clearanceDiscountPercent / 100)) * 100) / 100);
+      return { pricingSource: 'retail', unitPrice: discounted, tierRes };
+    }
+
     return { pricingSource: 'retail', unitPrice: tierRes.basePrice, tierRes };
+  };
+
+  const openBatchPickerForItem = async (item: CartItem) => {
+    setBatchPickerProductId(item.product.id);
+    setBatchPickerError(null);
+    const cached = batchesByProductId.get(item.product.id) || [];
+    setBatchPickerOptions(cached);
+
+    const token = getStoredJwtToken();
+    if (!token || !effectivePosBatchWarehouseId) return;
+    setBatchPickerLoading(true);
+    try {
+      const fresh = await fetchPosProductBatches(item.product.id, effectivePosBatchWarehouseId);
+      setBatchPickerOptions(fresh);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : 'ERR_UNKNOWN';
+      setBatchPickerError(getTranslation(lang, `errors.ERR.INVENTORY.${code}`, code));
+    } finally {
+      setBatchPickerLoading(false);
+    }
   };
 
   const getEffectiveUnitPrice = (item: CartItem): number => {
@@ -1445,6 +1606,13 @@ export default function PosTerminalView({
               const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
                 ? Math.max(0, resolved.tierRes.unitPrice - resolved.unitPrice)
                 : 0;
+              const isClearanceAuto = Boolean(
+                it.clearanceDiscountPercent &&
+                it.clearanceDiscountPercent > 0 &&
+                resolved.pricingSource === 'retail' &&
+                it.customPrice === undefined &&
+                !(it.discountValue && it.discountValue > 0)
+              );
               return {
                 productId: it.product.id,
                 quantity: it.quantity,
@@ -1454,9 +1622,12 @@ export default function PosTerminalView({
                 discountValue: resolved.pricingSource === 'volume_tier'
                   ? 0
                   : (it.customPrice !== undefined && manualDiff > 0 ? manualDiff : (it.discountValue || 0)),
-                unitPrice: resolved.unitPrice,
+                unitPrice: isClearanceAuto ? undefined : resolved.unitPrice,
                 pricingSource: resolved.pricingSource,
-                serialNumbers: it.serialNumbers || []
+                serialNumbers: it.serialNumbers || [],
+                batchId: it.selectedBatchId || undefined,
+                batchCode: it.selectedBatchNumber || undefined,
+                allowExpiredSaleOverride: Boolean(it.allowExpiredSaleOverride)
               };
             })
           })
@@ -1483,11 +1654,14 @@ export default function PosTerminalView({
         const branchTranslated = branchKey ? getTranslation(lang, branchKey, '') : '';
         const posKey = data.errorCode ? `errors.ERR.POS.${data.errorCode}` : '';
         const posTranslated = posKey ? getTranslation(lang, posKey, '') : '';
+        const invKey = data.errorCode ? `errors.ERR.INVENTORY.${data.errorCode}` : '';
+        const invTranslated = invKey ? getTranslation(lang, invKey, '') : '';
         const modelErrorsDetail = data.errors && typeof data.errors === 'object'
           ? Object.entries(data.errors).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`).join(' | ')
           : '';
         const errMsg =
           (directErr && directErr !== `errors.${data.errorCode}` ? directErr : '') ||
+          (invTranslated && invTranslated !== invKey ? invTranslated : '') ||
           (branchTranslated && branchTranslated !== branchKey ? branchTranslated : '') ||
           (posTranslated && posTranslated !== posKey ? posTranslated : '') ||
           (data.detail ? `${data.message || ''} (${data.detail})` : '') ||
@@ -1748,6 +1922,17 @@ export default function PosTerminalView({
       setCustomerLoyaltyPin('');
       setPrepNotes('');
       setCustomerErrorHighlight(false);
+      if (getStoredJwtToken() && effectivePosBatchWarehouseId) {
+        fetchInventoryBatches({ warehouseId: effectivePosBatchWarehouseId, limit: 500 })
+          .then((list) => {
+            setWarehouseBatches(list);
+            setBatchSyncError(null);
+          })
+          .catch((err) => {
+            const code = err instanceof Error ? err.message : 'ERR_UNKNOWN';
+            setBatchSyncError(code);
+          });
+      }
 
       const isPrepSlipAutoEnabled = Boolean(features?.enablePrepSlipPrint || settings?.enablePrepSlipPrint);
       if (isPrepSlipAutoEnabled && isDesktopApp()) {
@@ -2310,6 +2495,36 @@ export default function PosTerminalView({
                       }
                     }
 
+                    // 0D. Batch / Lot Barcode Scan Resolution
+                    const localBatchMatch = warehouseBatches.find(
+                      b =>
+                        b.batchNumber.toLowerCase() === raw.toLowerCase() ||
+                        (b.barcode && b.barcode.toLowerCase() === raw.toLowerCase())
+                    );
+                    let resolvedScannedBatch: InventoryBatchItem | null = localBatchMatch || null;
+                    if (!resolvedScannedBatch && raw.toUpperCase().startsWith('LOT-') && getStoredJwtToken() && effectivePosBatchWarehouseId) {
+                      try {
+                        resolvedScannedBatch = await lookupBatchByCode(effectivePosBatchWarehouseId, raw);
+                      } catch (batchErr) {
+                        const code = batchErr instanceof Error ? batchErr.message : 'ERR_BATCH_NOT_FOUND';
+                        if (code !== 'ERR_BATCH_NOT_FOUND') {
+                          const msg = getTranslation(lang, `errors.ERR.INVENTORY.${code}`, code);
+                          setStockError(msg);
+                          showPaymentToast(msg, 4500);
+                          setSearchQuery('');
+                          return;
+                        }
+                      }
+                    }
+                    if (resolvedScannedBatch) {
+                      const batchProd = products.find(p => p.id === resolvedScannedBatch!.productId);
+                      if (batchProd) {
+                        addToCart(batchProd, 1, undefined, resolvedScannedBatch);
+                        setSearchQuery('');
+                        return;
+                      }
+                    }
+
                     // 1. Check if input matches an Electronic Scale Barcode (only if scale feature is active)
                     if (isScaleEnabled) {
                       const scaleMatch = parseScaleBarcode(raw, products, settings?.scaleSettings);
@@ -2476,6 +2691,16 @@ export default function PosTerminalView({
               filteredProducts.map(p => {
                 const currentAvailable = getEffectiveProductStock(p, products, storedBundles, selectedWarehouseId);
                 const isOutOfStock = currentAvailable <= 0;
+                const pBatches = batchesByProductId.get(p.id) || [];
+                const nearestSellableBatch = pBatches.find(
+                  b => b.status !== 'Expired' && b.status !== 'Quarantined' && b.status !== 'Depleted' && b.status !== 'WrittenOff' && b.availableQuantity > 0
+                );
+                const hasOnlyExpiredBatches = Boolean(
+                  p.hasExpiryDate &&
+                  pBatches.length > 0 &&
+                  !nearestSellableBatch &&
+                  pBatches.some(b => b.status === 'Expired' && b.availableQuantity > 0)
+                );
 
                 return (
                   <div
@@ -2512,8 +2737,8 @@ export default function PosTerminalView({
                       </div>
                       <h4 style={{ fontSize: '13px', margin: '6px 0 4px 0', fontWeight: 700, color: 'var(--foreground)', lineHeight: '1.4' }}>{getProductName(p)}</h4>
 
-                      {/* Live Stock Badge */}
-                      <div style={{ marginTop: '6px' }}>
+                      {/* Live Stock & Expiry Badges */}
+                      <div style={{ marginTop: '6px', display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
                         <span
                           className="text-xs font-semibold tabular-nums"
                           style={{
@@ -2529,6 +2754,31 @@ export default function PosTerminalView({
                             ? `${isAr ? 'المخزون:' : 'Stock:'} ${toLatinDigits(currentAvailable)} ${p.unit || ''}`
                             : (isAr ? 'نافد من المستودع' : 'Out of stock')}
                         </span>
+                        {hasOnlyExpiredBatches && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30">
+                            {getTranslation(lang, 'inventory.expiry.badgeExpired')}
+                          </span>
+                        )}
+                        {nearestSellableBatch && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums border ${
+                              nearestSellableBatch.alertLevel === 'Critical'
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                                : nearestSellableBatch.alertLevel === 'Warning'
+                                  ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                                  : 'bg-muted text-muted-foreground border-border'
+                            }`}
+                            dir="ltr"
+                          >
+                            EXP: {nearestSellableBatch.expiryDate}
+                            {nearestSellableBatch.alertLevel === 'Critical' && ` (${toLatinDigits(Math.max(0, nearestSellableBatch.daysRemaining))}d)`}
+                          </span>
+                        )}
+                        {nearestSellableBatch?.clearanceDiscountPercent && nearestSellableBatch.clearanceDiscountPercent > 0 && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 tabular-nums">
+                            {getTranslation(lang, 'inventory.expiry.clearanceTag').replace('{pct}', toLatinDigits(nearestSellableBatch.clearanceDiscountPercent))}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -2817,6 +3067,40 @@ export default function PosTerminalView({
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 border border-indigo-500/25">
                                 {getTranslation(lang, 'quantityPricing.tierAppliedBadge')} ({tierResolution.maxQty != null ? `${tierResolution.minQty}-${tierResolution.maxQty}` : `${tierResolution.minQty}+`})
                               </span>
+                            )}
+                            {item.product.hasExpiryDate && (
+                              <>
+                                {item.selectedBatchNumber && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border tabular-nums ${
+                                      item.selectedBatchDaysRemaining !== undefined && item.selectedBatchDaysRemaining <= 0
+                                        ? 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'
+                                        : item.selectedBatchDaysRemaining !== undefined && item.selectedBatchDaysRemaining <= Number(features?.posCriticalExpiryWarningDays ?? 15)
+                                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                                          : 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                                    }`}
+                                    dir="ltr"
+                                  >
+                                    {item.selectedBatchNumber} · EXP {item.selectedBatchExpiry}
+                                  </span>
+                                )}
+                                {item.clearanceDiscountPercent && item.clearanceDiscountPercent > 0 && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 tabular-nums">
+                                    {getTranslation(lang, 'inventory.expiry.clearanceTag').replace('{pct}', toLatinDigits(item.clearanceDiscountPercent))}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void openBatchPickerForItem(item);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer transition-colors"
+                                >
+                                  <CalendarClock size={11} />
+                                  <span>{getTranslation(lang, 'inventory.expiry.pickBatchBtn')}</span>
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>
@@ -4240,6 +4524,162 @@ export default function PosTerminalView({
             );
           }}
         />
+      )}
+
+      {/* FEFO Batch Picker Modal */}
+      {batchPickerProductId && (
+        <ModalBackdropPortal
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setBatchPickerProductId(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-card border border-border shadow-xl p-5 space-y-4"
+            dir={isAr ? 'rtl' : 'ltr'}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="w-5 h-5 text-primary" />
+                <h3 className="text-base font-bold text-foreground">
+                  {getTranslation(lang, 'inventory.expiry.pickBatchTitle')}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchPickerProductId(null)}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {batchSyncError && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                {getTranslation(lang, `errors.ERR.INVENTORY.${batchSyncError}`, batchSyncError)}
+              </div>
+            )}
+
+            {batchPickerError && (
+              <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                {batchPickerError}
+              </div>
+            )}
+
+            <div className="space-y-2 max-h-80 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultBatch = batchPickerOptions.find(
+                    b => b.status !== 'Expired' && b.status !== 'Quarantined' && b.availableQuantity > 0
+                  );
+                  setCart(prev => prev.map(ci =>
+                    ci.product.id === batchPickerProductId
+                      ? {
+                        ...ci,
+                        selectedBatchId: undefined,
+                        selectedBatchNumber: defaultBatch?.batchNumber,
+                        selectedBatchExpiry: defaultBatch?.expiryDate,
+                        selectedBatchDaysRemaining: defaultBatch?.daysRemaining,
+                        clearanceDiscountPercent: defaultBatch?.clearanceDiscountPercent ?? undefined,
+                        clearanceBundleTag: defaultBatch?.clearanceBundleTag ?? null,
+                        allowExpiredSaleOverride: false
+                      }
+                      : ci
+                  ));
+                  setBatchPickerProductId(null);
+                }}
+                className="w-full text-start px-3.5 py-2.5 rounded-xl border border-primary/30 bg-primary/5 hover:bg-primary/10 transition-colors cursor-pointer flex items-center justify-between"
+              >
+                <span className="text-sm font-semibold text-primary">
+                  {getTranslation(lang, 'inventory.expiry.autoFefo')}
+                </span>
+                <CalendarClock className="w-4 h-4 text-primary" />
+              </button>
+
+              {batchPickerLoading ? (
+                <div className="py-6 text-center text-xs text-muted-foreground">
+                  {getTranslation(lang, 'inventory.expiry.scanning')}
+                </div>
+              ) : batchPickerOptions.length === 0 ? (
+                <div className="py-6 text-center text-xs text-muted-foreground">
+                  {getTranslation(lang, 'inventory.expiry.emptyTitle')}
+                </div>
+              ) : (
+                batchPickerOptions.map(b => {
+                  const expired = b.status === 'Expired' || b.daysRemaining < 0;
+                  const quarantined = b.status === 'Quarantined';
+                  const canOverrideThisExpired = expired && canOverrideExpiredSale && features?.allowExpiredSaleOverride === true;
+                  const disabled = quarantined || (expired && !canOverrideThisExpired) || b.availableQuantity <= 0;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        setCart(prev => prev.map(ci =>
+                          ci.product.id === batchPickerProductId
+                            ? {
+                              ...ci,
+                              selectedBatchId: b.id,
+                              selectedBatchNumber: b.batchNumber,
+                              selectedBatchExpiry: b.expiryDate,
+                              selectedBatchDaysRemaining: b.daysRemaining,
+                              clearanceDiscountPercent: b.clearanceDiscountPercent ?? undefined,
+                              clearanceBundleTag: b.clearanceBundleTag ?? null,
+                              allowExpiredSaleOverride: canOverrideThisExpired
+                            }
+                            : ci
+                        ));
+                        setBatchPickerProductId(null);
+                      }}
+                      className={`w-full text-start px-3.5 py-2.5 rounded-xl border transition-colors flex items-center justify-between gap-3 ${
+                        disabled
+                          ? 'opacity-55 cursor-not-allowed bg-muted/40 border-border'
+                          : 'cursor-pointer bg-card hover:bg-muted/50 border-border'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-foreground" dir="ltr">
+                            {b.batchNumber}
+                          </span>
+                          <span className="text-xs text-muted-foreground tabular-nums" dir="ltr">
+                            EXP: {b.expiryDate}
+                          </span>
+                          {expired && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30">
+                              {getTranslation(lang, 'inventory.expiry.badgeExpired')}
+                            </span>
+                          )}
+                          {quarantined && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border border-zinc-500/30">
+                              {getTranslation(lang, 'inventory.expiry.badgeQuarantined')}
+                            </span>
+                          )}
+                          {!expired && !quarantined && b.clearanceDiscountPercent && b.clearanceDiscountPercent > 0 && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 tabular-nums">
+                              {getTranslation(lang, 'inventory.expiry.clearanceTag').replace('{pct}', toLatinDigits(b.clearanceDiscountPercent))}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground tabular-nums">
+                          {expired
+                            ? getTranslation(lang, 'inventory.expiry.expiredDaysAgo').replace('{days}', toLatinDigits(Math.abs(b.daysRemaining)))
+                            : b.daysRemaining === 0
+                              ? getTranslation(lang, 'inventory.expiry.expiresToday')
+                              : getTranslation(lang, 'inventory.expiry.daysLeft').replace('{days}', toLatinDigits(b.daysRemaining))}
+                        </div>
+                      </div>
+                      <span className="text-xs font-bold tabular-nums text-foreground">
+                        {toLatinDigits(b.availableQuantity)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </ModalBackdropPortal>
       )}
     </div>
   );

@@ -40,6 +40,12 @@ public class PosProductDto
     public bool RequiresSerialNumber { get; set; }
     public bool RequiresSerialTracking => RequiresSerialNumber;
     public int WarrantyMonths { get; set; }
+    public bool HasExpiryDate { get; set; }
+    public DateOnly? NearestExpiryDate { get; set; }
+    public int? NearestExpiryDaysRemaining { get; set; }
+    public bool HasCriticalExpiry { get; set; }
+    public decimal? ActiveClearanceDiscountPercent { get; set; }
+    public string? ClearanceBundleTag { get; set; }
     public List<PosQuantityTierDto> QuantityTiers { get; set; } = new();
 }
 
@@ -157,6 +163,9 @@ public class PosInvoiceItemRequest
     public string? OverrideReason { get; set; }
     public string? SerialNumber { get; set; }
     public List<string>? SerialNumbers { get; set; }
+    public Guid? BatchId { get; set; }
+    public string? BatchCode { get; set; }
+    public bool AllowExpiredSaleOverride { get; set; } = false;
 }
 
 public class PosInvoiceResponse
@@ -216,7 +225,20 @@ public class PosInvoiceItemResponse
     public bool WasManagerOverride { get; set; }
     public string? ApprovedByManagerId { get; set; }
     public List<string> SerialNumbers { get; set; } = new();
+    public bool HasCriticalExpiryWarning { get; set; }
+    public int? MinDaysRemaining { get; set; }
+    public List<AllocatedBatchDetailDto> BatchAllocations { get; set; } = new();
 }
+
+public sealed record AllocatedBatchDetailDto(
+    Guid BatchId,
+    string BatchNumber,
+    DateOnly ExpiryDate,
+    decimal Quantity,
+    decimal? ClearanceDiscountPercent,
+    string? ClearanceBundleTag,
+    string AlertLevel,
+    int DaysRemaining);
 
 public class DiscountAuditLogDto
 {
@@ -257,17 +279,40 @@ public class WarehouseDispatchOrderDto
     public string? CustomerName { get; set; }
     public string? CashierName { get; set; }
     public string ItemsSnapshot { get; set; } = "[]";
+    public string? PreviousItemsSnapshot { get; set; }
+    public int RevisionNumber { get; set; } = 1;
+    public DateTime? LastEditedAt { get; set; }
     public int TotalQuantity { get; set; }
     public string Status { get; set; } = "PENDING";
     public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; }
+    public DateTime? PreparedAt { get; set; }
+    public string? PreparedBy { get; set; }
     public DateTime? FulfilledAt { get; set; }
     public string? FulfilledBy { get; set; }
+    public DateTime? HandedOverAt { get; set; }
+    public string? HandedOverBy { get; set; }
+    public Guid? HandoverDriverId { get; set; }
+    public string? HandoverDriverName { get; set; }
+    public string? HandoverReference { get; set; }
+    public string? HandoverNotes { get; set; }
+    public DateTime? CancelledAt { get; set; }
+    public string? CancelledBy { get; set; }
+    public string? CancelReason { get; set; }
+}
+
+public class MarkDispatchPreparedRequest
+{
+    public string? PreparedBy { get; set; }
+    public string? Notes { get; set; }
 }
 
 public class ApproveDispatchOrderRequest
 {
     public string? FulfilledBy { get; set; }
+    public Guid? DriverUserId { get; set; }
+    public string? DriverName { get; set; }
+    public string? HandoverReference { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -277,6 +322,10 @@ public class ApproveDispatchOrderResponse
     public Guid DispatchOrderId { get; set; }
     public Guid InvoiceId { get; set; }
     public string InvoiceNumber { get; set; } = string.Empty;
+    public string Status { get; set; } = "FULFILLED";
+    public DateTime? HandedOverAt { get; set; }
+    public string? HandoverDriverName { get; set; }
+    public string? HandoverReference { get; set; }
     public string Message { get; set; } = string.Empty;
 }
 

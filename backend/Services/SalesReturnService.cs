@@ -8,7 +8,7 @@ namespace ERP.Warehouse.Api.Services;
 
 public interface ISalesReturnService
 {
-    Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null);
+    Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null, Guid? warehouseId = null);
     Task<SalesReturnOperationResult> CreateInvoiceReturnAsync(string invoiceId, CreateInvoiceReturnRequestDto request, string? actorName);
     Task<SalesReturnOperationResult> ApproveAndRestockReturnAsync(Guid rmaId, ApproveSalesReturnRequestDto? request, string? actorName);
 }
@@ -33,6 +33,7 @@ public class SalesReturnService : ISalesReturnService
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IBranchContextService? _branchContext;
+    private readonly IInventoryBatchService? _batchService;
 
     public SalesReturnService(
         AppDbContext context,
@@ -42,7 +43,8 @@ public class SalesReturnService : ISalesReturnService
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
         IRealtimeEventPublisher? realtimePublisher = null,
-        IBranchContextService? branchContext = null)
+        IBranchContextService? branchContext = null,
+        IInventoryBatchService? batchService = null)
     {
         _context = context;
         _logger = logger;
@@ -53,9 +55,10 @@ public class SalesReturnService : ISalesReturnService
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
         _branchContext = branchContext;
+        _batchService = batchService;
     }
 
-    public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null)
+    public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null, Guid? warehouseId = null)
     {
         var query = _context.RmaReturnRequests
             .Include(r => r.Warehouse)
@@ -65,13 +68,19 @@ public class SalesReturnService : ISalesReturnService
 
         if (_branchContext != null)
         {
-            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false);
+            var branchAccess = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
             if (!branchAccess.Success)
             {
                 return new List<RmaReturnResponseDto>();
             }
 
-            if (branchAccess.EffectiveBranchId.HasValue)
+            var explicitWh = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(branchAccess.TenantId);
+            if (explicitWh != null)
+            {
+                var whSet = explicitWh.ToHashSet();
+                query = query.Where(r => r.WarehouseId.HasValue && whSet.Contains(r.WarehouseId.Value));
+            }
+            else if (branchAccess.EffectiveBranchId.HasValue)
             {
                 var filterBranchId = branchAccess.EffectiveBranchId.Value;
                 query = query.Where(r => r.BranchId == filterBranchId);
@@ -81,6 +90,11 @@ public class SalesReturnService : ISalesReturnService
                 var allowedIds = branchAccess.AllowedBranchIds;
                 query = query.Where(r => r.BranchId.HasValue && allowedIds.Contains(r.BranchId.Value));
             }
+        }
+
+        if (warehouseId.HasValue && warehouseId.Value != Guid.Empty)
+        {
+            query = query.Where(r => r.WarehouseId == warehouseId.Value);
         }
 
         if (!string.IsNullOrWhiteSpace(decision) && !string.Equals(decision.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
@@ -118,6 +132,29 @@ public class SalesReturnService : ISalesReturnService
                 StatusCode = 404,
                 ErrorCode = "ERR_INVOICE_NOT_FOUND",
                 Message = $"الفاتورة ({invoiceId}) غير موجودة."
+            };
+        }
+
+        if (string.Equals(invoice.Status, "CANCELLED", StringComparison.OrdinalIgnoreCase))
+        {
+            return new SalesReturnOperationResult
+            {
+                Success = false,
+                StatusCode = 409,
+                ErrorCode = "ERR_INVOICE_ALREADY_CANCELLED",
+                Message = "لا يمكن إنشاء طلب إرجاع لفاتورة ملغاة قبل التجهيز."
+            };
+        }
+
+        if (string.Equals(invoice.DispenseMode, "WAREHOUSE_DISPATCH", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(invoice.FulfillmentStatus, "FULFILLED", StringComparison.OrdinalIgnoreCase))
+        {
+            return new SalesReturnOperationResult
+            {
+                Success = false,
+                StatusCode = 409,
+                ErrorCode = "ERR_CANNOT_RETURN_UNDISPATCHED_INVOICE",
+                Message = "لا يمكن إرجاع فاتورة لم تُصرف وتُسلّم من المستودع بعد — استخدم الإلغاء قبل التجهيز بدلاً من ذلك."
             };
         }
 
@@ -409,6 +446,17 @@ public class SalesReturnService : ISalesReturnService
                 {
                     await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InventoryUpdated, rmaIdStr);
                 }
+                else if (string.Equals(rmaRecord.Decision, "PENDING_INSPECTION", StringComparison.OrdinalIgnoreCase))
+                {
+                    await _realtimePublisher.PublishWarehouseAlertAsync(
+                        rtTenant.Value,
+                        RealtimeEventTypes.ReturnArrived,
+                        targetWarehouse.Id,
+                        rmaIdStr,
+                        rmaRecord.RmaNumber,
+                        rmaRecord.ReturnQuantity,
+                        rmaRecord.ReturnReason);
+                }
                 await _realtimePublisher.PublishTenantEventAsync(rtTenant.Value, RealtimeEventTypes.InvoiceOrTreasuryUpdated, rmaIdStr);
                 if (reversedPoints > 0m && invoice.CustomerId.HasValue)
                 {
@@ -463,15 +511,57 @@ public class SalesReturnService : ISalesReturnService
             };
         }
 
-        if (rmaRecord.Decision == "APPROVED_RESTOCKED" || rmaRecord.RestockedAt.HasValue)
+        if (rmaRecord.Decision == "APPROVED_RESTOCKED" || rmaRecord.Decision == "SENT_TO_MAINTENANCE" || rmaRecord.RestockedAt.HasValue || rmaRecord.InspectedAt.HasValue)
+        {
+            return new SalesReturnOperationResult
+            {
+                Success = false,
+                StatusCode = 409,
+                ErrorCode = "ERR_RETURN_ALREADY_RESTOCKED",
+                Message = "تم استلام وفحص هذا المرتجع مسبقاً."
+            };
+        }
+
+        var grade = string.IsNullOrWhiteSpace(request?.ConditionGrade)
+            ? "SELLABLE"
+            : request.ConditionGrade.Trim().ToUpperInvariant();
+        if (grade != "SELLABLE" && grade != "DAMAGED" && grade != "PARTIAL")
         {
             return new SalesReturnOperationResult
             {
                 Success = false,
                 StatusCode = 400,
-                ErrorCode = "ERR_RETURN_ALREADY_RESTOCKED",
-                Message = "تم اعتماد هذا المرتجع وإعادته للمخزون مسبقاً."
+                ErrorCode = "ERR_INVALID_RETURN_CONDITION",
+                Message = "يرجى تصنيف حالة البضاعة المرتجعة (صالحة للبيع / تالفة / تقسيم جزئي)."
             };
+        }
+
+        int sellableQty;
+        int damagedQty;
+        if (grade == "SELLABLE")
+        {
+            sellableQty = rmaRecord.ReturnQuantity;
+            damagedQty = 0;
+        }
+        else if (grade == "DAMAGED")
+        {
+            sellableQty = 0;
+            damagedQty = rmaRecord.ReturnQuantity;
+        }
+        else
+        {
+            sellableQty = request?.SellableQuantity ?? 0;
+            damagedQty = request?.DamagedQuantity ?? 0;
+            if (sellableQty <= 0 || damagedQty <= 0 || sellableQty + damagedQty != rmaRecord.ReturnQuantity)
+            {
+                return new SalesReturnOperationResult
+                {
+                    Success = false,
+                    StatusCode = 400,
+                    ErrorCode = "ERR_INVALID_RETURN_QUANTITY",
+                    Message = $"مجموع الكمية الصالحة ({sellableQty}) والتالفة ({damagedQty}) يجب أن يساوي كمية المرتجع ({rmaRecord.ReturnQuantity})."
+                };
+            }
         }
 
         var returnedProduct = await _context.Products
@@ -503,8 +593,37 @@ public class SalesReturnService : ISalesReturnService
             };
         }
 
-        var physicalRestockPlan = BuildPhysicalRestockPlan(returnedProduct, rmaRecord.ReturnQuantity);
-        var acquiredLocks = await AcquireItemLocksAsync(physicalRestockPlan.Select(p => p.Product.Id));
+        if (_branchContext != null)
+        {
+            var access = await _branchContext.ResolveBranchContextAsync(requireSingleBranch: false, allowAllBranchesMode: true);
+            if (!access.Success)
+            {
+                return new SalesReturnOperationResult
+                {
+                    Success = false,
+                    StatusCode = access.HttpStatusCode,
+                    ErrorCode = access.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED",
+                    Message = "غير مصرح لك بالوصول إلى مستودعات هذا الفرع."
+                };
+            }
+            var explicitWh = await _branchContext.GetExplicitUserWarehouseRestrictionAsync(access.TenantId);
+            if (explicitWh != null && !explicitWh.Contains(targetWarehouse.Id))
+            {
+                return new SalesReturnOperationResult
+                {
+                    Success = false,
+                    StatusCode = 403,
+                    ErrorCode = "ERR_WAREHOUSE_ACCESS_DENIED",
+                    Message = "غير مصرح لك باستلام مرتجعات هذا المستودع."
+                };
+            }
+        }
+
+        var physicalSellablePlan = sellableQty > 0
+            ? BuildPhysicalRestockPlan(returnedProduct, sellableQty)
+            : new List<(Product Product, int Quantity, bool FromBundle)>();
+        var lockProducts = physicalSellablePlan.Select(p => p.Product.Id).Append(returnedProduct.Id).Distinct();
+        var acquiredLocks = await AcquireItemLocksAsync(lockProducts);
         if (acquiredLocks == null)
         {
             return new SalesReturnOperationResult
@@ -545,11 +664,117 @@ public class SalesReturnService : ISalesReturnService
             }
 
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : "System";
+            var now = DateTime.UtcNow;
+            var nowOffset = DateTimeOffset.UtcNow;
             var previousDecision = rmaRecord.Decision;
-            rmaRecord.Decision = "APPROVED_RESTOCKED";
+            var inspectionNotes = !string.IsNullOrWhiteSpace(request?.InspectionNotes)
+                ? request.InspectionNotes.Trim()
+                : request?.Notes?.Trim();
+
+            rmaRecord.Decision = sellableQty > 0 ? "APPROVED_RESTOCKED" : "SENT_TO_MAINTENANCE";
+            rmaRecord.ConditionGrade = grade;
+            rmaRecord.SellableQuantity = sellableQty;
+            rmaRecord.DamagedQuantity = damagedQty;
+            rmaRecord.InspectionNotes = inspectionNotes;
+            rmaRecord.InspectedAt = now;
+            rmaRecord.InspectedBy = effectiveActor;
             rmaRecord.WarehouseId = targetWarehouse.Id;
 
-            await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, effectiveActor);
+            if (sellableQty > 0 && physicalSellablePlan.Count > 0)
+            {
+                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalSellablePlan, effectiveActor);
+            }
+
+            if (damagedQty > 0)
+            {
+                var unitCostLoss = invoiceItem != null
+                    ? CalculateReturnedUnitCost(returnedProduct, invoiceItem)
+                    : returnedProduct.CostPrice;
+                var totalDamagedLoss = Math.Round(unitCostLoss * damagedQty, 4, MidpointRounding.AwayFromZero);
+
+                var damagedTenantId = rmaRecord.TenantId ?? _context.CurrentTenantId;
+                Guid? damagedBatchId = rmaRecord.BatchId;
+                if (!damagedBatchId.HasValue && returnedProduct.HasExpiryDate && damagedTenantId.HasValue)
+                {
+                    damagedBatchId = await _context.InventoryBatchAllocations
+                        .Where(a => a.TenantId == damagedTenantId.Value
+                                    && a.DocumentId == rmaRecord.InvoiceId
+                                    && a.ProductId == rmaRecord.ProductId)
+                        .OrderByDescending(a => a.CreatedAt)
+                        .Select(a => (Guid?)a.BatchId)
+                        .FirstOrDefaultAsync();
+                }
+
+                if (_batchService != null && returnedProduct.HasExpiryDate && damagedTenantId.HasValue && sellableQty == 0)
+                {
+                    await _batchService.HandleSalesReturnBatchInTransactionAsync(
+                        damagedTenantId.Value,
+                        targetWarehouse.Id,
+                        rmaRecord.InvoiceId,
+                        returnedProduct,
+                        0,
+                        damagedQty,
+                        damagedBatchId,
+                        rmaRecord.Id,
+                        rmaRecord.RmaNumber,
+                        rmaRecord.ReturnReason,
+                        effectiveActor);
+                }
+
+                _context.DefectiveItems.Add(new DefectiveItem
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = damagedTenantId,
+                    ProductId = rmaRecord.ProductId,
+                    WarehouseId = targetWarehouse.Id,
+                    BatchId = damagedBatchId,
+                    RmaReturnId = rmaRecord.Id,
+                    Sku = rmaRecord.Sku,
+                    ProductName = rmaRecord.ProductName,
+                    SerialNumber = string.IsNullOrWhiteSpace(rmaRecord.SerialNumber) ? null : rmaRecord.SerialNumber,
+                    SourceType = DefectiveItemSourceTypes.ReturnWarranty,
+                    Quantity = damagedQty,
+                    Reason = string.IsNullOrWhiteSpace(inspectionNotes)
+                        ? (string.IsNullOrWhiteSpace(rmaRecord.ReturnReason) ? rmaRecord.RmaNumber : rmaRecord.ReturnReason)
+                        : inspectionNotes,
+                    Status = DefectiveItemStatuses.Defective,
+                    Notes = $"مرتجع تالف من الفاتورة {rmaRecord.InvoiceNumber} ({rmaRecord.RmaNumber}) | كلفة تقديرية: {totalDamagedLoss}",
+                    CreatedBy = effectiveActor,
+                    CreatedAt = nowOffset,
+                    UpdatedAt = nowOffset
+                });
+
+                _context.InventoryTransactions.Add(new InventoryTransaction
+                {
+                    ProductId = rmaRecord.ProductId,
+                    WarehouseId = targetWarehouse.Id,
+                    QuantityChange = 0,
+                    TransactionType = "RETURN_DAMAGED_QUARANTINE",
+                    Reason = $"عزل مرتجع تالف بالمستودع ({damagedQty} قطعة) — {rmaRecord.RmaNumber}",
+                    ReferenceUserId = effectiveActor,
+                    Notes = inspectionNotes ?? rmaRecord.ReturnReason,
+                    CreatedAt = now
+                });
+
+                if (sellableQty == 0 && !string.IsNullOrWhiteSpace(rmaRecord.SerialNumber))
+                {
+                    var normalizedSerial = rmaRecord.SerialNumber.Trim().ToLowerInvariant();
+                    var serialRecord = await _context.ProductSerials.FirstOrDefaultAsync(ps =>
+                        ps.SerialNumber.ToLower() == normalizedSerial && ps.ProductId == rmaRecord.ProductId);
+                    if (serialRecord != null)
+                    {
+                        serialRecord.Status = "Defective";
+                        serialRecord.WarehouseId = targetWarehouse.Id;
+                        serialRecord.WarrantyStartDate = null;
+                        serialRecord.WarrantyEndDate = null;
+                        serialRecord.UpdatedAt = now;
+                        serialRecord.Notes = string.IsNullOrWhiteSpace(serialRecord.Notes)
+                            ? $"RMA Damaged {rmaRecord.RmaNumber}"
+                            : $"{serialRecord.Notes} | RMA Damaged {rmaRecord.RmaNumber}";
+                    }
+                }
+            }
+
             await ApplyReturnFinancialEffectAsync(rmaRecord, rmaRecord.Invoice, effectiveActor);
 
             decimal reversedPoints = 0m;
@@ -572,6 +797,10 @@ public class SalesReturnService : ISalesReturnService
                     productName = rmaRecord.ProductName,
                     sku = rmaRecord.Sku,
                     quantity = rmaRecord.ReturnQuantity,
+                    conditionGrade = grade,
+                    sellableQuantity = sellableQty,
+                    damagedQuantity = damagedQty,
+                    inspectionNotes,
                     refundAmount = rmaRecord.RefundAmount,
                     currency = rmaRecord.Currency,
                     warehouseName = targetWarehouse.Name,
@@ -585,7 +814,10 @@ public class SalesReturnService : ISalesReturnService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalRestockPlan.Select(x => x.Product).Append(returnedProduct));
+            if (sellableQty > 0)
+            {
+                await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalSellablePlan.Select(x => x.Product).Append(returnedProduct));
+            }
 
             var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
             if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
@@ -739,53 +971,83 @@ public class SalesReturnService : ISalesReturnService
             Items = new List<StockMovementItem>()
         };
 
+        var effectiveTenantId = rmaRecord.TenantId ?? targetWarehouse.TenantId ?? _context.CurrentTenantId ?? Guid.Empty;
+
         foreach (var (physProduct, qty, fromBundle) in physicalRestockPlan)
         {
-            var warehouseStock = await _context.WarehouseStocks
-                .FirstOrDefaultAsync(ws => ws.WarehouseId == targetWarehouse.Id && ws.ProductId == physProduct.Id);
+            Guid? restoredBatchId = rmaRecord.BatchId;
+            int sellableRestored = qty;
 
-            if (warehouseStock == null)
+            if (_batchService != null && physProduct.HasExpiryDate && effectiveTenantId != Guid.Empty)
             {
-                warehouseStock = new WarehouseStock
+                var batchOutcome = await _batchService.HandleSalesReturnBatchInTransactionAsync(
+                    effectiveTenantId,
+                    targetWarehouse.Id,
+                    rmaRecord.InvoiceId,
+                    physProduct,
+                    qty,
+                    0,
+                    rmaRecord.BatchId,
+                    rmaRecord.Id,
+                    rmaRecord.RmaNumber,
+                    rmaRecord.ReturnReason,
+                    actorName);
+                restoredBatchId = batchOutcome.RestoredBatchId;
+                sellableRestored = batchOutcome.SellableRestoredQty;
+            }
+
+            if (sellableRestored > 0)
+            {
+                var warehouseStock = await _context.WarehouseStocks
+                    .FirstOrDefaultAsync(ws => ws.WarehouseId == targetWarehouse.Id && ws.ProductId == physProduct.Id);
+
+                if (warehouseStock == null)
                 {
-                    WarehouseId = targetWarehouse.Id,
+                    warehouseStock = new WarehouseStock
+                    {
+                        WarehouseId = targetWarehouse.Id,
+                        ProductId = physProduct.Id,
+                        Quantity = sellableRestored,
+                        ReservedQuantity = 0,
+                        ShelfLocation = "A-01",
+                        LastCountedAt = now
+                    };
+                    _context.WarehouseStocks.Add(warehouseStock);
+                }
+                else
+                {
+                    warehouseStock.Quantity += sellableRestored;
+                    warehouseStock.LastCountedAt = now;
+                }
+
+                stockMovement.Items.Add(new StockMovementItem
+                {
                     ProductId = physProduct.Id,
-                    Quantity = qty,
-                    ReservedQuantity = 0,
-                    ShelfLocation = "A-01",
-                    LastCountedAt = now
-                };
-                _context.WarehouseStocks.Add(warehouseStock);
-            }
-            else
-            {
-                warehouseStock.Quantity += qty;
-                warehouseStock.LastCountedAt = now;
-            }
+                    BatchId = restoredBatchId,
+                    Quantity = sellableRestored,
+                    UnitCost = physProduct.CostPrice
+                });
 
-            stockMovement.Items.Add(new StockMovementItem
-            {
-                ProductId = physProduct.Id,
-                Quantity = qty,
-                UnitCost = physProduct.CostPrice
-            });
-
-            _context.InventoryTransactions.Add(new InventoryTransaction
-            {
-                ProductId = physProduct.Id,
-                WarehouseId = targetWarehouse.Id,
-                QuantityChange = qty,
-                TransactionType = "SalesReturn",
-                Reason = fromBundle
-                    ? $"إرجاع مكون حزمة ({rmaRecord.ProductName}) — RMA {rmaRecord.RmaNumber} (ReturnId: {rmaRecord.Id})"
-                    : $"إرجاع مبيعات فاتورة {rmaRecord.InvoiceNumber} — RMA {rmaRecord.RmaNumber} (ReturnId: {rmaRecord.Id})",
-                ReferenceUserId = actorName,
-                Notes = rmaRecord.ReturnReason,
-                CreatedAt = now
-            });
+                _context.InventoryTransactions.Add(new InventoryTransaction
+                {
+                    ProductId = physProduct.Id,
+                    WarehouseId = targetWarehouse.Id,
+                    QuantityChange = sellableRestored,
+                    TransactionType = "SalesReturn",
+                    Reason = fromBundle
+                        ? $"إرجاع مكون حزمة ({rmaRecord.ProductName}) — RMA {rmaRecord.RmaNumber} (ReturnId: {rmaRecord.Id})"
+                        : $"إرجاع مبيعات فاتورة {rmaRecord.InvoiceNumber} — RMA {rmaRecord.RmaNumber} (ReturnId: {rmaRecord.Id})",
+                    ReferenceUserId = actorName,
+                    Notes = rmaRecord.ReturnReason,
+                    CreatedAt = now
+                });
+            }
         }
 
-        _context.StockMovements.Add(stockMovement);
+        if (stockMovement.Items.Count > 0)
+        {
+            _context.StockMovements.Add(stockMovement);
+        }
 
         // Restore Serial / IMEI status back from Sold to InStock when present
         if (!string.IsNullOrWhiteSpace(rmaRecord.SerialNumber))
@@ -994,6 +1256,12 @@ public class SalesReturnService : ISalesReturnService
             RestockedAt = r.RestockedAt,
             RestockedBy = r.RestockedBy,
             ReturnReason = r.ReturnReason,
+            ConditionGrade = r.ConditionGrade,
+            SellableQuantity = r.SellableQuantity,
+            DamagedQuantity = r.DamagedQuantity,
+            InspectionNotes = r.InspectionNotes,
+            InspectedAt = r.InspectedAt,
+            InspectedBy = r.InspectedBy,
             RemainingReturnableQty = Math.Max(0, remainingQty),
             LoyaltyPointsReversed = reversedPoints,
             CreatedAt = r.CreatedAt

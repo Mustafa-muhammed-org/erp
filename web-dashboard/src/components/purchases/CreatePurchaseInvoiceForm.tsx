@@ -295,6 +295,7 @@ export default function CreatePurchaseInvoiceForm({
       isNewProduct: false,
       requiresSerialNumber: Boolean(product.requiresSerialNumber),
       warrantyMonths: Math.max(0, Number(product.warrantyMonths) || 0),
+      hasExpiryDate: Boolean(product.hasExpiryDate),
       serialNumbers: []
     });
   };

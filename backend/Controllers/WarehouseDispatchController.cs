@@ -6,8 +6,10 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ERP.Warehouse.Api.Authorization;
+using ERP.Warehouse.Api.Data;
 using ERP.Warehouse.Api.Domain.Constants;
 using ERP.Warehouse.Api.Models;
 using ERP.Warehouse.Api.Services;
@@ -24,15 +26,27 @@ namespace ERP.Warehouse.Api.Controllers;
 public class WarehouseDispatchController : ControllerBase
 {
     private readonly IDiscountEngineService _discountEngine;
+    private readonly ISalesReturnService _salesReturnService;
+    private readonly AppDbContext _context;
     private readonly ILogger<WarehouseDispatchController> _logger;
 
     public WarehouseDispatchController(
         IDiscountEngineService discountEngine,
+        ISalesReturnService salesReturnService,
+        AppDbContext context,
         ILogger<WarehouseDispatchController> logger)
     {
         _discountEngine = discountEngine;
+        _salesReturnService = salesReturnService;
+        _context = context;
         _logger = logger;
     }
+
+    private string CurrentActorName =>
+        User.FindFirst(ClaimTypes.Name)?.Value
+        ?? User.FindFirst("username")?.Value
+        ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+        ?? "أمين المستودع";
 
     public static IReadOnlyList<WarehouseDispatchOrderDto> RedactDispatchOrdersForPrincipal(
         IEnumerable<WarehouseDispatchOrderDto> orders,
@@ -53,12 +67,26 @@ public class WarehouseDispatchController : ControllerBase
             CustomerName = o.CustomerName,
             CashierName = o.CashierName,
             ItemsSnapshot = StripPricesFromSnapshot(o.ItemsSnapshot),
+            PreviousItemsSnapshot = o.PreviousItemsSnapshot != null ? StripPricesFromSnapshot(o.PreviousItemsSnapshot) : null,
+            RevisionNumber = o.RevisionNumber,
+            LastEditedAt = o.LastEditedAt,
             TotalQuantity = o.TotalQuantity,
             Status = o.Status,
             Notes = o.Notes,
             CreatedAt = o.CreatedAt,
+            PreparedAt = o.PreparedAt,
+            PreparedBy = o.PreparedBy,
             FulfilledAt = o.FulfilledAt,
-            FulfilledBy = o.FulfilledBy
+            FulfilledBy = o.FulfilledBy,
+            HandedOverAt = o.HandedOverAt,
+            HandedOverBy = o.HandedOverBy,
+            HandoverDriverId = o.HandoverDriverId,
+            HandoverDriverName = o.HandoverDriverName,
+            HandoverReference = o.HandoverReference,
+            HandoverNotes = o.HandoverNotes,
+            CancelledAt = o.CancelledAt,
+            CancelledBy = o.CancelledBy,
+            CancelReason = o.CancelReason
         }).ToList();
     }
 
@@ -183,6 +211,106 @@ public class WarehouseDispatchController : ControllerBase
                 message = "حدث خطأ أثناء اعتماد وتجهيز أمر الصرف المستودعي"
             });
         }
+    }
+
+    /// <summary>
+    /// POST /api/warehouse/dispatches/{id}/prepare
+    /// Marks a pending dispatch order as PREPARED (picking complete; locks pre-dispatch cancel/edit).
+    /// </summary>
+    [HttpPost("{id}/prepare")]
+    [HttpPost("prepare/{id}")]
+    public async Task<ActionResult<WarehouseDispatchOrderDto>> MarkPrepared(
+        [FromRoute] Guid id,
+        [FromBody] MarkDispatchPreparedRequest? request)
+    {
+        try
+        {
+            var req = request ?? new MarkDispatchPreparedRequest();
+            if (string.IsNullOrWhiteSpace(req.PreparedBy))
+            {
+                req.PreparedBy = CurrentActorName;
+            }
+            var dto = await _discountEngine.MarkDispatchPreparedAsync(id, req);
+            return Ok(RedactDispatchOrdersForPrincipal(new[] { dto }, User)[0]);
+        }
+        catch (ApplicationException ex)
+        {
+            if (ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED") || ex.Message.Contains("ERR_BRANCH_ACCESS_DENIED"))
+            {
+                return StatusCode(403, new
+                {
+                    errorCode = ex.Message.Contains("ERR_WAREHOUSE_ACCESS_DENIED") ? "ERR_WAREHOUSE_ACCESS_DENIED" : "ERR_BRANCH_ACCESS_DENIED",
+                    message = ex.Message
+                });
+            }
+            var errorCode = ex.Message.Contains("ERR_DISPATCH_ORDER_CANCELLED")
+                ? "ERR_DISPATCH_ORDER_CANCELLED"
+                : ex.Message.Contains("ERR_ALREADY_PREPARED")
+                ? "ERR_ALREADY_PREPARED"
+                : ex.Message.Contains("ERR_ALREADY_APPROVED")
+                ? "ERR_ALREADY_APPROVED"
+                : "ERR_DISPATCH_PREP_FAILED";
+            return BadRequest(new { errorCode, message = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to mark warehouse dispatch order {OrderId} prepared", id);
+            return StatusCode(500, new
+            {
+                errorCode = "ERR_INTERNAL_DISPATCH_PREP",
+                message = "حدث خطأ أثناء تحديث حالة تجهيز الطلب"
+            });
+        }
+    }
+
+    /// <summary>
+    /// GET /api/warehouse/dispatches/drivers
+    /// Active delivery drivers in current tenant for handover selection.
+    /// </summary>
+    [HttpGet("drivers")]
+    public async Task<ActionResult<IEnumerable<object>>> GetHandoverDrivers()
+    {
+        var list = await _context.Users
+            .AsNoTracking()
+            .Where(u => u.IsActive && u.Role == UserRole.Driver)
+            .OrderBy(u => u.FullName)
+            .Select(u => new { id = u.Id, fullName = u.FullName, phone = u.Phone })
+            .ToListAsync();
+        return Ok(list);
+    }
+
+    /// <summary>
+    /// GET /api/warehouse/dispatches/returns
+    /// Lists pending and inspected return receipt requests for the warehouse keeper.
+    /// </summary>
+    [HttpGet("returns")]
+    public async Task<ActionResult<IEnumerable<RmaReturnResponseDto>>> GetWarehouseReturns(
+        [FromQuery] string? decision = null,
+        [FromQuery] Guid? warehouseId = null)
+    {
+        var items = await _salesReturnService.GetReturnsAsync(decision, warehouseId);
+        return Ok(items);
+    }
+
+    /// <summary>
+    /// POST /api/warehouse/dispatches/returns/{rmaId}/receive
+    /// Confirms physical return receipt in warehouse with condition grading (SELLABLE / DAMAGED / PARTIAL).
+    /// </summary>
+    [HttpPost("returns/{rmaId:guid}/receive")]
+    public async Task<ActionResult<RmaReturnResponseDto>> ReceiveWarehouseReturn(
+        [FromRoute] Guid rmaId,
+        [FromBody] ApproveSalesReturnRequestDto? request = null)
+    {
+        var result = await _salesReturnService.ApproveAndRestockReturnAsync(rmaId, request, CurrentActorName);
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode, new
+            {
+                errorCode = result.ErrorCode ?? "ERR_APPROVE_RMA_FAILED",
+                message = result.Message ?? "حدث خطأ أثناء استلام وتصنيف المرتجع."
+            });
+        }
+        return Ok(result.Data);
     }
 }
 

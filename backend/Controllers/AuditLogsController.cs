@@ -166,22 +166,28 @@ public class AuditLogsController : ControllerBase
             {
                 "sales" => new[]
                 {
-                    "sales_invoices", "sales_invoice_items", "sales_quotations", "sales_returns",
+                    "sales_invoices", "salesinvoice", "sales_invoice_items", "sales_quotations", "sales_returns",
                     "rma_return_requests", "installment_contracts", "customers", "customer",
                     "loyalty_settings", "loyalty_rewards", "loyalty_redemption_vouchers",
-                    "loyalty_notifications", "pos_shifts", "cashier_shifts", "price_lists"
+                    "loyalty_notifications", "pos_shifts", "cashier_shifts", "price_lists",
+                    "delivery_shipments", "driver_cod_settlements"
                 },
-                "purchases" => new[] { "purchase_bills", "purchase_returns", "suppliers" },
+                "purchases" => new[] { "purchase_bills", "purchase_returns", "suppliers", "goods_receipt_orders" },
                 "treasury" => new[] { "cash_boxes", "treasury_transactions", "expense_vouchers", "expense_categories", "recurring_expenses", "partners" },
                 "inventory" => new[]
                 {
-                    "warehouse_stock", "stock_movements", "products", "warehousefloorlayout",
-                    "warehousefloorbinallocation", "product_serials", "warehouses",
-                    "product_quantity_tiers", "product_bundle_items", "defective_items",
-                    "warehouse_dispatch_orders"
+                    "warehouse_stock", "stock_movements", "stock_transfers", "stock_counts",
+                    "products", "categories", "product_bundles", "opening_balance_batches",
+                    "warehousefloorlayout", "warehousefloorbinallocation", "product_serials",
+                    "warehouses", "product_quantity_tiers", "product_bundle_items",
+                    "defective_items", "warehouse_dispatch_orders"
                 },
                 "staff" => new[] { "users", "staff_users", "employees", "employee_financial_transactions" },
-                "system" => new[] { "tenants", "settings", "audit_logs", "privacy_settings", "shift_configurations" },
+                "system" => new[]
+                {
+                    "tenants", "tenant", "tenant_support_tokens", "branches",
+                    "settings", "audit_logs", "privacy_settings", "shift_configurations"
+                },
                 _ => Array.Empty<string>()
             };
             if (moduleEntities.Length > 0)
@@ -398,6 +404,20 @@ public class AuditLogsController : ControllerBase
                 .ToDictionaryAsync(u => u.Id, u => u.FullName, ct)
             : new Dictionary<Guid, string>();
 
+        var tenantIds = CollectGuids(rawItems, "tenant", "tenants");
+        var tenantMap = tenantIds.Count > 0
+            ? await _context.Tenants.AsNoTracking()
+                .Where(t => tenantIds.Contains(t.Id) && (!tenantId.HasValue || t.Id == tenantId.Value))
+                .ToDictionaryAsync(t => t.Id, t => string.IsNullOrWhiteSpace(t.Slug) ? t.Name : $"{t.Name} ({t.Slug})", ct)
+            : new Dictionary<Guid, string>();
+
+        var branchIds = CollectGuids(rawItems, "branches");
+        var branchMap = branchIds.Count > 0
+            ? await _context.Branches.IgnoreQueryFilters().AsNoTracking()
+                .Where(b => branchIds.Contains(b.Id) && (!tenantId.HasValue || b.TenantId == tenantId.Value))
+                .ToDictionaryAsync(b => b.Id, b => b.Name, ct)
+            : new Dictionary<Guid, string>();
+
         return rawItems.Select(al =>
         {
             var matchedUser = users.FirstOrDefault(u =>
@@ -433,6 +453,8 @@ public class AuditLogsController : ControllerBase
                 else if (rewardMap.TryGetValue(entityGuid, out var rewardTitle)) displayCode = rewardTitle;
                 else if (rewardVoucherMap.TryGetValue(entityGuid, out var voucherCode)) displayCode = voucherCode;
                 else if (employeeTargetMap.TryGetValue(entityGuid, out var empName)) displayCode = empName;
+                else if (tenantMap.TryGetValue(entityGuid, out var tenantLabel)) displayCode = tenantLabel;
+                else if (branchMap.TryGetValue(entityGuid, out var branchName)) displayCode = branchName;
             }
 
             return new AuditLogItemDto(

@@ -198,6 +198,18 @@ public class Product : ITenantEntity
     [Column("warranty_months")]
     public int WarrantyMonths { get; set; } = 0;
 
+    [Column("has_expiry_date")]
+    public bool HasExpiryDate { get; set; } = false;
+
+    [Column("default_shelf_life_days")]
+    public int? DefaultShelfLifeDays { get; set; }
+
+    [Column("expiry_alert_days_warning")]
+    public int? ExpiryAlertDaysWarning { get; set; }
+
+    [Column("expiry_alert_days_critical")]
+    public int? ExpiryAlertDaysCritical { get; set; }
+
     [Column("is_bundle")]
     public bool IsBundle { get; set; } = false;
 
@@ -538,6 +550,10 @@ public class StockMovementItem : ITenantEntity
 
     [Column("unit_cost")]
     public decimal UnitCost { get; set; }
+
+    [Column("batch_id")]
+    public Guid? BatchId { get; set; }
+    public InventoryBatch? Batch { get; set; }
 }
 
 public enum InvoiceSource
@@ -653,6 +669,20 @@ public class SalesInvoice : ITenantEntity
     [MaxLength(40)]
     [Column("delivery_status")]
     public string? DeliveryStatus { get; set; }
+
+    [MaxLength(30)]
+    [Column("status")]
+    public string Status { get; set; } = "ACTIVE"; // ACTIVE, CANCELLED
+
+    [Column("cancelled_at")]
+    public DateTime? CancelledAt { get; set; }
+
+    [MaxLength(150)]
+    [Column("cancelled_by")]
+    public string? CancelledBy { get; set; }
+
+    [Column("cancel_reason")]
+    public string? CancelReason { get; set; }
 
     public ICollection<SalesInvoiceItem> Items { get; set; } = new List<SalesInvoiceItem>();
 }
@@ -1048,6 +1078,9 @@ public class PurchaseBillItem : ITenantEntity
     [Column("is_newly_created_product")]
     public bool IsNewlyCreatedProduct { get; set; }
 
+    [Column("batch_splits_json", TypeName = "jsonb")]
+    public string? BatchSplitsJson { get; set; }
+
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
@@ -1201,7 +1234,14 @@ public record PurchaseBillItemInputDto(
     List<string>? SerialNumbers = null,
     bool? RequiresSerialNumber = null,
     bool? RequiresSerialTracking = null,
-    int? WarrantyMonths = null
+    int? WarrantyMonths = null,
+    bool? HasExpiryDate = null,
+    int? DefaultShelfLifeDays = null,
+    string? BatchNumber = null,
+    DateOnly? ProductionDate = null,
+    DateOnly? ExpiryDate = null,
+    bool AllowExpiredQuarantineOverride = false,
+    List<BatchSplitInputDto>? BatchSplits = null
 );
 
 // ============================================================================
@@ -1774,7 +1814,7 @@ public class WarehouseDispatchOrder : ITenantEntity
 
     [MaxLength(20)]
     [Column("status")]
-    public string Status { get; set; } = "PENDING"; // PENDING, FULFILLED, CANCELLED
+    public string Status { get; set; } = "PENDING"; // PENDING, PREPARED, FULFILLED, CANCELLED
 
     [Column("notes")]
     public string? Notes { get; set; }
@@ -1782,12 +1822,59 @@ public class WarehouseDispatchOrder : ITenantEntity
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
+    [Column("prepared_at")]
+    public DateTime? PreparedAt { get; set; }
+
+    [MaxLength(150)]
+    [Column("prepared_by")]
+    public string? PreparedBy { get; set; }
+
     [Column("fulfilled_at")]
     public DateTime? FulfilledAt { get; set; }
 
     [MaxLength(150)]
     [Column("fulfilled_by")]
     public string? FulfilledBy { get; set; }
+
+    [Column("handed_over_at")]
+    public DateTime? HandedOverAt { get; set; }
+
+    [MaxLength(150)]
+    [Column("handed_over_by")]
+    public string? HandedOverBy { get; set; }
+
+    [Column("handover_driver_id")]
+    public Guid? HandoverDriverId { get; set; }
+
+    [MaxLength(150)]
+    [Column("handover_driver_name")]
+    public string? HandoverDriverName { get; set; }
+
+    [MaxLength(100)]
+    [Column("handover_reference")]
+    public string? HandoverReference { get; set; }
+
+    [Column("handover_notes")]
+    public string? HandoverNotes { get; set; }
+
+    [Column("cancelled_at")]
+    public DateTime? CancelledAt { get; set; }
+
+    [MaxLength(150)]
+    [Column("cancelled_by")]
+    public string? CancelledBy { get; set; }
+
+    [Column("cancel_reason")]
+    public string? CancelReason { get; set; }
+
+    [Column("previous_items_snapshot", TypeName = "jsonb")]
+    public string? PreviousItemsSnapshot { get; set; }
+
+    [Column("revision_number")]
+    public int RevisionNumber { get; set; } = 1;
+
+    [Column("last_edited_at")]
+    public DateTime? LastEditedAt { get; set; }
 }
 
 [Table("rma_return_requests")]
@@ -1863,6 +1950,10 @@ public class RmaReturnRequest : ITenantEntity
     public Guid? WarehouseId { get; set; }
     public Warehouse? Warehouse { get; set; }
 
+    [Column("batch_id")]
+    public Guid? BatchId { get; set; }
+    public InventoryBatch? Batch { get; set; }
+
     [Column("restocked_at")]
     public DateTime? RestockedAt { get; set; }
 
@@ -1872,6 +1963,26 @@ public class RmaReturnRequest : ITenantEntity
 
     [Column("return_reason")]
     public string ReturnReason { get; set; } = string.Empty;
+
+    [MaxLength(30)]
+    [Column("condition_grade")]
+    public string? ConditionGrade { get; set; } // SELLABLE, DAMAGED, PARTIAL
+
+    [Column("sellable_quantity")]
+    public int SellableQuantity { get; set; } = 0;
+
+    [Column("damaged_quantity")]
+    public int DamagedQuantity { get; set; } = 0;
+
+    [Column("inspection_notes")]
+    public string? InspectionNotes { get; set; }
+
+    [Column("inspected_at")]
+    public DateTime? InspectedAt { get; set; }
+
+    [MaxLength(150)]
+    [Column("inspected_by")]
+    public string? InspectedBy { get; set; }
 
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -2611,6 +2722,10 @@ public class PurchaseReturnItem : ITenantEntity
     [MaxLength(100)]
     [Column("serial_number")]
     public string? SerialNumber { get; set; }
+
+    [Column("batch_id")]
+    public Guid? BatchId { get; set; }
+    public InventoryBatch? Batch { get; set; }
 }
 
 // ============================================================================
@@ -3584,6 +3699,10 @@ public class DefectiveItem : ITenantEntity
     [Column("serial_number")]
     public string? SerialNumber { get; set; }
 
+    [Column("batch_id")]
+    public Guid? BatchId { get; set; }
+    public InventoryBatch? Batch { get; set; }
+
     [Required]
     [MaxLength(32)]
     [Column("source_type")]
@@ -3990,6 +4109,10 @@ public class StockTransferItem : ITenantEntity
 
     [Column("unit_cost", TypeName = "numeric(18, 4)")]
     public decimal UnitCost { get; set; } = 0.0000m;
+
+    [Column("batch_id")]
+    public Guid? BatchId { get; set; }
+    public InventoryBatch? Batch { get; set; }
 }
 
 public static class StockCountStatuses
@@ -4236,6 +4359,9 @@ public class GoodsReceiptOrderItem : ITenantEntity
     [Column("warranty_months")]
     public int WarrantyMonths { get; set; }
 
+    [Column("batch_splits_json", TypeName = "jsonb")]
+    public string? BatchSplitsJson { get; set; }
+
     [Column("notes")]
     public string? Notes { get; set; }
 }
@@ -4375,6 +4501,20 @@ public class OpeningBalanceBatchItem : ITenantEntity
 
     [Column("line_total", TypeName = "numeric(18, 4)")]
     public decimal LineTotal { get; set; }
+
+    [Column("inventory_batch_id")]
+    public Guid? InventoryBatchId { get; set; }
+    public InventoryBatch? InventoryBatch { get; set; }
+
+    [MaxLength(100)]
+    [Column("batch_number")]
+    public string? BatchNumber { get; set; }
+
+    [Column("production_date")]
+    public DateOnly? ProductionDate { get; set; }
+
+    [Column("expiry_date")]
+    public DateOnly? ExpiryDate { get; set; }
 
     [Column("created_at_utc")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
@@ -4961,4 +5101,191 @@ public class DeliverySyncOutbox : ITenantEntity
 
     [Column("updated_at_utc")]
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+// ============================================================================
+// Batch / Lot & Expiry Date Tracking (FEFO, Alerts, Disposal & Clearance)
+// ============================================================================
+
+public static class InventoryBatchStatuses
+{
+    public const string Active = "Active";
+    public const string NearExpiry = "NearExpiry";
+    public const string Expired = "Expired";
+    public const string Quarantined = "Quarantined";
+    public const string Depleted = "Depleted";
+    public const string WrittenOff = "WrittenOff";
+}
+
+public static class ExpiryAlertLevels
+{
+    public const string Safe = "Safe";
+    public const string Warning = "Warning";
+    public const string Critical = "Critical";
+    public const string Expired = "Expired";
+}
+
+public static class BatchAllocationDocumentTypes
+{
+    public const string PosSale = "POS_SALE";
+    public const string SalesInvoice = "SALES_INVOICE";
+    public const string DispatchOrder = "DISPATCH_ORDER";
+    public const string StockTransfer = "STOCK_TRANSFER";
+}
+
+public static class BatchAllocationStatuses
+{
+    public const string Reserved = "RESERVED";
+    public const string Allocated = "ALLOCATED";
+    public const string Released = "RELEASED";
+    public const string Returned = "RETURNED";
+}
+
+[Table("inventory_batches")]
+public class InventoryBatch : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Required]
+    [MaxLength(100)]
+    [Column("batch_number")]
+    public string BatchNumber { get; set; } = string.Empty;
+
+    [MaxLength(120)]
+    [Column("barcode")]
+    public string? Barcode { get; set; }
+
+    [Column("production_date")]
+    public DateOnly? ProductionDate { get; set; }
+
+    [Column("expiry_date")]
+    public DateOnly ExpiryDate { get; set; }
+
+    [Column("initial_quantity", TypeName = "numeric(18, 4)")]
+    public decimal InitialQuantity { get; set; }
+
+    [Column("remaining_quantity", TypeName = "numeric(18, 4)")]
+    public decimal RemainingQuantity { get; set; }
+
+    [Column("reserved_quantity", TypeName = "numeric(18, 4)")]
+    public decimal ReservedQuantity { get; set; } = 0m;
+
+    [NotMapped]
+    public decimal AvailableQuantity => Math.Max(0m, RemainingQuantity - ReservedQuantity);
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; } = 0m;
+
+    [Required]
+    [MaxLength(32)]
+    [Column("status")]
+    public string Status { get; set; } = InventoryBatchStatuses.Active;
+
+    [Required]
+    [MaxLength(24)]
+    [Column("alert_level")]
+    public string AlertLevel { get; set; } = ExpiryAlertLevels.Safe;
+
+    [Column("clearance_discount_percent", TypeName = "numeric(5, 2)")]
+    public decimal? ClearanceDiscountPercent { get; set; }
+
+    [MaxLength(100)]
+    [Column("clearance_bundle_tag")]
+    public string? ClearanceBundleTag { get; set; }
+
+    [MaxLength(50)]
+    [Column("source_type")]
+    public string? SourceType { get; set; }
+
+    [Column("source_id")]
+    public Guid? SourceId { get; set; }
+
+    [Column("supplier_id")]
+    public Guid? SupplierId { get; set; }
+    public Supplier? Supplier { get; set; }
+
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Column("last_scanned_at")]
+    public DateTime? LastScannedAt { get; set; }
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("inventory_batch_allocations")]
+public class InventoryBatchAllocation : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("batch_id")]
+    public Guid BatchId { get; set; }
+    public InventoryBatch? Batch { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("document_type")]
+    public string DocumentType { get; set; } = BatchAllocationDocumentTypes.PosSale;
+
+    [Column("document_id")]
+    public Guid DocumentId { get; set; }
+
+    [Column("document_line_id")]
+    public Guid? DocumentLineId { get; set; }
+
+    [Column("quantity", TypeName = "numeric(18, 4)")]
+    public decimal Quantity { get; set; }
+
+    [Column("reserved_quantity", TypeName = "numeric(18, 4)")]
+    public decimal ReservedQuantity { get; set; } = 0m;
+
+    [Column("returned_quantity", TypeName = "numeric(18, 4)")]
+    public decimal ReturnedQuantity { get; set; } = 0m;
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; } = 0m;
+
+    [Required]
+    [MaxLength(32)]
+    [Column("status")]
+    public string Status { get; set; } = BatchAllocationStatuses.Allocated;
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

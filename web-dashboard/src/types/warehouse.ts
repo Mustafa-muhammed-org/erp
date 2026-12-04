@@ -48,6 +48,10 @@ export interface Product {
   isBundle?: boolean;
   requiresSerialNumber?: boolean;
   warrantyMonths?: number;
+  hasExpiryDate?: boolean;
+  defaultShelfLifeDays?: number | null;
+  expiryAlertDaysWarning?: number | null;
+  expiryAlertDaysCritical?: number | null;
   quantityTiers?: ProductQuantityTierRule[];
 }
 
@@ -160,12 +164,16 @@ export interface SalesInvoice {
   treasuryAccountId?: string;
   treasuryAccountName?: string;
   dispenseMode?: 'IN_STORE' | 'WAREHOUSE_DISPATCH';
-  fulfillmentStatus?: 'FULFILLED' | 'PENDING_DISPATCH';
+  fulfillmentStatus?: 'FULFILLED' | 'PENDING_DISPATCH' | 'PREPARED' | 'CANCELLED';
+  invoiceStatus?: string;
+  dispatchStatus?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
   returnStatus?: 'NONE' | 'PARTIAL_RETURN' | 'FULL_RETURN';
   returnedAmount?: number;
   dispatchOrderId?: string;
   receiptDispenseNotice?: string;
-  status: 'paid' | 'pending' | 'credit' | 'refunded';
+  status: 'paid' | 'pending' | 'credit' | 'refunded' | 'cancelled';
   date: string;
   createdAt?: string;
   dueDate?: string;
@@ -278,6 +286,14 @@ export interface WarehouseDispatchOrderItem {
   unitPrice: number;
   totalPrice: number;
   shelfLocation?: string;
+  batchAllocations?: Array<{
+    batchId: string;
+    batchNumber: string;
+    expiryDate: string;
+    quantity: number;
+    daysRemaining: number;
+    alertLevel?: string;
+  }>;
 }
 
 export interface WarehouseDispatchOrder {
@@ -289,12 +305,26 @@ export interface WarehouseDispatchOrder {
   customerName: string;
   cashierName: string;
   items: WarehouseDispatchOrderItem[];
+  previousItems?: WarehouseDispatchOrderItem[];
+  revisionNumber?: number;
+  lastEditedAt?: string;
   totalQuantity: number;
-  status: 'PENDING' | 'FULFILLED' | 'CANCELLED';
+  status: 'PENDING' | 'PREPARED' | 'FULFILLED' | 'CANCELLED';
   notes?: string;
   createdAt: string;
+  preparedAt?: string;
+  preparedBy?: string;
   fulfilledAt?: string;
   fulfilledBy?: string;
+  handedOverAt?: string;
+  handedOverBy?: string;
+  handoverDriverId?: string;
+  handoverDriverName?: string;
+  handoverReference?: string;
+  handoverNotes?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
 }
 
 export type InstallmentStatus = 'ACTIVE' | 'COMPLETED' | 'DEFAULTED' | 'CANCELLED';

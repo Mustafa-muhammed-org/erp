@@ -197,6 +197,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
     private readonly IBranchContextService _branchContext;
     private readonly IAuditLogService _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IInventoryBatchService _batchService;
     private readonly ILogger<OpeningBalanceService> _logger;
 
     public OpeningBalanceService(
@@ -204,6 +205,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
         IAuditLogService auditLogService,
+        IInventoryBatchService batchService,
         ILogger<OpeningBalanceService> logger,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
@@ -211,6 +213,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
         _auditLogService = auditLogService;
+        _batchService = batchService;
         _logger = logger;
         _realtimePublisher = realtimePublisher;
     }
@@ -1087,7 +1090,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 totalUnits += lineReq.Quantity;
                 totalValuation = Math.Round(totalValuation + lineTotal, 4, MidpointRounding.AwayFromZero);
 
-                batch.Items.Add(new OpeningBalanceBatchItem
+                var batchItem = new OpeningBalanceBatchItem
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
@@ -1105,8 +1108,89 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                     ResultingWeightedCost = resultingWeightedCost,
                     SellingPrice = sellingPrice,
                     LineTotal = lineTotal,
+                    BatchNumber = NullIfEmpty(lineReq.BatchNumber),
+                    ProductionDate = lineReq.ProductionDate,
+                    ExpiryDate = lineReq.ExpiryDate,
                     CreatedAtUtc = nowUtc
-                });
+                };
+
+                if (product.HasExpiryDate)
+                {
+                    var splits = lineReq.BatchSplits;
+                    if ((splits == null || splits.Count == 0) && lineReq.ExpiryDate.HasValue)
+                    {
+                        splits = new List<BatchSplitInputDto>
+                        {
+                            new BatchSplitInputDto
+                            {
+                                BatchNumber = lineReq.BatchNumber,
+                                ProductionDate = lineReq.ProductionDate,
+                                ExpiryDate = lineReq.ExpiryDate,
+                                Quantity = lineReq.Quantity,
+                                AllowExpiredQuarantineOverride = lineReq.AllowExpiredQuarantineOverride
+                            }
+                        };
+                    }
+
+                    try
+                    {
+                        var receivedBatches = await _batchService.ReceiveBatchesInTransactionAsync(
+                            tenantId,
+                            warehouse.OwnerBranchId ?? warehouse.BranchId,
+                            warehouse.Id,
+                            product,
+                            lineReq.Quantity,
+                            unitCost,
+                            splits,
+                            "OPENING_BALANCE",
+                            batch.Id,
+                            null,
+                            batch.CreatedByName,
+                            true,
+                            ct);
+
+                        if (receivedBatches.Count > 0)
+                        {
+                            var primary = receivedBatches[0].Batch;
+                            batchItem.InventoryBatchId = primary.Id;
+                            batchItem.BatchNumber = primary.BatchNumber;
+                            batchItem.ProductionDate = primary.ProductionDate;
+                            batchItem.ExpiryDate = primary.ExpiryDate;
+                        }
+
+                        foreach (var (invBatch, batchQty) in receivedBatches)
+                        {
+                            stockMovement.Items.Add(new StockMovementItem
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantId,
+                                MovementId = stockMovement.Id,
+                                ProductId = product.Id,
+                                BatchId = invBatch.Id,
+                                Quantity = (int)Math.Round(batchQty, MidpointRounding.AwayFromZero),
+                                UnitCost = unitCost
+                            });
+                        }
+                    }
+                    catch (BatchOperationException ex)
+                    {
+                        throw new OpeningBalanceDomainException(ex.ErrorCode, ex.StatusCode, ex.Metadata);
+                    }
+                }
+                else
+                {
+                    stockMovement.Items.Add(new StockMovementItem
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        MovementId = stockMovement.Id,
+                        ProductId = product.Id,
+                        Quantity = lineReq.Quantity,
+                        UnitCost = unitCost
+                    });
+                }
+
+                batch.Items.Add(batchItem);
 
                 _context.FifoCostBatches.Add(new FifoCostBatch
                 {
@@ -1122,16 +1206,6 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                     UnitCost = unitCost,
                     IsExhausted = false,
                     CreatedAt = nowUtc
-                });
-
-                stockMovement.Items.Add(new StockMovementItem
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    MovementId = stockMovement.Id,
-                    ProductId = product.Id,
-                    Quantity = lineReq.Quantity,
-                    UnitCost = unitCost
                 });
 
                 _context.InventoryTransactions.Add(new InventoryTransaction
@@ -1246,7 +1320,11 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 SellingPrice: Math.Round(i.SellingPrice, 4, MidpointRounding.AwayFromZero),
                 LineTotal: Math.Round(i.LineTotal, 4, MidpointRounding.AwayFromZero),
                 ShelfId: i.ShelfId,
-                ShelfCode: i.ShelfCode)).ToList());
+                ShelfCode: i.ShelfCode,
+                InventoryBatchId: i.InventoryBatchId,
+                BatchNumber: i.BatchNumber,
+                ProductionDate: i.ProductionDate,
+                ExpiryDate: i.ExpiryDate)).ToList());
     }
 
     private static string? NullIfEmpty(string? value)

@@ -25,6 +25,9 @@ export type PermissionKey =
   | 'inventory.categories.manage'
   | 'inventory.receiving.manage'
   | 'inventory.opening_balance.manage'
+  | 'inventory.batches.view'
+  | 'inventory.batches.manage'
+  | 'pos.expired_sale.override'
   | 'warehouses.manage'
   | 'transfers.manage'
   | 'stock_counts.manage'
@@ -77,6 +80,11 @@ export interface CompanyFeatures {
   enableCreditLimits: boolean;
   enableBarcodeScales: boolean;
   enableExpiryDates: boolean;
+  expiryAlertDaysWarning?: number;
+  expiryAlertDaysCritical?: number;
+  posCriticalExpiryWarningDays?: number;
+  allowExpiredSaleOverride?: boolean;
+  autoQuarantineExpiredBatches?: boolean;
   enableQuotations?: boolean;
   enablePriceLists?: boolean;
   enablePurchaseReturns?: boolean;

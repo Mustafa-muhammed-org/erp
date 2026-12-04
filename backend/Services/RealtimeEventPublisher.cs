@@ -9,12 +9,23 @@ public static class RealtimeEventTypes
     public const string InvoiceOrTreasuryUpdated = "INVOICE_OR_TREASURY_UPDATED";
     public const string LoyaltyUpdated = "LOYALTY_UPDATED";
     public const string EntitlementsUpdated = "ENTITLEMENTS_UPDATED";
+    public const string PrepOrderCreated = "PREP_ORDER_CREATED";
+    public const string PrepOrderUpdated = "PREP_ORDER_UPDATED";
+    public const string PrepOrderCancelled = "PREP_ORDER_CANCELLED";
+    public const string PrepOrderPrepared = "PREP_ORDER_PREPARED";
+    public const string PrepOrderHandedOver = "PREP_ORDER_HANDED_OVER";
+    public const string ReturnArrived = "RETURN_ARRIVED";
+    public const string ExpiryAlertTriggered = "EXPIRY_ALERT_TRIGGERED";
 }
 
 public sealed record RealtimeEventPayload(
     string EventType,
     string? EntityId,
-    DateTimeOffset Timestamp);
+    DateTimeOffset Timestamp,
+    Guid? WarehouseId = null,
+    string? ReferenceNumber = null,
+    int? ItemCount = null,
+    string? Reason = null);
 
 public interface IRealtimeEventPublisher
 {
@@ -22,6 +33,16 @@ public interface IRealtimeEventPublisher
         Guid tenantId,
         string eventType,
         string? entityId = null,
+        CancellationToken ct = default);
+
+    Task PublishWarehouseAlertAsync(
+        Guid tenantId,
+        string eventType,
+        Guid? warehouseId,
+        string? entityId = null,
+        string? referenceNumber = null,
+        int? itemCount = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     Task PublishBranchInventoryUpdatedAsync(
@@ -80,6 +101,41 @@ public sealed class RealtimeEventPublisher : IRealtimeEventPublisher
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "SignalR publish failed for tenant {TenantId} event {EventType}", tenantId, eventType);
+        }
+    }
+
+    public async Task PublishWarehouseAlertAsync(
+        Guid tenantId,
+        string eventType,
+        Guid? warehouseId,
+        string? entityId = null,
+        string? referenceNumber = null,
+        int? itemCount = null,
+        string? reason = null,
+        CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(eventType))
+        {
+            return;
+        }
+
+        var payload = new RealtimeEventPayload(
+            eventType,
+            entityId,
+            DateTimeOffset.UtcNow,
+            warehouseId,
+            referenceNumber,
+            itemCount,
+            reason);
+        try
+        {
+            await _ziloxHub.Clients
+                .Group(ZiloXHub.TenantGroup(tenantId))
+                .SendAsync(ZiloXHub.ClientEventMethod, payload, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "SignalR warehouse alert failed for tenant {TenantId} event {EventType}", tenantId, eventType);
         }
     }
 

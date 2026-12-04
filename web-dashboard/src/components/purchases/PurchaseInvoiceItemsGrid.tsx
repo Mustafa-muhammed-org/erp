@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Package, Barcode, X } from 'lucide-react';
+import { Plus, Trash2, Package, Barcode, X, CalendarClock, Layers } from 'lucide-react';
 import { Product } from '../../types/warehouse';
 import { PurchaseInvoiceItem } from '../../types/purchases';
+import type { BatchSplitInput } from '../../types/batches';
 import PurchaseItemCombobox from './PurchaseItemCombobox';
 import { getTranslation } from '../../lib/i18n';
+import { ModalBackdropPortal } from '../ui/dialog';
 
 export interface PurchaseInvoiceItemsGridProps {
   lineItems: PurchaseInvoiceItem[];
@@ -45,6 +47,8 @@ export default function PurchaseInvoiceItemsGrid({
 }: PurchaseInvoiceItemsGridProps) {
   const langKey: 'ar' | 'en' = isAr ? 'ar' : 'en';
   const [serialDraftByRow, setSerialDraftByRow] = useState<Record<string, string>>({});
+  const [splitModalRowIdx, setSplitModalRowIdx] = useState<number | null>(null);
+  const [splitDrafts, setSplitDrafts] = useState<BatchSplitInput[]>([]);
   const effectiveSymbol = currencySymbol || '$';
   const activeUomOptions = uomOptions || (isAr ? DEFAULT_UOM_OPTIONS_AR : DEFAULT_UOM_OPTIONS_EN);
   const subtotal = lineItems.reduce((acc, it) => acc + (it.lineTotal || 0), 0);
@@ -120,9 +124,24 @@ export default function PurchaseInvoiceItemsGrid({
                 const isCostHigher = cost > 0 && sell > 0 && cost > sell;
                 const matchedProd = products.find(p => (item.productId && p.id === item.productId) || (item.sku && p.sku === item.sku));
                 const showSerialInput = isSerialModuleEnabled && (Boolean(item.requiresSerialNumber) || Boolean(matchedProd?.requiresSerialNumber) || (item.serialNumbers && item.serialNumbers.length > 0));
+                const showExpiryInput = Boolean(item.hasExpiryDate || matchedProd?.hasExpiryDate || item.expiryDate || (item.batchSplits && item.batchSplits.length > 0));
                 const rowSerials = item.serialNumbers || [];
                 const rowKey = item.id || `line-${idx}`;
                 const draftVal = serialDraftByRow[rowKey] || '';
+
+                const openSplitModalForRow = () => {
+                  const existing = item.batchSplits && item.batchSplits.length > 0
+                    ? item.batchSplits
+                    : [{
+                        batchNumber: item.batchNumber || '',
+                        productionDate: item.productionDate || null,
+                        expiryDate: item.expiryDate || '',
+                        quantity: Number(item.quantity) || 1,
+                        allowExpiredQuarantineOverride: Boolean(item.allowExpiredQuarantineOverride),
+                      }];
+                  setSplitDrafts(existing.map(s => ({ ...s })));
+                  setSplitModalRowIdx(idx);
+                };
 
                 const appendSerialsToRow = (rawText: string) => {
                   const tokens = rawText
@@ -263,6 +282,131 @@ export default function PurchaseInvoiceItemsGrid({
                     </div>
                   </div>
 
+                  {/* Inline Batch & Expiry Date Strip for Expiry-Tracked Products */}
+                  {showExpiryInput && (
+                    <div className="mx-3.5 mb-2.5 px-3 py-2 rounded-lg bg-amber-500/5 border border-amber-500/20 flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                          <CalendarClock className="w-3.5 h-3.5" />
+                          <span>{getTranslation(langKey, 'inventory.expiry.trackExpiryToggle')}</span>
+                          {item.batchSplits && item.batchSplits.length > 1 && (
+                            <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 text-[10px]">
+                              {item.batchSplits.length} {getTranslation(langKey, 'inventory.expiry.splitBatchBtn')}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={openSplitModalForRow}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-muted text-foreground text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Layers className="w-3 h-3 text-primary" />
+                          <span>{getTranslation(langKey, 'inventory.expiry.splitBatchBtn')}</span>
+                        </button>
+                      </div>
+
+                      {(!item.batchSplits || item.batchSplits.length <= 1) ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                              {getTranslation(langKey, 'inventory.expiry.expiryDateLabel')} *
+                            </label>
+                            <input
+                              type="date"
+                              dir="ltr"
+                              required
+                              value={item.expiryDate || item.batchSplits?.[0]?.expiryDate || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                onUpdateLineItem(idx, {
+                                  expiryDate: val,
+                                  batchSplits: val
+                                    ? [{
+                                        batchNumber: item.batchNumber || undefined,
+                                        productionDate: item.productionDate || null,
+                                        expiryDate: val,
+                                        quantity: Number(item.quantity) || 1,
+                                        allowExpiredQuarantineOverride: Boolean(item.allowExpiredQuarantineOverride),
+                                      }]
+                                    : undefined,
+                                });
+                              }}
+                              className="h-8 w-full px-2 rounded-md border border-border bg-background text-foreground text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                              {getTranslation(langKey, 'inventory.expiry.batchNumberLabel')}
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              placeholder="LOT-..."
+                              value={item.batchNumber || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                onUpdateLineItem(idx, {
+                                  batchNumber: val,
+                                  batchSplits: item.expiryDate
+                                    ? [{
+                                        batchNumber: val || undefined,
+                                        productionDate: item.productionDate || null,
+                                        expiryDate: item.expiryDate,
+                                        quantity: Number(item.quantity) || 1,
+                                        allowExpiredQuarantineOverride: Boolean(item.allowExpiredQuarantineOverride),
+                                      }]
+                                    : item.batchSplits,
+                                });
+                              }}
+                              className="h-8 w-full px-2 rounded-md border border-border bg-background text-foreground text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                              {getTranslation(langKey, 'inventory.expiry.productionDateLabel')}
+                            </label>
+                            <input
+                              type="date"
+                              dir="ltr"
+                              value={item.productionDate || ''}
+                              onChange={(e) => {
+                                const val = e.target.value || null;
+                                onUpdateLineItem(idx, {
+                                  productionDate: val,
+                                  batchSplits: item.expiryDate
+                                    ? [{
+                                        batchNumber: item.batchNumber || undefined,
+                                        productionDate: val,
+                                        expiryDate: item.expiryDate,
+                                        quantity: Number(item.quantity) || 1,
+                                        allowExpiredQuarantineOverride: Boolean(item.allowExpiredQuarantineOverride),
+                                      }]
+                                    : item.batchSplits,
+                                });
+                              }}
+                              className="h-8 w-full px-2 rounded-md border border-border bg-background text-foreground text-xs"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5" dir="ltr">
+                          {item.batchSplits.map((sp, spIdx) => (
+                            <span
+                              key={spIdx}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-card border border-border text-[11px] font-semibold"
+                            >
+                              <span>{sp.batchNumber || `LOT #${spIdx + 1}`}</span>
+                              <span className="text-muted-foreground">•</span>
+                              <span className="text-rose-600 dark:text-rose-400">EXP {sp.expiryDate}</span>
+                              <span className="text-muted-foreground">×</span>
+                              <span className="text-primary font-bold">{sp.quantity}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Inline Serial / IMEI Scanner Bar for Serialized Products */}
                   {showSerialInput && (
                     <div className="mx-3.5 mb-2.5 px-3 py-2 rounded-lg bg-muted/40 border border-border/70 flex flex-col gap-2">
@@ -362,6 +506,170 @@ export default function PurchaseInvoiceItemsGrid({
           </div>
         </div>
       </div>
+
+      {/* Multi-Batch Split Modal */}
+      {splitModalRowIdx !== null && lineItems[splitModalRowIdx] && (
+        <ModalBackdropPortal onClose={() => setSplitModalRowIdx(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl border border-border bg-card p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">
+                  {getTranslation(langKey, 'inventory.expiry.splitModalTitle')}
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5" dir="auto">
+                  {lineItems[splitModalRowIdx].nameAr || lineItems[splitModalRowIdx].sku} •{' '}
+                  {getTranslation(langKey, 'inventory.expiry.splitRemaining')}:{' '}
+                  <strong dir="ltr">
+                    {(Number(lineItems[splitModalRowIdx].quantity) || 0) -
+                      splitDrafts.reduce((acc, s) => acc + (Number(s.quantity) || 0), 0)}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSplitModalRowIdx(null)}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-[300px] overflow-y-auto">
+              {splitDrafts.map((sp, spIdx) => (
+                <div key={spIdx} className="grid grid-cols-12 gap-2 items-end rounded-xl border border-border bg-muted/30 p-2.5">
+                  <div className="col-span-3">
+                    <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                      {getTranslation(langKey, 'inventory.expiry.batchNumberLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="LOT-..."
+                      value={sp.batchNumber || ''}
+                      onChange={(e) => {
+                        const next = [...splitDrafts];
+                        next[spIdx] = { ...next[spIdx], batchNumber: e.target.value };
+                        setSplitDrafts(next);
+                      }}
+                      className="h-8 w-full px-2 rounded-md border border-border bg-background text-xs"
+                    />
+                  </div>
+                  <div className="col-span-3">
+                    <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                      {getTranslation(langKey, 'inventory.expiry.productionDateLabel')}
+                    </label>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={sp.productionDate || ''}
+                      onChange={(e) => {
+                        const next = [...splitDrafts];
+                        next[spIdx] = { ...next[spIdx], productionDate: e.target.value || null };
+                        setSplitDrafts(next);
+                      }}
+                      className="h-8 w-full px-2 rounded-md border border-border bg-background text-xs"
+                    />
+                  </div>
+                  <div className="col-span-3">
+                    <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                      {getTranslation(langKey, 'inventory.expiry.expiryDateLabel')} *
+                    </label>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={sp.expiryDate || ''}
+                      onChange={(e) => {
+                        const next = [...splitDrafts];
+                        next[spIdx] = { ...next[spIdx], expiryDate: e.target.value };
+                        setSplitDrafts(next);
+                      }}
+                      className="h-8 w-full px-2 rounded-md border border-border bg-background text-xs"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-[10px] font-semibold text-muted-foreground mb-0.5">
+                      {getTranslation(langKey, 'inventory.fields.quantity')}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      dir="ltr"
+                      value={sp.quantity}
+                      onChange={(e) => {
+                        const next = [...splitDrafts];
+                        next[spIdx] = { ...next[spIdx], quantity: Math.max(1, Number(e.target.value) || 1) };
+                        setSplitDrafts(next);
+                      }}
+                      className="h-8 w-full px-2 rounded-md border border-border bg-background text-xs font-bold"
+                    />
+                  </div>
+                  <div className="col-span-1 flex justify-end">
+                    {splitDrafts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setSplitDrafts(splitDrafts.filter((_, i) => i !== spIdx))}
+                        className="h-8 w-8 rounded-md text-destructive hover:bg-destructive/10 flex items-center justify-center"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSplitDrafts([
+                    ...splitDrafts,
+                    { batchNumber: '', productionDate: null, expiryDate: '', quantity: 1 },
+                  ])
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5 text-primary" />
+                {getTranslation(langKey, 'inventory.expiry.addBatchSplit')}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSplitModalRowIdx(null)}
+                  className="px-3 py-1.5 rounded-lg border border-border text-xs font-semibold cursor-pointer"
+                >
+                  {getTranslation(langKey, 'inventory.expiry.cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const valid = splitDrafts.filter((s) => s.expiryDate && Number(s.quantity) > 0);
+                    if (valid.length === 0) return;
+                    const totalQty = valid.reduce((acc, s) => acc + Number(s.quantity), 0);
+                    const unitCost = Number(lineItems[splitModalRowIdx].unitCost) || 0;
+                    onUpdateLineItem(splitModalRowIdx, {
+                      quantity: totalQty,
+                      lineTotal: totalQty * unitCost,
+                      expiryDate: valid[0].expiryDate,
+                      batchNumber: valid[0].batchNumber || undefined,
+                      productionDate: valid[0].productionDate || null,
+                      batchSplits: valid,
+                    });
+                    setSplitModalRowIdx(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold cursor-pointer"
+                >
+                  {getTranslation(langKey, 'inventory.expiry.confirm')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </ModalBackdropPortal>
+      )}
     </div>
   );
 }
