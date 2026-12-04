@@ -414,6 +414,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       if (m === 'CARD' || m === 'CREDIT_CARD') return 'methodCard';
       if (m === 'ZAIN_CASH') return 'methodZainCash';
       if (m === 'QI_CARD') return 'methodQiCard';
+      if (m === 'BANK_TRANSFER') return 'methodBankTransfer';
       if (m === 'INSTALLMENT') return 'methodInstallment';
       return 'methodCash';
     };
@@ -423,6 +424,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       if (m === 'CARD' || m === 'CREDIT_CARD') return 'card';
       if (m === 'ZAIN_CASH') return 'zain_cash';
       if (m === 'QI_CARD') return 'qi_card';
+      if (m === 'BANK_TRANSFER') return 'bank_transfer';
       if (m === 'INSTALLMENT') return 'installment';
       return 'cash';
     };

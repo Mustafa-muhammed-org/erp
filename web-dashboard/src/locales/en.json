@@ -810,7 +810,8 @@
       "expensesCountLabel": "Expenses",
       "summaryBarLabel": "Shift Movements Audit Summary",
       "openingFloatRow": "Opening Float",
-      "cashImpactNet": "Net Expected Cash"
+      "cashImpactNet": "Net Expected Cash",
+      "methodBankTransfer": "Bank transfer"
     },
     "rma": {
       "breadcrumb": "Sales / Returns Management & Warranty (RMA)",
@@ -962,7 +963,10 @@
       "independentBadge": "Bound to Active Shift",
       "selectTreasuryPlaceholder": "Select safe or bank account...",
       "errNoActiveShift": "No active shift is open! Please open a cashier shift first to checkout.",
-      "drawerTransferredToast": "Net shift drawer cash ({amount}) transferred to Main Safe!"
+      "drawerTransferredToast": "Net shift drawer cash ({amount}) transferred to Main Safe!",
+      "methodZainCash": "Zain Cash",
+      "methodQiCard": "Qi Card",
+      "branchAccountHint": "The amount is recorded in the account linked to this payment method in the branch settings (Branches → Payment accounts)."
     },
     "financeView": {
       "title": "Treasury & Finance",
@@ -2931,7 +2935,23 @@
     "addRealWarehouseModalTitle": "Add Standalone Real Warehouse",
     "realWarehouseNameLabel": "Real Warehouse Name",
     "realWarehouseNamePlaceholder": "e.g. Central Hub — Karkh",
-    "realWarehouseCodeLabel": "Warehouse Code (Optional)"
+    "realWarehouseCodeLabel": "Warehouse Code (Optional)",
+    "paymentAccountsBtn": "Payment accounts",
+    "paymentAccountsTitle": "Payment receiving accounts",
+    "paymentAccountsSubtitle": "Each payment method is recorded only in the account linked to it here. A method with no account is rejected at sale time in this branch.",
+    "paymentAccountsCashLabel": "Cash",
+    "paymentAccountsCashHint": "Set in Edit branch → Default cash box.",
+    "paymentAccountsCardLabel": "Bank card",
+    "paymentAccountsBankTransferLabel": "Bank transfer",
+    "paymentAccountsZainCashLabel": "Zain Cash",
+    "paymentAccountsQiCardLabel": "Qi Card",
+    "paymentAccountsNoneOption": "Not linked (method is rejected)",
+    "paymentAccountsNoEligible": "No suitable account. Create one in Treasury first.",
+    "paymentAccountsNotConfiguredBadge": "Not linked",
+    "paymentAccountsConfiguredCount": "{count} of {total} linked",
+    "paymentAccountsSavedToast": "Branch payment accounts saved",
+    "paymentAccountsSaveBtn": "Save",
+    "paymentAccountsCancelBtn": "Cancel"
   },
   "stockTransfers": {
     "pageTitle": "Inter-Branch Stock Transfers",

@@ -1479,6 +1479,8 @@ export default function PosTerminalView({
         } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
           setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
         }
+        const domainKey = data.errorCode && data.domain ? `errors.ERR.${data.domain}.${data.errorCode}` : '';
+        const domainTranslated = domainKey ? getTranslation(lang, domainKey, '') : '';
         const directErr = data.errorCode ? getTranslation(lang, `errors.${data.errorCode}`, '') : '';
         const branchKey = data.errorCode ? `errors.ERR.BRANCH.${data.errorCode}` : '';
         const branchTranslated = branchKey ? getTranslation(lang, branchKey, '') : '';
@@ -1488,6 +1490,7 @@ export default function PosTerminalView({
           ? Object.entries(data.errors).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`).join(' | ')
           : '';
         const errMsg =
+          (domainTranslated && domainTranslated !== domainKey ? domainTranslated : '') ||
           (directErr && directErr !== `errors.${data.errorCode}` ? directErr : '') ||
           (branchTranslated && branchTranslated !== branchKey ? branchTranslated : '') ||
           (posTranslated && posTranslated !== posKey ? posTranslated : '') ||

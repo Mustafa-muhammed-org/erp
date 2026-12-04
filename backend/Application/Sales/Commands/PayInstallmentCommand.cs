@@ -14,6 +14,7 @@ public sealed record PayInstallmentCommand(
     Guid ScheduleItemId,
     decimal PaidAmount,
     Guid? CashierShiftId,
+    Guid BranchId,
     string PaymentMethod = "CASH",
     string? Notes = null
 ) : Inventory.Commands.IRequest<Result<InstallmentScheduleItem>>;
@@ -22,17 +23,20 @@ public sealed class PayInstallmentCommandHandler
     : Inventory.Commands.IRequestHandler<PayInstallmentCommand, Result<InstallmentScheduleItem>>
 {
     private readonly AppDbContext _context;
+    private readonly IPaymentAccountResolver _paymentAccountResolver;
     private readonly ILoyaltyService? _loyaltyService;
     private readonly IAuditLogService? _auditLogService;
     private readonly ITenantSequenceGenerator? _sequenceGenerator;
 
     public PayInstallmentCommandHandler(
         AppDbContext context,
+        IPaymentAccountResolver paymentAccountResolver,
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
         ITenantSequenceGenerator? sequenceGenerator = null)
     {
         _context = context;
+        _paymentAccountResolver = paymentAccountResolver;
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
         _sequenceGenerator = sequenceGenerator;
@@ -46,6 +50,29 @@ public sealed class PayInstallmentCommandHandler
             {
                 new ErrorDetail("PaidAmount", "مبلغ السداد يجب أن يكون أكبر من الصفر")
             });
+        }
+
+        // The method and the account of the collecting branch are checked before anything is written.
+        // Only methods whose money lands in a treasury account can pay an installment.
+        var tenantId = _context.CurrentTenantId;
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return Result<InstallmentScheduleItem>.Failure("ERR_TENANT_REQUIRED", "AUTH");
+        }
+
+        string methodNorm;
+        try
+        {
+            methodNorm = await _paymentAccountResolver.NormalizeAndAuthorizeAsync(cmd.PaymentMethod, tenantId.Value, allowCod: false, ct);
+            if (!SalePaymentMethods.TreasuryMethods.Contains(methodNorm))
+            {
+                return Result<InstallmentScheduleItem>.Failure("ERR_PAYMENT_METHOD_NOT_SUPPORTED", "PAYMENT");
+            }
+            await _paymentAccountResolver.EnsureConfiguredAsync(tenantId.Value, cmd.BranchId, methodNorm, ct);
+        }
+        catch (PaymentAccountException ex)
+        {
+            return Result<InstallmentScheduleItem>.Failure(ex.ErrorCode, "PAYMENT");
         }
 
         using var transaction = await _context.Database.BeginTransactionAsync(ct);
@@ -154,48 +181,27 @@ public sealed class PayInstallmentCommandHandler
                 }
             }
 
-            // Register Cash/Card/Wallet Flow into Active Treasury Account with FOR UPDATE lock + TreasuryTransaction
-            var methodNorm = (cmd.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-            if (methodNorm is "CASH" or "CARD" or "CREDIT_CARD" or "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET")
+            // The money enters the account configured for this method in the collecting branch, locked FOR UPDATE.
+            var activeCashBox = await _paymentAccountResolver.ResolveAndLockAsync(tenantId.Value, cmd.BranchId, methodNorm, ct);
+            activeCashBox.CurrentBalance = Math.Round(activeCashBox.CurrentBalance + cmd.PaidAmount, 4, MidpointRounding.AwayFromZero);
+            activeCashBox.UpdatedAt = DateTime.UtcNow;
+
+            _context.TreasuryTransactions.Add(new TreasuryTransaction
             {
-                var preferredType = methodNorm == "CASH" ? "Cashbox" : (methodNorm is "CARD" or "CREDIT_CARD" ? "BankAccount" : "DigitalWallet");
-                var boxId = await _context.CashBoxes
-                    .Where(cb => cb.IsActive)
-                    .OrderByDescending(cb => cb.AccountType == preferredType)
-                    .ThenByDescending(cb => cb.IsDefaultPos)
-                    .ThenBy(cb => cb.Code)
-                    .Select(cb => (Guid?)cb.Id)
-                    .FirstOrDefaultAsync(ct);
-
-                if (boxId.HasValue)
-                {
-                    var activeCashBox = await _context.CashBoxes
-                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {boxId.Value} FOR UPDATE")
-                        .FirstOrDefaultAsync(ct);
-
-                    if (activeCashBox != null)
-                    {
-                        activeCashBox.CurrentBalance = Math.Round(activeCashBox.CurrentBalance + cmd.PaidAmount, 4, MidpointRounding.AwayFromZero);
-                        activeCashBox.UpdatedAt = DateTime.UtcNow;
-
-                        _context.TreasuryTransactions.Add(new TreasuryTransaction
-                        {
-                            TenantId = item.Contract?.TenantId ?? _context.CurrentTenantId,
-                            CashBoxId = activeCashBox.Id,
-                            CustomerId = lockedCustomer?.Id,
-                            TransactionType = "RECEIPT",
-                            Amount = cmd.PaidAmount,
-                            BalanceAfter = activeCashBox.CurrentBalance,
-                            ReferenceNumber = item.ReceiptVoucherNumber,
-                            PartyName = lockedCustomer?.Name ?? item.Contract?.CustomerName,
-                            VoucherDate = DateTimeOffset.UtcNow,
-                            Notes = $"تسديد قسط ({methodNorm}) — {item.ReceiptVoucherNumber}",
-                            CreatedBy = "InstallmentPayment",
-                            CreatedAt = DateTimeOffset.UtcNow
-                        });
-                    }
-                }
-            }
+                TenantId = item.Contract?.TenantId ?? tenantId,
+                BranchId = cmd.BranchId,
+                CashBoxId = activeCashBox.Id,
+                CustomerId = lockedCustomer?.Id,
+                TransactionType = "RECEIPT",
+                Amount = cmd.PaidAmount,
+                BalanceAfter = activeCashBox.CurrentBalance,
+                ReferenceNumber = item.ReceiptVoucherNumber,
+                PartyName = lockedCustomer?.Name ?? item.Contract?.CustomerName,
+                VoucherDate = DateTimeOffset.UtcNow,
+                Notes = $"تسديد قسط ({methodNorm}) — {item.ReceiptVoucherNumber}",
+                CreatedBy = "InstallmentPayment",
+                CreatedAt = DateTimeOffset.UtcNow
+            });
 
             _auditLogService?.QueueLog(
                 action: "INSTALLMENT_PAYMENT",
@@ -221,6 +227,11 @@ public sealed class PayInstallmentCommandHandler
             await transaction.CommitAsync(ct);
 
             return Result<InstallmentScheduleItem>.Success(item);
+        }
+        catch (PaymentAccountException ex)
+        {
+            await transaction.RollbackAsync(ct);
+            return Result<InstallmentScheduleItem>.Failure(ex.ErrorCode, "PAYMENT");
         }
         catch (Exception ex)
         {

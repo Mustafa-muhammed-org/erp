@@ -121,7 +121,6 @@ public class CreatePosInvoiceRequest
     public string? ShiftId { get; set; }
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public InvoiceSource Source { get; set; } = InvoiceSource.POS;
-    public Guid? TreasuryAccountId { get; set; }
     public string PaymentMethod { get; set; } = "CASH"; // CASH, CREDIT, INSTALLMENT, CARD
     public decimal InvoiceDiscountAmount { get; set; } = 0.0000m;
     public string? ManagerOverridePin { get; set; }
@@ -141,7 +140,6 @@ public class PosInstallmentPlanRequest
     public DateTime? FirstDueDate { get; set; }
     public string? GuarantorName { get; set; }
     public string? GuarantorPhone { get; set; }
-    public Guid? TreasuryAccountId { get; set; }
 }
 
 public class PosInvoiceItemRequest

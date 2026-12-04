@@ -16,6 +16,7 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly IAuditLogService? _auditLogService;
     private readonly IShiftAutomationService? _shiftAutomationService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IPaymentAccountResolver _paymentAccountResolver;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IBranchContextService? _branchContextService;
     private readonly IDeliveryService? _deliveryService;
@@ -28,6 +29,7 @@ public class DiscountEngineService : IDiscountEngineService
         AppDbContext context,
         ILogger<DiscountEngineService> logger,
         ITenantSequenceGenerator sequenceGenerator,
+        IPaymentAccountResolver paymentAccountResolver,
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
@@ -39,6 +41,7 @@ public class DiscountEngineService : IDiscountEngineService
         _context = context;
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
+        _paymentAccountResolver = paymentAccountResolver;
         _redisDb = redis?.GetDatabase();
         _loyaltyService = loyaltyService;
         _auditLogService = auditLogService;
@@ -364,6 +367,22 @@ public class DiscountEngineService : IDiscountEngineService
         }
 
         bool isPosSource = request.Source == InvoiceSource.POS;
+
+        // Payment method and its treasury account are checked before anything is opened,
+        // locked or written. COD is a delivery collection, not a POS payment.
+        var saleTenantId = warehouse.TenantId
+            ?? throw new PaymentAccountException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+        request.PaymentMethod = await _paymentAccountResolver.NormalizeAndAuthorizeAsync(
+            request.PaymentMethod, saleTenantId, allowCod: !isPosSource);
+        if (SalePaymentMethods.TreasuryMethods.Contains(request.PaymentMethod))
+        {
+            await _paymentAccountResolver.EnsureConfiguredAsync(saleTenantId, resolvedBranchId.Value, request.PaymentMethod);
+        }
+        else if (request.PaymentMethod == SalePaymentMethods.Installment && (request.InstallmentPlan?.DownPayment ?? 0m) > 0m)
+        {
+            await _paymentAccountResolver.EnsureConfiguredAsync(saleTenantId, resolvedBranchId.Value, SalePaymentMethods.Cash);
+        }
+
         if (isPosSource && _shiftAutomationService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
         {
             var shiftRes = await _shiftAutomationService.EnsureActiveShiftForPosCheckoutAsync(
@@ -385,8 +404,8 @@ public class DiscountEngineService : IDiscountEngineService
             throw new ApplicationException("ERR_NO_ACTIVE_SHIFT");
         }
 
-        var methodNormUpper = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-        bool isCreditSale = methodNormUpper is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT";
+        var methodNormUpper = request.PaymentMethod;
+        bool isCreditSale = methodNormUpper is SalePaymentMethods.Credit or SalePaymentMethods.Installment;
 
         bool isWarehouseDispatch = IsWarehouseDispatchRequest(request);
         bool deferStockForDispatchQueue = isWarehouseDispatch;
@@ -597,8 +616,8 @@ public class DiscountEngineService : IDiscountEngineService
                 CashierName = request.CashierName,
                 ShiftId = request.ShiftId.Trim(),
                 Source = isPosSource ? nameof(InvoiceSource.POS) : nameof(InvoiceSource.StandardInvoice),
-                PaymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? "CASH" : request.PaymentMethod.Trim().ToUpperInvariant(),
-                PaymentStatus = isCreditSale || methodNormUpper == "COD" ? "UNPAID" : "PAID",
+                PaymentMethod = request.PaymentMethod,
+                PaymentStatus = isCreditSale || methodNormUpper == SalePaymentMethods.Cod ? "UNPAID" : "PAID",
                 DailyPrepNumber = dailyPrepNumber,
                 PrepNotes = string.IsNullOrWhiteSpace(request.PrepNotes) ? null : request.PrepNotes.Trim(),
                 CreatedBy = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : (string.IsNullOrWhiteSpace(request.CashierId) ? "System" : request.CashierId),
@@ -954,15 +973,16 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.Subtotal = calculatedSubtotal;
             salesInvoice.DiscountAmount = calculatedTotalDiscount + invoiceLevelDiscount + loyaltyResult.LoyaltyDiscountAmount;
             var subtotalAfterDiscount = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount - loyaltyResult.LoyaltyDiscountAmount);
-            var targetTenantId = salesInvoice.TenantId ?? resolvedCustomer.TenantId;
-            var tenantTax = targetTenantId.HasValue
-                ? await _context.Tenants
-                    .AsNoTracking()
-                    .Where(t => t.Id == targetTenantId.Value)
-                    .Select(t => new { t.IsTaxEnabled, t.TaxRate })
-                    .FirstOrDefaultAsync()
-                : null;
-            salesInvoice.TaxAmount = (tenantTax != null && tenantTax.IsTaxEnabled && tenantTax.TaxRate > 0m)
+            // The tax rate belongs to the selling tenant. It is not read through the customer:
+            // the walk-in customer is shared by all tenants (no tenant), and reading through it
+            // dropped the tax on every walk-in sale.
+            var tenantTax = await _context.Tenants
+                .AsNoTracking()
+                .Where(t => t.Id == saleTenantId)
+                .Select(t => new { t.IsTaxEnabled, t.TaxRate })
+                .FirstOrDefaultAsync()
+                ?? throw new PaymentAccountException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+            salesInvoice.TaxAmount = (tenantTax.IsTaxEnabled && tenantTax.TaxRate > 0m)
                 ? Math.Round(subtotalAfterDiscount * (tenantTax.TaxRate / 100m), 2, MidpointRounding.AwayFromZero)
                 : 0m;
             salesInvoice.TotalAmount = subtotalAfterDiscount + salesInvoice.TaxAmount;
@@ -973,7 +993,7 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.Items = invoiceItems;
 
             // 3. Enforce Credit Limit, Debit Receivable Balance, & Route Treasury / Installments atomically
-            await RoutePosPaymentInTransactionAsync(request, salesInvoice, resolvedCustomer);
+            await RoutePosPaymentInTransactionAsync(request, salesInvoice, resolvedCustomer, saleTenantId);
 
             _context.SalesInvoices.Add(salesInvoice);
 
@@ -1889,62 +1909,60 @@ public class DiscountEngineService : IDiscountEngineService
         return Math.Round(totalCost / quantity, 4, MidpointRounding.AwayFromZero);
     }
 
+    private async Task<CashBox> ResolveSaleTreasuryAccountAsync(SalesInvoice salesInvoice, Guid? tenantId, string canonicalMethod)
+    {
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            throw new PaymentAccountException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+        }
+        if (!salesInvoice.BranchId.HasValue || salesInvoice.BranchId.Value == Guid.Empty)
+        {
+            throw new ApplicationException("ERR_BRANCH_REQUIRED");
+        }
+
+        return await _paymentAccountResolver.ResolveAndLockAsync(tenantId.Value, salesInvoice.BranchId.Value, canonicalMethod);
+    }
+
     private async Task RoutePosPaymentInTransactionAsync(
         CreatePosInvoiceRequest request,
         SalesInvoice salesInvoice,
-        Customer customer)
+        Customer customer,
+        Guid saleTenantId)
     {
-        var methodNorm = (request.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-        var tenantId = salesInvoice.TenantId ?? customer.TenantId;
+        var methodNorm = request.PaymentMethod;
+        // The walk-in customer is shared by all tenants (no tenant) and the invoice is stamped
+        // with its tenant only at SaveChanges, so the tenant comes from the sale's warehouse.
+        Guid? tenantId = saleTenantId;
         var actor = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : request.CashierId;
         var finalTotal = Math.Round(salesInvoice.TotalAmount, 4, MidpointRounding.AwayFromZero);
 
-        if (methodNorm == "CASH")
+        if (SalePaymentMethods.TreasuryMethods.Contains(methodNorm))
         {
-            CashBox? cashBox = null;
-            if (request.TreasuryAccountId.HasValue && request.TreasuryAccountId.Value != Guid.Empty)
-            {
-                cashBox = await _context.CashBoxes
-                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {request.TreasuryAccountId.Value} AND is_active = true FOR UPDATE")
-                    .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
-            }
-            if (cashBox == null)
-            {
-                var defaultBoxId = await _context.CashBoxes
-                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => salesInvoice.BranchId.HasValue && cb.BranchId == salesInvoice.BranchId)
-                    .ThenByDescending(cb => cb.IsDefaultPos)
-                    .ThenByDescending(cb => cb.AccountType == "Cashbox")
-                    .ThenBy(cb => cb.Code)
-                    .Select(cb => (Guid?)cb.Id)
-                    .FirstOrDefaultAsync();
-                if (defaultBoxId.HasValue)
-                {
-                    cashBox = await _context.CashBoxes
-                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
-                        .FirstOrDefaultAsync();
-                }
-            }
+            // The account comes only from the branch configuration. No other account is tried:
+            // a missing or unusable account rejects the sale and the transaction rolls back.
+            var account = await ResolveSaleTreasuryAccountAsync(salesInvoice, tenantId, methodNorm);
+            salesInvoice.TreasuryAccountId = account.Id;
 
-            if (cashBox != null && finalTotal > 0m)
+            if (finalTotal > 0m)
             {
-                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-                cashBox.UpdatedAt = DateTime.UtcNow;
-                salesInvoice.TreasuryAccountId = cashBox.Id;
+                account.CurrentBalance = Math.Round(account.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
+                account.UpdatedAt = DateTime.UtcNow;
 
                 _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
                     TenantId = tenantId,
-                    BranchId = salesInvoice.BranchId ?? cashBox.BranchId,
-                    CashBoxId = cashBox.Id,
+                    BranchId = salesInvoice.BranchId ?? account.BranchId,
+                    CashBoxId = account.Id,
                     CustomerId = customer.Id,
                     TransactionType = "RECEIPT",
                     Amount = finalTotal,
-                    BalanceAfter = cashBox.CurrentBalance,
+                    BalanceAfter = account.CurrentBalance,
                     ReferenceNumber = salesInvoice.InvoiceNumber,
                     PartyName = customer.Name,
                     VoucherDate = DateTimeOffset.UtcNow,
-                    Notes = salesInvoice.InvoiceNumber,
+                    Notes = methodNorm == SalePaymentMethods.Cash
+                        ? salesInvoice.InvoiceNumber
+                        : $"{salesInvoice.InvoiceNumber} ({methodNorm})",
                     CreatedBy = actor,
                     CreatedAt = DateTimeOffset.UtcNow
                 });
@@ -1952,62 +1970,7 @@ public class DiscountEngineService : IDiscountEngineService
             return;
         }
 
-        if (methodNorm is "CARD" or "CREDIT_CARD" or "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET" or "DIGITAL_WALLET")
-        {
-            bool isWallet = methodNorm is "ZAIN_CASH" or "QI_CARD" or "ZAINCASH" or "QICARD" or "WALLET" or "DIGITAL_WALLET";
-            CashBox? bankAccount = null;
-            if (request.TreasuryAccountId.HasValue && request.TreasuryAccountId.Value != Guid.Empty)
-            {
-                bankAccount = await _context.CashBoxes
-                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {request.TreasuryAccountId.Value} AND is_active = true FOR UPDATE")
-                    .FirstOrDefaultAsync(cb => !tenantId.HasValue || cb.TenantId == tenantId.Value);
-            }
-            if (bankAccount == null)
-            {
-                var preferredType = isWallet ? "DigitalWallet" : "BankAccount";
-                var defaultBankId = await _context.CashBoxes
-                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => salesInvoice.BranchId.HasValue && cb.BranchId == salesInvoice.BranchId)
-                    .ThenByDescending(cb => cb.AccountType == preferredType)
-                    .ThenByDescending(cb => cb.IsDefaultPos)
-                    .ThenBy(cb => cb.Code)
-                    .Select(cb => (Guid?)cb.Id)
-                    .FirstOrDefaultAsync();
-                if (defaultBankId.HasValue)
-                {
-                    bankAccount = await _context.CashBoxes
-                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBankId.Value} FOR UPDATE")
-                        .FirstOrDefaultAsync();
-                }
-            }
-
-            if (bankAccount != null && finalTotal > 0m)
-            {
-                bankAccount.CurrentBalance = Math.Round(bankAccount.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-                bankAccount.UpdatedAt = DateTime.UtcNow;
-                salesInvoice.TreasuryAccountId = bankAccount.Id;
-
-                _context.TreasuryTransactions.Add(new TreasuryTransaction
-                {
-                    TenantId = tenantId,
-                    BranchId = salesInvoice.BranchId ?? bankAccount.BranchId,
-                    CashBoxId = bankAccount.Id,
-                    CustomerId = customer.Id,
-                    TransactionType = "RECEIPT",
-                    Amount = finalTotal,
-                    BalanceAfter = bankAccount.CurrentBalance,
-                    ReferenceNumber = salesInvoice.InvoiceNumber,
-                    PartyName = customer.Name,
-                    VoucherDate = DateTimeOffset.UtcNow,
-                    Notes = $"{salesInvoice.InvoiceNumber} ({methodNorm})",
-                    CreatedBy = actor,
-                    CreatedAt = DateTimeOffset.UtcNow
-                });
-            }
-            return;
-        }
-
-        if (methodNorm is "CREDIT" or "CUSTOMER_ACCOUNT_DEBIT")
+        if (methodNorm == SalePaymentMethods.Credit)
         {
             if (customer.IsDefaultCashCustomer)
             {
@@ -2042,7 +2005,7 @@ public class DiscountEngineService : IDiscountEngineService
             return;
         }
 
-        if (methodNorm == "INSTALLMENT")
+        if (methodNorm == SalePaymentMethods.Installment)
         {
             if (customer.IsDefaultCashCustomer)
             {
@@ -2069,43 +2032,27 @@ public class DiscountEngineService : IDiscountEngineService
 
             if (downPayment > 0m)
             {
-                var targetBoxId = plan.TreasuryAccountId ?? request.TreasuryAccountId;
-                CashBox? cashBox = null;
-                if (targetBoxId.HasValue && targetBoxId.Value != Guid.Empty)
-                {
-                    cashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb =>
-                        cb.Id == targetBoxId.Value && cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value));
-                }
-                cashBox ??= await _context.CashBoxes
-                    .Where(cb => cb.IsActive && (!tenantId.HasValue || cb.TenantId == tenantId.Value))
-                    .OrderByDescending(cb => salesInvoice.BranchId.HasValue && cb.BranchId == salesInvoice.BranchId)
-                    .ThenByDescending(cb => cb.IsDefaultPos)
-                    .ThenByDescending(cb => cb.AccountType == "Cashbox")
-                    .ThenBy(cb => cb.Code)
-                    .FirstOrDefaultAsync();
+                // The down payment is cash received at the counter: it goes to the branch's cash box.
+                var cashBox = await ResolveSaleTreasuryAccountAsync(salesInvoice, tenantId, SalePaymentMethods.Cash);
+                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + downPayment, 4, MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = DateTime.UtcNow;
+                salesInvoice.TreasuryAccountId = cashBox.Id;
 
-                if (cashBox != null)
+                _context.TreasuryTransactions.Add(new TreasuryTransaction
                 {
-                    cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + downPayment, 4, MidpointRounding.AwayFromZero);
-                    cashBox.UpdatedAt = DateTime.UtcNow;
-                    salesInvoice.TreasuryAccountId = cashBox.Id;
-
-                    _context.TreasuryTransactions.Add(new TreasuryTransaction
-                    {
-                        TenantId = tenantId,
-                        BranchId = salesInvoice.BranchId ?? cashBox.BranchId,
-                        CashBoxId = cashBox.Id,
-                        TransactionType = "RECEIPT",
-                        Amount = downPayment,
-                        BalanceAfter = cashBox.CurrentBalance,
-                        ReferenceNumber = salesInvoice.InvoiceNumber,
-                        PartyName = customer.Name,
-                        VoucherDate = DateTimeOffset.UtcNow,
-                        Notes = salesInvoice.InvoiceNumber,
-                        CreatedBy = actor,
-                        CreatedAt = DateTimeOffset.UtcNow
-                    });
-                }
+                    TenantId = tenantId,
+                    BranchId = salesInvoice.BranchId ?? cashBox.BranchId,
+                    CashBoxId = cashBox.Id,
+                    TransactionType = "RECEIPT",
+                    Amount = downPayment,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = salesInvoice.InvoiceNumber,
+                    PartyName = customer.Name,
+                    VoucherDate = DateTimeOffset.UtcNow,
+                    Notes = salesInvoice.InvoiceNumber,
+                    CreatedBy = actor,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
             }
 
             var firstDue = plan.FirstDueDate.HasValue
@@ -2156,6 +2103,16 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             _context.InstallmentContracts.Add(contract);
+            return;
         }
+
+        // COD is collected later by the driver or delivery company (DeliveryService settlement).
+        if (methodNorm == SalePaymentMethods.Cod)
+        {
+            return;
+        }
+
+        // Any other method would leave a PAID invoice with no money behind it.
+        throw new PaymentAccountException("ERR_PAYMENT_METHOD_NOT_SUPPORTED", StatusCodes.Status400BadRequest);
     }
 }

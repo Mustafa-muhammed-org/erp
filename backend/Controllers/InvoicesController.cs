@@ -192,6 +192,10 @@ public class InvoicesController : ControllerBase
             var created = await _discountEngine.CreatePosInvoiceAsync(request);
             return CreatedAtAction(nameof(GetInvoices), new { id = created.InvoiceId }, created);
         }
+        catch (PaymentAccountException ex)
+        {
+            return StatusCode(ex.StatusCode, new { success = false, errorCode = ex.ErrorCode, domain = "PAYMENT" });
+        }
         catch (UnauthorizedAccessException ex)
         {
             return StatusCode(403, new

@@ -99,6 +99,22 @@ public sealed class BranchesController : ControllerBase
         return ToActionResult(result);
     }
 
+    /// <summary>
+    /// PUT /api/branches/{id}/payment-accounts
+    /// Sets the treasury account that receives card, bank transfer, Zain Cash and Qi Card payments
+    /// in this branch. A null value clears it, and sales with that method are then rejected here.
+    /// </summary>
+    [HttpPut("{id:guid}/payment-accounts")]
+    [HasPermission(Permissions.System.SettingsManage)]
+    public async Task<IActionResult> SetBranchPaymentAccounts(
+        Guid id,
+        [FromBody] SetBranchPaymentAccountsRequestDto request,
+        CancellationToken ct = default)
+    {
+        var result = await _branchService.SetBranchPaymentAccountsAsync(id, request, ct);
+        return ToActionResult(result);
+    }
+
     private IActionResult ToActionResult<T>(BranchServiceResult<T> result)
     {
         if (result.Success)

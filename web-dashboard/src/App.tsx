@@ -1459,7 +1459,6 @@ function DashboardApp() {
         customerName: newInvoice.customerName || null,
         shiftId: newInvoice.shiftId || liveShift.id,
         source: 'StandardInvoice',
-        treasuryAccountId: uuidRegex.test(newInvoice.treasuryAccountId || '') ? newInvoice.treasuryAccountId : null,
         cashierId: currentUser?.username || 'ADMIN',
         cashierName: effectiveOperator,
         paymentMethod: (newInvoice.paymentMethod || 'CASH').toUpperCase(),
@@ -1490,10 +1489,13 @@ function DashboardApp() {
         const body = await apiRes.json().catch(() => null);
         if (!apiRes.ok) {
           const code = body?.errorCode || 'ERR_CREATE_STANDARD_INVOICE_FAILED';
+          const domainKey = body?.domain ? `errors.ERR.${body.domain}.${code}` : '';
+          const domainErr = domainKey ? getTranslation(lang, domainKey, '') : '';
           const directErr = getTranslation(lang, `errors.${code}`, '');
           const authErr = getTranslation(lang, `auth.errors.${code}`, '');
           const branchErr = getTranslation(lang, `errors.ERR.BRANCH.${code}`, '');
           const errMsg =
+            (domainErr && domainErr !== domainKey ? domainErr : '') ||
             (directErr && directErr !== `errors.${code}` ? directErr : '') ||
             (authErr && authErr !== `auth.errors.${code}` ? authErr : '') ||
             (branchErr && branchErr !== `errors.ERR.BRANCH.${code}` ? branchErr : '') ||

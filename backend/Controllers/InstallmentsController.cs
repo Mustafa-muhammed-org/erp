@@ -317,18 +317,37 @@ public class InstallmentsController : ControllerBase
     [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<InstallmentScheduleItem>> PayInstallment(
         [FromBody] PayInstallmentItemDto dto,
+        [FromServices] IPaymentAccountResolver paymentAccountResolver,
+        [FromServices] IBranchContextService branchContext,
         [FromServices] ILoyaltyService? loyaltyService,
         [FromServices] IAuditLogService? auditLogService = null,
         [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
         [FromServices] IRealtimeEventPublisher? realtimePublisher = null)
     {
+        // The money is received in the caller's current branch, so it goes to that branch's account.
+        var branchAccess = await branchContext.ResolveBranchContextAsync(requireSingleBranch: true, ct: HttpContext.RequestAborted);
+        if (!branchAccess.Success)
+        {
+            return StatusCode(branchAccess.HttpStatusCode, new
+            {
+                success = false,
+                errorCode = branchAccess.ErrorCode ?? "ERR_BRANCH_REQUIRED",
+                domain = branchAccess.Domain ?? "BRANCH"
+            });
+        }
+        if (!branchAccess.EffectiveBranchId.HasValue || branchAccess.EffectiveBranchId.Value == Guid.Empty)
+        {
+            return BadRequest(new { success = false, errorCode = "ERR_BRANCH_REQUIRED", domain = "BRANCH" });
+        }
+
         try
         {
-            var handler = new PayInstallmentCommandHandler(_context, loyaltyService, auditLogService, sequenceGenerator);
+            var handler = new PayInstallmentCommandHandler(_context, paymentAccountResolver, loyaltyService, auditLogService, sequenceGenerator);
             var cmd = new PayInstallmentCommand(
                 dto.ScheduleItemId,
                 dto.PaidAmount,
                 dto.CashierShiftId,
+                branchAccess.EffectiveBranchId.Value,
                 dto.PaymentMethod,
                 dto.Notes
             );

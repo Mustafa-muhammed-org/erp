@@ -42,7 +42,30 @@ public sealed record BranchDto(
     int AssignedUsersCount,
     Guid? InternalWarehouseId = null,
     string? InternalWarehouseName = null,
-    IReadOnlyList<Guid>? LinkedWarehouseIds = null);
+    IReadOnlyList<Guid>? LinkedWarehouseIds = null,
+    Guid? CardAccountId = null,
+    Guid? BankTransferAccountId = null,
+    Guid? ZainCashAccountId = null,
+    Guid? QiCardAccountId = null);
+
+/// <summary>
+/// The treasury account that receives each non-cash payment method in a branch.
+/// Null means not configured: sales with that method are rejected in this branch.
+/// Cash uses the branch's DefaultCashBoxId.
+/// </summary>
+public sealed record SetBranchPaymentAccountsRequestDto(
+    Guid? CardAccountId = null,
+    Guid? BankTransferAccountId = null,
+    Guid? ZainCashAccountId = null,
+    Guid? QiCardAccountId = null);
+
+public sealed record BranchPaymentAccountsDto(
+    Guid BranchId,
+    Guid? CashAccountId,
+    Guid? CardAccountId,
+    Guid? BankTransferAccountId,
+    Guid? ZainCashAccountId,
+    Guid? QiCardAccountId);
 
 public sealed record BranchPlanQuotaDto(
     int CurrentCount,
@@ -153,6 +176,11 @@ public interface IBranchService
     Task<BranchServiceResult<List<Guid>>> SetBranchWarehousesAsync(
         Guid branchId,
         List<Guid> warehouseIds,
+        CancellationToken ct = default);
+
+    Task<BranchServiceResult<BranchPaymentAccountsDto>> SetBranchPaymentAccountsAsync(
+        Guid branchId,
+        SetBranchPaymentAccountsRequestDto request,
         CancellationToken ct = default);
 }
 
@@ -626,6 +654,7 @@ public sealed class BranchService : IBranchService
     private readonly ITenantProvider _tenantProvider;
     private readonly IBranchContextService _branchContext;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IPaymentAccountResolver _paymentAccountResolver;
     private readonly IAuditLogService? _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly ILogger<BranchService>? _logger;
@@ -635,6 +664,7 @@ public sealed class BranchService : IBranchService
         ITenantProvider tenantProvider,
         IBranchContextService branchContext,
         ITenantSequenceGenerator sequenceGenerator,
+        IPaymentAccountResolver paymentAccountResolver,
         IAuditLogService? auditLogService = null,
         IRealtimeEventPublisher? realtimePublisher = null,
         ILogger<BranchService>? logger = null)
@@ -643,6 +673,7 @@ public sealed class BranchService : IBranchService
         _tenantProvider = tenantProvider;
         _branchContext = branchContext;
         _sequenceGenerator = sequenceGenerator;
+        _paymentAccountResolver = paymentAccountResolver;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
         _logger = logger;
@@ -759,7 +790,11 @@ public sealed class BranchService : IBranchService
                 AssignedUsersCount: userCounts.TryGetValue(b.Id, out var c) ? c : 0,
                 InternalWarehouseId: internalWh?.Id,
                 InternalWarehouseName: internalWh?.Name,
-                LinkedWarehouseIds: linkedIds ?? Array.Empty<Guid>());
+                LinkedWarehouseIds: linkedIds ?? Array.Empty<Guid>(),
+                CardAccountId: b.CardAccountId,
+                BankTransferAccountId: b.BankTransferAccountId,
+                ZainCashAccountId: b.ZainCashAccountId,
+                QiCardAccountId: b.QiCardAccountId);
         }).ToList();
 
         var quotaDto = new BranchPlanQuotaDto(
@@ -1276,7 +1311,99 @@ public sealed class BranchService : IBranchService
                 userCount,
                 internalInfo?.Id,
                 internalInfo?.Name,
-                linkedWarehouseIds));
+                linkedWarehouseIds,
+                branch.CardAccountId,
+                branch.BankTransferAccountId,
+                branch.ZainCashAccountId,
+                branch.QiCardAccountId));
+    }
+
+    public async Task<BranchServiceResult<BranchPaymentAccountsDto>> SetBranchPaymentAccountsAsync(
+        Guid branchId,
+        SetBranchPaymentAccountsRequestDto request,
+        CancellationToken ct = default)
+    {
+        var tenantId = _tenantProvider.CurrentTenantId;
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return new BranchServiceResult<BranchPaymentAccountsDto>(false, StatusCodes.Status403Forbidden, "ERR_INVALID_TENANT_CONTEXT", "AUTH");
+        }
+
+        var branch = await _context.Branches
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(b => b.Id == branchId && b.TenantId == tenantId.Value, ct);
+        if (branch == null)
+        {
+            return new BranchServiceResult<BranchPaymentAccountsDto>(false, StatusCodes.Status404NotFound, "ERR_BRANCH_NOT_FOUND", "BRANCH");
+        }
+
+        static Guid? Clean(Guid? id) => id.HasValue && id.Value != Guid.Empty ? id.Value : null;
+        var requested = new (string Method, Guid? AccountId)[]
+        {
+            (SalePaymentMethods.Card, Clean(request?.CardAccountId)),
+            (SalePaymentMethods.BankTransfer, Clean(request?.BankTransferAccountId)),
+            (SalePaymentMethods.ZainCash, Clean(request?.ZainCashAccountId)),
+            (SalePaymentMethods.QiCard, Clean(request?.QiCardAccountId))
+        };
+
+        foreach (var (method, accountId) in requested)
+        {
+            if (!accountId.HasValue)
+            {
+                continue;
+            }
+
+            try
+            {
+                await _paymentAccountResolver.ValidateAccountForBranchAsync(tenantId.Value, branch.Id, method, accountId.Value, ct);
+            }
+            catch (PaymentAccountException ex)
+            {
+                return new BranchServiceResult<BranchPaymentAccountsDto>(
+                    false,
+                    ex.StatusCode,
+                    ex.ErrorCode,
+                    "PAYMENT",
+                    Metadata: new Dictionary<string, object> { ["paymentMethod"] = method });
+            }
+        }
+
+        var previous = new
+        {
+            branch.CardAccountId,
+            branch.BankTransferAccountId,
+            branch.ZainCashAccountId,
+            branch.QiCardAccountId
+        };
+
+        branch.CardAccountId = requested[0].AccountId;
+        branch.BankTransferAccountId = requested[1].AccountId;
+        branch.ZainCashAccountId = requested[2].AccountId;
+        branch.QiCardAccountId = requested[3].AccountId;
+        branch.UpdatedAtUtc = DateTime.UtcNow;
+
+        _auditLogService?.QueueLog("BRANCH_PAYMENT_ACCOUNTS_UPDATED", "branches", branch.Id.ToString(),
+            oldValues: previous,
+            newValues: new
+            {
+                branch.CardAccountId,
+                branch.BankTransferAccountId,
+                branch.ZainCashAccountId,
+                branch.QiCardAccountId
+            });
+
+        await _context.SaveChangesAsync(ct);
+
+        return new BranchServiceResult<BranchPaymentAccountsDto>(
+            true,
+            StatusCodes.Status200OK,
+            Data: new BranchPaymentAccountsDto(
+                branch.Id,
+                branch.DefaultCashBoxId,
+                branch.CardAccountId,
+                branch.BankTransferAccountId,
+                branch.ZainCashAccountId,
+                branch.QiCardAccountId));
     }
 
     public async Task<BranchServiceResult<BranchDto>> ToggleBranchStatusAsync(
@@ -1415,7 +1542,11 @@ public sealed class BranchService : IBranchService
                     branch.AllowLinkedWarehouseSales,
                     branch.IsActive,
                     branch.CreatedAtUtc,
-                    userCount));
+                    userCount,
+                    CardAccountId: branch.CardAccountId,
+                    BankTransferAccountId: branch.BankTransferAccountId,
+                    ZainCashAccountId: branch.ZainCashAccountId,
+                    QiCardAccountId: branch.QiCardAccountId));
         }
         catch (Exception ex)
         {

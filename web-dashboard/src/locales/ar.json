@@ -810,7 +810,8 @@
       "expensesCountLabel": "حركة مصروف",
       "summaryBarLabel": "إجمالي تدقيق حركات الوردية",
       "openingFloatRow": "العهدة الافتتاحية",
-      "cashImpactNet": "صافي النقد المتوقع بالدرج"
+      "cashImpactNet": "صافي النقد المتوقع بالدرج",
+      "methodBankTransfer": "حوالة بنكية"
     },
     "rma": {
       "breadcrumb": "المبيعات / المرتجعات وإدارة الضمان (RMA)",
@@ -962,7 +963,10 @@
       "independentBadge": "مرتبط بالوردية النشطة",
       "selectTreasuryPlaceholder": "اختر الخزينة أو الحساب البنكي...",
       "errNoActiveShift": "لا توجد وردية كاشير مفتوحة حالياً! يرجى فتح وردية أولاً لإتمام البيع.",
-      "drawerTransferredToast": "تم ترحيل صافي نقدية الوردية ({amount}) إلى الخزينة الرئيسية بنجاح!"
+      "drawerTransferredToast": "تم ترحيل صافي نقدية الوردية ({amount}) إلى الخزينة الرئيسية بنجاح!",
+      "methodZainCash": "زين كاش",
+      "methodQiCard": "كي كارد",
+      "branchAccountHint": "يُسجَّل المبلغ في الحساب المربوط بطريقة الدفع هذه في إعدادات الفرع (إدارة الفروع ← حسابات الدفع)."
     },
     "financeView": {
       "title": "الخزينة والمالية",
@@ -2931,7 +2935,23 @@
     "addRealWarehouseModalTitle": "إضافة مخزن حقيقي مستقل",
     "realWarehouseNameLabel": "اسم المخزن الحقيقي",
     "realWarehouseNamePlaceholder": "مثال: المخزن المركزي — الكرخ",
-    "realWarehouseCodeLabel": "رمز المخزن (اختياري)"
+    "realWarehouseCodeLabel": "رمز المخزن (اختياري)",
+    "paymentAccountsBtn": "حسابات الدفع",
+    "paymentAccountsTitle": "حسابات استلام الدفع",
+    "paymentAccountsSubtitle": "كل طريقة دفع تُسجَّل في الحساب المربوط بها هنا فقط. الطريقة بلا حساب تُرفض عند البيع في هذا الفرع.",
+    "paymentAccountsCashLabel": "النقد",
+    "paymentAccountsCashHint": "يُضبط من تعديل الفرع ← الصندوق الافتراضي.",
+    "paymentAccountsCardLabel": "البطاقة المصرفية",
+    "paymentAccountsBankTransferLabel": "الحوالة البنكية",
+    "paymentAccountsZainCashLabel": "زين كاش",
+    "paymentAccountsQiCardLabel": "كي كارد",
+    "paymentAccountsNoneOption": "غير مربوط (تُرفض هذه الطريقة)",
+    "paymentAccountsNoEligible": "لا يوجد حساب مناسب. أنشئ حساباً من الخزينة أولاً.",
+    "paymentAccountsNotConfiguredBadge": "غير مربوط",
+    "paymentAccountsConfiguredCount": "مربوط {count} من {total}",
+    "paymentAccountsSavedToast": "تم حفظ حسابات الدفع للفرع",
+    "paymentAccountsSaveBtn": "حفظ",
+    "paymentAccountsCancelBtn": "إلغاء"
   },
   "stockTransfers": {
     "pageTitle": "المناقلات المخزنية بين الفروع",
