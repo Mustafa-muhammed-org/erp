@@ -19,7 +19,7 @@ import {
   Undo2,
   X,
   ZoomIn
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { Warehouse as WarehouseType } from '../../../types/warehouse';
 import { getStoredJwtToken } from '../../../lib/api-client';

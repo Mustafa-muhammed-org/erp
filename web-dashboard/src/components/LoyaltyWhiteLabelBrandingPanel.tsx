@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Download, Palette, Printer, QrCode, Smartphone, Sparkles, Upload } from 'lucide-react';
+import { Check, Copy, Download, Palette, Printer, QrCode, Smartphone, Sparkles, Upload } from '@/components/shared/icons';
 import QrCodeSvg from './QrCodeSvg';
 import { getTranslation } from '../lib/i18n';
 import { LoyaltySettingsConfig } from '../services/storageService';

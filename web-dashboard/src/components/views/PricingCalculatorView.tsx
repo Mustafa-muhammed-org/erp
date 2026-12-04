@@ -20,7 +20,7 @@ import {
   Clock,
   CreditCard,
   Crown
-} from 'lucide-react';
+} from '@/components/shared/icons';
 
 export interface PricingSelection {
   warehouses: number;

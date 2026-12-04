@@ -9,7 +9,7 @@ import {
   Smartphone,
   Wallet,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { toLatinDigits } from '../../lib/formatters';

@@ -44,7 +44,7 @@ import {
   Sparkles,
   DatabaseBackup,
   ShieldCheck
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   useSettings,
   SupportedLanguage,

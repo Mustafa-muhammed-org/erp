@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, Check, ChevronDown, Globe2, Settings } from 'lucide-react';
+import { Building2, Check, ChevronDown, Globe2, Settings } from '@/components/shared/icons';
 import { useBranch } from '../../context/BranchContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { getTranslation } from '../../lib/i18n';

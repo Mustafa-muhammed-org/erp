@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Award, CheckCircle2, Gift, Package, User, X } from 'lucide-react';
+import { AlertTriangle, Award, CheckCircle2, Gift, Package, User, X } from '@/components/shared/icons';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { PosVoucherLookupResult } from '../../services/loyaltyRewardsService';
 import { getTranslation } from '../../lib/i18n';

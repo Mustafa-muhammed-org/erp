@@ -4,7 +4,7 @@ import {
   DollarSign, TrendingUp, AlertTriangle, ShieldCheck, 
   Plus, Minus, Barcode as BarcodeIcon, Boxes, FileText,
   Lock, Scale
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product } from '../types/warehouse';
 import BarcodeSvg from './BarcodeSvg';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';

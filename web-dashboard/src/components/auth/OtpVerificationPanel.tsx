@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, Loader2, MailCheck, RefreshCw } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, Loader2, MailCheck, RefreshCw } from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinNumber, toLatinDigits } from '../../lib/formatters';

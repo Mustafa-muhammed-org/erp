@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Wallet,
-  DollarSign,
   ArrowDownLeft,
   ArrowUpRight,
   Search,
@@ -16,7 +15,12 @@ import {
   X,
   AlertCircle,
   MessageCircle
-} from 'lucide-react';
+} from '@/components/shared/icons';
+import { LayoutGroup, motion } from 'motion/react';
+import PageHero, { LeadPanel } from '@/components/shared/PageHero';
+import { heroGhostButton, heroPrimaryButton } from '@/components/shared/page-hero-styles';
+import KpiCard from '@/components/dashboard/KpiCard';
+import { cn } from '@/lib/utils';
 import {
   fetchTreasuryAccountsList,
   fetchTreasuryVouchers,
@@ -39,7 +43,7 @@ import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDate, formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
+import { formatLatinDate, formatLatinDateTime, formatLatinNumber, formatLatinPercent } from '../../lib/formatters';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getStoredAuthSession } from '../../services/storageService';
 import { formatReceiptVoucherWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
@@ -48,6 +52,8 @@ interface FinanceTreasuryViewProps {
   lang: 'en' | 'ar';
   initialTab?: 'ACCOUNTS' | 'VOUCHERS';
 }
+
+const glideSpring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const;
 
 export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: FinanceTreasuryViewProps) {
   const isAr = lang === 'ar';
@@ -163,6 +169,17 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
     .reduce((sum, a) => sum + (a.currentBalance || 0), 0);
 
   const convertSecondary = (val: number) => (isIqdBase ? val / 1520 : val * 1520);
+  const liquidityMix = [
+    { id: 'cash', label: getTranslation(lang, 'finance.vaultCashLabel'), value: cashVaultsPrimary, bar: 'bg-amber-300' },
+    { id: 'bank', label: getTranslation(lang, 'finance.bankBalancesLabel'), value: bankBalancesPrimary, bar: 'bg-sky-300' },
+    { id: 'wallet', label: getTranslation(lang, 'finance.walletBalancesLabel'), value: walletBalancesPrimary, bar: 'bg-white' },
+  ];
+  const liquidityPositiveTotal = liquidityMix.reduce((sum, part) => sum + Math.max(part.value, 0), 0);
+  const sectionTabs: { id: 'ACCOUNTS' | 'VOUCHERS'; label: string }[] = [
+    { id: 'ACCOUNTS', label: getTranslation(lang, 'finance.tabAccounts') },
+    { id: 'VOUCHERS', label: getTranslation(lang, 'finance.tabVouchers') },
+  ];
+  const fv = (key: string) => getTranslation(lang, `ui.financeView.${key}`);
 
   const openVoucherModal = async (mode: 'RECEIPT' | 'PAYMENT') => {
     setVoucherModalMode(mode);
@@ -419,116 +436,131 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
         </div>
       )}
 
-      {/* Module Context Header */}
-      <div className="module-header-clean">
-        <div className="module-context-box">
-          <p className="module-context-subtitle">
-            <Wallet size={15} style={{ color: 'var(--primary)' }} />
-            <span>{getTranslation(lang, 'finance.moduleSubtitle')}</span>
-          </p>
-        </div>
+      {/* Page header (title, vouchers), then total liquidity and where it sits beside the balance tiles */}
+      <PageHero
+        className="mb-5"
+        icon={Wallet}
+        title={fv('title')}
+        subtitle={getTranslation(lang, 'finance.moduleSubtitle')}
+        actions={
+          <>
+            <button type="button" className={heroPrimaryButton} onClick={() => openVoucherModal('RECEIPT')}>
+              <ArrowDownLeft size={15} />
+              <span>{getTranslation(lang, 'finance.receiptVoucher')}</span>
+            </button>
+            <button type="button" className={heroGhostButton} onClick={() => openVoucherModal('PAYMENT')}>
+              <ArrowUpRight size={15} />
+              <span>{getTranslation(lang, 'finance.paymentVoucher')}</span>
+            </button>
+            <button type="button" className={heroGhostButton} onClick={openTransferModal} disabled={activeAccounts.length < 2}>
+              <ArrowRightLeft size={15} />
+              <span>{getTranslation(lang, 'finance.transferFundsBtn')}</span>
+            </button>
+          </>
+        }
+      />
 
-        <div className="module-actions-wrap">
-          <button
-            type="button"
-            className="btn-clean-primary"
-            onClick={() => openVoucherModal('RECEIPT')}
-          >
-            <ArrowDownLeft size={15} />
-            <span>{getTranslation(lang, 'finance.receiptVoucher')}</span>
-          </button>
-          <button
-            type="button"
-            className="btn-clean-secondary"
-            onClick={() => openVoucherModal('PAYMENT')}
-          >
-            <ArrowUpRight size={15} />
-            <span>{getTranslation(lang, 'finance.paymentVoucher')}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 4 KPI Cards */}
-      <div className="module-kpi-grid">
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.totalLiquidityLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums" style={{ color: '#34d399' }}>
-              {formatMoney(totalLiquidityPrimary)}
-            </div>
-            {financialSettings.isMultiCurrencyEnabled && financialSettings.secondaryCurrency && (
-              <div style={{ fontSize: '11px', color: '#b45309', fontWeight: 600, marginTop: '2px' }}>
-                ≈ {formatLatinNumber(convertSecondary(totalLiquidityPrimary), {
-                  minimumFractionDigits: financialSettings.secondaryCurrency.decimals,
-                  maximumFractionDigits: financialSettings.secondaryCurrency.decimals
-                })} {financialSettings.secondaryCurrency.symbol}
+      <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <LeadPanel className="md:col-span-2 xl:col-span-6 xl:row-span-2">
+          <div className="mt-auto space-y-5">
+            <div>
+              <span className="text-xs font-semibold text-indigo-100">{getTranslation(lang, 'finance.totalLiquidityLabel')}</span>
+              <div className="mt-1.5 flex flex-wrap items-end gap-x-3 gap-y-2">
+                <span dir="ltr" className="text-[2rem] font-black leading-none tracking-[-0.04em] tabular-nums sm:text-[2.5rem]">
+                  {formatMoney(totalLiquidityPrimary)}
+                </span>
+                {financialSettings.isMultiCurrencyEnabled && financialSettings.secondaryCurrency && (
+                  <span dir="ltr" className="mb-1 inline-flex items-center rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold tabular-nums ring-1 ring-inset ring-white/20">
+                    ≈ {formatLatinNumber(convertSecondary(totalLiquidityPrimary), {
+                      minimumFractionDigits: financialSettings.secondaryCurrency.decimals,
+                      maximumFractionDigits: financialSettings.secondaryCurrency.decimals
+                    })} {financialSettings.secondaryCurrency.symbol}
+                  </span>
+                )}
               </div>
-            )}
-          </div>
-          <div className="module-kpi-icon emerald">
-            {isIqdBase ? (
-              <span style={{ fontWeight: 800, fontSize: '13px', color: '#059669' }}>د.ع</span>
-            ) : (
-              <DollarSign size={20} />
-            )}
-          </div>
-        </div>
+            </div>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.vaultCashLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums">
-              {formatMoney(cashVaultsPrimary)}
+            {/* Where the money sits: share of each account type, from positive balances only. The tiles beside the hero show the true balances. */}
+            <div className="space-y-2.5">
+              <span className="text-[11px] font-semibold text-indigo-100">{fv('liquidityMix')}</span>
+              <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-white/15" aria-hidden>
+                {liquidityMix.map(part => (
+                  <span
+                    key={part.id}
+                    className={cn('h-full transition-[width] duration-500 ease-out-quint', part.bar)}
+                    style={{ width: `${liquidityPositiveTotal > 0 ? (Math.max(part.value, 0) / liquidityPositiveTotal) * 100 : 0}%` }}
+                  />
+                ))}
+              </div>
+              <ul className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1.5 p-0 text-[11px] font-medium text-indigo-100">
+                {liquidityMix.map(part => (
+                  <li key={part.id} className="inline-flex items-center gap-1.5">
+                    <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', part.bar)} aria-hidden />
+                    <span>{part.label}</span>
+                    <bdi dir="ltr" className="font-bold text-white tabular-nums">
+                      {liquidityPositiveTotal > 0 ? formatLatinPercent((Math.max(part.value, 0) / liquidityPositiveTotal) * 100, 0) : '—'}
+                    </bdi>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
-          <div className="module-kpi-icon amber">
-            <Wallet size={20} />
-          </div>
-        </div>
+        </LeadPanel>
 
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.bankBalancesLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums" style={{ color: 'var(--primary)' }}>
-              {formatMoney(bankBalancesPrimary)}
-            </div>
-          </div>
-          <div className="module-kpi-icon cyan">
-            <Landmark size={20} />
-          </div>
-        </div>
-
-        <div className="module-kpi-card">
-          <div className="module-kpi-info">
-            <span className="module-kpi-label">{getTranslation(lang, 'finance.walletBalancesLabel')}</span>
-            <div className="module-kpi-value font-mono tabular-nums">
-              {formatMoney(walletBalancesPrimary)}
-            </div>
-          </div>
-          <div className="module-kpi-icon indigo">
-            <CreditCard size={20} />
-          </div>
-        </div>
+        <KpiCard
+          className="xl:col-span-3"
+          icon={Wallet}
+          tone="amber"
+          label={getTranslation(lang, 'finance.vaultCashLabel')}
+          value={formatMoney(cashVaultsPrimary)}
+        />
+        <KpiCard
+          className="xl:col-span-3"
+          icon={Landmark}
+          tone="sky"
+          label={getTranslation(lang, 'finance.bankBalancesLabel')}
+          value={formatMoney(bankBalancesPrimary)}
+        />
+        <KpiCard
+          className="md:col-span-2 xl:col-span-6"
+          icon={CreditCard}
+          tone="primary"
+          label={getTranslation(lang, 'finance.walletBalancesLabel')}
+          value={formatMoney(walletBalancesPrimary)}
+        />
       </div>
 
       {/* Toolbar */}
       <div className="module-toolbar flex-wrap gap-3">
-        <div className="module-filter-pills">
-          <button
-            type="button"
-            className={`filter-pill ${activeTab === 'ACCOUNTS' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ACCOUNTS')}
+        <LayoutGroup id="finance-sections">
+          <div
+            role="tablist"
+            aria-label={fv('sectionsLabel')}
+            className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-border/60 bg-muted/60 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            {getTranslation(lang, 'finance.tabAccounts')}
-          </button>
-          <button
-            type="button"
-            className={`filter-pill ${activeTab === 'VOUCHERS' ? 'active' : ''}`}
-            onClick={() => setActiveTab('VOUCHERS')}
-          >
-            {getTranslation(lang, 'finance.tabVouchers')}
-          </button>
-        </div>
+            {sectionTabs.map(tab => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    'relative inline-flex h-8 shrink-0 cursor-pointer items-center rounded-xl border-0 bg-transparent px-3.5 text-xs font-semibold transition-colors duration-150',
+                    active ? 'text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {active && (
+                    <motion.span layoutId="finance-sections-pill" transition={glideSpring} className="absolute inset-0 rounded-xl bg-primary shadow-xs" />
+                  )}
+                  <span className="relative">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
 
         {activeTab === 'ACCOUNTS' && (
           <div className="flex flex-wrap items-center gap-2 ms-auto">
@@ -544,15 +576,6 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={openTransferModal}
-              disabled={activeAccounts.length < 2}
-              className="h-9 px-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer transition-colors"
-            >
-              <ArrowRightLeft size={14} className="text-primary" />
-              <span>{getTranslation(lang, 'finance.transferFundsBtn')}</span>
-            </button>
             <button
               type="button"
               onClick={openCreateAccountModal}
@@ -591,12 +614,14 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
 
       {/* Tab 1: Treasury Accounts Cards */}
       {activeTab === 'ACCOUNTS' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '16px' }}>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
           {displayedAccounts.map(acc => (
             <div
               key={acc.id}
-              className={`module-kpi-card transition-opacity ${!acc.isActive ? 'opacity-60' : ''}`}
-              style={{ flexDirection: 'column', alignItems: 'stretch', padding: '18px', gap: '12px' }}
+              className={cn(
+                'flex flex-col gap-3 rounded-2xl border border-border bg-muted/60 p-5 shadow-2xs dark:bg-muted/50 transition-[border-color,opacity] duration-200 hover:border-primary/25',
+                !acc.isActive && 'opacity-60'
+              )}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-muted-foreground">

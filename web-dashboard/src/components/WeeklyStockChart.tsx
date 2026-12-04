@@ -189,17 +189,14 @@ export default function WeeklyStockChart({ lang = 'ar', transactions, backendWee
                     : 'Live Data: No movements recorded this week')}
             </span>
           </h3>
-          <span className="chart-unit-badge" style={{ color: 'var(--muted-foreground)' }}>
-            {isAr ? 'مقارنة كميات التوريد والصرف لآخر 7 أيام (بالقطعة)' : 'Daily Inbound vs Outbound Quantities - Last 7 Days (Units)'}
-          </span>
         </div>
         <div className="chart-legend">
           <span className="legend-item" style={{ color: 'var(--muted-foreground)' }}>
-            <span className="legend-box inbound" style={{ backgroundColor: 'var(--primary)' }}></span> 
+            <span className="legend-box inbound" style={{ backgroundColor: 'var(--chart-3)' }}></span> 
             {isAr ? `الوارد (${totalInbound.toLocaleString()} ق)` : `Inbound (${totalInbound.toLocaleString()} U)`}
           </span>
           <span className="legend-item" style={{ color: 'var(--muted-foreground)' }}>
-            <span className="legend-box outbound" style={{ backgroundColor: '#64748b' }}></span> 
+            <span className="legend-box outbound" style={{ backgroundColor: 'var(--chart-1)' }}></span> 
             {isAr ? `الصادر (${totalOutbound.toLocaleString()} ق)` : `Outbound (${totalOutbound.toLocaleString()} U)`}
           </span>
         </div>
@@ -293,7 +290,7 @@ export default function WeeklyStockChart({ lang = 'ar', transactions, backendWee
                     className="bar inbound-bar" 
                     style={{ 
                       height: `${maxVal > 0 ? (item.inbound / maxVal) * 100 : 0}%`,
-                      backgroundColor: 'var(--primary, #0284c7)',
+                      backgroundColor: 'var(--chart-3)',
                       minHeight: item.inbound > 0 ? '4px' : '0px'
                     }}
                     title={`${isAr ? 'الوارد' : 'Inbound'}: ${item.inbound.toLocaleString()} ${isAr ? 'قطعة' : 'units'}`}
@@ -302,41 +299,29 @@ export default function WeeklyStockChart({ lang = 'ar', transactions, backendWee
                     className="bar outbound-bar" 
                     style={{ 
                       height: `${maxVal > 0 ? (item.outbound / maxVal) * 100 : 0}%`,
-                      backgroundColor: '#64748b',
+                      backgroundColor: 'var(--chart-1)',
                       minHeight: item.outbound > 0 ? '4px' : '0px'
                     }}
                     title={`${isAr ? 'الصادر' : 'Outbound'}: ${item.outbound.toLocaleString()} ${isAr ? 'قطعة' : 'units'}`}
                   ></div>
                 </div>
-                <div 
-                  style={{ 
-                    position: 'absolute',
-                    bottom: '-30px',
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    display: 'flex', 
-                    flexDirection: 'column', 
-                    alignItems: 'center', 
-                    gap: '1px',
-                    pointerEvents: 'none',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  <span style={{ 
-                    fontSize: '11px', 
-                    fontWeight: item.isToday ? 800 : 600,
-                    color: item.isToday ? 'var(--primary, #0284c7)' : 'var(--foreground)'
-                  }}>
+                <div className="pointer-events-none absolute -bottom-[30px] left-1/2 flex -translate-x-1/2 flex-col items-center gap-px whitespace-nowrap">
+                  {/* Day names are too wide for seven columns on phones; the date alone identifies the day there. */}
+                  <span
+                    className={`hidden text-[11px] sm:block ${
+                      item.isToday ? 'font-extrabold text-primary dark:text-indigo-300' : 'font-semibold text-foreground'
+                    }`}
+                  >
                     {isAr ? item.dayAr : item.dayEn}
                   </span>
-                  <span style={{ 
-                    fontSize: '9.5px', 
-                    color: item.isToday ? 'var(--primary, #0284c7)' : 'var(--muted-foreground)', 
-                    fontFamily: 'monospace', 
-                    fontWeight: item.isToday ? 700 : 500,
-                    opacity: 0.9 
-                  }}>
-                    {item.shortDate}
+                  <span
+                    dir="ltr"
+                    className={`text-[9.5px] tabular-nums ${
+                      item.isToday ? 'font-bold text-primary dark:text-indigo-300' : 'font-medium text-muted-foreground'
+                    }`}
+                  >
+                    <span className="sm:hidden">{item.dayNum}</span>
+                    <span className="hidden sm:inline">{item.shortDate}</span>
                   </span>
                 </div>
               </div>

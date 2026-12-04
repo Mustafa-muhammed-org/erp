@@ -8,7 +8,7 @@ import {
   KeyRound, 
   AlertTriangle,
   Sparkles
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { ManagerOverrideApproval } from '../../types/warehouse';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { getTenantAuthHeaders } from '../../lib/api-client';

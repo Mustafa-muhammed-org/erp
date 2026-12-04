@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Copy, Check, FileText, ChevronRight, Box } from 'lucide-react';
+import { Copy, Check, FileText, ChevronRight, Box } from '@/components/shared/icons';
 import { TransactionDetail } from './TransactionModal';
 import {
   localizeTxType,
@@ -119,25 +119,18 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
 
   return (
     <div
-      className="transactions-table-card rounded-2xl bg-card border border-border p-4 mt-5 shadow-2xs"
+      className="rounded-2xl border border-border shadow-2xs bg-muted/60 p-5 dark:bg-muted/50"
     >
       {/* Table Header */}
       <div className="flex items-center justify-between mb-3.5 flex-wrap gap-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <FileText size={18} />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-foreground m-0 leading-snug">
-              {getTranslation(lang, 'inventoryMovements.title')}
-            </h3>
-            <span className="text-[11px] text-muted-foreground">
-              {getTranslation(lang, 'inventoryMovements.subtitle')}
-            </span>
-          </div>
+        <div className="flex items-center gap-2">
+          <FileText size={16} className="shrink-0 text-primary dark:text-indigo-300" />
+          <h3 className="text-[13px] font-bold text-foreground m-0 leading-snug">
+            {getTranslation(lang, 'inventoryMovements.title')}
+          </h3>
         </div>
 
-        <span className="text-[11px] font-semibold text-muted-foreground bg-muted border border-border px-2.5 py-1 rounded-lg tabular-nums">
+        <span className="text-[11px] font-semibold text-muted-foreground bg-card/80 px-2.5 py-1 rounded-lg tabular-nums">
           {formatLatinNumber(transactions.length)} {getTranslation(lang, 'inventoryMovements.recordsLogged')}
         </span>
       </div>
@@ -146,7 +139,7 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
       <div className="w-full overflow-x-auto lg:overflow-x-visible">
         <table className="w-full border-collapse text-start text-xs">
           <thead>
-            <tr className="bg-muted/60 border-b border-border text-[11px] font-bold text-muted-foreground">
+            <tr className="text-[11px] font-bold text-muted-foreground">
               <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'رقم الإذن' : 'Ref ID'}</th>
               <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'التوقيت' : 'Date'}</th>
               <th className="px-2.5 py-2.5 text-start whitespace-nowrap">{isAr ? 'رمز الصنف' : 'SKU'}</th>
@@ -194,7 +187,7 @@ export const RecentTransactionsTable: React.FC<RecentTransactionsTableProps> = (
                   <tr
                     key={tx.id}
                     onClick={() => onSelectTx(tx)}
-                    className="clickable-row hover:bg-muted/40 transition-colors cursor-pointer"
+                    className="clickable-row hover:bg-card/70 transition-colors cursor-pointer"
                     title={isAr ? 'انقر لعرض تفاصيل الإيصال والمطابقة' : 'Click to view voucher receipt'}
                   >
                     {/* 1. Reference Badge (Compact with Copy) */}

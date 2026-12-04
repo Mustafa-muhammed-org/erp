@@ -25,7 +25,7 @@ import {
   Lock,
   Unlock,
   Truck
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
 import {
   fetchDeliveryDrivers,

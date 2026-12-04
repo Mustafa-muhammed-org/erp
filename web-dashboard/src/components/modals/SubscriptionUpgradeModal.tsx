@@ -9,7 +9,7 @@ import {
   Warehouse,
   Building2,
   X,
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { useSettings } from '../../context/settings-context';

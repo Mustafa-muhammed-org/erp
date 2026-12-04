@@ -1,7 +1,8 @@
 import React from 'react';
-import { Plus, Store, ArrowDownToLine, Wallet, ArrowLeftRight, Zap, Scan } from 'lucide-react';
-import { Button } from './ui/button';
+import { Plus, Store, ArrowDownToLine, Wallet, ArrowLeftRight, Scan } from '@/components/shared/icons';
+import type { IconComponent } from '@/components/shared/icons';
 import { getTranslation } from '../lib/i18n';
+import { cn } from '@/lib/utils';
 
 export interface QuickOperationsBarProps {
   onNewProduct?: () => void;
@@ -12,6 +13,15 @@ export interface QuickOperationsBarProps {
   onTransfer?: () => void;
   isAr?: boolean;
   lang?: 'ar' | 'en';
+  className?: string;
+}
+
+interface Tile {
+  id: string;
+  labelKey: string;
+  icon: IconComponent;
+  onClick?: () => void;
+  featured?: boolean;
 }
 
 export const QuickOperationsBar: React.FC<QuickOperationsBarProps> = ({
@@ -22,113 +32,43 @@ export const QuickOperationsBar: React.FC<QuickOperationsBarProps> = ({
   onSerialLookup,
   onTransfer,
   isAr = true,
-  lang
+  lang,
+  className
 }) => {
   const effectiveLang = lang || (isAr ? 'ar' : 'en');
+  const t = (key: string) => getTranslation(effectiveLang, key);
+
+  const tiles: Tile[] = [
+    { id: 'pos', labelKey: 'ui.quickOps.posTerminal', icon: Store, onClick: onPos, featured: true },
+    { id: 'inbound', labelKey: 'ui.quickOps.inboundGoods', icon: ArrowDownToLine, onClick: onInboundReceipt },
+    { id: 'newItem', labelKey: 'ui.quickOps.newItem', icon: Plus, onClick: onNewProduct },
+    { id: 'expense', labelKey: 'ui.quickOps.newExpense', icon: Wallet, onClick: onQuickExpense },
+    { id: 'transfer', labelKey: 'ui.quickOps.interTransfer', icon: ArrowLeftRight, onClick: onTransfer },
+    { id: 'serial', labelKey: 'ui.quickOps.serialLookup', icon: Scan, onClick: onSerialLookup },
+  ];
+  const visibleTiles = tiles.filter((tile) => Boolean(tile.onClick));
 
   return (
-    <div
-      className="w-full bg-card border border-border rounded-2xl p-3.5 dashboard-quick-actions-bar fade-in"
-      style={{ boxShadow: 'var(--shadow-card)' }}
-    >
-      <div className="flex items-center justify-between gap-3 flex-wrap dqa-main-wrap">
-        {/* Title and Icon */}
-        <div className="flex items-center gap-2.5 dqa-title-flex">
-          <div
-            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
-            style={{
-              background: 'var(--primary-light)',
-              borderColor: 'var(--primary-border)',
-              color: 'var(--primary)'
-            }}
-          >
-            <Zap size={17} strokeWidth={2} />
-          </div>
-          <div className="flex flex-col dqa-title-text">
-            <span className="text-sm font-bold text-foreground leading-tight">
-              {getTranslation(effectiveLang, 'ui.quickOps.title')}
-            </span>
-            <span className="text-[11px] text-muted-foreground font-medium leading-tight mt-0.5">
-              {getTranslation(effectiveLang, 'ui.quickOps.subtitle')}
-            </span>
-          </div>
-        </div>
-
-        {/* Deduplicated Executive Quick-Action Buttons */}
-        <div className="flex items-center gap-2 flex-wrap dqa-buttons-flex">
-          {onPos && (
-            <Button
-              type="button"
-              onClick={onPos}
-              className="h-9 px-3.5 gap-1.5 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs transition-all text-xs cursor-pointer"
-            >
-              <Store size={15} />
-              <span>{getTranslation(effectiveLang, 'ui.quickOps.posTerminal')}</span>
-            </Button>
+    <section aria-label={t('ui.quickOps.title')} className={cn('grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6', className)}>
+      {visibleTiles.map(({ id, labelKey, icon: Icon, onClick, featured }) => (
+        <button
+          key={id}
+          type="button"
+          onClick={onClick}
+          className={cn(
+            'flex h-[52px] min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl border px-3.5 text-start text-xs font-bold shadow-2xs',
+            'transition-[transform,background-color,border-color] duration-200 ease-out-quint active:scale-[0.98]',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            featured
+              ? 'border-transparent bg-primary text-primary-foreground hover:bg-primary/90'
+              : 'border-border bg-muted/60 text-foreground hover:border-primary/25 hover:bg-primary/[0.07] dark:bg-muted/50 dark:hover:bg-primary/20'
           )}
-
-          {onInboundReceipt && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onInboundReceipt}
-              className="h-9 px-3 gap-1.5 bg-card border-border hover:bg-muted text-foreground font-medium shadow-none transition-colors text-xs cursor-pointer"
-            >
-              <ArrowDownToLine size={15} className="text-emerald-500" />
-              <span>{getTranslation(effectiveLang, 'ui.quickOps.inboundGoods')}</span>
-            </Button>
-          )}
-
-          {onNewProduct && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onNewProduct}
-              className="h-9 px-3 gap-1.5 bg-card border-border hover:bg-muted text-foreground font-medium shadow-none transition-colors text-xs cursor-pointer"
-            >
-              <Plus size={15} className="text-emerald-500" />
-              <span>{getTranslation(effectiveLang, 'ui.quickOps.newItem')}</span>
-            </Button>
-          )}
-
-          {onQuickExpense && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onQuickExpense}
-              className="h-9 px-3 gap-1.5 bg-card border-border hover:bg-muted text-foreground font-medium shadow-none transition-colors text-xs cursor-pointer"
-            >
-              <Wallet size={15} className="text-amber-500" />
-              <span>{getTranslation(effectiveLang, 'ui.quickOps.newExpense')}</span>
-            </Button>
-          )}
-
-          {onTransfer && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onTransfer}
-              className="h-9 px-3 gap-1.5 bg-card border-border hover:bg-muted text-foreground font-medium shadow-none transition-colors text-xs cursor-pointer"
-            >
-              <ArrowLeftRight size={15} className="text-muted-foreground" />
-              <span>{getTranslation(effectiveLang, 'ui.quickOps.interTransfer')}</span>
-            </Button>
-          )}
-
-          {onSerialLookup && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onSerialLookup}
-              className="h-9 px-3 gap-1.5 bg-card border-border hover:bg-muted text-foreground font-medium shadow-none transition-colors text-xs cursor-pointer"
-            >
-              <Scan size={15} className="text-indigo-500" />
-              <span>{getTranslation(effectiveLang, 'ui.quickOps.serialLookup')}</span>
-            </Button>
-          )}
-        </div>
-      </div>
-    </div>
+        >
+          <Icon size={17} className={cn('shrink-0', featured ? 'text-primary-foreground' : 'text-primary dark:text-indigo-300')} />
+          <span className="truncate">{t(labelKey)}</span>
+        </button>
+      ))}
+    </section>
   );
 };
 

@@ -32,7 +32,7 @@ import {
   Ban,
   ShieldAlert,
   Warehouse as WarehouseIcon
-} from 'lucide-react';
+} from '@/components/shared/icons';
 
 interface ReturnRequest {
   id: string;

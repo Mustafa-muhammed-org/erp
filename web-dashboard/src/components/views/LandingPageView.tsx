@@ -24,7 +24,7 @@ import {
   CloudUpload,
   ArrowRight,
   Globe
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   PRICING_TIERS_LIST,
   PlanTierId,

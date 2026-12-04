@@ -15,7 +15,7 @@ import {
   Search,
   Truck,
   XCircle,
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { getTranslation } from '../../lib/i18n';
 import { Product, Warehouse } from '../../types/warehouse';

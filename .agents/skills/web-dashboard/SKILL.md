@@ -7,7 +7,7 @@ description: Use for any change in web-dashboard/ (Vite + React 19 + TypeScript 
 
 ## Ground truth
 
-- **Stack:** Vite 8, React 19, TypeScript 6 (`strict` **off**), Tailwind CSS **3**, `lucide-react` icons, `sonner` toasts. Dependencies are only `react`, `react-dom`, `lucide-react`, `sonner`. **Not** Next.js, **no** shadcn/ui, **no** router, **no** TanStack Query, **no** form library.
+- **Stack:** Vite 8, React 19, TypeScript 6 (`strict` **off**), Tailwind CSS **3**, Hugeicons through `@/components/shared/icons`, `sonner` toasts, Radix primitives + `class-variance-authority` + `clsx` + `tailwind-merge` v2 (`cn()` in `src/lib/utils.ts`), `motion` for layout animations. **Not** Next.js, **no** router, **no** TanStack Query, **no** form library. See `design-system` §11 for what is migrated.
 - **Ignore `src/app/`** (`(marketing)`, `(saas-admin)`, `(tenant-erp)`) and `src/middleware.ts`: Next.js leftovers, not used by the Vite app.
 - **Navigation:** `src/App.tsx` (~2,900 lines) holds `activeNav` state and renders a view from `src/components/views/*View.tsx`. `Sidebar.tsx` triggers `onNavigate(navId)`.
 - **Data:**

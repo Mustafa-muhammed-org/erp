@@ -38,7 +38,7 @@ import {
   Scale,
   QrCode,
   Gift
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { useSettings, ScaleSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
@@ -105,6 +105,7 @@ import { ModalBackdropPortal } from '../ui/dialog';
 import { useTenantFeatures } from '../../hooks/useAuth';
 import { localizeWarehouse } from '../../lib/localeHelpers';
 import { isDesktopApp, printReceiptNative, printPrepSlipNative, openPrepSlipPrintWindow } from '../../services/desktopBridgeService';
+import { cn } from '@/lib/utils';
 
 interface PosTerminalViewProps {
   products: Product[];
@@ -1905,35 +1906,26 @@ export default function PosTerminalView({
         </div>
       )}
 
-      {/* POS Top Bar */}
-      <div className="module-header-clean">
-        <div className="module-context-box">
-          <p className="module-context-subtitle">
-            <ShoppingCart size={15} style={{ color: 'var(--primary)' }} />
-            <span>{isAr ? 'نقطة البيع السريعة وقارئ الباركود' : 'Fast Cloud POS Terminal'}</span>
+      {/* POS Top Bar: one quiet toolbar tile */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border bg-muted/60 p-2.5 shadow-2xs dark:bg-muted/50">
+        <div className="flex min-w-0 items-center gap-2.5 ps-1">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/25 dark:text-indigo-300">
+            <ShoppingCart size={17} />
+          </span>
+          <div className="min-w-0">
+            <p className="m-0 truncate text-[13px] font-bold text-foreground">{isAr ? 'نقطة البيع السريعة وقارئ الباركود' : 'Fast Cloud POS Terminal'}</p>
             {activeBranch && !isAllBranchesMode && (
-              <span className="ms-2 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-bold" dir="auto">
+              <p className="m-0 truncate text-[11px] font-semibold text-muted-foreground" dir="auto">
                 {activeBranch.code} — {activeBranch.name}
-              </span>
+              </p>
             )}
-          </p>
+          </div>
         </div>
 
-        <div className="module-actions-wrap" style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+        <div className="flex flex-wrap items-center gap-2">
           {/* Selling Warehouse Binding */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            background: 'var(--card)',
-            border: '1px solid var(--border)',
-            padding: '4px 12px',
-            borderRadius: '20px',
-            fontSize: '11px',
-            fontWeight: 700,
-            color: 'var(--foreground)'
-          }}>
-            <Building2 size={14} style={{ color: 'var(--primary)' }} />
+          <div className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card/80 px-3 text-[11px] font-bold text-foreground">
+            <Building2 size={14} className="text-primary dark:text-indigo-300" />
             <span>{isAr ? 'مستودع البيع والخصم:' : 'Sales Hub:'}</span>
             {isManagerOrAdmin && currentUser?.features?.multiWarehouse !== false ? (
               <select
@@ -1943,15 +1935,7 @@ export default function PosTerminalView({
                   setSelectedWarehouseId(newId);
                   saveStoredSelectedWarehouseId(newId);
                 }}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--primary)',
-                  fontWeight: 800,
-                  fontSize: '11px',
-                  cursor: 'pointer',
-                  outline: 'none'
-                }}
+                className="max-w-[16rem] cursor-pointer truncate border-0 bg-transparent text-[11px] font-extrabold text-primary outline-none dark:text-indigo-300"
               >
                 {availableWarehouses.map(w => (
                   <option key={w.id} value={w.id}>
@@ -1960,7 +1944,7 @@ export default function PosTerminalView({
                 ))}
               </select>
             ) : (
-              <span style={{ color: 'var(--primary)', fontWeight: 800 }}>
+              <span className="font-extrabold text-primary dark:text-indigo-300">
                 {selectedWarehouse ? `${selectedWarehouse.isStoreInternal ? getTranslation(lang, 'branches.internalStoreTag') : selectedWarehouse.nameAr} (${selectedWarehouse.code})` : '—'}
               </span>
             )}
@@ -1968,7 +1952,7 @@ export default function PosTerminalView({
 
           {/* Active Shift Indicator & Quick Control */}
           {activeShift ? (
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+            <div className="inline-flex h-8 items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
               <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
               {(shiftConfig?.shiftMode === 'Automatic' || shiftTrigger === 'Automatic') && shiftConfig?.autoCloseTime ? (
                 <span>
@@ -1992,7 +1976,7 @@ export default function PosTerminalView({
               )}
             </div>
           ) : (
-            <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold border ${
+            <div className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-[11px] font-bold ${
               shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS'
                 ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
                 : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25'
@@ -2007,7 +1991,7 @@ export default function PosTerminalView({
                 <button
                   type="button"
                   onClick={() => setIsOpenShiftModalOpen(true)}
-                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer border-0"
+                  className="cursor-pointer rounded-full border-0 bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-700"
                 >
                   {shiftConfig?.shiftMode === 'Automatic'
                     ? getTranslation(lang, 'shifts.pos.openEarlyBtn')
@@ -2018,49 +2002,21 @@ export default function PosTerminalView({
           )}
 
           {/* Security & Masking Indicator Badge */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            background: 'var(--success-light)',
-            border: '1px solid var(--success-border)',
-            padding: '4px 10px',
-            borderRadius: '20px',
-            fontSize: '11px',
-            color: 'var(--success)',
-            fontWeight: 700
-          }}>
+          <div className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
             <ShieldCheck size={13} />
             <span>{isAr ? 'حماية التكلفة مفعّلة' : 'Cost Protection Active'}</span>
           </div>
 
           {/* Audit Trail Button */}
           <button
+            type="button"
             onClick={() => setShowAuditModal(true)}
-            className="filter-pill"
-            style={{
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: 700,
-              background: 'var(--primary-light)',
-              border: '1px solid var(--primary-glow)',
-              color: 'var(--primary)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: 'pointer'
-            }}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-primary/20 bg-primary/10 px-3 text-xs font-bold text-primary transition-colors hover:bg-primary/15 dark:bg-primary/25 dark:text-indigo-300"
           >
             <History size={14} />
             <span>{isAr ? 'سجل تدقيق الخصومات' : 'Discount Audit Log'}</span>
-            <span style={{
-              background: 'var(--primary)',
-              color: '#fff',
-              fontSize: '10px',
-              padding: '1px 6px',
-              borderRadius: '10px'
-            }}>
-              {auditLogs.length}
+            <span className="rounded-full bg-primary px-1.5 text-[10px] font-bold tabular-nums text-primary-foreground">
+              {formatLatinNumber(auditLogs.length)}
             </span>
           </button>
 
@@ -2071,7 +2027,7 @@ export default function PosTerminalView({
               setManualInitialVouchers(undefined);
               setIsManualHandoverModalOpen(true);
             }}
-            className="px-3 py-1.5 rounded-full border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
           >
             <Gift size={14} className="text-amber-500 shrink-0" />
             <span>{getTranslation(lang, 'ui.posLoyaltyScan.handoverToolbarBtn')}</span>
@@ -2079,18 +2035,18 @@ export default function PosTerminalView({
 
           {/* Parked Carts */}
           {parkedCarts.length > 0 && (
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <span style={{ fontSize: '12px', color: '#fbbf24', fontWeight: 700 }}>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
                 {isAr ? `معلقة (${parkedCarts.length}):` : `Parked (${parkedCarts.length}):`}
               </span>
               {parkedCarts.map((_, idx) => (
                 <button
                   key={idx}
-                  className="filter-pill"
+                  type="button"
                   onClick={() => resumeParkedCart(idx)}
-                  style={{ padding: '3px 8px', fontSize: '11px', background: 'rgba(245, 158, 11, 0.15)', border: '1px solid rgba(245, 158, 11, 0.3)', color: '#fbbf24' }}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 dark:text-amber-300"
                 >
-                  <PlayCircle size={12} style={{ display: 'inline', marginLeft: isAr ? '4px' : '0', marginRight: isAr ? '0' : '4px' }} />
+                  <PlayCircle size={12} />
                   #{idx + 1}
                 </button>
               ))}
@@ -2135,7 +2091,7 @@ export default function PosTerminalView({
         {/* Left Column: Product Catalog & Barcode Search */}
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           {/* Search & Category Filter */}
-          <div className="glass-panel" style={{ padding: '12px 16px', borderRadius: 'var(--radius)', marginBottom: '12px', display: 'flex', gap: '12px', alignItems: 'center', background: 'var(--card)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-sm)' }}>
+          <div className="mb-3 flex items-center gap-3 rounded-2xl border border-border bg-muted/60 p-3 shadow-2xs dark:bg-muted/50">
             <div className="search-bar-wrap" style={{ flex: 1 }}>
               <Barcode size={18} className="search-icon-inside" style={{ color: 'var(--primary)' }} />
               <input
@@ -2399,7 +2355,7 @@ export default function PosTerminalView({
             gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
             alignContent: 'start',
             gap: '12px',
-            paddingRight: '4px'
+            paddingInlineEnd: '4px'
           }}>
             {filteredProducts.length === 0 ? (
               <div style={{
@@ -2408,7 +2364,7 @@ export default function PosTerminalView({
                 textAlign: 'center',
                 background: 'var(--card)',
                 border: '2px dashed var(--border)',
-                borderRadius: '16px',
+                borderRadius: '1.5rem',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -2480,22 +2436,16 @@ export default function PosTerminalView({
                 return (
                   <div
                     key={p.id}
-                    className="pos-product-card glass-panel clickable"
+                    className={cn(
+                      'pos-product-card group flex min-h-[140px] flex-col justify-between rounded-2xl border p-3.5 shadow-2xs transition-[border-color,box-shadow] duration-150 ease-out-quint',
+                      isOutOfStock
+                        ? 'cursor-not-allowed border-dashed border-rose-500/40 bg-rose-500/5 opacity-75'
+                        : cn(
+                            'cursor-pointer bg-card hover:border-primary/40 hover:shadow-hover',
+                            p.isBundle ? 'border-violet-500/35' : 'border-border'
+                          )
+                    )}
                     onClick={() => addToCart(p)}
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: '12px',
-                      border: isOutOfStock ? '1px dashed rgba(239, 68, 68, 0.4)' : (p.isBundle ? '1px solid rgba(139, 92, 246, 0.35)' : '1px solid var(--border)'),
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      minHeight: '135px',
-                      cursor: isOutOfStock ? 'not-allowed' : 'pointer',
-                      transition: 'all 0.15s ease',
-                      background: isOutOfStock ? 'rgba(239, 68, 68, 0.05)' : 'var(--card)',
-                      opacity: isOutOfStock ? 0.75 : 1,
-                      boxShadow: 'var(--shadow-sm)'
-                    }}
                   >
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
@@ -2510,7 +2460,7 @@ export default function PosTerminalView({
                           </span>
                         )}
                       </div>
-                      <h4 style={{ fontSize: '13px', margin: '6px 0 4px 0', fontWeight: 700, color: 'var(--foreground)', lineHeight: '1.4' }}>{getProductName(p)}</h4>
+                      <h4 className="m-0 mb-1 mt-2 text-[13px] font-bold leading-snug text-foreground">{getProductName(p)}</h4>
 
                       {/* Live Stock Badge */}
                       <div style={{ marginTop: '6px' }}>
@@ -2521,7 +2471,7 @@ export default function PosTerminalView({
                             background: currentAvailable > 5 ? 'var(--badge-emerald-bg)' : currentAvailable > 0 ? 'var(--badge-amber-bg)' : 'var(--badge-red-bg)',
                             border: `1px solid ${currentAvailable > 5 ? 'var(--badge-emerald-border)' : currentAvailable > 0 ? 'var(--badge-amber-border)' : 'var(--badge-red-border)'}`,
                             padding: '3px 8px',
-                            borderRadius: '6px',
+                            borderRadius: '9999px',
                             display: 'inline-block'
                           }}
                         >
@@ -2534,25 +2484,21 @@ export default function PosTerminalView({
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: '10px' }}>
                       <div>
-                        <span style={{ fontSize: '15px', fontWeight: 800, color: isOutOfStock ? 'var(--muted-foreground)' : 'var(--badge-emerald-fg)' }}>
+                        <span
+                          dir="ltr"
+                          className={cn('text-base font-extrabold tabular-nums tracking-[-0.02em]', isOutOfStock ? 'text-muted-foreground' : 'text-foreground')}
+                        >
                           {formatMoney(p.sellingPrice)}
                         </span>
                       </div>
                       <button
                         disabled={isOutOfStock}
-                        style={{
-                          background: isOutOfStock ? 'var(--muted)' : 'var(--primary)',
-                          border: 'none',
-                          color: isOutOfStock ? 'var(--muted-foreground)' : '#fff',
-                          borderRadius: '6px',
-                          width: '28px',
-                          height: '28px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: isOutOfStock ? 'not-allowed' : 'pointer',
-                          boxShadow: isOutOfStock ? 'none' : '0 2px 6px var(--primary-glow)'
-                        }}
+                        className={cn(
+                          'flex h-8 w-8 items-center justify-center rounded-xl border-0 transition-transform duration-150',
+                          isOutOfStock
+                            ? 'cursor-not-allowed bg-muted text-muted-foreground'
+                            : 'cursor-pointer bg-primary text-primary-foreground shadow-xs group-hover:scale-105'
+                        )}
                       >
                         <Plus size={16} />
                       </button>
@@ -2565,7 +2511,7 @@ export default function PosTerminalView({
         </div>
 
         {/* Right Column: Active Cart with Line Item Blind Discounts */}
-        <div className="glass-panel" style={{ borderRadius: 'var(--radius)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--card)', boxShadow: 'var(--shadow-sm)' }}>
+        <div className="flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xs">
           {/* Edit Mode Banner */}
           {editingInvoice && (
             <div className="px-3.5 py-2.5 bg-blue-500/15 border-b border-blue-500/30 flex items-center justify-between gap-2">
@@ -2636,28 +2582,34 @@ export default function PosTerminalView({
           )}
 
           {/* Cart Header */}
-          <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--muted)/40' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <ShoppingCart size={18} style={{ color: 'var(--primary)' }} />
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--foreground)' }}>{isAr ? 'سلة المبيعات' : 'Active Cart'}</h3>
-              <span style={{ background: 'var(--primary)', color: '#fff', fontSize: '11px', fontWeight: 700, padding: '2px 7px', borderRadius: '10px' }}>
-                {cart.reduce((sum, item) => sum + item.quantity, 0)}
+          <div className="flex items-center justify-between border-b border-border px-4 py-3">
+            <div className="flex items-center gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 text-primary dark:bg-primary/25 dark:text-indigo-300">
+                <ShoppingCart size={16} />
+              </span>
+              <h3 className="m-0 text-[15px] font-bold text-foreground">{isAr ? 'سلة المبيعات' : 'Active Cart'}</h3>
+              <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-bold tabular-nums text-primary-foreground">
+                {formatLatinNumber(cart.reduce((sum, item) => sum + item.quantity, 0))}
               </span>
             </div>
 
             {cart.length > 0 && (
               <div style={{ display: 'flex', gap: '6px' }}>
                 <button
+                  type="button"
                   onClick={parkCurrentCart}
                   title={isAr ? 'تعليق الفاتورة' : 'Park Cart'}
-                  style={{ background: 'transparent', border: 'none', color: '#f59e0b', cursor: 'pointer' }}
+                  aria-label={isAr ? 'تعليق الفاتورة' : 'Park Cart'}
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border-0 bg-amber-500/10 text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
                 >
                   <PauseCircle size={18} />
                 </button>
                 <button
+                  type="button"
                   onClick={clearCart}
                   title={isAr ? 'تفريغ السلة' : 'Clear Cart'}
-                  style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}
+                  aria-label={isAr ? 'تفريغ السلة' : 'Clear Cart'}
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border-0 bg-rose-500/10 text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-400"
                 >
                   <Trash2 size={18} />
                 </button>
@@ -2666,7 +2618,7 @@ export default function PosTerminalView({
           </div>
 
           {/* Smart Creatable Customer Selector (Default Walk-In / Search / Auto-Create New) */}
-          <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border)', background: 'var(--muted)/20' }}>
+          <div className="border-b border-border px-3.5 py-2.5">
             <SmartCustomerCombobox
               lang={lang}
               customers={customersList}
@@ -3165,7 +3117,7 @@ export default function PosTerminalView({
           </div>
 
           {/* Cart Summary & Payment */}
-          <div style={{ padding: '14px 16px', borderTop: '1px solid var(--border)', background: 'var(--muted)/30' }}>
+          <div className="border-t border-border bg-muted/30 px-4 py-3.5">
             {(totalDiscount > 0 || loyaltyDiscountAmount > 0) && (
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--muted-foreground)', marginBottom: '4px' }}>
                 <span>{getTranslation(lang, 'posCheckout.originalSubtotal')}</span>
@@ -3203,12 +3155,13 @@ export default function PosTerminalView({
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px dashed var(--border)', paddingTop: '8px', marginBottom: '12px' }}>
-              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--foreground)' }}>{getTranslation(lang, 'posCheckout.finalTotal')}</span>
-              <div style={{ textAlign: isAr ? 'left' : 'right' }}>
-                <span className="tabular-nums" style={{ fontSize: '18px', fontWeight: 900, color: '#059669' }}>{formatMoney(grandTotal)}</span>
+            {/* Final total: the one loud surface of the POS */}
+            <div className="mb-3 mt-2 flex items-center justify-between gap-3 rounded-2xl border border-transparent bg-gradient-to-br from-primary to-indigo-800 px-4 py-3.5 text-white">
+              <span className="text-[13px] font-bold text-indigo-100">{getTranslation(lang, 'posCheckout.finalTotal')}</span>
+              <div className="text-end">
+                <span dir="ltr" className="block text-[1.65rem] font-black leading-none tracking-[-0.03em] tabular-nums">{formatMoney(grandTotal)}</span>
                 {settings.multiCurrencyEnabled && grandTotal > 0 && (
-                  <div style={{ fontSize: '11px', color: 'var(--muted-foreground)', fontWeight: 600, marginTop: '2px', fontFamily: 'monospace' }}>
+                  <div dir="ltr" className="mt-1 text-[11px] font-semibold tabular-nums text-indigo-100">
                     <span>~ {isIqdBase ? `$ ${(currentExchangeRate > 0 ? (grandTotal / currentExchangeRate).toFixed(2) : '0.00')}` : `${formatLatinNumber(Math.round(grandTotal * currentExchangeRate))} د.ع`}</span>
                   </div>
                 )}

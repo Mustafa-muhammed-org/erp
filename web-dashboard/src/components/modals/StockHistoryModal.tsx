@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, History, Package, ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, Calculator, Printer } from 'lucide-react';
+import { X, History, Package, ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, Calculator, Printer } from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { TransactionDetail } from '../TransactionModal';
 import { localizeWarehouse, localizeUnit, localizeTxType } from '../../lib/localeHelpers';

@@ -14,7 +14,7 @@ import {
   Search,
   Trash2,
   X
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { Product, Warehouse as WarehouseType } from '../../types/warehouse';
 import { getTenantAuthHeaders } from '../../lib/api-client';

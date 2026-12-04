@@ -12,7 +12,7 @@ import {
   Trash2,
   Warehouse as WarehouseIcon,
   X,
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { DialogContent, DialogOverlay, DialogPortal } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';

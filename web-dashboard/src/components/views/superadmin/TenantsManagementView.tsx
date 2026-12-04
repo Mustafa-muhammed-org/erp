@@ -19,7 +19,7 @@ import {
   KeyRound,
   Eye,
   EyeOff
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import {
   Tenant,

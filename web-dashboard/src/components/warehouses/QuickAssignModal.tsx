@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, RefreshCw, Search, X } from 'lucide-react';
+import { AlertTriangle, Check, RefreshCw, Search, X } from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinNumber } from '../../lib/formatters';

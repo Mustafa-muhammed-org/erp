@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   XCircle,
   Clock
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { X, Printer, FileText, MessageCircle, AlertCircle } from 'lucide-react';
+import { X, Printer, FileText, MessageCircle, AlertCircle } from '@/components/shared/icons';
 import { SalesInvoice } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
 import { getStoredAuthSession } from '../../services/storageService';

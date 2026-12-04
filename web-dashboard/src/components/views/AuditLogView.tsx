@@ -18,7 +18,7 @@ import {
   Check,
   Eye,
   Calendar
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getTranslation, MESSAGES } from '../../lib/i18n';
 import { formatLatinNumber, toLatinDigits } from '../../lib/formatters';
 import { getTenantAuthHeaders } from '../../lib/api-client';

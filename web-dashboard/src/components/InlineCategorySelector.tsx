@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Settings2, Check, X, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, Settings2, Check, X, AlertTriangle } from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { ExpenseCategory } from '../types/businessModules';
 import { getTranslation } from '../lib/i18n';

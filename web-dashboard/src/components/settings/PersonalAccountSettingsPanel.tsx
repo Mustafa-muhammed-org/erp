@@ -16,7 +16,7 @@ import {
   Loader2,
   Save,
   ShieldCheck,
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { UserProfile } from '../../types/rbac';
 import {

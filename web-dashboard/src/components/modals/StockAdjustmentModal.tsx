@@ -3,7 +3,7 @@ import {
   X, Scale, PlusCircle, MinusCircle, AlertOctagon, 
   Warehouse, CheckCircle2, AlertTriangle, ShieldCheck, 
   ArrowRight, Sparkles, FileText, Lock
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product, Warehouse as WarehouseType, TransactionDetail } from '../../types/warehouse';
 import { 
   executeStockAdjustment, 

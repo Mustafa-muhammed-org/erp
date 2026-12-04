@@ -12,7 +12,7 @@ import {
   ArrowUpDown,
   Barcode,
   Package
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Product } from '../types/warehouse';
 import { localizeCategory, localizeWarehouse, localizeUnit } from '../lib/localeHelpers';
 import { useSettings } from '../context/settings-context';

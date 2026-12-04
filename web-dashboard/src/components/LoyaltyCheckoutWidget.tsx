@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Award, Gift, Check, X, Sparkles, KeyRound } from 'lucide-react';
+import { Award, Gift, Check, X, Sparkles, KeyRound } from '@/components/shared/icons';
 import { getTranslation } from '../lib/i18n';
 import {
   LoyaltySettingsConfig,

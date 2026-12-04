@@ -19,7 +19,7 @@ import {
   Trash2,
   Compass,
   LayoutGrid
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { Warehouse, Product, normalizeWarehouseStorageType } from '../../types/warehouse';
 import EditWarehouseModal from '../modals/EditWarehouseModal';
 import AddWarehouseModal from '../modals/AddWarehouseModal';

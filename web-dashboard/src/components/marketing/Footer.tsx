@@ -1,5 +1,5 @@
 import React from 'react';
-import { Boxes } from 'lucide-react';
+import { Boxes } from '@/components/shared/icons';
 
 interface FooterProps {
   onNavigateToLogin?: () => void;

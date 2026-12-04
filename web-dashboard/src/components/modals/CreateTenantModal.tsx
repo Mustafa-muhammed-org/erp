@@ -17,7 +17,7 @@ import {
   CheckCircle2,
   Copy,
   Check
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   CreateTenantInput,
   createNewTenant,

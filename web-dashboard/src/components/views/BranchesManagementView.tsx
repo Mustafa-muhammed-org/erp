@@ -15,7 +15,7 @@ import {
   Vault,
   Warehouse as WarehouseIcon,
   X,
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { getTenantAuthHeaders } from '../../lib/api-client';
 import { formatLatinNumber } from '../../lib/formatters';
 import { getTranslation } from '../../lib/i18n';
@@ -53,6 +53,7 @@ interface SimpleWarehouseOption {
   location?: string | null;
   isActive?: boolean;
 }
+
 
 interface SimpleCashBoxOption {
   id: string;

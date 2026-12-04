@@ -12,7 +12,7 @@ import {
   X,
   Calculator,
   Sparkles
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { UserAccount, UserProfile, PermissionKey, buildUserProfileFromAccount } from '../../types/rbac';
 import { getStoredUsers, getAllStoredUsersMaster } from '../../services/storageService';
 import { getStoredTenants, createDefaultFeaturesForPreset, isLocalOnlyTenant, syncLocalTenantToServer } from '../../services/tenantService';

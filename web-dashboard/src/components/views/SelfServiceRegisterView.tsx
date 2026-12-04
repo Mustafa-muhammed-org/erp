@@ -21,7 +21,7 @@ import {
   ChevronRight,
   RefreshCw,
   Loader2
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { checkSlugAvailabilityApi, registerSelfServiceTenant, SelfServiceRegisterInput } from '../../services/tenantService';
 import { UserProfile, UserAccount, PermissionKey } from '../../types/rbac';
 import { PRICING_TIERS, PlanTierId } from '../../lib/pricing-tiers';

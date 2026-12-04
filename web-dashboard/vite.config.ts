@@ -2,6 +2,8 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import path from 'path'
 
+const apiProxyTarget = process.env.API_PROXY_TARGET || 'http://localhost:5000'
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
@@ -26,12 +28,12 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        target: apiProxyTarget,
         changeOrigin: true,
         secure: false,
       },
       '/hubs': {
-        target: 'http://localhost:5000',
+        target: apiProxyTarget,
         changeOrigin: true,
         secure: false,
         ws: true,
@@ -43,12 +45,12 @@ export default defineConfig({
     host: '::',
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        target: apiProxyTarget,
         changeOrigin: true,
         secure: false,
       },
       '/hubs': {
-        target: 'http://localhost:5000',
+        target: apiProxyTarget,
         changeOrigin: true,
         secure: false,
         ws: true,

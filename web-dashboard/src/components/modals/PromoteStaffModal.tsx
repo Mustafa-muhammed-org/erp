@@ -13,7 +13,7 @@ import {
   AlertCircle,
   Sparkles,
   ArrowRight
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import {
   Dialog,
   DialogPortal,

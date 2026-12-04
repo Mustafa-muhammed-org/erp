@@ -20,7 +20,7 @@ import {
   Check,
   Sparkles,
   Info
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { 
   Tenant, 
   BUSINESS_PRESETS_CONFIG, 

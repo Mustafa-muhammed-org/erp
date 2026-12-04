@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Package, Barcode, X } from 'lucide-react';
+import { Plus, Trash2, Package, Barcode, X } from '@/components/shared/icons';
 import { Product } from '../../types/warehouse';
 import { PurchaseInvoiceItem } from '../../types/purchases';
 import PurchaseItemCombobox from './PurchaseItemCombobox';

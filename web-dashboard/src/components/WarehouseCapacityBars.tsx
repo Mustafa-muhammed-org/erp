@@ -1,5 +1,5 @@
 import React from 'react';
-import { Warehouse, Truck } from 'lucide-react';
+import { Warehouse, Truck } from '@/components/shared/icons';
 import { Warehouse as WarehouseType } from '../types/warehouse';
 import { localizeWarehouse } from '../lib/localeHelpers';
 

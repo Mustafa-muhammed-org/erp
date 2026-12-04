@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Wrench, AlertTriangle, Package, Warehouse as WarehouseIcon, Barcode, X } from 'lucide-react';
+import { Wrench, AlertTriangle, Package, Warehouse as WarehouseIcon, Barcode, X } from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';

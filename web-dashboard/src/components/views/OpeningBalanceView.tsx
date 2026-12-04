@@ -16,7 +16,7 @@ import {
   ChevronUp,
   Layers,
   Columns3
-} from 'lucide-react';
+} from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { Product, Warehouse } from '../../types/warehouse';
 import { usePermissions } from '../../hooks/usePermissions';

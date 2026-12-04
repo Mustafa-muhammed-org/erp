@@ -5,7 +5,7 @@ import {
   DialogContent
 } from '../ui/dialog';
 import { Button } from '../ui/button';
-import { Sparkles, Check, RotateCcw, X, Smile } from 'lucide-react';
+import { Sparkles, Check, RotateCcw, X, Smile } from '@/components/shared/icons';
 import { UserProfile } from '../../types/rbac';
 import { CURATED_MEMOJIS, getRoleDefaultAvatar, resolveUserAvatar, CuratedMemoji } from '../../services/avatarService';
 import { queryClient } from '../../hooks/useUsersQuery';
