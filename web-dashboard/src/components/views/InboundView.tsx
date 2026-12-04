@@ -16,6 +16,7 @@ import {
   X
 } from '@/components/shared/icons';
 import { Warehouse } from '../../types/warehouse';
+import type { BatchSplitInput } from '../../types/batches';
 import { usePermissions } from '../../hooks/usePermissions';
 import { getTranslation } from '../../lib/i18n';
 import { getStoredJwtToken, getTenantAuthHeaders, silentRefreshSession } from '../../lib/api-client';
@@ -37,6 +38,8 @@ interface BlindGoodsReceiptItem {
   requiresSerialNumber: boolean;
   warrantyMonths: number;
   serialNumbers: string[];
+  hasExpiryDate?: boolean;
+  batchSplits?: BatchSplitInput[] | null;
   notes?: string | null;
 }
 
@@ -77,6 +80,8 @@ interface LineEditState {
   receivedQty: string;
   shelfLocation: string;
   serialsText: string;
+  batchNumber?: string;
+  expiryDate?: string;
 }
 
 export default function InboundView({
@@ -317,11 +322,39 @@ export default function InboundView({
         .map(s => s.trim())
         .filter(Boolean);
 
+      const existingSplits = Array.isArray(item.batchSplits) ? item.batchSplits : [];
+      const customExpiry = draft?.expiryDate?.trim();
+      const customBatch = draft?.batchNumber?.trim();
+      let resolvedBatchSplits: BatchSplitInput[] | undefined;
+      if (item.hasExpiryDate && parsedQty > 0) {
+        if (existingSplits.length > 1) {
+          resolvedBatchSplits = existingSplits;
+        } else if (customExpiry) {
+          resolvedBatchSplits = [
+            {
+              batchNumber: customBatch || existingSplits[0]?.batchNumber || undefined,
+              expiryDate: customExpiry,
+              productionDate: existingSplits[0]?.productionDate ?? null,
+              quantity: parsedQty
+            }
+          ];
+        } else if (existingSplits.length === 1) {
+          resolvedBatchSplits = [
+            {
+              ...existingSplits[0],
+              batchNumber: customBatch || existingSplits[0].batchNumber || undefined,
+              quantity: parsedQty
+            }
+          ];
+        }
+      }
+
       return {
         itemId: item.id,
         receivedQuantity: parsedQty,
         shelfLocation: (draft?.shelfLocation || item.shelfLocation || 'A-01-01').trim(),
-        serialNumbers: serials.length > 0 ? serials : undefined
+        serialNumbers: serials.length > 0 ? serials : undefined,
+        batchSplits: resolvedBatchSplits
       };
     });
 
@@ -760,6 +793,48 @@ export default function InboundView({
                                 <bdi dir="auto">{item.productName}</bdi>
                               </div>
                               <div className="text-[11px] text-muted-foreground">{item.unitOfMeasure}</div>
+                              {item.hasExpiryDate && (
+                                <div className="mt-1.5 space-y-1">
+                                  {Array.isArray(item.batchSplits) && item.batchSplits.length > 1 ? (
+                                    <div className="flex flex-wrap gap-1" dir="ltr">
+                                      {item.batchSplits.map((sp, spIdx) => (
+                                        <span
+                                          key={`${item.id}_sp_${spIdx}`}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/25 tabular-nums"
+                                        >
+                                          {sp.batchNumber || 'AUTO'} · EXP {sp.expiryDate} ({formatLatinNumber(sp.quantity)})
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : isPending ? (
+                                    <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
+                                      <input
+                                        type="text"
+                                        value={draft?.batchNumber ?? item.batchSplits?.[0]?.batchNumber ?? ''}
+                                        onChange={(e) => updateLineField(item.id, { batchNumber: e.target.value }, item)}
+                                        placeholder={getTranslation(lang, 'inventory.expiry.batchNumberLabel')}
+                                        className="w-28 h-7 px-2 rounded border border-border bg-background text-[11px] text-foreground outline-none focus:border-primary"
+                                      />
+                                      <input
+                                        type="date"
+                                        value={draft?.expiryDate ?? item.batchSplits?.[0]?.expiryDate ?? ''}
+                                        onChange={(e) => updateLineField(item.id, { expiryDate: e.target.value }, item)}
+                                        aria-label={getTranslation(lang, 'inventory.expiry.expiryDateLabel')}
+                                        className="h-7 px-2 rounded border border-border bg-background text-[11px] text-foreground tabular-nums outline-none focus:border-primary"
+                                      />
+                                    </div>
+                                  ) : (
+                                    item.batchSplits?.[0]?.expiryDate && (
+                                      <span
+                                        dir="ltr"
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted text-muted-foreground border border-border tabular-nums"
+                                      >
+                                        {item.batchSplits[0].batchNumber || 'LOT'} · EXP {item.batchSplits[0].expiryDate}
+                                      </span>
+                                    )
+                                  )}
+                                </div>
+                              )}
                             </td>
 
                             <td className="py-3 px-3 text-center">

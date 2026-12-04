@@ -31,6 +31,16 @@ public class OpeningBalanceLineRequest
     public string? ShelfCode { get; set; }
 
     public int? MinStockLevel { get; set; }
+
+    public bool? HasExpiryDate { get; set; }
+
+    [MaxLength(100)]
+    public string? BatchNumber { get; set; }
+
+    public DateOnly? ProductionDate { get; set; }
+    public DateOnly? ExpiryDate { get; set; }
+    public bool AllowExpiredQuarantineOverride { get; set; } = false;
+    public List<BatchSplitInputDto>? BatchSplits { get; set; }
 }
 
 public class CreateOpeningBalanceBatchRequest
@@ -106,7 +116,11 @@ public record OpeningBalanceBatchItemDto(
     decimal SellingPrice,
     decimal LineTotal,
     Guid? ShelfId,
-    string? ShelfCode
+    string? ShelfCode,
+    Guid? InventoryBatchId = null,
+    string? BatchNumber = null,
+    DateOnly? ProductionDate = null,
+    DateOnly? ExpiryDate = null
 );
 
 public record OpeningBalanceBatchDto(

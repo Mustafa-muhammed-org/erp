@@ -1,21 +1,32 @@
-import 'dart:convert';
+import 'package:decimal/decimal.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/pos_models.dart';
+
+class BatchApiException implements Exception {
+  final String errorCode;
+  final String domain;
+  final int? statusCode;
+
+  BatchApiException(this.errorCode, [this.domain = 'INVENTORY', this.statusCode]);
+
+  @override
+  String toString() => errorCode;
+}
 
 class ApiClient {
   static final ApiClient _instance = ApiClient._internal();
   factory ApiClient() => _instance;
 
   late final Dio dio;
-  String baseUrl = 'http://localhost:5055';
+  String baseUrl = 'http://localhost:5000';
 
   ApiClient._internal() {
     dio = Dio(BaseOptions(
       baseUrl: baseUrl,
-      connectTimeout: const Duration(seconds: 4),
-      receiveTimeout: const Duration(seconds: 4),
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 6),
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -29,12 +40,12 @@ class ApiClient {
         if (token != null && token.isNotEmpty) {
           options.headers['Authorization'] = 'Bearer $token';
         }
+        final savedUrl = prefs.getString('api_base_url');
+        if (savedUrl != null && savedUrl.isNotEmpty) {
+          options.baseUrl = savedUrl;
+        }
         options.headers['X-Idempotency-Key'] = const Uuid().v4();
         return handler.next(options);
-      },
-      onError: (DioException error, handler) {
-        print('[ApiClient Error] ${error.message} on ${error.requestOptions.path}');
-        return handler.next(error);
       },
     ));
   }
@@ -50,137 +61,171 @@ class ApiClient {
     try {
       final response = await dio.get('/health');
       return response.statusCode == 200;
-    } catch (_) {
+    } on DioException {
       return false;
     }
   }
 
-  Future<List<ProductItem>> getProducts() async {
-    final response = await dio.get('/api/pos/products');
+  Future<List<ProductItem>> getProducts({String? search}) async {
+    final response = await dio.get('/api/pos/products', queryParameters: {
+      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+    });
     if (response.statusCode == 200 && response.data is List) {
-      return (response.data as List).map((x) => ProductItem.fromJson(x)).toList();
+      return (response.data as List)
+          .map((x) => ProductItem.fromJson(Map<String, dynamic>.from(x as Map)))
+          .toList();
     }
-    throw Exception('ERR_PRODUCTS_FETCH_FAILED');
+    throw BatchApiException('ERR_PRODUCTS_FETCH_FAILED', 'POS', response.statusCode);
   }
 
   Future<Map<String, dynamic>> checkoutSale(Map<String, dynamic> saleData) async {
     try {
-      final response = await dio.post('/api/pos/checkout', data: saleData);
+      final response = await dio.post('/api/pos/invoices', data: saleData);
       if (response.statusCode == 200 || response.statusCode == 201) {
         return {'success': true, 'data': response.data};
       }
-      return {'success': false, 'message': 'فشل إتمام العملية'};
+      return {'success': false, 'errorCode': 'ERR_CHECKOUT_FAILED'};
     } on DioException catch (e) {
       final body = e.response?.data;
-      final msg = body is Map ? (body['message'] ?? body['errorCode'] ?? 'فشل الاتصال بالخادم') : 'فشل الاتصال بالخادم';
-      return {'success': false, 'message': msg.toString()};
+      final code = body is Map
+          ? (body['errorCode']?.toString() ?? 'ERR_CHECKOUT_FAILED')
+          : 'ERR_NETWORK';
+      final domain = body is Map ? (body['domain']?.toString() ?? 'POS') : 'COMMON';
+      return {
+        'success': false,
+        'errorCode': code,
+        'domain': domain,
+        'message': body is Map ? body['message']?.toString() : null,
+      };
     }
   }
 
-  Future<void> _cacheProductsLocally(List<ProductItem> products) async {
+  Future<List<InventoryBatchModel>> getInventoryBatches({
+    String? warehouseId,
+    String? alertLevel,
+    String? status,
+    String? search,
+    bool includeDepleted = false,
+  }) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final jsonList = products.map((p) => p.toJson()).toList();
-      await prefs.setString('cached_products_json', jsonEncode(jsonList));
-    } catch (_) {}
+      final response = await dio.get('/api/inventory/batches', queryParameters: {
+        if (warehouseId != null && warehouseId.isNotEmpty) 'warehouseId': warehouseId,
+        if (alertLevel != null && alertLevel != 'ALL') 'alertLevel': alertLevel,
+        if (status != null && status != 'ALL') 'status': status,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        if (includeDepleted) 'includeDepleted': true,
+      });
+      final envelope = response.data as Map<String, dynamic>?;
+      final list = envelope?['data'] as List?;
+      if (list == null) return [];
+      return list
+          .map((item) => InventoryBatchModel.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
   }
 
-  Future<List<ProductItem>> _getCachedProducts() async {
+  Future<List<InventoryBatchModel>> getPosProductBatches(
+    String productId,
+    String warehouseId,
+  ) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('cached_products_json');
-      if (raw != null && raw.isNotEmpty) {
-        final List decoded = jsonDecode(raw);
-        return decoded.map((x) => ProductItem.fromJson(x)).toList();
-      }
-    } catch (_) {}
-
-    // Default enterprise fallback inventory
-    return [
-      ProductItem(
-        id: 'PRD-01',
-        nameAr: 'تمن محمود بسمتي درجة أولى',
-        nameEn: 'Mahmoud Basmati Rice 1st Grade',
-        sku: 'RICE-MAH-01',
-        barcode: '6281001234567',
-        sellingPrice: 11500,
-        costPrice: 9000,
-        stock: 120,
-        category: 'مواد غذائية',
-        unit: 'كجم',
-        isWeighted: true,
-      ),
-      ProductItem(
-        id: 'PRD-02',
-        nameAr: 'زيت طعام عافية ذرة 1.5 لتر',
-        nameEn: 'Afia Corn Oil 1.5L',
-        sku: 'OIL-AFIA-15L',
-        barcode: '6281007654321',
-        sellingPrice: 4250,
-        costPrice: 3500,
-        stock: 85,
-        category: 'مواد غذائية',
-        unit: 'قطعة',
-      ),
-      ProductItem(
-        id: 'PRD-03',
-        nameAr: 'شاي محمود كلاسيك خشن 400 غرام',
-        nameEn: 'Mahmoud Tea Classic 400g',
-        sku: 'TEA-MAH-400',
-        barcode: '8690123456789',
-        sellingPrice: 5000,
-        costPrice: 3800,
-        stock: 200,
-        category: 'مشروبات',
-        unit: 'قطعة',
-      ),
-      ProductItem(
-        id: 'PRD-04',
-        nameAr: 'سكر أبيض فاخر حبيبات ناعمة',
-        nameEn: 'Pure White Refined Sugar',
-        sku: 'SUGAR-WHT-01',
-        barcode: '6281009988776',
-        sellingPrice: 1750,
-        costPrice: 1250,
-        stock: 350,
-        category: 'مواد غذائية',
-        unit: 'كجم',
-        isWeighted: true,
-      ),
-      ProductItem(
-        id: 'PRD-05',
-        nameAr: 'معجون طماطم لونا عبوة 800 غرام',
-        nameEn: 'Luna Tomato Paste 800g',
-        sku: 'PASTE-LUNA-800',
-        barcode: '6281005544332',
-        sellingPrice: 2250,
-        costPrice: 1650,
-        stock: 90,
-        category: 'معلبات',
-        unit: 'قطعة',
-      ),
-      ProductItem(
-        id: 'PRD-06',
-        nameAr: 'حليب نيدو مجفف أكياس 2.25 كجم',
-        nameEn: 'Nido Milk Powder 2.25kg',
-        sku: 'MILK-NIDO-225',
-        barcode: '7613032112233',
-        sellingPrice: 24500,
-        costPrice: 20500,
-        stock: 40,
-        category: 'ألبان',
-        unit: 'قطعة',
-      ),
-    ];
+      final response = await dio.get(
+        '/api/inventory/batches/pos-product/$productId',
+        queryParameters: {'warehouseId': warehouseId},
+      );
+      final envelope = response.data as Map<String, dynamic>?;
+      final list = envelope?['data'] as List?;
+      if (list == null) return [];
+      return list
+          .map((item) => InventoryBatchModel.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
   }
 
-  Future<void> _queueOfflineSale(Map<String, dynamic> saleData) async {
+  Future<InventoryBatchModel> lookupBatch(String warehouseId, String code) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final existing = prefs.getStringList('offline_pending_sales') ?? [];
-      existing.add(jsonEncode(saleData));
-      await prefs.setStringList('offline_pending_sales', existing);
-    } catch (_) {}
+      final response = await dio.get(
+        '/api/inventory/batches/lookup',
+        queryParameters: {'warehouseId': warehouseId, 'code': code},
+      );
+      final envelope = response.data as Map<String, dynamic>;
+      return InventoryBatchModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<ExpiryRadarSummaryModel> getExpiryRadarSummary({
+    String? warehouseId,
+    bool refresh = false,
+  }) async {
+    try {
+      final response = await dio.get('/api/inventory/batches/radar-summary', queryParameters: {
+        if (warehouseId != null && warehouseId.isNotEmpty) 'warehouseId': warehouseId,
+        if (refresh) 'refresh': true,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return ExpiryRadarSummaryModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<void> triggerExpiryScan() async {
+    try {
+      await dio.post('/api/inventory/batches/scan');
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<InventoryBatchModel> disposeExpiredBatch(
+    String batchId, {
+    required String reason,
+    String? notes,
+  }) async {
+    try {
+      final response = await dio.post('/api/inventory/batches/$batchId/dispose', data: {
+        'reason': reason,
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return InventoryBatchModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<InventoryBatchModel> createClearancePromo(
+    String batchId, {
+    required Decimal discountPercent,
+    String? bundleTag,
+  }) async {
+    try {
+      final response = await dio.post('/api/inventory/batches/$batchId/clearance-promo', data: {
+        'discountPercent': discountPercent.toDouble(),
+        if (bundleTag != null && bundleTag.isNotEmpty) 'bundleTag': bundleTag,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return InventoryBatchModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  BatchApiException _extractBatchException(DioException e) {
+    final data = e.response?.data;
+    if (data is Map) {
+      return BatchApiException(
+        data['errorCode']?.toString() ?? 'ERR_UNKNOWN',
+        data['domain']?.toString() ?? 'INVENTORY',
+        e.response?.statusCode,
+      );
+    }
+    return BatchApiException('ERR_NETWORK', 'COMMON', e.response?.statusCode);
   }
 }
-

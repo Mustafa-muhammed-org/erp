@@ -224,6 +224,10 @@ public class PosTerminalController : ControllerBase
         {
             return StatusCode(ex.StatusCode, new { success = false, errorCode = ex.ErrorCode, domain = "PAYMENT" });
         }
+        catch (BatchOperationException ex)
+        {
+            return StatusCode(ex.StatusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata));
+        }
         catch (ApplicationException ex)
         {
             var errorCode = ex.Message.Contains("ERR_BRANCH_REQUIRED")

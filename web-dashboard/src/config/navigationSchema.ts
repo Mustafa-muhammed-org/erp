@@ -208,6 +208,13 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         requiredPlan: 'Pro'
       },
       {
+        id: 'Expiry Radar',
+        titleAr: 'رادار الصلاحية والدفعات',
+        titleEn: 'Expiry Radar & Batches',
+        path: '/inventory/expiry-radar',
+        requiredPermission: 'inventory.batches.view' as PermissionKey
+      },
+      {
         id: 'Transfers & In-Transit',
         titleAr: 'المناقلات المخزنية',
         titleEn: 'Stock Transfers',
@@ -378,6 +385,7 @@ const ROUTE_PATH_ALIASES: Record<string, string> = {
   '/inventory': 'Inventory & Items',
   '/inventory/products': 'Inventory & Items',
   '/inventory/serials': 'Serial & Warranty Tracking',
+  '/inventory/expiry-radar': 'Expiry Radar',
   '/transfers': 'Transfers & In-Transit',
   '/inventory/transfers': 'Transfers & In-Transit',
   '/stock-counts': 'Stock Counts',

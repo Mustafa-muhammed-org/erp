@@ -7,7 +7,8 @@ namespace ERP.Warehouse.Api.Services;
 
 public sealed record CreateStockTransferItemRequestDto(
     Guid ProductId,
-    int Quantity);
+    int Quantity,
+    Guid? BatchId = null);
 
 public sealed record CreateStockTransferRequestDto(
     Guid? FromBranchId,
@@ -97,12 +98,14 @@ public sealed class StockTransferService : IStockTransferService
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IAuditLogService? _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IInventoryBatchService _batchService;
 
     public StockTransferService(
         AppDbContext context,
         IBranchContextService branchContext,
         ITenantSequenceGenerator sequenceGenerator,
         IHttpContextAccessor httpContextAccessor,
+        IInventoryBatchService batchService,
         IAuditLogService? auditLogService = null,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
@@ -110,6 +113,7 @@ public sealed class StockTransferService : IStockTransferService
         _branchContext = branchContext;
         _sequenceGenerator = sequenceGenerator;
         _httpContextAccessor = httpContextAccessor;
+        _batchService = batchService;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
     }
@@ -287,6 +291,7 @@ public sealed class StockTransferService : IStockTransferService
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
         try
         {
+            var transferId = Guid.NewGuid();
             var transferItems = new List<StockTransferItem>();
             var movementItems = new List<StockMovementItem>();
 
@@ -323,28 +328,86 @@ public sealed class StockTransferService : IStockTransferService
                 }
 
                 stockRow.Quantity -= reqItem.Quantity;
-                transferItems.Add(new StockTransferItem
+
+                if (prod.HasExpiryDate)
                 {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    ProductId = prod.Id,
-                    Quantity = reqItem.Quantity,
-                    UnitCost = prod.CostPrice
-                });
-                movementItems.Add(new StockMovementItem
+                    try
+                    {
+                        var batchPlan = await _batchService.AllocateBatchesInTransactionAsync(
+                            tenantId,
+                            fromWarehouse.Id,
+                            prod,
+                            reqItem.Quantity,
+                            BatchAllocationDocumentTypes.StockTransfer,
+                            transferId,
+                            null,
+                            reqItem.BatchId,
+                            null,
+                            reserveOnly: false,
+                            requestExpiredOverride: false,
+                            userHasExpiredOverridePermission: false,
+                            actorName: actorName,
+                            ct: ct);
+
+                        foreach (var alloc in batchPlan.Allocations)
+                        {
+                            var allocQty = (int)Math.Round(alloc.Quantity, MidpointRounding.AwayFromZero);
+                            transferItems.Add(new StockTransferItem
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantId,
+                                ProductId = prod.Id,
+                                BatchId = alloc.BatchId,
+                                Quantity = allocQty,
+                                UnitCost = alloc.UnitCost
+                            });
+                            movementItems.Add(new StockMovementItem
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantId,
+                                ProductId = prod.Id,
+                                BatchId = alloc.BatchId,
+                                Quantity = allocQty,
+                                UnitCost = alloc.UnitCost
+                            });
+                        }
+                    }
+                    catch (BatchOperationException ex)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return new TransferServiceResult<StockTransferDto>(
+                            false,
+                            ex.StatusCode,
+                            ex.ErrorCode,
+                            ex.Domain,
+                            Metadata: ex.Metadata);
+                    }
+                }
+                else
                 {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    ProductId = prod.Id,
-                    Quantity = reqItem.Quantity,
-                    UnitCost = prod.CostPrice
-                });
+                    transferItems.Add(new StockTransferItem
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        ProductId = prod.Id,
+                        Quantity = reqItem.Quantity,
+                        UnitCost = prod.CostPrice
+                    });
+                    movementItems.Add(new StockMovementItem
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        ProductId = prod.Id,
+                        Quantity = reqItem.Quantity,
+                        UnitCost = prod.CostPrice
+                    });
+                }
             }
 
             var transferNumber = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.StockTransfer, ct);
             var transfer = new StockTransfer
             {
-                Id = Guid.NewGuid(),
+                Id = transferId,
                 TenantId = tenantId,
                 TransferNumber = transferNumber,
                 FromBranchId = fromBranchId,
@@ -466,9 +529,40 @@ public sealed class StockTransferService : IStockTransferService
 
             var items = await _context.StockTransferItems
                 .IgnoreQueryFilters()
+                .Include(i => i.Product)
                 .Where(i => i.TransferId == transfer.Id)
                 .OrderBy(i => i.ProductId)
                 .ToListAsync(ct);
+
+            var batchIds = items.Where(i => i.BatchId.HasValue).Select(i => i.BatchId!.Value).Distinct().ToList();
+            var sourceBatches = batchIds.Count > 0
+                ? await _context.InventoryBatches
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(b => b.TenantId == tenantId && batchIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, ct)
+                : new Dictionary<Guid, InventoryBatch>();
+
+            var transferBatchesToCreate = new List<(InventoryBatch SourceBatch, Product Product, decimal Quantity)>();
+            foreach (var item in items)
+            {
+                if (item.BatchId.HasValue && item.Product != null && item.Product.HasExpiryDate &&
+                    sourceBatches.TryGetValue(item.BatchId.Value, out var srcBatch))
+                {
+                    transferBatchesToCreate.Add((srcBatch, item.Product, item.Quantity));
+                }
+            }
+
+            var createdDestBatches = transferBatchesToCreate.Count > 0
+                ? await _batchService.TransferBatchesIntoDestinationInTransactionAsync(
+                    tenantId,
+                    transfer.ToBranchId,
+                    transfer.ToWarehouseId,
+                    transfer.Id,
+                    transferBatchesToCreate,
+                    ct)
+                : Array.Empty<(InventoryBatch Batch, decimal Quantity)>();
+            int destBatchIdx = 0;
 
             var movementItems = new List<StockMovementItem>();
             foreach (var item in items)
@@ -500,11 +594,20 @@ public sealed class StockTransferService : IStockTransferService
                     destStock.Quantity += item.Quantity;
                 }
 
+                Guid? destBatchId = null;
+                if (item.BatchId.HasValue && item.Product != null && item.Product.HasExpiryDate &&
+                    destBatchIdx < createdDestBatches.Count)
+                {
+                    destBatchId = createdDestBatches[destBatchIdx].Batch.Id;
+                    destBatchIdx++;
+                }
+
                 movementItems.Add(new StockMovementItem
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     ProductId = item.ProductId,
+                    BatchId = destBatchId,
                     Quantity = item.Quantity,
                     UnitCost = item.UnitCost
                 });
@@ -615,9 +718,40 @@ public sealed class StockTransferService : IStockTransferService
 
             var items = await _context.StockTransferItems
                 .IgnoreQueryFilters()
+                .Include(i => i.Product)
                 .Where(i => i.TransferId == transfer.Id)
                 .OrderBy(i => i.ProductId)
                 .ToListAsync(ct);
+
+            var cancelBatchIds = items.Where(i => i.BatchId.HasValue).Select(i => i.BatchId!.Value).Distinct().ToList();
+            var cancelBatches = cancelBatchIds.Count > 0
+                ? await _context.InventoryBatches
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(b => b.TenantId == tenantId && cancelBatchIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, ct)
+                : new Dictionary<Guid, InventoryBatch>();
+
+            var restoreBatchItems = new List<(InventoryBatch SourceBatch, Product Product, decimal Quantity)>();
+            foreach (var item in items)
+            {
+                if (item.BatchId.HasValue && item.Product != null && item.Product.HasExpiryDate &&
+                    cancelBatches.TryGetValue(item.BatchId.Value, out var srcBatch))
+                {
+                    restoreBatchItems.Add((srcBatch, item.Product, item.Quantity));
+                }
+            }
+
+            var restoredBatches = restoreBatchItems.Count > 0
+                ? await _batchService.TransferBatchesIntoDestinationInTransactionAsync(
+                    tenantId,
+                    transfer.FromBranchId,
+                    transfer.FromWarehouseId,
+                    transfer.Id,
+                    restoreBatchItems,
+                    ct)
+                : Array.Empty<(InventoryBatch Batch, decimal Quantity)>();
+            int restoreIdx = 0;
 
             var movementItems = new List<StockMovementItem>();
             foreach (var item in items)
@@ -649,11 +783,20 @@ public sealed class StockTransferService : IStockTransferService
                     sourceStock.Quantity += item.Quantity;
                 }
 
+                Guid? restoredBatchId = null;
+                if (item.BatchId.HasValue && item.Product != null && item.Product.HasExpiryDate &&
+                    restoreIdx < restoredBatches.Count)
+                {
+                    restoredBatchId = restoredBatches[restoreIdx].Batch.Id;
+                    restoreIdx++;
+                }
+
                 movementItems.Add(new StockMovementItem
                 {
                     Id = Guid.NewGuid(),
                     TenantId = tenantId,
                     ProductId = item.ProductId,
+                    BatchId = restoredBatchId,
                     Quantity = item.Quantity,
                     UnitCost = item.UnitCost
                 });

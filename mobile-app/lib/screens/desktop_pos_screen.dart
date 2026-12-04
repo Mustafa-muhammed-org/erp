@@ -1,6 +1,8 @@
+import 'package:decimal/decimal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../l10n/batch_strings.dart';
 import '../models/pos_models.dart';
 import '../services/api_client.dart';
 import '../services/barcode_scanner_service.dart';
@@ -28,6 +30,8 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
   final FocusNode _searchFocusNode = FocusNode();
 
   bool _isLoading = true;
+  String? _loadErrorCode;
+  String _warehouseId = '';
   bool _isScaleEnabled = false;
   String _cashierName = 'أحمد علي (كاشير 1)';
   double _usdRate = 1520.0;
@@ -48,34 +52,67 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
   }
 
   Future<void> _loadProducts() async {
-    setState(() => _isLoading = true);
-    final products = await _api.getProducts();
     setState(() {
-      _allProducts = products;
-      _filteredProducts = products;
-      _isLoading = false;
+      _isLoading = true;
+      _loadErrorCode = null;
     });
+    try {
+      final products = await _api.getProducts();
+      if (!mounted) return;
+      setState(() {
+        _allProducts = products;
+        _filteredProducts = products;
+        _isLoading = false;
+      });
+    } on BatchApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadErrorCode = e.errorCode;
+        _isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loadErrorCode = 'ERR_NETWORK';
+        _isLoading = false;
+      });
+    }
   }
 
-  void _onBarcodeScanned(String barcode) {
-    final matches = _allProducts.where((p) => p.barcode == barcode).toList();
+  Future<void> _onBarcodeScanned(String barcode) async {
+    final matches = _allProducts.where((p) => p.barcode == barcode || p.sku == barcode).toList();
     if (matches.isNotEmpty) {
       _addToCart(matches.first);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('تمت إضافة: ${matches.first.nameAr}'),
-          duration: const Duration(seconds: 1),
-          backgroundColor: Colors.green.shade800,
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('الباركود غير معرف: $barcode'),
-          backgroundColor: Colors.red.shade800,
-        ),
-      );
+      return;
     }
+
+    if (barcode.toUpperCase().startsWith('LOT-') && _warehouseId.isNotEmpty) {
+      try {
+        final batch = await _api.lookupBatch(_warehouseId, barcode);
+        final prod = _allProducts.where((p) => p.id == batch.productId).firstOrNull;
+        if (prod != null) {
+          _addToCart(prod, explicitBatch: batch);
+          return;
+        }
+      } on BatchApiException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(BatchStrings.of(context).errorForCode(e.errorCode)),
+            backgroundColor: Colors.red.shade800,
+          ),
+        );
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('الباركود غير معرف: $barcode'),
+        backgroundColor: Colors.red.shade800,
+      ),
+    );
   }
 
   void _filterProducts(String query) {
@@ -109,15 +146,146 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
     });
   }
 
-  void _addToCart(ProductItem p) {
+  void _addToCart(ProductItem p, {InventoryBatchModel? explicitBatch}) {
+    final tr = BatchStrings.of(context);
+    final bool isExpired = explicitBatch != null
+        ? explicitBatch.isExpired
+        : (p.hasExpiryDate && p.nearestExpiryDaysRemaining != null && p.nearestExpiryDaysRemaining! < 0 && p.stock <= 0);
+    if (explicitBatch?.isQuarantined == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr.errorForCode('ERR_BATCH_QUARANTINED')), backgroundColor: Colors.red.shade800),
+      );
+      return;
+    }
+    if (isExpired) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr.errorForCode('ERR_BATCH_EXPIRED')), backgroundColor: Colors.red.shade800),
+      );
+      return;
+    }
+
+    final int? days = explicitBatch?.daysRemaining ?? p.nearestExpiryDaysRemaining;
+    if (p.hasExpiryDate && (p.hasCriticalExpiry || (days != null && days >= 0 && days <= 15))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(tr.nearExpiryWarn(p.nameAr, days ?? 0, explicitBatch?.batchNumber ?? 'FEFO')),
+          backgroundColor: Colors.orange.shade800,
+        ),
+      );
+    }
+
     setState(() {
       final existingIndex = _cart.indexWhere((it) => it.product.id == p.id);
       if (existingIndex >= 0) {
         _cart[existingIndex].quantity += 1.0;
+        if (explicitBatch != null) {
+          _cart[existingIndex].selectedBatchId = explicitBatch.id;
+          _cart[existingIndex].selectedBatchNumber = explicitBatch.batchNumber;
+          _cart[existingIndex].selectedBatchExpiryDate = explicitBatch.expiryDate;
+          _cart[existingIndex].selectedBatchDaysRemaining = explicitBatch.daysRemaining;
+          _cart[existingIndex].clearanceDiscountPercent = explicitBatch.clearanceDiscountPercent;
+        }
       } else {
-        _cart.add(CartItemModel(product: p, unitPrice: p.sellingPrice));
+        _cart.add(CartItemModel(
+          product: p,
+          unitPriceDecimal: p.sellingPriceDecimal,
+          selectedBatchId: explicitBatch?.id,
+          selectedBatchNumber: explicitBatch?.batchNumber,
+          selectedBatchExpiryDate: explicitBatch?.expiryDate ?? p.nearestExpiryDate,
+          selectedBatchDaysRemaining: explicitBatch?.daysRemaining ?? p.nearestExpiryDaysRemaining,
+          clearanceDiscountPercent: explicitBatch?.clearanceDiscountPercent ?? p.activeClearanceDiscountPercent,
+        ));
       }
     });
+  }
+
+  Future<void> _showBatchPickerDialog(int cartIndex) async {
+    final tr = BatchStrings.of(context);
+    final item = _cart[cartIndex];
+    List<InventoryBatchModel> batches = [];
+    String? err;
+    try {
+      if (_warehouseId.isNotEmpty) {
+        batches = await _api.getPosProductBatches(item.product.id, _warehouseId);
+      } else {
+        batches = await _api.getInventoryBatches(alertLevel: 'ALL');
+        batches = batches.where((b) => b.productId == item.product.id).toList();
+      }
+    } on BatchApiException catch (e) {
+      err = tr.errorForCode(e.errorCode);
+    }
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: Text(tr.pickBatchBtn, style: const TextStyle(color: Colors.white, fontSize: 16)),
+        content: SizedBox(
+          width: 440,
+          child: err != null
+              ? Text(err, style: const TextStyle(color: Colors.redAccent))
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      title: Text(tr.autoFefo, style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold)),
+                      onTap: () {
+                        setState(() {
+                          _cart[cartIndex].selectedBatchId = null;
+                          _cart[cartIndex].selectedBatchNumber = null;
+                          _cart[cartIndex].selectedBatchExpiryDate = item.product.nearestExpiryDate;
+                          _cart[cartIndex].selectedBatchDaysRemaining = item.product.nearestExpiryDaysRemaining;
+                        });
+                        Navigator.of(ctx).pop();
+                      },
+                    ),
+                    const Divider(color: Color(0xFF334155)),
+                    if (batches.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(tr.noBatchesFound, style: const TextStyle(color: Colors.white54)),
+                      )
+                    else
+                      for (final b in batches)
+                        ListTile(
+                          enabled: !b.isExpired && !b.isQuarantined && b.availableQuantity > 0,
+                          title: Text(
+                            '${b.batchNumber} · EXP ${b.expiryDate}',
+                            style: TextStyle(
+                              color: (b.isExpired || b.isQuarantined) ? Colors.redAccent : Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          subtitle: Text(
+                            b.isExpired ? tr.expiredBadge : tr.daysLeft(b.daysRemaining),
+                            style: const TextStyle(color: Colors.white60, fontSize: 11),
+                          ),
+                          trailing: Text(
+                            b.availableQuantity.toStringAsFixed(0),
+                            style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold),
+                          ),
+                          onTap: () {
+                            setState(() {
+                              _cart[cartIndex].selectedBatchId = b.id;
+                              _cart[cartIndex].selectedBatchNumber = b.batchNumber;
+                              _cart[cartIndex].selectedBatchExpiryDate = b.expiryDate;
+                              _cart[cartIndex].selectedBatchDaysRemaining = b.daysRemaining;
+                              _cart[cartIndex].clearanceDiscountPercent = b.clearanceDiscountPercent;
+                            });
+                            Navigator.of(ctx).pop();
+                          },
+                        ),
+                  ],
+                ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(tr.cancel)),
+        ],
+      ),
+    );
+  }
   }
 
   void _updateQuantity(int index, double delta) {
@@ -196,15 +364,27 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
       'items': currentItems.map((it) => {
         'productId': it.product.id,
         'name': it.product.nameAr,
-        'quantity': it.quantity,
+        'quantity': it.quantity.round(),
         'unitPrice': it.unitPrice,
         'totalPrice': it.totalPrice,
+        if (it.selectedBatchId != null) 'batchId': it.selectedBatchId,
+        if (it.selectedBatchNumber != null) 'batchCode': it.selectedBatchNumber,
+        if (it.allowExpiredSaleOverride) 'allowExpiredSaleOverride': true,
       }).toList(),
       'timestamp': DateTime.now().toIso8601String(),
     };
 
     // 1. Send to Backend
     final res = await _api.checkoutSale(salePayload);
+    if (res['success'] != true) {
+      if (!mounted) return;
+      final code = res['errorCode']?.toString() ?? 'ERR_CHECKOUT_FAILED';
+      final msg = BatchStrings.of(context).errorForCode(code);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.red.shade800),
+      );
+      return;
+    }
 
     // 2. Silent Hardware Printing & Drawer Kick
     await _hardware.printReceiptSilent(
@@ -384,9 +564,26 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
                           Expanded(
                             child: _isLoading
                                 ? const Center(child: CircularProgressIndicator())
-                                : _filteredProducts.isEmpty
-                                    ? const Center(child: Text('لا توجد أصناف مطابقة للبحث', style: TextStyle(color: Colors.white38)))
-                                    : GridView.builder(
+                                : _loadErrorCode != null
+                                    ? Center(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              BatchStrings.of(context).errorForCode(_loadErrorCode!),
+                                              style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            ElevatedButton(
+                                              onPressed: _loadProducts,
+                                              child: const Text('إعادة المحاولة / Retry'),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    : _filteredProducts.isEmpty
+                                        ? const Center(child: Text('لا توجد أصناف مطابقة للبحث', style: TextStyle(color: Colors.white38)))
+                                        : GridView.builder(
                                         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                                           crossAxisCount: 3,
                                           childAspectRatio: 1.25,
@@ -462,9 +659,43 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
                                       return ListTile(
                                         contentPadding: EdgeInsets.zero,
                                         title: Text(item.product.nameAr, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-                                        subtitle: Text(
-                                          '${NumberFormat("#,##0", "ar").format(item.unitPrice)} د.ع × ${item.quantity.toStringAsFixed(item.product.isWeighted ? 3 : 0)}',
-                                          style: const TextStyle(color: Colors.white54, fontSize: 11),
+                                        subtitle: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '${NumberFormat("#,##0", "ar").format(item.unitPrice)} د.ع × ${item.quantity.toStringAsFixed(item.product.isWeighted ? 3 : 0)}',
+                                              style: const TextStyle(color: Colors.white54, fontSize: 11),
+                                            ),
+                                            if (item.product.hasExpiryDate)
+                                              Padding(
+                                                padding: const EdgeInsets.only(top: 4),
+                                                child: Wrap(
+                                                  spacing: 6,
+                                                  children: [
+                                                    if (item.selectedBatchExpiryDate != null)
+                                                      Text(
+                                                        '${item.selectedBatchNumber ?? 'FEFO'} · EXP ${item.selectedBatchExpiryDate}',
+                                                        style: TextStyle(
+                                                          color: item.product.hasCriticalExpiry ? Colors.orangeAccent : const Color(0xFF38BDF8),
+                                                          fontSize: 10,
+                                                          fontWeight: FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    InkWell(
+                                                      onTap: () => _showBatchPickerDialog(index),
+                                                      child: Text(
+                                                        BatchStrings.of(context).pickBatchBtn,
+                                                        style: const TextStyle(
+                                                          color: Color(0xFF38BDF8),
+                                                          fontSize: 10,
+                                                          decoration: TextDecoration.underline,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                          ],
                                         ),
                                         trailing: Row(
                                           mainAxisSize: MainAxisSize.min,
@@ -629,6 +860,22 @@ class _DesktopPosScreenState extends State<DesktopPosScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                 ),
+                if (p.hasExpiryDate && p.nearestExpiryDate != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'EXP: ${p.nearestExpiryDate}${p.nearestExpiryDaysRemaining != null ? ' (${p.nearestExpiryDaysRemaining}d)' : ''}',
+                    style: TextStyle(
+                      color: p.hasCriticalExpiry ? Colors.orangeAccent : Colors.white60,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                if (p.activeClearanceDiscountPercent != null && p.activeClearanceDiscountPercent! > Decimal.zero)
+                  Text(
+                    '-${p.activeClearanceDiscountPercent}%',
+                    style: const TextStyle(color: Colors.greenAccent, fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
               ],
             ),
             Row(

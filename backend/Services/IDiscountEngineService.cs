@@ -37,12 +37,17 @@ public interface IDiscountEngineService
     Task<IEnumerable<PosCategoryDto>> GetPosCategoriesAsync();
 
     /// <summary>
-    /// Retrieves dispatch orders queue for warehouse keepers (supports PENDING, FULFILLED, or ALL).
+    /// Retrieves dispatch orders queue for warehouse keepers (supports PENDING, PREPARED, FULFILLED, CANCELLED, or ALL).
     /// </summary>
     Task<IEnumerable<WarehouseDispatchOrderDto>> GetPendingDispatchOrdersAsync(Guid? warehouseId, string? status = null);
 
     /// <summary>
-    /// Approves dispatch order, converts reserved quantity to actual deduction, and fulfills invoice.
+    /// Marks a pending dispatch order as PREPARED (picking/packing complete; locks pre-dispatch invoice cancel/edit).
+    /// </summary>
+    Task<WarehouseDispatchOrderDto> MarkDispatchPreparedAsync(Guid dispatchOrderId, MarkDispatchPreparedRequest request);
+
+    /// <summary>
+    /// Confirms dispatch handover to customer/driver, converts reserved quantity to actual deduction, and fulfills invoice.
     /// </summary>
     Task<ApproveDispatchOrderResponse> ApproveDispatchOrderAsync(Guid dispatchOrderId, ApproveDispatchOrderRequest request);
 }

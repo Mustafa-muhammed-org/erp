@@ -11,7 +11,8 @@ import {
   ArrowRight,
   ArrowLeft,
   CornerDownLeft,
-  Receipt
+  Receipt,
+  CalendarClock
 } from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay } from '../ui/dialog';
 import { Product, SalesInvoice } from '../../types/warehouse';
@@ -164,6 +165,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <Scan size={15} className="text-indigo-500" />,
         onSelect: () => {
           onNavigate('Serial & Warranty Tracking');
+          onClose();
+        }
+      }] : []),
+      ...(canAct('inventory.batches.view') ? [{
+        id: 'act-expiry-radar',
+        group: 'actions' as const,
+        title: getTranslation(lang, 'inventory.expiry.radarTitle'),
+        subtitle: getTranslation(lang, 'inventory.expiry.radarSubtitle'),
+        icon: <CalendarClock size={15} className="text-amber-500" />,
+        onSelect: () => {
+          onNavigate('Expiry Radar');
           onClose();
         }
       }] : []),

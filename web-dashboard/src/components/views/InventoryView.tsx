@@ -590,6 +590,10 @@ export default function InventoryView({
             maxCashierDiscountPercent: 5,
             requiresSerialNumber: Boolean(updatedProduct.requiresSerialNumber),
             warrantyMonths: Math.max(0, Number(updatedProduct.warrantyMonths) || 0),
+            hasExpiryDate: Boolean(updatedProduct.hasExpiryDate),
+            defaultShelfLifeDays: updatedProduct.defaultShelfLifeDays ?? null,
+            expiryAlertDaysWarning: updatedProduct.expiryAlertDaysWarning ?? null,
+            expiryAlertDaysCritical: updatedProduct.expiryAlertDaysCritical ?? null,
             isActive: true,
           }),
         });

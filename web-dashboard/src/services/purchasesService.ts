@@ -454,7 +454,13 @@ export async function createPurchaseBill(
           isNewProduct: Boolean(it.isNewProduct),
           serialNumbers: it.serialNumbers && it.serialNumbers.length > 0 ? it.serialNumbers : null,
           requiresSerialTracking: it.requiresSerialNumber ?? null,
-          warrantyMonths: it.warrantyMonths ?? null
+          warrantyMonths: it.warrantyMonths ?? null,
+          hasExpiryDate: it.hasExpiryDate ?? null,
+          batchNumber: it.batchNumber || null,
+          productionDate: it.productionDate || null,
+          expiryDate: it.expiryDate || null,
+          allowExpiredQuarantineOverride: Boolean(it.allowExpiredQuarantineOverride),
+          batchSplits: it.batchSplits && it.batchSplits.length > 0 ? it.batchSplits : null
         }))
       })
     });
