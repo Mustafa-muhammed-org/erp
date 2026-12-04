@@ -11,17 +11,27 @@ description: Use before claiming any task is done, and when adding or running te
 
 Run from the repository root. Compare with the baseline. Your change must not raise any number, and must not add any error or warning in a file you touched.
 
-| Part | Command | Baseline (2026-11-29) |
+| Part | Command | Baseline (2026-12-05) |
 |---|---|---|
-| Backend | `dotnet build backend/ERP.Warehouse.Api.csproj` | 0 errors, 5 warnings |
+| Backend | `dotnet build backend/ERP.Warehouse.Api.csproj` | 0 errors, 4 warnings |
 | Dashboard build (tsc + vite) | `npm --prefix web-dashboard run build` | passes |
-| Dashboard lint | `npm --prefix web-dashboard run lint` | 140 errors (`rules-of-hooks`), 606 warnings |
+| Dashboard lint | `npm --prefix web-dashboard run lint` | 47 errors (`rules-of-hooks`), 614 warnings |
 | Flutter | `cd mobile-app && flutter pub get && flutter analyze` | `pub get` fails (intl conflict) — fix that first if your task is in `mobile-app/` |
 | WPF host | `dotnet build desktop-host/DesktopHost.csproj` (Windows only) | not measured on macOS |
 
 To check lint only for files you touched: `cd web-dashboard && npx oxlint src/path/File1.tsx src/path/File2.ts`.
 
-Report the numbers, e.g. "lint: 140 errors / 606 warnings before, 140 / 603 after".
+Report the numbers, e.g. "lint: 47 errors / 614 warnings before, 47 / 611 after".
+
+These are the checks CI runs on every pull request (`.github/workflows/ci.yml`). Run the same scripts locally before pushing:
+
+```bash
+bash scripts/ci/backend-build.sh                          # build + warnings vs baseline
+node scripts/ci/lint-baseline.mjs                         # dashboard lint vs baseline
+node scripts/ci/forbidden-patterns.mjs origin/main HEAD   # forbidden patterns in your added lines
+```
+
+Baselines are in `scripts/ci/baselines.json`. If a check fails, fix the code. Never raise a baseline, weaken a rule in `forbidden-patterns.mjs`, or add a suppression to get green. If your change lowers a number, lower the baseline in the same PR.
 
 ## 2. Run the stack locally
 
@@ -94,8 +104,8 @@ Rules for tests:
 
 ```
 ## Verification
-- dotnet build: 0 errors, 5 warnings (baseline 0/5)
-- lint: 140 errors / 601 warnings (baseline 140/606); touched files clean
+- dotnet build: 0 errors, 4 warnings (baseline 0/4)
+- lint: 47 errors / 609 warnings (baseline 47/614); touched files clean
 - POST /api/warehouses/{id}/shelves as admin@acme → 201; row in warehouse_shelves with tenant_id = acme
 - Same call with token of tenant beta → 404
 - quantity = -1 → 400 ERR_INVALID_QUANTITY

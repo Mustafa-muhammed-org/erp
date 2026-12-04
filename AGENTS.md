@@ -85,11 +85,23 @@ The full audit with file locations is in `docs/SYSTEM_AUDIT_AND_ROADMAP.md`. Fin
 
 The codebase does not pass all checks today. **Your change must not make any number worse**, and must not add a new error in a file you touched.
 
-| Part | Command (from repo root) | Baseline (2026-11-29) |
+**CI enforces this on every pull request** (`.github/workflows/ci.yml`):
+- **Backend:** must build, with warnings no higher than the baseline.
+- **Dashboard:** must build, with lint errors and warnings no higher than the baseline.
+- **Guardrails:** `scripts/ci/forbidden-patterns.mjs` rejects added lines that hide failures, suppress checks, compare passwords or PINs with fixed values, send identity headers, or contain secrets. It also flags hex colors, `isAr` text ternaries, `any`, `localStorage` writes, `[AllowAnonymous]` and `Random` document numbers for review.
+
+The baselines live in `scripts/ci/baselines.json`. When your change lowers a number, lower the baseline in the same PR. Never raise a baseline to make CI pass. Run the checks locally before pushing:
+- `bash scripts/ci/backend-build.sh`
+- `node scripts/ci/lint-baseline.mjs` (after `npm --prefix web-dashboard ci`)
+- `node scripts/ci/forbidden-patterns.mjs origin/main HEAD`
+
+Flutter and the WPF host are not covered by CI yet.
+
+| Part | Command (from repo root) | Baseline (2026-12-05) |
 |---|---|---|
-| Backend | `dotnet build backend/ERP.Warehouse.Api.csproj` | 0 errors, 5 warnings |
+| Backend | `dotnet build backend/ERP.Warehouse.Api.csproj` | 0 errors, 4 warnings |
 | Dashboard types + build | `npm --prefix web-dashboard run build` | passes (TypeScript `strict` is off) |
-| Dashboard lint | `npm --prefix web-dashboard run lint` | **140 errors** (all `rules-of-hooks`), 606 warnings |
+| Dashboard lint | `npm --prefix web-dashboard run lint` | **47 errors** (all `rules-of-hooks`), 614 warnings |
 | Flutter | `cd mobile-app && flutter pub get && flutter analyze` | `pub get` fails: `intl ^0.19.0` conflicts with the SDK's `flutter_localizations` |
 
 Run locally: backend on port 5000 (`ASPNETCORE_ENVIRONMENT=Development dotnet run --project backend/ERP.Warehouse.Api.csproj` with `PORT=5000`), dashboard on 5174 (`npm --prefix web-dashboard run dev`, proxies `/api` to 5000). PostgreSQL connection comes from `DATABASE_URL` or `ConnectionStrings:DefaultConnection`.
