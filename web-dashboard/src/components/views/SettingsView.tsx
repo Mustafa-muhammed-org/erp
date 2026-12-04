@@ -661,8 +661,15 @@ export default function SettingsView({
       Boolean(localSettings.enablePrepSlipPrint) !== Boolean(settings.enablePrepSlipPrint) ||
       (localSettings.prepPrinterName || '') !== (settings.prepPrinterName || '') ||
       (localSettings.prepSlipPaperWidth || '80mm') !== (settings.prepSlipPaperWidth || '80mm');
+    const returnPolicyDays = Number(localSettings.returnPolicyDays ?? 0);
+    const returnDaysChanged = returnPolicyDays !== Number(settings.returnPolicyDays ?? 0);
 
-    if (prepFieldsChanged && canManageSystemSettings && !isPersonalMode && getStoredJwtToken()) {
+    if (returnDaysChanged && (!Number.isInteger(returnPolicyDays) || returnPolicyDays < 0 || returnPolicyDays > 365)) {
+      toast.error(getTranslation(settingsLang, 'invoiceSheet.settings.returnDaysInvalid'));
+      return;
+    }
+
+    if ((prepFieldsChanged || returnDaysChanged) && canManageSystemSettings && !isPersonalMode && getStoredJwtToken()) {
       const prepRes = await fetch('/api/company/settings', {
         method: 'PUT',
         headers: getTenantAuthHeaders(),
@@ -670,11 +677,12 @@ export default function SettingsView({
           enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
           prepPrinterName: (localSettings.prepPrinterName || '').trim(),
           prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          returnPolicyDays,
         }),
       }).catch(() => null);
 
       if (!prepRes || !prepRes.ok) {
-        toast.error(getTranslation(settingsLang, 'prepSlip.saveFailed'));
+        toast.error(getTranslation(settingsLang, returnDaysChanged && !prepFieldsChanged ? 'invoiceSheet.settings.saveFailed' : 'prepSlip.saveFailed'));
         return;
       }
 
@@ -685,6 +693,7 @@ export default function SettingsView({
           enablePrepSlipPrint: Boolean(localSettings.enablePrepSlipPrint),
           prepPrinterName: (localSettings.prepPrinterName || '').trim() || null,
           prepSlipPaperWidth: localSettings.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          returnPolicyDays,
         } as any;
         saveStoredAuthSession(currentSession);
         safeSet(KEYS.AUTH_SESSION, currentSession);
@@ -1593,6 +1602,23 @@ export default function SettingsView({
                   onChange={(e) => setLocal('receiptFooter', e.target.value)}
                   placeholder={isAr ? 'نص التذييل على الوصل...' : 'Receipt footer text...'}
                 />
+              </FieldRow>
+              <FieldRow label={getTranslation(settingsLang, 'invoiceSheet.settings.returnDaysLabel')}>
+                <div className="space-y-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    step={1}
+                    inputMode="numeric"
+                    dir="ltr"
+                    disabled={!canManageSystemSettings || isPersonalMode}
+                    className={INPUT_CLS}
+                    value={String(localSettings.returnPolicyDays ?? 0)}
+                    onChange={(e) => setLocal('returnPolicyDays', e.target.value === '' ? 0 : Number(e.target.value))}
+                  />
+                  <p className="text-xs text-muted-foreground">{getTranslation(settingsLang, 'invoiceSheet.settings.returnDaysHint')}</p>
+                </div>
               </FieldRow>
             </div>
 

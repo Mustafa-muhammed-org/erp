@@ -164,6 +164,11 @@ public class TenantFeatureService : ITenantFeatureService
             var normalizedWidth = request.PrepSlipPaperWidth.Trim();
             currentFeatures.PrepSlipPaperWidth = normalizedWidth == "58mm" ? "58mm" : "80mm";
         }
+        if (request.ReturnPolicyDays.HasValue)
+        {
+            // Range (0–365) is enforced by the request DTO's [Range] attribute ([ApiController] returns 400 otherwise).
+            currentFeatures.ReturnPolicyDays = request.ReturnPolicyDays.Value;
+        }
 
         tenant.BusinessPreset = BusinessPreset.Custom;
         tenant.Features = currentFeatures;

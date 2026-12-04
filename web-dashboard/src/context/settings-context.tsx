@@ -110,6 +110,8 @@ export interface UserSettings {
   enablePrepSlipPrint?: boolean;
   prepPrinterName?: string;
   prepSlipPaperWidth?: '80mm' | '58mm';
+  /** Days customers may exchange/return goods (server: company features). 0 = final sale. */
+  returnPolicyDays?: number;
   // Tab 4: Profit-Based Loyalty
   loyaltySettings?: LoyaltySettings;
 }
@@ -198,6 +200,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   enablePrepSlipPrint: false,
   prepPrinterName: '',
   prepSlipPaperWidth: '80mm',
+  returnPolicyDays: 0,
   loyaltySettings: {
     isLoyaltyEnabled: true,
     isRewardsCatalogEnabled: true,
@@ -406,7 +409,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           prepPrinterName: typeof feats.prepPrinterName === 'string' && feats.prepPrinterName.trim()
             ? feats.prepPrinterName.trim()
             : prev.prepPrinterName || '',
-          prepSlipPaperWidth: feats.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm'
+          prepSlipPaperWidth: feats.prepSlipPaperWidth === '58mm' ? '58mm' : '80mm',
+          returnPolicyDays: Number.isInteger(feats.returnPolicyDays) ? feats.returnPolicyDays : 0
         }));
       })
       .catch(() => { /* ignore background sync failure on anonymous routes */ });
