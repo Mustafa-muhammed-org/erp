@@ -2176,7 +2176,12 @@
       "categoryCapLabel": "Category Monthly Cap",
       "autoSplitBtn": "Auto-split monthly cap ({amount})",
       "overBudgetWarning": "Warning: Projected monthly total ({projected}) exceeds this category's monthly budget cap ({cap}).",
-      "exceedsCapBadge": "Exceeds Cap"
+      "exceedsCapBadge": "Exceeds Cap",
+      "executeNowBtn": "Pay Now",
+      "refreshTooltip": "Refresh",
+      "neverExecuted": "Not run yet",
+      "lastRunPrefix": "Last executed",
+      "nextDuePrefix": "Next due"
     },
     "brand": {
       "name": "Fatora"

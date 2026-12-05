@@ -20,6 +20,7 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
   String? _errorMessage;
   List<ExpenseCategoryModel> _categories = [];
   List<ExpenseVoucherModel> _vouchers = [];
+  List<RecurringExpenseModel> _recurringRules = [];
   List<ExpenseBudgetStatusModel> _budgets = [];
   ProfitabilityReportModel? _profitability;
   List<ProfitabilityInsightModel> _insights = [];
@@ -27,7 +28,7 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
     _loadAll();
   }
 
@@ -50,6 +51,7 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
         _api.getExpenseBudgets(),
         _api.getProfitabilityReport(),
         _api.getProfitabilityInsights(),
+        _api.getRecurringExpenses(),
       ]);
 
       if (!mounted) return;
@@ -59,6 +61,7 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
         _budgets = results[2] as List<ExpenseBudgetStatusModel>;
         _profitability = results[3] as ProfitabilityReportModel;
         _insights = results[4] as List<ProfitabilityInsightModel>;
+        _recurringRules = results[5] as List<RecurringExpenseModel>;
         _isLoading = false;
       });
     } on BatchApiException catch (e) {
@@ -258,6 +261,111 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
     }
   }
 
+  Future<void> _confirmRecurringDialog(RecurringExpenseModel rule) async {
+    final s = ExpenseStrings.of(context);
+    final amountCtrl = TextEditingController(text: rule.amount.toString());
+    final shiftCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    String selectedSource = 'CashDrawer';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF0F172A),
+          title: Text('${s.recurringConfirmTitle}: ${rule.title}', style: const TextStyle(color: Colors.white, fontSize: 15)),
+          content: SizedBox(
+            width: 390,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(s.nextDueLabel, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                      Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text(
+                          formatDueDateDDMMYYYY(rule.nextDueDate),
+                          style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: selectedSource,
+                    dropdownColor: const Color(0xFF1E293B),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(labelText: s.paymentSourceLabel, labelStyle: const TextStyle(color: Colors.white70)),
+                    items: ['CashDrawer', 'BankAccount', 'EWallet', 'OwnerLoan', 'External']
+                        .map((src) => DropdownMenuItem(value: src, child: Text(s.sourceLabel(src))))
+                        .toList(),
+                    onChanged: (v) => setDialogState(() => selectedSource = v ?? 'CashDrawer'),
+                  ),
+                  if (selectedSource == 'CashDrawer') ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: shiftCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: InputDecoration(labelText: s.shiftIdLabel, labelStyle: const TextStyle(color: Colors.white70)),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(labelText: s.amountLabel, labelStyle: const TextStyle(color: Colors.white70)),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: notesCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(labelText: s.notesLabel, labelStyle: const TextStyle(color: Colors.white70)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(s.cancelBtn)),
+            ElevatedButton(
+              onPressed: () async {
+                final parsed = Decimal.tryParse(amountCtrl.text.trim());
+                if (parsed == null || parsed <= Decimal.zero) return;
+                try {
+                  await _api.confirmRecurringExpense(
+                    rule.id,
+                    actualAmount: parsed,
+                    paymentSource: selectedSource,
+                    shiftId: shiftCtrl.text.trim(),
+                    notes: notesCtrl.text.trim(),
+                  );
+                  if (ctx.mounted) Navigator.of(ctx).pop(true);
+                } on BatchApiException catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(s.errorForCode(e.errorCode)), backgroundColor: Colors.redAccent),
+                    );
+                  }
+                }
+              },
+              child: Text(s.confirmPaymentBtn),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.recurringConfirmSuccess)));
+      await _loadAll();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = ExpenseStrings.of(context);
@@ -306,6 +414,7 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
               unselectedLabelColor: Colors.white54,
               tabs: [
                 Tab(text: s.tabVouchers),
+                Tab(text: s.tabRecurring),
                 Tab(text: s.tabProfitability),
               ],
             ),
@@ -330,6 +439,7 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
                           controller: _tabController,
                           children: [
                             _buildVouchersTab(s),
+                            _buildRecurringTab(s),
                             _buildProfitabilityTab(s),
                           ],
                         ),
@@ -447,6 +557,130 @@ class _OperatingExpensesScreenState extends State<OperatingExpensesScreen>
                   tooltip: s.reverseBtn,
                   icon: const Icon(Icons.undo_rounded, color: Colors.amberAccent),
                   onPressed: () => _reverseVoucherDialog(v),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildRecurringTab(ExpenseStrings s) {
+    if (_recurringRules.isEmpty) {
+      return Center(
+        child: Text(s.noRecurringRules, style: const TextStyle(color: Colors.white54, fontSize: 14)),
+      );
+    }
+
+    return ListView.separated(
+      itemCount: _recurringRules.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (_, idx) {
+        final r = _recurringRules[idx];
+        final formattedNextDue = formatDueDateDDMMYYYY(r.nextDueDate);
+        final formattedLastRun = r.lastExecutedDate != null && r.lastExecutedDate!.isNotEmpty
+            ? formatDueDateDDMMYYYY(r.lastExecutedDate)
+            : s.neverExecutedLabel;
+
+        return Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: r.isDue ? Colors.amber.withOpacity(0.6) : const Color(0xFF1E293B),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(r.title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            s.scheduleLabel(r.frequency, r.dayOfMonth, r.intervalDays),
+                            style: const TextStyle(color: Colors.white70, fontSize: 11),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 4,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('${s.nextDueLabel}: ', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                            Directionality(
+                              textDirection: TextDirection.ltr,
+                              child: Text(
+                                formattedNextDue,
+                                style: TextStyle(
+                                  color: r.isDue ? Colors.amberAccent : const Color(0xFF38BDF8),
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('${s.lastRunLabel}: ', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                            if (r.lastExecutedDate != null && r.lastExecutedDate!.isNotEmpty)
+                              Directionality(
+                                textDirection: TextDirection.ltr,
+                                child: Text(
+                                  formattedLastRun,
+                                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                ),
+                              )
+                            else
+                              Text(
+                                formattedLastRun,
+                                style: const TextStyle(color: Colors.white54, fontSize: 12),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text('${r.amount}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Text(
+                    !r.isActive ? s.pausedBadge : (r.isDue ? s.dueBadge : s.scheduledBadge),
+                    style: TextStyle(
+                      color: !r.isActive ? Colors.white38 : (r.isDue ? Colors.amberAccent : Colors.greenAccent),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 10),
+              if (r.isActive)
+                ElevatedButton.icon(
+                  onPressed: () => _confirmRecurringDialog(r),
+                  icon: const Icon(Icons.check_circle_outline, size: 15),
+                  label: Text(r.isDue ? s.confirmPaymentBtn : s.executeNowBtn),
                 ),
             ],
           ),

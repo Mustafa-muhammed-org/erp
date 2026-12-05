@@ -211,6 +211,7 @@ export interface RecurringExpenseRule {
   intervalDays?: number | null;
   nextDueDate: string;
   lastExecutedDate?: string | null;
+  lastRunDate?: string | null;
   executionMode: RecurringExecutionMode | string;
   isActive: boolean;
   isDue: boolean;

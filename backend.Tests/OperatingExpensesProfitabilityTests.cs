@@ -431,4 +431,83 @@ public class OperatingExpensesProfitabilityTests
         var actual = RecurringExpenseService.ComputeProjectedMonthlyAmount(amount, frequency, intervalDays);
         Assert.Equal(expectedMonthly, actual);
     }
+
+    [Fact]
+    public void AdvanceCycle_MonthlyRespectsDayOfMonthAndShorterMonthEnds()
+    {
+        var rule = new RecurringExpense
+        {
+            Frequency = RecurringExpenseFrequency.Monthly,
+            DayOfMonth = 31
+        };
+
+        var jan31 = new DateTimeOffset(2027, 1, 31, 0, 0, 0, TimeSpan.Zero);
+        var feb = RecurringExpenseService.AdvanceCycle(rule, jan31);
+        Assert.Equal(new DateTimeOffset(2027, 2, 28, 0, 0, 0, TimeSpan.Zero), feb);
+
+        // Next month restores DayOfMonth = 31 instead of getting stuck at 28
+        var mar = RecurringExpenseService.AdvanceCycle(rule, feb);
+        Assert.Equal(new DateTimeOffset(2027, 3, 31, 0, 0, 0, TimeSpan.Zero), mar);
+
+        var apr = RecurringExpenseService.AdvanceCycle(rule, mar);
+        Assert.Equal(new DateTimeOffset(2027, 4, 30, 0, 0, 0, TimeSpan.Zero), apr);
+
+        // Leap year February 2028
+        var jan31Leap = new DateTimeOffset(2028, 1, 31, 0, 0, 0, TimeSpan.Zero);
+        var febLeap = RecurringExpenseService.AdvanceCycle(rule, jan31Leap);
+        Assert.Equal(new DateTimeOffset(2028, 2, 29, 0, 0, 0, TimeSpan.Zero), febLeap);
+    }
+
+    [Fact]
+    public void AdvanceNextCycleAfterManualExecution_AlwaysRenewsStrictlyPastToday()
+    {
+        var ruleDueToday = new RecurringExpense
+        {
+            Frequency = RecurringExpenseFrequency.Monthly,
+            DayOfMonth = 5,
+            NextDueDate = new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero)
+        };
+        var renewedFromToday = RecurringExpenseService.AdvanceNextCycleAfterManualExecution(
+            ruleDueToday,
+            new DateTime(2026, 12, 5));
+        Assert.Equal(new DateTimeOffset(2027, 1, 5, 0, 0, 0, TimeSpan.Zero), renewedFromToday);
+
+        // Overdue by 1 month when paid manually on 05/12/2026: advances past 05/12/2026 to 05/01/2027
+        var ruleOverdue = new RecurringExpense
+        {
+            Frequency = RecurringExpenseFrequency.Monthly,
+            DayOfMonth = 5,
+            NextDueDate = new DateTimeOffset(2026, 11, 5, 0, 0, 0, TimeSpan.Zero)
+        };
+        var renewedFromOverdue = RecurringExpenseService.AdvanceNextCycleAfterManualExecution(
+            ruleOverdue,
+            new DateTime(2026, 12, 5));
+        Assert.Equal(new DateTimeOffset(2027, 1, 5, 0, 0, 0, TimeSpan.Zero), renewedFromOverdue);
+    }
+
+    [Fact]
+    public void RecurringCacheKeys_IsolateTenantsAndControllerExposesConfirmAndExecute()
+    {
+        var t1 = Guid.NewGuid();
+        var t2 = Guid.NewGuid();
+        Assert.NotEqual(
+            RecurringExpenseService.GetRecurringAllCacheKey(t1),
+            RecurringExpenseService.GetRecurringAllCacheKey(t2));
+        Assert.NotEqual(
+            RecurringExpenseService.GetRecurringDueCacheKey(t1),
+            RecurringExpenseService.GetRecurringDueCacheKey(t2));
+        var boxId = Guid.NewGuid();
+        Assert.NotEqual(
+            RecurringExpenseService.GetTreasuryLockKey(t1, boxId),
+            RecurringExpenseService.GetTreasuryLockKey(t2, boxId));
+
+        var confirmMethod = typeof(RecurringExpensesController).GetMethod(nameof(RecurringExpensesController.Confirm));
+        Assert.NotNull(confirmMethod);
+        var routes = confirmMethod!.GetCustomAttributes<HttpPostAttribute>().Select(a => a.Template).ToArray();
+        Assert.Contains("{id:guid}/confirm", routes);
+        Assert.Contains("{id:guid}/execute", routes);
+        Assert.Equal(
+            Permissions.Treasury.ExpensesCreate,
+            confirmMethod.GetCustomAttribute<HasPermissionAttribute>()!.Permission);
+    }
 }

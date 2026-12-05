@@ -56,6 +56,31 @@ class ExpenseStrings {
   String get statusDraft => isAr ? 'مسودة' : 'Draft';
   String get statusReversed => isAr ? 'معكوس' : 'Reversed';
   String get statusReversal => isAr ? 'قيد عكسي' : 'Reversal';
+  String get tabRecurring => isAr ? 'الدورية والثابتة' : 'Recurring';
+  String get nextDueLabel => isAr ? 'الاستحقاق القادم' : 'Next Due';
+  String get lastRunLabel => isAr ? 'آخر تنفيذ' : 'Last Executed';
+  String get neverExecutedLabel => isAr ? 'لم يُنفذ بعد' : 'Not run yet';
+  String get confirmPaymentBtn => isAr ? 'تأكيد الدفع' : 'Confirm Payment';
+  String get executeNowBtn => isAr ? 'تنفيذ الآن' : 'Pay Now';
+  String get recurringConfirmTitle => isAr ? 'تأكيد وتنفيذ المصروف الدوري' : 'Execute Recurring Schedule';
+  String get recurringConfirmSuccess => isAr ? 'تم ترحيل المصروف وتحديث الاستحقاق القادم' : 'Payment posted and next due date renewed';
+  String get noRecurringRules => isAr ? 'لا توجد مصاريف دورية مجدولة' : 'No recurring schedules found';
+  String get dueBadge => isAr ? 'مستحق الدفع' : 'Due';
+  String get scheduledBadge => isAr ? 'مجدول' : 'Scheduled';
+  String get pausedBadge => isAr ? 'متوقف' : 'Paused';
+
+  String scheduleLabel(String frequency, int? dayOfMonth, int? intervalDays) {
+    switch (frequency) {
+      case 'Weekly':
+        return isAr ? 'أسبوعياً' : 'Weekly';
+      case 'Yearly':
+        return isAr ? 'سنوياً (${dayOfMonth ?? 1})' : 'Yearly (Day ${dayOfMonth ?? 1})';
+      case 'CustomDays':
+        return isAr ? 'كل ${intervalDays ?? 30} يوم' : 'Every ${intervalDays ?? 30} days';
+      default:
+        return isAr ? 'شهرياً - يوم ${dayOfMonth ?? 1}' : 'Monthly - Day ${dayOfMonth ?? 1}';
+    }
+  }
 
   String sourceLabel(String source) {
     switch (source) {
@@ -136,6 +161,12 @@ class ExpenseStrings {
         return isAr ? 'يرجى إدخال سبب العكس (3 أحرف فأكثر).' : 'Reversal reason (min 3 characters) is required.';
       case 'ERR_CONCURRENCY_LOCK_TIMEOUT':
         return isAr ? 'تعذر تأمين القفل المالي، حاول مرة أخرى.' : 'Treasury lock contention, please retry.';
+      case 'ERR_RECURRING_NOT_FOUND':
+        return isAr ? 'الجدولة الدورية غير موجودة.' : 'Recurring expense schedule not found.';
+      case 'ERR_INVALID_RECURRING_AMOUNT':
+        return isAr ? 'مبلغ المصروف الدوري غير صالح.' : 'Invalid recurring expense amount.';
+      case 'ERR_RECURRING_CONFIRM_FAILED':
+        return isAr ? 'تعذر ترحيل المصروف الدوري.' : 'Failed to execute recurring expense.';
       case 'ERR_NETWORK':
         return isAr ? 'تعذر الاتصال بالخادم.' : 'Network error connecting to server.';
       default:

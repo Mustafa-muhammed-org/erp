@@ -2176,7 +2176,12 @@
       "categoryCapLabel": "سقف التصنيف الشهري",
       "autoSplitBtn": "تقسيم السقف الشهري تلقائياً ({amount})",
       "overBudgetWarning": "تنبيه: التكلفة الشهرية المتوقعة ({projected}) تتجاوز سقف الميزانية الشهرية لهذا التصنيف ({cap}).",
-      "exceedsCapBadge": "يتجاوز السقف"
+      "exceedsCapBadge": "يتجاوز السقف",
+      "executeNowBtn": "تنفيذ ودفع الآن",
+      "refreshTooltip": "تحديث",
+      "neverExecuted": "لم يُنفذ بعد",
+      "lastRunPrefix": "آخر تنفيذ",
+      "nextDuePrefix": "الاستحقاق القادم"
     },
     "brand": {
       "name": "فاتورة"

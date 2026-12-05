@@ -26,5 +26,9 @@
   "seedDefaultsBtn": "Seed Mahruqat Template",
   "trueNetProfit": "True Net Profit",
   "breakEvenTarget": "Break-Even Sales Target",
-  "errExpenseDrawerClosed": "An open cashier shift is required to pay from Cash Drawer"
+  "errExpenseDrawerClosed": "An open cashier shift is required to pay from Cash Drawer",
+  "tabRecurring": "Recurring",
+  "nextDueLabel": "Next Due",
+  "lastRunLabel": "Last Executed",
+  "executeNowBtn": "Pay Now"
 }

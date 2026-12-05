@@ -26,7 +26,7 @@ import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDate, formatLatinNumber } from '../../lib/formatters';
+import { formatDueDateDDMMYYYY, formatLatinNumber } from '../../lib/formatters';
 import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../../services/treasuryService';
 import { getStoredAuthSession } from '../../services/storageService';
 import { toast } from 'sonner';
@@ -981,7 +981,7 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
                           {formatMoney(rule.amount)}
                         </span>
                         <span>•</span>
-                        <span>{formatLatinDate(rule.nextDueDate, isAr ? 'ar' : 'en')}</span>
+                        <span>{formatDueDateDDMMYYYY(rule.nextDueDate)}</span>
                       </div>
                     </div>
                     <button
