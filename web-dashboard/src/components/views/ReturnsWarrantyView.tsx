@@ -292,6 +292,13 @@ export default function ReturnsWarrantyView({
     };
   };
 
+  // Server error bodies are { errorCode, domain }: look up the domain key first, then the flat one.
+  const translateServerError = (body: { errorCode?: string; domain?: string } | null): string => {
+    const code = body?.errorCode || 'ERR_UNKNOWN';
+    const flat = getTranslation(lang, `errors.${code}`, code);
+    return body?.domain ? getTranslation(lang, `errors.ERR.${body.domain}.${code}`, flat) : flat;
+  };
+
   const openGradingModal = (target: ReturnRequest) => {
     const qty = Number(target.returnQuantity) || 1;
     setGradingTarget(target);
@@ -322,31 +329,39 @@ export default function ReturnsWarrantyView({
     const target = gradingTarget;
     if (!target || processingRmaId === target.id) return;
 
-    const totalQty = Number(target.returnQuantity) || 1;
-    const sellableQty = conditionGrade === 'SELLABLE'
-      ? totalQty
-      : conditionGrade === 'DAMAGED'
-      ? 0
-      : Math.max(0, Number(toLatinDigits(sellableQtyInput)) || 0);
-    const damagedQty = conditionGrade === 'DAMAGED'
-      ? totalQty
-      : conditionGrade === 'SELLABLE'
-      ? 0
-      : Math.max(0, Number(toLatinDigits(damagedQtyInput)) || 0);
+    const totalQty = Number(target.returnQuantity);
+    let sellableQty: number;
+    let damagedQty: number;
+    if (conditionGrade === 'SELLABLE') {
+      sellableQty = totalQty;
+      damagedQty = 0;
+    } else if (conditionGrade === 'DAMAGED') {
+      sellableQty = 0;
+      damagedQty = totalQty;
+    } else {
+      sellableQty = Number(toLatinDigits(sellableQtyInput));
+      damagedQty = Number(toLatinDigits(damagedQtyInput));
+      const validSplit = Number.isInteger(sellableQty) && Number.isInteger(damagedQty)
+        && sellableQty > 0 && damagedQty > 0 && sellableQty + damagedQty === totalQty;
+      if (!validSplit) {
+        showErrorToast(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_INVALID_RETURN_CONDITION'));
+        return;
+      }
+    }
 
-    if (conditionGrade === 'PARTIAL' && sellableQty + damagedQty !== totalQty) {
-      showErrorToast(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_INVALID_RETURN_CONDITION'));
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const remoteId = target.backendRmaId || (uuidRegex.test(target.id) ? target.id : null);
+    // Stock and money move only on the server. A return the server does not know cannot be approved.
+    if (!remoteId) {
+      showErrorToast(getTranslation(lang, 'errors.ERR_RETURN_NOT_ON_SERVER'));
       return;
     }
 
     setProcessingRmaId(target.id);
     try {
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const remoteId = target.backendRmaId || (uuidRegex.test(target.id) ? target.id : null);
-      const token = getStoredJwtToken();
-
-      if (token && remoteId) {
-        const res = await fetch(`/api/invoices/returns/${encodeURIComponent(remoteId)}/approve`, {
+      let res: Response;
+      try {
+        res = await fetch(`/api/invoices/returns/${encodeURIComponent(remoteId)}/approve`, {
           method: 'POST',
           headers: getAuthHeaders(),
           body: JSON.stringify({
@@ -357,69 +372,38 @@ export default function ReturnsWarrantyView({
             inspectionNotes: inspectionNotes.trim() || undefined
           })
         });
-        const errBody = await res.json().catch(() => null);
-        if (!res.ok) {
-          const code = errBody?.errorCode;
-          const localized = code
-            ? (getTranslation(lang, `errors.ERR.INVENTORY.${code}`, '') ||
-               getTranslation(lang, `errors.ERR.SALES.${code}`, '') ||
-               getTranslation(lang, `errors.${code}`, ''))
-            : '';
-          showErrorToast(localized || errBody?.message || getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN'));
-          return;
-        }
-        const nextDecision = String(errBody?.decision || (conditionGrade === 'DAMAGED' ? 'SENT_TO_MAINTENANCE' : 'APPROVED_RESTOCKED'));
-        const updated = returnsList.map(r =>
-          r.id === target.id
-            ? {
-                ...r,
-                decision: nextDecision as ReturnRequest['decision'],
-                isRestocked: sellableQty > 0,
-                conditionGrade,
-                sellableQuantity: sellableQty,
-                damagedQuantity: damagedQty,
-                inspectionNotes: inspectionNotes.trim() || undefined,
-                warehouseName: errBody?.warehouseName || r.warehouseName
-              }
-            : r
-        );
-        setReturnsList(updated);
-        saveStoredRMA(updated);
-        setGradingTarget(null);
-        void fetchDefectiveItems();
-        window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
-        showToast(dt('receiveSuccessToast').replace('{rma}', target.rmaNumber));
+      } catch {
+        showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+        return;
+      }
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        showErrorToast(translateServerError(body));
         return;
       }
 
-      const { restockedWarehouseName: resolvedWhName, reversedLoyaltyPoints } =
-        sellableQty > 0
-          ? applyLocalRestock({ ...target, returnQuantity: sellableQty })
-          : { restockedWarehouseName: target.warehouseName, reversedLoyaltyPoints: 0 };
+      // The server sets the decision: restocked when any unit is sellable, otherwise quarantined.
+      const nextDecision = String(body?.decision || (sellableQty > 0 ? 'APPROVED_RESTOCKED' : 'SENT_TO_MAINTENANCE'));
       const updated = returnsList.map(r =>
         r.id === target.id
           ? {
               ...r,
-              decision: (conditionGrade === 'DAMAGED' ? 'SENT_TO_MAINTENANCE' : 'APPROVED_RESTOCKED') as ReturnRequest['decision'],
+              decision: nextDecision as ReturnRequest['decision'],
               isRestocked: sellableQty > 0,
               conditionGrade,
               sellableQuantity: sellableQty,
               damagedQuantity: damagedQty,
               inspectionNotes: inspectionNotes.trim() || undefined,
-              warehouseName: r.warehouseName || resolvedWhName
+              warehouseName: body?.warehouseName || r.warehouseName
             }
           : r
       );
       setReturnsList(updated);
       saveStoredRMA(updated);
       setGradingTarget(null);
-      showToast(
-        reversedLoyaltyPoints > 0
-          ? `${tr('restockApprovedToast')} — ${getTranslation(lang, 'ui.loyalty.reversedOnReturnToast').replace('{points}', reversedLoyaltyPoints.toLocaleString('en-US'))}`
-          : dt('receiveSuccessToast').replace('{rma}', target.rmaNumber)
-      );
-    } catch {
-      showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      void fetchDefectiveItems();
+      window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
+      showToast(dt('receiveSuccessToast').replace('{rma}', target.rmaNumber));
     } finally {
       setProcessingRmaId(null);
     }
@@ -449,24 +433,17 @@ export default function ReturnsWarrantyView({
         })
       });
 
-      if (res.ok) {
-        const created = await res.json().catch(() => null);
-        if (created?.rmaId) {
-          backendRmaId = String(created.rmaId);
-        }
-      } else if (res.status === 400 || res.status === 409) {
-        const errBody = await res.json().catch(() => null);
-        if (errBody?.errorCode === 'ERR_SERIAL_NOT_FOUND_FOR_RETURN') {
-          showErrorToast(getTranslation(lang, 'errors.ERR_SERIAL_NOT_FOUND_FOR_RETURN'));
-          return;
-        }
-        if (errBody?.errorCode === 'ERR_RETURN_QTY_EXCEEDS_SOLD') {
-          showErrorToast(errBody.message);
-          return;
-        }
+      if (!res.ok) {
+        showErrorToast(translateServerError(await res.json().catch(() => null)));
+        return;
+      }
+      const created = await res.json().catch(() => null);
+      if (created?.rmaId) {
+        backendRmaId = String(created.rmaId);
       }
     } catch {
-      // Offline / local fallback mode remains atomic via executeSalesReturnRestock
+      showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      return;
     }
 
     const shouldRestockNow = newReturn.decision === 'APPROVED_RESTOCKED';

@@ -855,6 +855,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("58_warehouse_fulfillment_returns.sql");
                 RunScriptSafe("60_batch_and_expiry_tracking.sql");
                 RunScriptSafe("61_operating_expenses_profitability_engine.sql");
+                RunScriptSafe("60_rma_invoice_item_link.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)
