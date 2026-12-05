@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../l10n/batch_strings.dart';
+import '../l10n/expense_strings.dart';
 import '../services/api_client.dart';
 import 'desktop_pos_screen.dart';
 import 'desktop_settings_screen.dart';
 import 'expiry_radar_screen.dart';
+import 'operating_expenses_screen.dart';
 
 class DesktopShellScreen extends StatefulWidget {
   const DesktopShellScreen({super.key});
@@ -54,6 +56,8 @@ class _DesktopShellScreenState extends State<DesktopShellScreen> {
       case 5:
         return _buildPlaceholderScreen('إدارة الورديات وتقرير Z-Report', Icons.lock_clock_outlined);
       case 6:
+        return const OperatingExpensesScreen();
+      case 7:
         return const DesktopSettingsScreen();
       default:
         return const DesktopPosScreen();
@@ -239,6 +243,11 @@ class _DesktopShellScreenState extends State<DesktopShellScreen> {
                         icon: Icon(Icons.lock_clock_outlined),
                         selectedIcon: Icon(Icons.lock_clock),
                         label: Text('الورديات'),
+                      ),
+                      NavigationRailDestination(
+                        icon: const Icon(Icons.receipt_outlined),
+                        selectedIcon: const Icon(Icons.receipt),
+                        label: Text(ExpenseStrings.of(context).expensesNav),
                       ),
                       const NavigationRailDestination(
                         icon: Icon(Icons.settings_outlined),

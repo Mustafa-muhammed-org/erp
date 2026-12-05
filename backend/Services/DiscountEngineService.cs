@@ -24,6 +24,7 @@ public class DiscountEngineService : IDiscountEngineService
     private readonly IDeliveryService? _deliveryService;
     private readonly IInventoryBatchService? _batchService;
     private readonly IHttpContextAccessor? _httpContextAccessor;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
@@ -42,7 +43,8 @@ public class DiscountEngineService : IDiscountEngineService
         IBranchContextService? branchContextService = null,
         IDeliveryService? deliveryService = null,
         IInventoryBatchService? batchService = null,
-        IHttpContextAccessor? httpContextAccessor = null)
+        IHttpContextAccessor? httpContextAccessor = null,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _logger = logger;
@@ -57,6 +59,7 @@ public class DiscountEngineService : IDiscountEngineService
         _deliveryService = deliveryService;
         _batchService = batchService;
         _httpContextAccessor = httpContextAccessor;
+        _profitabilityCache = profitabilityCache;
     }
 
     /// <summary>
@@ -1328,6 +1331,11 @@ public class DiscountEngineService : IDiscountEngineService
                 await _deliveryService.DispatchExternalShipmentPostCommitAsync(createdShipment.Id);
             }
 
+            if (_profitabilityCache != null && (salesInvoice.TenantId ?? sequenceTenantId) != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(salesInvoice.TenantId ?? sequenceTenantId);
+            }
+
             if (_realtimePublisher != null)
             {
                 var rtTenantId = salesInvoice.TenantId ?? sequenceTenantId;
@@ -2169,6 +2177,12 @@ public class DiscountEngineService : IDiscountEngineService
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
+
+            var dispTenantForCache = order.TenantId ?? currentTenantId;
+            if (_profitabilityCache != null && dispTenantForCache.HasValue && dispTenantForCache.Value != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(dispTenantForCache.Value);
+            }
 
             if (_realtimePublisher != null)
             {

@@ -29,5 +29,11 @@
   "autoFefo": "تلقائي (FEFO الأقرب انتهاءً)",
   "errBatchExpired": "هذا المنتج منتهي الصلاحية ولا يمكن بيعه",
   "errBatchQuarantined": "هذه الدفعة محجورة ولا يمكن بيعها",
-  "nearExpiryPosWarn": "تنبيه: تقارب هذه الدفعة على الانتهاء خلال {days} يوم"
+  "nearExpiryPosWarn": "تنبيه: تقارب هذه الدفعة على الانتهاء خلال {days} يوم",
+  "expensesTitle": "المصاريف التشغيلية وصافي الربح",
+  "profitabilityTitle": "صافي الربح ونقطة التعادل",
+  "seedDefaultsBtn": "تحميل قالب المحروقات الافتراضي",
+  "trueNetProfit": "صافي الربح الحقيقي",
+  "breakEvenTarget": "هدف مبيعات التعادل",
+  "errExpenseDrawerClosed": "يجب فتح وردية كاشير فعالة قبل الصرف من الدرج"
 }

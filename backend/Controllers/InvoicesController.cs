@@ -30,6 +30,7 @@ public class InvoicesController : ControllerBase
     private readonly IBranchContextService _branchContext;
     private readonly IInventoryBatchService _batchService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     public InvoicesController(
         AppDbContext context,
@@ -39,7 +40,8 @@ public class InvoicesController : ControllerBase
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
         IInventoryBatchService batchService,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _salesReturnService = salesReturnService;
@@ -49,6 +51,7 @@ public class InvoicesController : ControllerBase
         _branchContext = branchContext;
         _batchService = batchService;
         _realtimePublisher = realtimePublisher;
+        _profitabilityCache = profitabilityCache;
     }
 
     private string CurrentActorName =>
@@ -1322,6 +1325,10 @@ public class InvoicesController : ControllerBase
             await tx.CommitAsync();
 
             var rtTenantId = invoice.TenantId ?? _context.CurrentTenantId;
+            if (_profitabilityCache != null && rtTenantId.HasValue && rtTenantId.Value != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(rtTenantId.Value);
+            }
             if (_realtimePublisher != null && rtTenantId.HasValue && rtTenantId.Value != Guid.Empty)
             {
                 var targetId = dispatchOrder?.Id.ToString() ?? invoice.Id.ToString();

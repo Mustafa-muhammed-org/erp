@@ -118,6 +118,9 @@ builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
 builder.Services.AddScoped<ITenantPlanService, TenantPlanService>();
 builder.Services.AddScoped<IFeatureGateService, FeatureGateService>();
 builder.Services.AddScoped<IPlanEntitlementResolver, PlanEntitlementResolver>();
+builder.Services.AddScoped<IProfitabilityEngineService, ProfitabilityEngineService>();
+builder.Services.AddScoped<IProfitabilityCacheInvalidator>(sp =>
+    (ProfitabilityEngineService)sp.GetRequiredService<IProfitabilityEngineService>());
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<IPriceListService, PriceListService>();
@@ -851,6 +854,7 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("59_branch_payment_accounts.sql");
                 RunScriptSafe("58_warehouse_fulfillment_returns.sql");
                 RunScriptSafe("60_batch_and_expiry_tracking.sql");
+                RunScriptSafe("61_operating_expenses_profitability_engine.sql");
             }
 
             // Always ensure recurring_expenses table exists (runs regardless of DB init state)

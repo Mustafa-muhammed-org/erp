@@ -197,6 +197,7 @@ public class InventoryBatchService : IInventoryBatchService
     private readonly IRealtimeEventPublisher _realtimePublisher;
     private readonly ILogger<InventoryBatchService> _logger;
     private readonly IDatabase? _redisDb;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     public InventoryBatchService(
         AppDbContext context,
@@ -204,7 +205,8 @@ public class InventoryBatchService : IInventoryBatchService
         IAuditLogService auditLogService,
         IRealtimeEventPublisher realtimePublisher,
         ILogger<InventoryBatchService> logger,
-        IConnectionMultiplexer? redis = null)
+        IConnectionMultiplexer? redis = null,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _sequenceGenerator = sequenceGenerator;
@@ -212,6 +214,7 @@ public class InventoryBatchService : IInventoryBatchService
         _realtimePublisher = realtimePublisher;
         _logger = logger;
         _redisDb = redis?.GetDatabase();
+        _profitabilityCache = profitabilityCache;
     }
 
     private static TimeZoneInfo GetTenantTimeZone()
@@ -1703,6 +1706,10 @@ public class InventoryBatchService : IInventoryBatchService
             await tx.CommitAsync(ct);
 
             await InvalidateSummaryCacheAsync(tenantId);
+            if (_profitabilityCache != null)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(tenantId, ct);
+            }
             await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InventoryUpdated, batch.Id.ToString(), ct);
 
             return MapToDto(batch, GetTenantToday());
@@ -2021,6 +2028,10 @@ public class InventoryBatchService : IInventoryBatchService
             await tx.CommitAsync(ct);
 
             await InvalidateSummaryCacheAsync(tenantId);
+            if (_profitabilityCache != null)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(tenantId, ct);
+            }
             await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InventoryUpdated, batch.Id.ToString(), ct);
             await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, supplier.Id.ToString(), ct);
 
@@ -2114,6 +2125,10 @@ public class InventoryBatchService : IInventoryBatchService
             await tx.CommitAsync(ct);
 
             await InvalidateSummaryCacheAsync(tenantId);
+            if (_profitabilityCache != null)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(tenantId, ct);
+            }
             await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InventoryUpdated, batch.Id.ToString(), ct);
 
             return MapToDto(batch, today);
@@ -2193,6 +2208,10 @@ public class InventoryBatchService : IInventoryBatchService
             await tx.CommitAsync(ct);
 
             await InvalidateSummaryCacheAsync(tenantId);
+            if (_profitabilityCache != null)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(tenantId, ct);
+            }
             await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InventoryUpdated, batch.Id.ToString(), ct);
 
             return MapToDto(batch, today);

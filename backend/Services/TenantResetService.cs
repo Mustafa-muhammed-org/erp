@@ -406,9 +406,31 @@ public sealed class TenantResetService : ITenantResetService
                         .ExecuteDeleteAsync(ct);
                 }
 
+                if (await TableExistsAsync("expense_allocations", ct))
+                {
+                    step = "delete_expense_allocations";
+                    deletedCounts["expenseAllocations"] = await _context.ExpenseAllocations
+                        .IgnoreQueryFilters()
+                        .Where(ea => ea.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("expense_budgets", ct))
+                {
+                    step = "delete_expense_budgets";
+                    deletedCounts["expenseBudgets"] = await _context.ExpenseBudgets
+                        .IgnoreQueryFilters()
+                        .Where(eb => eb.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
                 if (await TableExistsAsync("expense_vouchers", ct))
                 {
-                    step = "delete_expense_vouchers";
+                    step = "unlink_and_delete_expense_vouchers";
+                    await _context.ExpenseVouchers
+                        .IgnoreQueryFilters()
+                        .Where(ev => ev.TenantId == tenantId && ev.ReversalOfExpenseId != null)
+                        .ExecuteDeleteAsync(ct);
                     deletedCounts["expenseVouchers"] = await _context.ExpenseVouchers
                         .IgnoreQueryFilters()
                         .Where(ev => ev.TenantId == tenantId)

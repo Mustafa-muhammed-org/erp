@@ -20,5 +20,11 @@
   "autoFefo": "Auto (FEFO Earliest Expiry)",
   "errBatchExpired": "This batch has expired and cannot be sold",
   "errBatchQuarantined": "This batch is quarantined and cannot be sold",
-  "nearExpiryPosWarn": "Warning: item expires within {days} days"
+  "nearExpiryPosWarn": "Warning: item expires within {days} days",
+  "expensesTitle": "Operating Expenses & Net Profit",
+  "profitabilityTitle": "Net Profit & Break-Even Engine",
+  "seedDefaultsBtn": "Seed Mahruqat Template",
+  "trueNetProfit": "True Net Profit",
+  "breakEvenTarget": "Break-Even Sales Target",
+  "errExpenseDrawerClosed": "An open cashier shift is required to pay from Cash Drawer"
 }

@@ -232,7 +232,15 @@
       "ERR_VOUCHER_NOT_FOUND": "Expense voucher was not found.",
       "ERR_VOUCHER_ALREADY_APPROVED": "This expense voucher has already been approved.",
       "ERR_VOUCHER_CANNOT_BE_APPROVED": "This expense voucher cannot be approved in its current state.",
-      "ERR_EXPENSE_APPROVAL_FAILED": "Failed to approve expense voucher and deduct from treasury."
+      "ERR_EXPENSE_APPROVAL_FAILED": "Failed to approve expense voucher and deduct from treasury.",
+      "ERR_EXPENSE_ALREADY_REVERSED": "This expense voucher has already been reversed and cannot be reversed again.",
+      "ERR_EXPENSE_LOCKED_PERIOD": "Operation blocked: expense date falls outside the open accounting period.",
+      "ERR_EXPENSE_INVALID_ALLOCATION": "Invalid branch cost allocation: verify selected branches, positive amounts, and ensure shares sum to 100% matching the total.",
+      "ERR_EXPENSE_DRAWER_CLOSED": "Cash drawer shift is closed; open an active cashier shift first or select Bank Account / E-Wallet / Owner Loan.",
+      "ERR_EXPENSE_INVALID_BUDGET_THRESHOLD": "Budget warning threshold percentage must be between 1% and 100%.",
+      "ERR_CONCURRENCY_LOCK_TIMEOUT": "This treasury account is busy being processed; please retry shortly.",
+      "ERR_PROFITABILITY_FAILED": "Failed to calculate profitability and break-even report.",
+      "ERR_VOUCHER_NOT_IN_DRAFT": "This voucher can no longer be edited because it is no longer a draft."
     },
     "LEDGER": {
       "IMMUTABLE": "Financial ledger entries are strictly immutable and cannot be edited or deleted",

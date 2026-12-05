@@ -34,6 +34,7 @@ public class SalesReturnService : ISalesReturnService
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IBranchContextService? _branchContext;
     private readonly IInventoryBatchService? _batchService;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     public SalesReturnService(
         AppDbContext context,
@@ -44,7 +45,8 @@ public class SalesReturnService : ISalesReturnService
         IAuditLogService? auditLogService = null,
         IRealtimeEventPublisher? realtimePublisher = null,
         IBranchContextService? branchContext = null,
-        IInventoryBatchService? batchService = null)
+        IInventoryBatchService? batchService = null,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _logger = logger;
@@ -56,6 +58,7 @@ public class SalesReturnService : ISalesReturnService
         _realtimePublisher = realtimePublisher;
         _branchContext = branchContext;
         _batchService = batchService;
+        _profitabilityCache = profitabilityCache;
     }
 
     public async Task<List<RmaReturnResponseDto>> GetReturnsAsync(string? decision = null, Guid? warehouseId = null)
@@ -439,6 +442,10 @@ public class SalesReturnService : ISalesReturnService
             }
 
             var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
+            if (_profitabilityCache != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(rtTenant.Value);
+            }
             if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
             {
                 var rmaIdStr = rmaRecord.Id.ToString();
@@ -820,6 +827,10 @@ public class SalesReturnService : ISalesReturnService
             }
 
             var rtTenant = rmaRecord.TenantId ?? _context.CurrentTenantId;
+            if (_profitabilityCache != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(rtTenant.Value);
+            }
             if (_realtimePublisher != null && rtTenant.HasValue && rtTenant.Value != Guid.Empty)
             {
                 var rmaIdStr = rmaRecord.Id.ToString();

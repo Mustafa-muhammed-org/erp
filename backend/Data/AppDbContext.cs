@@ -53,6 +53,8 @@ public class AppDbContext : DbContext
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<ExpenseCategory> ExpenseCategories => Set<ExpenseCategory>();
     public DbSet<ExpenseVoucher> ExpenseVouchers => Set<ExpenseVoucher>();
+    public DbSet<ExpenseAllocation> ExpenseAllocations => Set<ExpenseAllocation>();
+    public DbSet<ExpenseBudget> ExpenseBudgets => Set<ExpenseBudget>();
     public DbSet<SalesQuotation> SalesQuotations => Set<SalesQuotation>();
     public DbSet<SalesQuotationItem> SalesQuotationItems => Set<SalesQuotationItem>();
     public DbSet<PriceList> PriceLists => Set<PriceList>();
@@ -408,16 +410,22 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<ExpenseCategory>(entity =>
         {
             entity.HasIndex(ec => new { ec.TenantId, ec.Code });
+            entity.HasIndex(ec => new { ec.TenantId, ec.GroupType, ec.IsActive });
             entity.Property(ec => ec.MonthlyBudgetCap).HasColumnType("numeric(18, 4)");
             entity.HasMany(ec => ec.Vouchers)
                 .WithOne(v => v.ExpenseCategory)
                 .HasForeignKey(v => v.ExpenseCategoryId)
                 .OnDelete(DeleteBehavior.SetNull);
+            entity.HasMany(ec => ec.Budgets)
+                .WithOne(b => b.Category)
+                .HasForeignKey(b => b.CategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ExpenseVoucher>(entity =>
         {
             entity.HasIndex(ev => new { ev.TenantId, ev.VoucherNumber });
+            entity.HasIndex(ev => new { ev.TenantId, ev.BranchId, ev.VoucherDate });
             entity.Property(ev => ev.Amount).HasColumnType("numeric(18, 4)");
             entity.Property(ev => ev.ExchangeRate).HasColumnType("numeric(18, 4)");
             entity.Property(ev => ev.BaseCurrencyAmount).HasColumnType("numeric(18, 4)");
@@ -427,11 +435,36 @@ public class AppDbContext : DbContext
                 .HasForeignKey(ev => ev.CashBoxId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            entity.HasOne(ev => ev.ReversalOfExpense)
+                .WithMany()
+                .HasForeignKey(ev => ev.ReversalOfExpenseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             entity.HasIndex(ev => ev.RecurringExpenseId);
             entity.HasOne(ev => ev.RecurringExpense)
                 .WithMany()
                 .HasForeignKey(ev => ev.RecurringExpenseId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasMany(ev => ev.Allocations)
+                .WithOne(a => a.Expense)
+                .HasForeignKey(a => a.ExpenseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ExpenseAllocation>(entity =>
+        {
+            entity.HasIndex(a => new { a.TenantId, a.BranchId, a.ExpenseId });
+            entity.HasIndex(a => new { a.TenantId, a.ExpenseId, a.BranchId }).IsUnique();
+            entity.Property(a => a.AllocatedAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(a => a.AllocationPercentage).HasColumnType("numeric(18, 4)");
+        });
+
+        modelBuilder.Entity<ExpenseBudget>(entity =>
+        {
+            entity.HasIndex(b => new { b.TenantId, b.CategoryId, b.BranchId });
+            entity.Property(b => b.LimitAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(b => b.WarningThresholdPercent).HasColumnType("numeric(18, 4)");
         });
 
         // 2. Sales Quotations Configurations
@@ -718,6 +751,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<RecurringExpense>(entity =>
         {
             entity.HasIndex(re => new { re.TenantId, re.IsActive, re.IsDeleted, re.NextDueDate });
+            entity.HasIndex(re => new { re.TenantId, re.BranchId, re.CategoryId });
             entity.Property(re => re.Amount).HasColumnType("numeric(18, 4)");
         });
 

@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/pos_models.dart';
+import '../models/expense_profit_models.dart';
 
 class BatchApiException implements Exception {
   final String errorCode;
@@ -227,5 +228,145 @@ class ApiClient {
       );
     }
     return BatchApiException('ERR_NETWORK', 'COMMON', e.response?.statusCode);
+  }
+
+  Future<List<ExpenseCategoryModel>> getExpenseCategories() async {
+    try {
+      final response = await dio.get('/api/expenses/categories');
+      final envelope = response.data as Map<String, dynamic>;
+      final list = envelope['data'] as List? ?? const [];
+      return list
+          .map((e) => ExpenseCategoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<List<ExpenseCategoryModel>> seedDefaultExpenseCategories(String locale) async {
+    try {
+      final response = await dio.post(
+        '/api/expenses/categories/seed-defaults',
+        queryParameters: {'locale': locale},
+      );
+      final envelope = response.data as Map<String, dynamic>;
+      final list = envelope['data'] as List? ?? const [];
+      return list
+          .map((e) => ExpenseCategoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<List<ExpenseVoucherModel>> getExpenseVouchers({
+    String? groupType,
+    String? branchId,
+  }) async {
+    try {
+      final response = await dio.get('/api/expenses/vouchers', queryParameters: {
+        if (groupType != null && groupType.isNotEmpty) 'groupType': groupType,
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      final list = envelope['data'] as List? ?? const [];
+      return list
+          .map((e) => ExpenseVoucherModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<ExpenseVoucherModel> createExpenseVoucher({
+    String? categoryId,
+    required Decimal amount,
+    required String paymentSource,
+    String? shiftId,
+    String? beneficiaryName,
+    String? notes,
+    bool autoApprove = true,
+  }) async {
+    try {
+      final response = await dio.post('/api/expenses/vouchers', data: {
+        'expenseCategoryId': categoryId,
+        'amount': double.parse(amount.toString()),
+        'currency': 'IQD',
+        'exchangeRate': 1,
+        'paymentMethod': paymentSource == 'BankAccount' ? 'BANK_TRANSFER' : 'CASH',
+        'paymentSource': paymentSource,
+        if (shiftId != null && shiftId.isNotEmpty) 'shiftId': shiftId,
+        if (beneficiaryName != null && beneficiaryName.isNotEmpty) 'beneficiaryName': beneficiaryName,
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+        'autoApprove': autoApprove,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return ExpenseVoucherModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<ExpenseVoucherModel> approveExpenseVoucher(String id) async {
+    try {
+      final response = await dio.post('/api/expenses/vouchers/$id/approve', data: {});
+      final envelope = response.data as Map<String, dynamic>;
+      return ExpenseVoucherModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<ExpenseVoucherModel> reverseExpenseVoucher(String id, String reason) async {
+    try {
+      final response = await dio.post('/api/expenses/vouchers/$id/reverse', data: {'reason': reason});
+      final envelope = response.data as Map<String, dynamic>;
+      return ExpenseVoucherModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<List<ExpenseBudgetStatusModel>> getExpenseBudgets({String? branchId}) async {
+    try {
+      final response = await dio.get('/api/expenses/budgets', queryParameters: {
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      final list = envelope['data'] as List? ?? const [];
+      return list
+          .map((e) => ExpenseBudgetStatusModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<ProfitabilityReportModel> getProfitabilityReport({String? branchId}) async {
+    try {
+      final response = await dio.get('/api/finance/profitability', queryParameters: {
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return ProfitabilityReportModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<List<ProfitabilityInsightModel>> getProfitabilityInsights({String? branchId}) async {
+    try {
+      final response = await dio.get('/api/finance/profitability/insights', queryParameters: {
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      final data = Map<String, dynamic>.from(envelope['data'] as Map);
+      final list = data['insights'] as List? ?? const [];
+      return list
+          .map((e) => ProfitabilityInsightModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
   }
 }

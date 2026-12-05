@@ -2134,8 +2134,117 @@ public class Customer : ITenantEntity
 }
 
 // ============================================================================
-// 1. Operational Expenses (Expense Categories & Vouchers)
+// 1. Operational Expenses ("Mahruqat" Overheads, Budgets & Allocations)
 // ============================================================================
+
+public static class ExpenseGroupTypes
+{
+    public const string Fixed = "Fixed";
+    public const string Variable = "Variable";
+    public const string Marketing = "Marketing";
+    public const string HiddenLoss = "HiddenLoss";
+
+    public static readonly HashSet<string> All = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Fixed, Variable, Marketing, HiddenLoss
+    };
+
+    public static string Normalize(string? raw)
+    {
+        var clean = (raw ?? string.Empty).Trim();
+        return clean.ToUpperInvariant() switch
+        {
+            "FIXED" => Fixed,
+            "MARKETING" => Marketing,
+            "HIDDENLOSS" or "HIDDEN_LOSS" => HiddenLoss,
+            _ => Variable
+        };
+    }
+}
+
+public static class ExpensePaymentSources
+{
+    public const string CashDrawer = "CashDrawer";
+    public const string BankAccount = "BankAccount";
+    public const string EWallet = "EWallet";
+    public const string OwnerLoan = "OwnerLoan";
+    public const string External = "External";
+
+    public static bool RequiresCashBox(string? source)
+    {
+        var norm = Normalize(source);
+        return norm is CashDrawer or BankAccount or EWallet;
+    }
+
+    public static string Normalize(string? raw)
+    {
+        var clean = (raw ?? string.Empty).Trim().ToUpperInvariant();
+        return clean switch
+        {
+            "CASHDRAWER" or "CASH_DRAWER" or "CASH" => CashDrawer,
+            "BANKACCOUNT" or "BANK_ACCOUNT" or "BANK_TRANSFER" or "BANKTRANSFER" or "CHECK" => BankAccount,
+            "EWALLET" or "E_WALLET" or "ZAIN_CASH" or "QI_CARD" => EWallet,
+            "OWNERLOAN" or "OWNER_LOAN" => OwnerLoan,
+            "EXTERNAL" => External,
+            _ => CashDrawer
+        };
+    }
+}
+
+public static class ExpenseVoucherStatuses
+{
+    public const string Draft = "DRAFT";
+    public const string Approved = "APPROVED";
+    public const string Posted = "POSTED";
+    public const string Rejected = "REJECTED";
+    public const string Cancelled = "CANCELLED";
+    public const string Voided = "VOIDED";
+    public const string Reversed = "REVERSED";
+    public const string Reversal = "REVERSAL";
+
+    public static bool IsPosted(string? status)
+    {
+        var s = (status ?? string.Empty).Trim().ToUpperInvariant();
+        return s is Approved or Posted;
+    }
+
+    public static bool IsReversedOrVoided(string? status)
+    {
+        var s = (status ?? string.Empty).Trim().ToUpperInvariant();
+        return s is Voided or Reversed;
+    }
+}
+
+public static class ExpenseDefaultCategoryCatalog
+{
+    public record DefaultCategorySeed(string Code, string GroupType, string NameAr, string NameEn);
+
+    public static readonly IReadOnlyList<DefaultCategorySeed> Items = new List<DefaultCategorySeed>
+    {
+        // Fixed Monthly Overheads
+        new("RENT", ExpenseGroupTypes.Fixed, "إيجار المحل / المستودع", "Shop / Warehouse Rent"),
+        new("SALARIES", ExpenseGroupTypes.Fixed, "الرواتب والأجور", "Staff Salaries & Wages"),
+        new("UTILITIES_POWER_INTERNET", ExpenseGroupTypes.Fixed, "المولدة / الكهرباء والإنترنت", "Generator / Grid Electricity & Internet"),
+        new("SOFTWARE_SUBSCRIPTIONS", ExpenseGroupTypes.Fixed, "اشتراكات البرامج والنظام", "Software / ERP Subscriptions"),
+        new("GOVERNMENT_FEES_TAXES", ExpenseGroupTypes.Fixed, "الرسوم الحكومية والإجازات والضرائب", "Government Fees, Licenses & Taxes"),
+
+        // Variable Operating Expenses
+        new("PACKAGING_SUPPLIES", ExpenseGroupTypes.Variable, "التغليف والأكياس والكراتين والملصقات", "Packaging, Bags, Boxes & Thermal/Barcode Rolls"),
+        new("HOSPITALITY_PETTY_CASH", ExpenseGroupTypes.Variable, "الضيافة والتنظيف والنثريات اليومية", "Hospitality, Cleaning & Minor Daily Petty Cash"),
+        new("DELIVERY_FUEL_MAINTENANCE", ExpenseGroupTypes.Variable, "دعم التوصيل والوقود وصيانة الأسطول", "Delivery Subsidies / Fuel / Fleet Maintenance"),
+        new("PAYMENT_PROCESSING_FEES", ExpenseGroupTypes.Variable, "عمولات الدفع الإلكتروني والمحافظ", "Payment Gateway / POS / E-Wallet Processing Fees"),
+
+        // Marketing & Growth
+        new("PAID_ADS_MARKETING", ExpenseGroupTypes.Marketing, "الإعلانات الممولة والحملات الترويجية", "Paid Social Ads & Promotions"),
+        new("PRINT_MEDIA_CREATORS", ExpenseGroupTypes.Marketing, "المطبوعات واللافتات والتصوير والمؤثرين", "Print, Signage, Photography & Creator Commissions"),
+
+        // Hidden Burn & Loss Tracking
+        new("EXPIRY_DAMAGE_LOSS", ExpenseGroupTypes.HiddenLoss, "شطب المواد التالفة والمنتهية الصلاحية", "Expired / Spoiled / Damaged Stock Write-Offs"),
+        new("SHRINKAGE_VARIANCE", ExpenseGroupTypes.HiddenLoss, "العجز المخزني وفروقات الصندوق", "Inventory Shrinkage / Cash Variance"),
+        new("BAD_DEBTS", ExpenseGroupTypes.HiddenLoss, "الديون المعدومة غير القابلة للتحصيل", "Bad Debts / Uncollectible Receivables"),
+        new("EQUIPMENT_DEPRECIATION", ExpenseGroupTypes.HiddenLoss, "اندثار واستهلاك المعدات", "Equipment Depreciation")
+    };
+}
 
 [Table("expense_categories")]
 public class ExpenseCategory : ITenantEntity
@@ -2157,6 +2266,14 @@ public class ExpenseCategory : ITenantEntity
     [Column("name")]
     public string Name { get; set; } = string.Empty;
 
+    [Required]
+    [MaxLength(30)]
+    [Column("group_type")]
+    public string GroupType { get; set; } = ExpenseGroupTypes.Variable;
+
+    [Column("is_default")]
+    public bool IsDefault { get; set; } = false;
+
     [Column("monthly_budget_cap", TypeName = "numeric(18, 4)")]
     public decimal MonthlyBudgetCap { get; set; } = 0.0000m;
 
@@ -2173,6 +2290,7 @@ public class ExpenseCategory : ITenantEntity
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     public ICollection<ExpenseVoucher> Vouchers { get; set; } = new List<ExpenseVoucher>();
+    public ICollection<ExpenseBudget> Budgets { get; set; } = new List<ExpenseBudget>();
 }
 
 [Table("expense_vouchers")]
@@ -2204,22 +2322,31 @@ public class ExpenseVoucher : ITenantEntity
     public Guid? CashBoxId { get; set; }
     public CashBox? CashBox { get; set; }
 
-    [Column("amount")]
+    [Column("amount", TypeName = "numeric(18, 4)")]
     public decimal Amount { get; set; }
 
     [MaxLength(10)]
     [Column("currency")]
     public string Currency { get; set; } = "IQD";
 
-    [Column("exchange_rate")]
+    [Column("exchange_rate", TypeName = "numeric(18, 4)")]
     public decimal ExchangeRate { get; set; } = 1.0000m;
 
-    [Column("base_currency_amount")]
+    [Column("base_currency_amount", TypeName = "numeric(18, 4)")]
     public decimal BaseCurrencyAmount { get; set; }
 
     [MaxLength(50)]
     [Column("payment_method")]
-    public string PaymentMethod { get; set; } = "CASH"; // CASH, BANK_TRANSFER, CHECK
+    public string PaymentMethod { get; set; } = "CASH"; // CASH, BANK_TRANSFER, CHECK, EWALLET, OWNER_LOAN
+
+    [Required]
+    [MaxLength(30)]
+    [Column("payment_source")]
+    public string PaymentSource { get; set; } = ExpensePaymentSources.CashDrawer;
+
+    [MaxLength(100)]
+    [Column("shift_id")]
+    public string? ShiftId { get; set; }
 
     [MaxLength(150)]
     [Column("beneficiary_name")]
@@ -2227,7 +2354,18 @@ public class ExpenseVoucher : ITenantEntity
 
     [MaxLength(20)]
     [Column("status")]
-    public string Status { get; set; } = "DRAFT"; // DRAFT, APPROVED, REJECTED, CANCELLED
+    public string Status { get; set; } = "DRAFT"; // DRAFT, APPROVED, POSTED, REJECTED, CANCELLED, VOIDED, REVERSED, REVERSAL
+
+    [Column("reversal_of_expense_id")]
+    public Guid? ReversalOfExpenseId { get; set; }
+    public ExpenseVoucher? ReversalOfExpense { get; set; }
+
+    [MaxLength(50)]
+    [Column("linked_reference_type")]
+    public string? LinkedReferenceType { get; set; }
+
+    [Column("linked_reference_id")]
+    public Guid? LinkedReferenceId { get; set; }
 
     [MaxLength(150)]
     [Column("approved_by")]
@@ -2262,6 +2400,70 @@ public class ExpenseVoucher : ITenantEntity
     [MaxLength(100)]
     [Column("created_by")]
     public string? CreatedBy { get; set; }
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at")]
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+
+    public ICollection<ExpenseAllocation> Allocations { get; set; } = new List<ExpenseAllocation>();
+}
+
+[Table("expense_allocations")]
+public class ExpenseAllocation : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("expense_id")]
+    public Guid ExpenseId { get; set; }
+    public ExpenseVoucher? Expense { get; set; }
+
+    [Column("branch_id")]
+    public Guid BranchId { get; set; }
+
+    [Column("allocated_amount", TypeName = "numeric(18, 4)")]
+    public decimal AllocatedAmount { get; set; }
+
+    [Column("allocation_percentage", TypeName = "numeric(18, 4)")]
+    public decimal AllocationPercentage { get; set; }
+
+    [Column("created_at")]
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("expense_budgets")]
+public class ExpenseBudget : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("category_id")]
+    public Guid CategoryId { get; set; }
+    public ExpenseCategory? Category { get; set; }
+
+    [Required]
+    [MaxLength(20)]
+    [Column("period_type")]
+    public string PeriodType { get; set; } = "Monthly";
+
+    [Column("limit_amount", TypeName = "numeric(18, 4)")]
+    public decimal LimitAmount { get; set; }
+
+    [Column("warning_threshold_percent", TypeName = "numeric(18, 4)")]
+    public decimal WarningThresholdPercent { get; set; } = 80.0000m;
 
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -3238,6 +3440,22 @@ public class RecurringExpense : ITenantEntity
 
     [Column("tenant_id")]
     public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid? BranchId { get; set; }
+
+    [Column("category_id")]
+    public Guid? CategoryId { get; set; }
+
+    [Column("cash_box_id")]
+    public Guid? CashBoxId { get; set; }
+
+    [MaxLength(30)]
+    [Column("payment_source")]
+    public string PaymentSource { get; set; } = ExpensePaymentSources.CashDrawer;
+
+    [Column("auto_post_enabled")]
+    public bool AutoPostEnabled { get; set; } = false;
 
     [Required]
     [MaxLength(200)]
