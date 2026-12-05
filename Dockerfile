@@ -25,6 +25,8 @@ COPY backend/*.csproj ./
 RUN dotnet restore
 
 COPY backend/ ./
+# The API embeds the schema scripts at build time (backend/ERP.Warehouse.Api.csproj)
+COPY database/ /build/database/
 # Copy built frontend assets directly into backend's static wwwroot before publish
 COPY --from=frontend-builder /build/frontend/dist ./wwwroot
 
@@ -41,10 +43,6 @@ COPY --from=backend-builder /app/publish ./
 
 # Copy built frontend assets directly into backend's static wwwroot directory
 COPY --from=frontend-builder /build/frontend/dist ./wwwroot
-
-# Copy SQL initialization schema and incremental migration scripts for auto-bootstrapping
-COPY database/render_full_init.sql ./database/render_full_init.sql
-COPY database/scripts ./database/scripts
 
 # Production Environment Variables for Render
 ENV ASPNETCORE_ENVIRONMENT=Production

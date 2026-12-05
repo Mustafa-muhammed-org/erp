@@ -1,27 +1,29 @@
 ---
 name: database-schema
-description: Use for any change to tables, columns, constraints, indexes, SQL scripts in database/, EF entity mappings in backend/Models or AppDbContext, or the schema code that runs at startup in backend/Program.cs. Explains how the schema is really applied today (no EF migrations; numbered scripts plus startup DDL), the only accepted way to make a schema change until migrations are adopted, and the column/constraint standards.
+description: Use for any change to tables, columns, constraints, indexes, SQL scripts in database/, EF entity mappings in backend/Models or AppDbContext, or the schema runner in backend/Data/SchemaScriptRunner.cs. Explains how the schema is really applied today (no EF migrations; numbered scripts plus startup DDL), the only accepted way to make a schema change until migrations are adopted, and the column/constraint standards.
 ---
 
 # Database schema (PostgreSQL)
 
 ## Ground truth — how the schema is applied today
 
-There are **no EF Core migrations**. The schema comes from four sources that disagree with each other:
+There are **no EF Core migrations**. The schema comes from these sources, which still disagree in places:
 
-1. `database/scripts/01_…sql` → `24_entity_model_alignment.sql` — numbered scripts.
-2. `database/render_full_init.sql` and `database/init_schema.sql` — consolidated init files.
-3. Inline `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE` blocks inside `backend/Program.cs`.
-4. The EF model: `[Table]`/`[Column]` attributes in `backend/Models/*.cs` and fluent config in `backend/Data/AppDbContext.cs`.
+1. `database/scripts/NN_…sql` — numbered scripts, plus `database/render_full_init.sql` (`database/init_schema.sql` is not used at startup).
+2. The EF model: `[Table]`/`[Column]` attributes in `backend/Models/*.cs` and fluent config in `backend/Data/AppDbContext.cs`.
 
-What `Program.cs` does at **every** startup:
-- **Fresh database** (no `warehouses` table): runs every `database/scripts/*.sql` in name order, then `render_full_init.sql`, retries failures once, logs a warning on final failure, then runs `24_entity_model_alignment.sql`.
-- **Existing database**: runs `24_entity_model_alignment.sql`, a list of scripts through `RunScriptSafe(...)` (13–22, including `17_remove_seeded_expense_categories.sql`, which **deletes rows**), and several inline DDL blocks. Failures are logged as warnings and startup continues.
+At startup `backend/Data/SchemaScriptRunner.cs` applies them. `Program.cs` contains no DDL.
+- The SQL files are **embedded into the API assembly at build time** (`backend/ERP.Warehouse.Api.csproj`). The build fails if `database/` is not next to `backend/`.
+- **Empty database** (no `warehouses` table): `BaselineScripts` (scripts 01–12, then `render_full_init.sql`) run in **one** transaction.
+- Then every script in `SchemaScriptRunner.OrderedScripts` that is not yet in the `schema_scripts_applied` journal runs **once**, in its own transaction together with its journal row (name, SHA-256 checksum, time, duration).
+- **Any failure stops the API from starting**: a script error, a script that is not embedded, a database that cannot be reached, or an applied script whose checksum changed.
+- Concurrent instances are serialized with `pg_advisory_xact_lock`.
+- Not applied on purpose: `17` (deletes expense categories; schema part in `68`), `23` (covered by `63`), `51` (moved stock without movements; schema part in `58`).
 
 Consequences you must keep in mind:
-- A script that fails only logs a warning. The API then starts on an incomplete schema and fails later with confusing errors. Always read the startup log after a schema change.
-- A new numbered script is **not** run on existing databases unless it is registered in the existing-database path.
-- Scripts run at every boot, so every script must be idempotent and must never delete or rewrite business data.
+- A new numbered script runs on a database only if it is appended to `OrderedScripts`.
+- An applied script must never be edited: the checksum check refuses to start. Fix forward with a new script.
+- A script runs once per database, so a data backfill in a script does not repair rows created later. Code that creates rows must create them complete.
 - EF quantities are `int` (`warehouse_stock.quantity`) while SQL uses `NUMERIC(18,4)` in places. Changing that is a cross-cutting decision, not a drive-by.
 
 ## The accepted way to change the schema (until migrations are adopted)
@@ -29,8 +31,8 @@ Consequences you must keep in mind:
 Adopting EF Core migrations (audit roadmap, Phase 1) is an **owner decision**. Do not introduce migrations on your own. Until then, every schema change follows this procedure and needs the plan confirmed first:
 
 1. **Plan** the change: table, columns, types, nullability, defaults, constraints, indexes, and how existing rows get a valid value.
-2. **Create one new numbered script**: `database/scripts/NN_short_description.sql` where `NN` is the next number. Never edit an old numbered script that may already have run in production.
-3. **Make it idempotent and additive**:
+2. **Create one new numbered script**: `database/scripts/NN_short_description.sql` where `NN` is the next number. Never edit an old numbered script: it may already be applied, and the API will refuse to start.
+3. **Make it idempotent and additive** (a database may already have the object from before the journal existed):
    ```sql
    ALTER TABLE IF EXISTS sales_invoices ADD COLUMN IF NOT EXISTS currency_code varchar(3);
    CREATE INDEX IF NOT EXISTS ix_sales_invoices_tenant_date ON sales_invoices (tenant_id, created_at);
@@ -40,12 +42,12 @@ Adopting EF Core migrations (audit roadmap, Phase 1) is an **owner decision**. D
      END IF;
    END $$;
    ```
-   No `DROP TABLE`, `DROP COLUMN`, `DELETE`, `TRUNCATE`, or data-rewriting `UPDATE`. If data must be transformed or removed, stop and ask — that is a one-off, reviewed operation, not a boot script.
-4. **Register it for existing databases**: add one `RunScriptSafe("NN_short_description.sql");` line in the existing-database block of `Program.cs`, after the scripts it depends on. Do not add inline SQL to `Program.cs`.
+   No `DROP TABLE`, `DROP COLUMN`, `DELETE`, `TRUNCATE`, or data-rewriting `UPDATE`. If data must be transformed or removed, stop and ask: that is a one-off, reviewed operation. The script must also run inside a transaction (no `CREATE INDEX CONCURRENTLY`, no `VACUUM`).
+4. **Register it**: append its file name at the **end** of `SchemaScriptRunner.OrderedScripts`. Do not add SQL to `Program.cs`.
 5. **Update the EF model** in the same change: entity property with `[Column("snake_case")]`, `decimal` for money/quantity, fluent config in `AppDbContext` if needed.
 6. **Verify on both paths**:
-   - Existing database: restart the API, read the log (no warning for your script), check with `\d table_name` in `psql`.
-   - Fresh database: create an empty database, point `DATABASE_URL` at it, start the API, confirm your script ran and the app works.
+   - Existing database: restart the API. The log must say `Applied schema script NN_… in … ms`, and the next restart must apply 0 scripts. Check with `\d table_name` in `psql`.
+   - Fresh database: create an empty database, point `DATABASE_URL` at it, start the API, and confirm it starts and the app works.
 7. Report the script name, what it does on existing data, and both verification results.
 
 ## Standards for every table and column
@@ -79,8 +81,9 @@ RLS policies exist in `08_strict_multi_tenant_isolation_rls.sql` but are **not e
 
 ## Forbidden
 
-- New `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE` inside `Program.cs`.
-- "Fixing" a missing column by catching the exception.
+- Any SQL inside `Program.cs`, or schema code outside `SchemaScriptRunner`.
+- Editing a numbered script that is listed in `OrderedScripts`.
+- "Fixing" a missing column by catching the exception, or making a failing startup script non-fatal.
 - Scripts that delete or reset data at startup.
 - Editing an old numbered script to change its behavior.
 - Introducing EF migrations, another ORM, or a new database without an approved decision.
