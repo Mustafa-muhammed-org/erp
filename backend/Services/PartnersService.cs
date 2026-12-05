@@ -38,12 +38,21 @@ public class PartnersService : IPartnersService
 {
     private readonly AppDbContext _context;
     private readonly ITenantProvider _tenantProvider;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
+    private readonly IBranchContextService _branchContext;
     private readonly IAuditLogService? _auditLogService;
 
-    public PartnersService(AppDbContext context, ITenantProvider tenantProvider, IAuditLogService? auditLogService = null)
+    public PartnersService(
+        AppDbContext context,
+        ITenantProvider tenantProvider,
+        ITenantSequenceGenerator sequenceGenerator,
+        IBranchContextService branchContext,
+        IAuditLogService? auditLogService = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
+        _sequenceGenerator = sequenceGenerator;
+        _branchContext = branchContext;
         _auditLogService = auditLogService;
     }
 
@@ -340,6 +349,12 @@ public class PartnersService : IPartnersService
             throw new PartnerDomainException("ERR_INVALID_TRANSACTION_AMOUNT", 400);
         }
 
+        // Cash moves only through a cash box the user chose; there is no "main box" guess.
+        if (request.DeductFromTreasury && (!request.CashBoxId.HasValue || request.CashBoxId.Value == Guid.Empty))
+        {
+            throw new PartnerDomainException("ERR_TREASURY_ACCOUNT_REQUIRED", 400);
+        }
+
         await using var dbTx = await _context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         try
         {
@@ -356,27 +371,6 @@ public class PartnersService : IPartnersService
                 partner.UpdatedAt = now;
             }
 
-            // Update Treasury CashBox if cash moves between register/safe & partner,
-            // strictly WITHOUT inserting into ExpenseVouchers or CashExpenses.
-            string? cashBoxName = null;
-            if (request.DeductFromTreasury)
-            {
-                var mainCashBox = await _context.CashBoxes.FirstOrDefaultAsync(cb => cb.IsActive, ct);
-                if (mainCashBox != null)
-                {
-                    if (txType == PartnerTransactionTypes.CapitalInjection)
-                    {
-                        mainCashBox.CurrentBalance = Math.Round(mainCashBox.CurrentBalance + roundedAmount, 4);
-                    }
-                    else
-                    {
-                        mainCashBox.CurrentBalance = Math.Round(mainCashBox.CurrentBalance - roundedAmount, 4);
-                    }
-                    mainCashBox.UpdatedAt = DateTime.UtcNow;
-                    cashBoxName = mainCashBox.Name;
-                }
-            }
-
             var entry = new PartnerTransaction
             {
                 Id = Guid.NewGuid(),
@@ -391,6 +385,72 @@ public class PartnersService : IPartnersService
             };
 
             _context.PartnerTransactions.Add(entry);
+
+            // Cash moving between a cash box and the partner changes the box balance and writes its
+            // treasury log row in this same transaction. It never creates an expense voucher.
+            string? cashBoxName = null;
+            TreasuryTransaction? cashEntry = null;
+            if (request.DeductFromTreasury)
+            {
+                var cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"
+                        SELECT * FROM cash_boxes
+                        WHERE id = {request.CashBoxId!.Value} AND tenant_id = {tenantId} AND is_active = true
+                        FOR UPDATE")
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(ct)
+                    ?? throw new PartnerDomainException("ERR_TREASURY_ACCOUNT_NOT_FOUND", 404);
+
+                if (cashBox.BranchId.HasValue)
+                {
+                    var branchAccess = await _branchContext.ResolveBranchContextAsync(cashBox.BranchId, requireSingleBranch: false, ct);
+                    if (!branchAccess.Success)
+                    {
+                        throw new PartnerDomainException(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.HttpStatusCode);
+                    }
+                }
+
+                var isInflow = txType == PartnerTransactionTypes.CapitalInjection;
+                if (!isInflow && cashBox.CurrentBalance < roundedAmount)
+                {
+                    throw new PartnerDomainException("ERR_INSUFFICIENT_TREASURY_BALANCE", 400, new Dictionary<string, object>
+                    {
+                        ["availableBalance"] = cashBox.CurrentBalance,
+                        ["requiredAmount"] = roundedAmount
+                    });
+                }
+
+                cashBox.CurrentBalance = Math.Round(
+                    isInflow ? cashBox.CurrentBalance + roundedAmount : cashBox.CurrentBalance - roundedAmount,
+                    4,
+                    MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = DateTime.UtcNow;
+                cashBoxName = cashBox.Name;
+
+                var voucherNo = await _sequenceGenerator.NextCodeAsync(
+                    tenantId,
+                    isInflow ? SequenceEntityType.ReceiptVoucher : SequenceEntityType.PaymentVoucher,
+                    ct);
+
+                cashEntry = new TreasuryTransaction
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId,
+                    BranchId = cashBox.BranchId,
+                    CashBoxId = cashBox.Id,
+                    TransactionType = isInflow ? "RECEIPT" : "PAYMENT",
+                    Amount = roundedAmount,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = voucherNo,
+                    PartyName = partner.Name,
+                    VoucherDate = now,
+                    Notes = $"PARTNER_{txType.ToUpperInvariant()} {entry.Id}",
+                    CreatedBy = actorIdentifier,
+                    CreatedAt = now
+                };
+                _context.TreasuryTransactions.Add(cashEntry);
+            }
+
             _auditLogService?.QueueLog(
                 action: "PARTNER_TRANSACTION",
                 entityName: "partners",
@@ -403,6 +463,7 @@ public class PartnersService : IPartnersService
                     amount = roundedAmount,
                     capitalAmount = partner.CapitalAmount,
                     cashBoxName,
+                    treasuryReference = cashEntry?.ReferenceNumber,
                     notes = entry.Notes
                 },
                 tenantIdOverride: tenantId,
