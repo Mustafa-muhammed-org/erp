@@ -54,7 +54,8 @@ public static class SchemaScriptRunner
     /// Applied once per database, in this order. Append new scripts at the end.
     /// Not listed on purpose: 14 (recreated global uq_customers_loyalty_member_code which collides across tenants after 45 and rewrote rows; its schema part is 70),
     /// 17 (deletes expense categories; its schema part is 68),
-    /// 23 (covered by 63), 51 (moved stock without stock movements; its schema part is 58).
+    /// 23 (covered by 63), 39 (narrowed sales_invoices_payment_method_check without 'COD' added by 57; its schema part is 71),
+    /// 51 (moved stock without stock movements; its schema part is 58).
     /// </summary>
     public static readonly IReadOnlyList<string> OrderedScripts = new[]
     {
@@ -83,7 +84,7 @@ public static class SchemaScriptRunner
         "36_white_label_loyalty_pwa.sql",
         "37_loyalty_pin_security.sql",
         "38_loyalty_push_subscriptions.sql",
-        "39_expand_sales_invoice_payment_methods.sql",
+        "71_expand_sales_invoice_payment_methods_with_cod.sql",
         "40_installment_loyalty_and_returns.sql",
         "41_tenant_scoped_customers_code.sql",
         "42_tenant_tax_settings.sql",

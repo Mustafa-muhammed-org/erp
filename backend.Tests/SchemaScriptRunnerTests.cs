@@ -49,4 +49,16 @@ public class SchemaScriptRunnerTests
         Assert.DoesNotContain("CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_loyalty_member_code", fullInit);
         Assert.Contains("CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_tenant_loyalty_member_code", fullInit);
     }
+
+    [Fact]
+    public void StartupSchema_UsesPaymentMethodExpansionWithCodBeforeUnifiedDelivery()
+    {
+        Assert.DoesNotContain("39_expand_sales_invoice_payment_methods.sql", SchemaScriptRunner.OrderedScripts);
+        Assert.Contains("71_expand_sales_invoice_payment_methods_with_cod.sql", SchemaScriptRunner.OrderedScripts);
+
+        var script71 = ReadEmbeddedScript("scripts/71_expand_sales_invoice_payment_methods_with_cod.sql");
+        Assert.Contains("'COD'", script71);
+        Assert.Contains("'CASH'", script71);
+        Assert.Contains("'DIGITAL_WALLET'", script71);
+    }
 }
