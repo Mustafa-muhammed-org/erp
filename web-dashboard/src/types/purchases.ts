@@ -1,3 +1,5 @@
+import type { BatchSplitInput } from './batches';
+
 export interface JournalEntryLine {
   accountCode: string;
   accountNameAr: string;
@@ -35,6 +37,13 @@ export interface PurchaseInvoiceItem {
   serialNumbers?: string[];
   requiresSerialNumber?: boolean;
   warrantyMonths?: number;
+  hasExpiryDate?: boolean;
+  defaultShelfLifeDays?: number | null;
+  batchNumber?: string;
+  productionDate?: string | null;
+  expiryDate?: string | null;
+  allowExpiredQuarantineOverride?: boolean;
+  batchSplits?: BatchSplitInput[];
 }
 
 export type PurchasePaymentTerm = 'cash' | 'credit' | 'partial';

@@ -60,12 +60,20 @@ function createApiError(code: string): Error {
   return new Error(code);
 }
 
-export function formatRecurringErrorMessage(err: any, lang: string): string {
-  const code = String(err?.message || 'ERR_UNKNOWN').trim();
-  const translated = getTranslation(lang, `errors.ERR.RECURRING.${code}`, '');
-  if (translated) return translated;
-  const expTranslated = getTranslation(lang, `errors.EXPENSES.${code}`, '');
-  return expTranslated || code;
+export function formatRecurringErrorMessage(err: unknown, lang: string): string {
+  const code = String(err instanceof Error ? err.message : (err as { errorCode?: string })?.errorCode || 'ERR_UNKNOWN').trim();
+  const candidates = [
+    `errors.ERR.RECURRING.${code}`,
+    `errors.ERR.EXPENSES.${code}`,
+    `errors.ERR.TREASURY.${code}`,
+    `errors.EXPENSES.${code}`,
+    `errors.ERR.COMMON.${code}`
+  ];
+  for (const key of candidates) {
+    const val = getTranslation(lang, key, '');
+    if (val) return val;
+  }
+  return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN', code);
 }
 
 function daysInMonth(year: number, monthZeroIndexed: number): number {
@@ -398,17 +406,17 @@ export async function fetchRecurringExpenses(): Promise<RecurringExpenseRule[]> 
 
   const token = getAuthToken();
   if (token) {
+    let res: Response;
     try {
-      const res = await fetch('/api/expenses/recurring', { headers: authHeaders() });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        if (json?.success && Array.isArray(json.data)) {
-          return json.data;
-        }
-      }
+      res = await fetch('/api/expenses/recurring', { headers: authHeaders() });
     } catch {
-      // Fallback to local
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && Array.isArray(json.data)) {
+      return json.data;
+    }
+    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
   processLocalAutoPostCatchUp();
@@ -430,17 +438,17 @@ export async function fetchDueRecurringExpenses(): Promise<RecurringExpenseRule[
 
   const token = getAuthToken();
   if (token) {
+    let res: Response;
     try {
-      const res = await fetch('/api/dashboard/summary?period=today', { headers: authHeaders() });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        if (json?.success && Array.isArray(json.data?.dueRecurringExpenses)) {
-          return json.data.dueRecurringExpenses;
-        }
-      }
+      res = await fetch('/api/dashboard/summary?period=today', { headers: authHeaders() });
     } catch {
-      // Fallback
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && Array.isArray(json.data?.dueRecurringExpenses)) {
+      return json.data.dueRecurringExpenses;
+    }
+    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
   const all = await fetchRecurringExpenses();
@@ -453,18 +461,24 @@ export async function createRecurringExpense(payload: UpsertRecurringExpensePayl
 
   const token = getAuthToken();
   if (token) {
+    let res: Response;
     try {
-      const res = await fetch('/api/expenses/recurring', {
+      res = await fetch('/api/expenses/recurring', {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify(payload)
       });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && json.data) return json.data;
-      if (res.status >= 400 && res.status < 500 && json?.errorCode) throw createApiError(json.errorCode);
-    } catch (err: any) {
-      if (err?.message?.startsWith('ERR_')) throw err;
+    } catch {
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json.data) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+      }
+      return json.data;
+    }
+    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
   const now = new Date().toISOString();
@@ -506,18 +520,24 @@ export async function updateRecurringExpense(id: string, payload: UpsertRecurrin
 
   const token = getAuthToken();
   if (token && isUuid(id)) {
+    let res: Response;
     try {
-      const res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
+      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: authHeaders(),
         body: JSON.stringify(payload)
       });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && json.data) return json.data;
-      if (res.status >= 400 && res.status < 500 && json?.errorCode) throw createApiError(json.errorCode);
-    } catch (err: any) {
-      if (err?.message?.startsWith('ERR_')) throw err;
+    } catch {
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json.data) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+      }
+      return json.data;
+    }
+    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
   const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
@@ -557,17 +577,23 @@ export async function updateRecurringExpense(id: string, payload: UpsertRecurrin
 export async function toggleRecurringExpense(id: string): Promise<RecurringExpenseRule> {
   const token = getAuthToken();
   if (token && isUuid(id)) {
+    let res: Response;
     try {
-      const res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/toggle`, {
+      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/toggle`, {
         method: 'PATCH',
         headers: authHeaders()
       });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && json.data) return json.data;
-      if (!res.ok || !json?.success) throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
-    } catch (err: any) {
-      if (err?.message?.startsWith('ERR_')) throw err;
+    } catch {
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json.data) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+      }
+      return json.data;
+    }
+    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
   const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
@@ -585,16 +611,23 @@ export async function toggleRecurringExpense(id: string): Promise<RecurringExpen
 export async function deleteRecurringExpense(id: string): Promise<void> {
   const token = getAuthToken();
   if (token && isUuid(id)) {
+    let res: Response;
     try {
-      const res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
+      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: authHeaders()
       });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success) return;
     } catch {
-      // Fallback
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+      }
+      return;
+    }
+    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
   const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
@@ -613,25 +646,26 @@ export async function confirmRecurringExpense(
 
   const token = getAuthToken();
   if (token && isUuid(id)) {
+    let res: Response;
     try {
-      const res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/confirm`, {
+      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/confirm`, {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify(payload)
       });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && json.data?.rule) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-          window.dispatchEvent(new CustomEvent('erp_expenses_updated'));
-          window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-        }
-        return json.data.rule;
-      }
-      if (res.status >= 400 && res.status < 500 && json?.errorCode) throw createApiError(json.errorCode);
-    } catch (err: any) {
-      if (err?.message?.startsWith('ERR_')) throw err;
+    } catch {
+      throw createApiError('ERR_NETWORK');
     }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json.data?.rule) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+        window.dispatchEvent(new CustomEvent('erp_expenses_updated'));
+        window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
+      }
+      return json.data.rule;
+    }
+    throw createApiError(json?.errorCode || 'ERR_RECURRING_CONFIRM_FAILED');
   }
 
   const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);

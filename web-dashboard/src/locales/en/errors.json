@@ -126,7 +126,24 @@
       "ERR_DEFECTIVE_ALREADY_FINALIZED": "This defective record is already finalized (scrapped or restocked).",
       "ERR_DEFECTIVE_CREATE_FAILED": "Failed to save defective item record.",
       "ERR_DEFECTIVE_UPDATE_FAILED": "Failed to update defective item status.",
-      "ERR_TENANT_CONTEXT_REQUIRED": "Store tenant context could not be verified."
+      "ERR_TENANT_CONTEXT_REQUIRED": "Store tenant context could not be verified.",
+      "ERR_BATCH_EXPIRY_REQUIRED": "This product tracks expiry dates; please specify an expiry date.",
+      "ERR_INVALID_PRODUCTION_DATE": "Production date cannot be after the expiry date.",
+      "ERR_BATCH_SPLIT_QUANTITY_MISMATCH": "Sum of split batch quantities must equal the line quantity.",
+      "ERR_PAST_EXPIRY_DATE": "Cannot receive a batch with a past expiry date without quarantine override permission.",
+      "ERR_EXPIRED_RECEIPT_OVERRIDE_FORBIDDEN": "You do not have permission to quarantine expired batches on receipt.",
+      "ERR_BATCH_NUMBER_EXPIRY_CONFLICT": "This batch number already exists in the warehouse with a different expiry date.",
+      "ERR_BATCH_NOT_FOUND": "Requested batch/lot was not found.",
+      "ERR_BATCH_QUARANTINED": "This batch is quarantined and cannot be sold.",
+      "ERR_INSUFFICIENT_BATCH_STOCK": "Available quantity in this batch is insufficient.",
+      "ERR_BATCH_EXPIRED": "Cannot sell this batch because it has expired.",
+      "ERR_BATCH_ALREADY_DEPLETED": "This batch is already depleted or written off.",
+      "ERR_BATCH_HAS_RESERVED_STOCK": "Cannot dispose batch while quantities are reserved by pending dispatch orders.",
+      "ERR_INVALID_CLEARANCE_DISCOUNT": "Clearance discount percentage must be between 0% and 95%.",
+      "ERR_BATCH_NOT_ELIGIBLE_FOR_CLEARANCE": "Clearance promos cannot be applied to expired or depleted batches.",
+      "ERR_BATCH_DISPOSE_FAILED": "Failed to write off expired batch.",
+      "ERR_CLEARANCE_PROMO_FAILED": "Failed to apply clearance promo to batch.",
+      "ERR_BATCH_QUARANTINE_FAILED": "Failed to update batch quarantine status."
     },
     "BACKUP": {
       "ERR_INVALID_BACKUP_FILE": "Invalid or corrupted backup file, or SHA-256 checksum verification failed.",
@@ -159,7 +176,10 @@
       "QUOTATION_ALREADY_CONVERTED": "This quotation has already been converted to a sales invoice",
       "QUOTATION_EXPIRED": "This quotation has expired and cannot be converted to an invoice",
       "PRICE_LIST_NOT_FOUND": "The specified price list was not found",
-      "PRICE_LIST_CODE_EXISTS": "A price list with this code already exists"
+      "PRICE_LIST_CODE_EXISTS": "A price list with this code already exists",
+      "ERR_CANCEL_REASON_REQUIRED": "A cancellation reason is required.",
+      "ERR_INVOICE_ALREADY_CANCELLED": "This invoice has already been cancelled.",
+      "ERR_INVOICE_HAS_RETURNS": "Cannot cancel an invoice that already has recorded returns."
     },
     "PURCHASES": {
       "PURCHASE_BILL_NOT_FOUND": "Original purchase bill was not found",
@@ -209,7 +229,20 @@
       "ERR_VOUCHER_NOT_FOUND": "Expense voucher was not found.",
       "ERR_VOUCHER_ALREADY_APPROVED": "This expense voucher has already been approved.",
       "ERR_VOUCHER_CANNOT_BE_APPROVED": "This expense voucher cannot be approved in its current state.",
-      "ERR_EXPENSE_APPROVAL_FAILED": "Failed to approve expense voucher and deduct from treasury."
+      "ERR_EXPENSE_APPROVAL_FAILED": "Failed to approve expense voucher and deduct from treasury.",
+      "ERR_EXPENSE_ALREADY_REVERSED": "This expense voucher has already been reversed and cannot be reversed again.",
+      "ERR_EXPENSE_LOCKED_PERIOD": "Operation blocked: expense date falls outside the open accounting period.",
+      "ERR_EXPENSE_INVALID_ALLOCATION": "Invalid branch cost allocation: verify selected branches, positive amounts, and ensure shares sum to 100% matching the total.",
+      "ERR_EXPENSE_DRAWER_CLOSED": "Cash drawer shift is closed; open an active cashier shift first or select Bank Account / E-Wallet / Owner Loan.",
+      "ERR_EXPENSE_INVALID_BUDGET_THRESHOLD": "Budget warning threshold percentage must be between 1% and 100%.",
+      "ERR_CONCURRENCY_LOCK_TIMEOUT": "This treasury account is busy being processed; please retry shortly.",
+      "ERR_PROFITABILITY_FAILED": "Failed to calculate profitability and break-even report.",
+      "ERR_VOUCHER_NOT_IN_DRAFT": "This voucher can no longer be edited because it is no longer a draft.",
+      "ERR_UNKNOWN": "An unexpected error occurred in the expenses module.",
+      "ERR_EXPENSES_SERVER_ERROR": "An internal error occurred in the expenses service on the server.",
+      "ERR_ENDPOINT_NOT_FOUND": "The requested expenses API endpoint is unavailable on the server yet; verify the latest deployment finished.",
+      "ERR_FORBIDDEN_PERMISSION_DENIED": "You do not have the required permission to access or modify expenses.",
+      "ERR_UNAUTHORIZED": "Your session expired or you are not signed in. Please sign in again."
     },
     "LEDGER": {
       "IMMUTABLE": "Financial ledger entries are strictly immutable and cannot be edited or deleted",
@@ -229,7 +262,10 @@
       "ERR_NO_ACTIVE_SHIFT": "No active cashier shift is open; please open a shift before completing checkout.",
       "ERR_SHIFT_SERVER_ERROR": "An internal error occurred in the shift service on the server.",
       "ERR_ENDPOINT_NOT_FOUND": "The shift management API endpoint is not available yet on the server; ensure the latest deployment finished.",
-      "ERR_FORBIDDEN_PERMISSION_DENIED": "You do not have the required permission to manage or view shifts."
+      "ERR_FORBIDDEN_PERMISSION_DENIED": "You do not have the required permission to manage or view shifts.",
+      "ERR_BATCH_EXPIRED": "Sale blocked: this batch has expired and cannot be sold.",
+      "ERR_BATCH_QUARANTINED": "This batch is quarantined and blocked from sale.",
+      "ERR_INSUFFICIENT_BATCH_STOCK": "Insufficient non-expired batch quantity available."
     },
     "SECURITY": {
       "ERR_FORBIDDEN_PERMISSION_DENIED": "You do not have the required permission to access this resource or perform this action.",
@@ -304,7 +340,9 @@
       "ERR_INVALID_SHELF_STATUS": "Invalid shelf status selected.",
       "ERR_SHELF_NOT_EMPTY": "Cannot delete this shelf while items are assigned to it; unassign items first.",
       "ERR_SHELF_UNASSIGN_FAILED": "Failed to unassign item from the selected shelf.",
-      "ERR_SHELF_DELETE_FAILED": "Failed to delete shelf."
+      "ERR_SHELF_DELETE_FAILED": "Failed to delete shelf.",
+      "ERR_CASHBOX_NOT_FOUND": "No active treasury cash box found to process the refund.",
+      "ERR_INSUFFICIENT_FUNDS": "Insufficient balance in the selected treasury account for this refund."
     },
     "AUTH": {
       "ERR_AUTH_IDENTIFIER_REQUIRED": "Please enter your username, email, or phone number.",
@@ -390,7 +428,14 @@
       "ERR_INSUFFICIENT_STOCK": "Insufficient available stock in the source warehouse.",
       "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH": "The selected warehouse is not linked to the active branch.",
       "ERR_LINKED_WAREHOUSE_SALES_DISABLED": "Selling from linked real warehouses is disabled for this branch.",
-      "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE": "Internal store stock belongs strictly to its owning branch and cannot be linked to other branches."
+      "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE": "Internal store stock belongs strictly to its owning branch and cannot be linked to other branches.",
+      "ERR_CANNOT_CANCEL_AFTER_PREPARATION": "Cannot cancel: warehouse preparation or dispatch has already started.",
+      "ERR_CANNOT_EDIT_AFTER_PREPARATION": "Cannot edit: order has already been prepared, dispatched, or cancelled.",
+      "ERR_CANNOT_RETURN_UNDISPATCHED_INVOICE": "Cannot return an undispatched invoice; cancel it before preparation instead.",
+      "ERR_DISPATCH_ORDER_CANCELLED": "This dispatch order was cancelled before preparation.",
+      "ERR_ALREADY_PREPARED": "This dispatch order is already marked prepared and awaiting driver handover.",
+      "ERR_DISPATCH_NOT_FOUND": "Requested dispatch order was not found.",
+      "ERR_INVALID_RETURN_CONDITION": "Please classify the returned item condition (Sellable, Damaged, or Partial)."
     },
     "PRIVACY": {
       "ERR_SUPPORT_CODE_REQUIRED": "Strict privacy lock is enabled — a 6-digit support consent code is required.",
@@ -454,6 +499,16 @@
       "ERR_PAYMENT_ACCOUNT_BRANCH_MISMATCH": "The selected account belongs to another branch.",
       "ERR_PAYMENT_ACCOUNT_TYPE_MISMATCH": "The account type does not fit the payment method (card and transfer need a bank account, Zain Cash needs a digital wallet).",
       "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "The account currency differs from the company's base currency."
+    },
+    "PURCHASES": {
+      "ERR_INVALID_REFUND_METHOD": "Selected refund method is invalid.",
+      "ERR_BATCH_SUPPLIER_RETURN_FAILED": "Failed to return batch to supplier.",
+      "ERR_SUPPLIER_NOT_FOUND": "Selected supplier was not found.",
+      "ERR_TREASURY_ACCOUNT_NOT_FOUND": "Selected treasury account was not found or is inactive."
+    },
+    "COMMON": {
+      "ERR_UNKNOWN": "An unexpected error occurred. Please try again.",
+      "ERR_NETWORK": "Cannot reach server. Please check your connection."
     }
   },
   "ERR_RETURN_LINE_AMBIGUOUS": "This product is on more than one line of the invoice. Choose the line to return.",

@@ -59,11 +59,11 @@ export function getTranslation(locale: string, key: string, fallback?: string): 
     if (current && typeof current === 'object' && part in current) {
       current = current[part];
     } else {
-      return fallback || key;
+      return fallback !== undefined ? fallback : key;
     }
   }
 
-  return typeof current === 'string' ? current : (fallback || key);
+  return typeof current === 'string' ? current : (fallback !== undefined ? fallback : key);
 }
 
 export function setLocaleCookie(locale: string) {

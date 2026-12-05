@@ -129,6 +129,12 @@ export default function AddProductModal({
   const [minStockAlert, setMinStockAlert] = useState(10);
   const [requiresSerialNumber, setRequiresSerialNumber] = useState(false);
   const [warrantyMonths, setWarrantyMonths] = useState(0);
+  const [hasExpiryDate, setHasExpiryDate] = useState(false);
+  const [defaultShelfLifeDays, setDefaultShelfLifeDays] = useState('');
+  const [expiryAlertDaysWarning, setExpiryAlertDaysWarning] = useState('');
+  const [expiryAlertDaysCritical, setExpiryAlertDaysCritical] = useState('');
+  const [initialBatchNumber, setInitialBatchNumber] = useState('');
+  const [initialExpiryDate, setInitialExpiryDate] = useState('');
   const [newProdError, setNewProdError] = useState('');
   const [isTiersOpen, setIsTiersOpen] = useState(false);
   const [tierDrafts, setTierDrafts] = useState<Array<{ minQty: string; maxQty: string; unitPrice: string }>>([]);
@@ -283,6 +289,12 @@ export default function AddProductModal({
           unit: unit || 'Piece',
           requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
           warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
+          hasExpiryDate,
+          defaultShelfLifeDays: defaultShelfLifeDays ? Math.max(1, Number(defaultShelfLifeDays)) : null,
+          expiryAlertDaysWarning: expiryAlertDaysWarning !== '' ? Math.max(0, Number(expiryAlertDaysWarning)) : null,
+          expiryAlertDaysCritical: expiryAlertDaysCritical !== '' ? Math.max(0, Number(expiryAlertDaysCritical)) : null,
+          initialBatchNumber: hasExpiryDate && initialBatchNumber.trim() ? initialBatchNumber.trim() : null,
+          initialExpiryDate: hasExpiryDate && initialExpiryDate ? initialExpiryDate : null,
           initialStock: canApproveStockAdjustments ? (Number(currentStock) || 0) : 0,
           warehouseId: validWarehouseId,
           shelfLocation: shelf.trim() || 'A-01-01',
@@ -337,6 +349,10 @@ export default function AddProductModal({
       shelf: shelf.trim() || 'A-01-01',
       requiresSerialNumber: isSerialModuleEnabled ? requiresSerialNumber : false,
       warrantyMonths: Math.max(0, Number(warrantyMonths) || 0),
+      hasExpiryDate,
+      defaultShelfLifeDays: defaultShelfLifeDays ? Math.max(1, Number(defaultShelfLifeDays)) : null,
+      expiryAlertDaysWarning: expiryAlertDaysWarning !== '' ? Math.max(0, Number(expiryAlertDaysWarning)) : null,
+      expiryAlertDaysCritical: expiryAlertDaysCritical !== '' ? Math.max(0, Number(expiryAlertDaysCritical)) : null,
       updatedAt: new Date().toISOString().slice(0, 10),
       quantityTiers: parsedTiers.map((t, idx) => ({
         id: `TIER-${Date.now()}-${idx}`,
@@ -941,6 +957,89 @@ export default function AddProductModal({
                       ))}
                     </div>
                   </div>
+                </div>
+
+                {/* Batch & Expiry Date Tracking Toggle */}
+                <div className="rounded-xl border border-border bg-muted/30 p-3.5 mt-3 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="block text-xs font-bold text-foreground">
+                        {getTranslation(localeKey, 'inventory.expiry.trackExpiryToggle')}
+                      </span>
+                      <span className="block text-[11px] text-muted-foreground mt-0.5">
+                        {getTranslation(localeKey, 'inventory.expiry.trackExpiryHint')}
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={hasExpiryDate}
+                      onChange={(e) => setHasExpiryDate(e.target.checked)}
+                      className="h-4 w-4 accent-primary cursor-pointer"
+                    />
+                  </div>
+
+                  {hasExpiryDate && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-border/60">
+                      <div className="goods-input-group">
+                        <label>{getTranslation(localeKey, 'inventory.expiry.defaultShelfLifeDays')}</label>
+                        <input
+                          type="number"
+                          min="1"
+                          placeholder="365"
+                          value={defaultShelfLifeDays}
+                          onChange={(e) => setDefaultShelfLifeDays(e.target.value)}
+                          className="goods-text-input"
+                        />
+                      </div>
+                      <div className="goods-input-group">
+                        <label>{getTranslation(localeKey, 'inventory.expiry.alertWarningDays')}</label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="60"
+                          value={expiryAlertDaysWarning}
+                          onChange={(e) => setExpiryAlertDaysWarning(e.target.value)}
+                          className="goods-text-input"
+                        />
+                      </div>
+                      <div className="goods-input-group">
+                        <label>{getTranslation(localeKey, 'inventory.expiry.alertCriticalDays')}</label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="30"
+                          value={expiryAlertDaysCritical}
+                          onChange={(e) => setExpiryAlertDaysCritical(e.target.value)}
+                          className="goods-text-input"
+                        />
+                      </div>
+                      {canApproveStockAdjustments && Number(currentStock) > 0 && (
+                        <>
+                          <div className="goods-input-group">
+                            <label>{getTranslation(localeKey, 'inventory.expiry.batchNumberLabel')}</label>
+                            <input
+                              type="text"
+                              value={initialBatchNumber}
+                              onChange={(e) => setInitialBatchNumber(e.target.value)}
+                              className="goods-text-input"
+                              dir="ltr"
+                            />
+                          </div>
+                          <div className="goods-input-group sm:col-span-2">
+                            <label>{getTranslation(localeKey, 'inventory.expiry.expiryDateLabel')}</label>
+                            <input
+                              type="date"
+                              required
+                              value={initialExpiryDate}
+                              onChange={(e) => setInitialExpiryDate(e.target.value)}
+                              className="goods-text-input"
+                              dir="ltr"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Collapsible Quantity Pricing Tiers */}

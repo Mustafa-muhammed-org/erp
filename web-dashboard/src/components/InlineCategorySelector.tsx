@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, Settings2, Check, X, AlertTriangle } from '@/components/shared/icons';
 import { toast } from 'sonner';
-import { ExpenseCategory } from '../types/businessModules';
+import { ExpenseCategory, ExpenseGroupType } from '../types/businessModules';
 import { getTranslation } from '../lib/i18n';
 import { useSettings } from '../context/settings-context';
 import { apiClient } from '../lib/api-client';
-import { saveStoredExpenseCategories } from '../services/storageService';
+import { createExpenseCategoryApi, translateExpenseApiError } from '../services/profitabilityService';
 
 interface InlineCategorySelectorProps {
   lang: 'en' | 'ar';
@@ -34,6 +34,7 @@ export default function InlineCategorySelector({
 
   const [newName, setNewName] = useState('');
   const [newCapInput, setNewCapInput] = useState('');
+  const [newGroupType, setNewGroupType] = useState<ExpenseGroupType>('Variable');
   const [quickError, setQuickError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -72,61 +73,24 @@ export default function InlineCategorySelector({
 
     setIsSaving(true);
     try {
-      let maxSeq = 0;
-      for (const c of categories) {
-        const m = (c.code || '').match(/^CAT-(\d+)$/i);
-        if (m) {
-          const num = parseInt(m[1], 10);
-          if (num > maxSeq) maxSeq = num;
-        }
-      }
-      const nextNum = Math.max(categories.length + 1, maxSeq + 1);
-      const fallbackCode = `CAT-${String(nextNum).padStart(3, '0')}`;
-
-      let created: ExpenseCategory = {
-        id: `CAT-${Date.now()}`,
-        tenantId: 'default',
-        code: fallbackCode,
+      const created = await createExpenseCategoryApi({
         name: trimmedName,
         nameAr: trimmedName,
-        monthlyBudgetCap: monthlyCap,
-        budgetLimit: monthlyCap,
-        totalSpent: 0,
-        isActive: true,
-        createdAt: new Date().toISOString()
-      };
-
-      try {
-        const res = await apiClient.post('/api/expenses/categories', {
-          name: trimmedName,
-          monthlyBudgetCap: monthlyCap
-        });
-        if (res && res.success && res.data) {
-          created = {
-            ...created,
-            id: res.data.id || created.id,
-            code: res.data.code || created.code,
-            name: res.data.name || created.name,
-            monthlyBudgetCap: res.data.monthlyBudgetCap ?? monthlyCap,
-            budgetLimit: res.data.monthlyBudgetCap ?? monthlyCap
-          };
-        } else if (res && res.errorCode) {
-          setQuickError(getTranslation(lang, `errors.EXPENSES.${res.errorCode}`, res.errorCode));
-          return;
-        }
-      } catch {
-        // Offline / localStorage fallback
-      }
+        groupType: newGroupType,
+        monthlyBudgetCap: monthlyCap
+      });
 
       const next = [...categories, created];
-      saveStoredExpenseCategories(next);
       onCategoriesChange(next);
       onChange(getCategoryOptionValue(created));
 
       setNewName('');
       setNewCapInput('');
+      setNewGroupType('Variable');
       setShowQuickAdd(false);
       toast.success(getTranslation(lang, 'expenses.categoryCreated'));
+    } catch (err) {
+      setQuickError(translateExpenseApiError(lang, err));
     } finally {
       setIsSaving(false);
     }
@@ -134,17 +98,20 @@ export default function InlineCategorySelector({
 
   const handleDeleteCategory = async (cat: ExpenseCategory) => {
     try {
-      await apiClient.delete(`/api/expenses/categories/${cat.id}`);
-    } catch {
-      // Offline fallback
+      const res = await apiClient.delete(`/api/expenses/categories/${cat.id}`);
+      if (res && res.success === false) {
+        toast.error(translateExpenseApiError(lang, res));
+        return;
+      }
+      const next = categories.filter(c => c.id !== cat.id);
+      onCategoriesChange(next);
+      if (value === getCategoryOptionValue(cat)) {
+        onChange('');
+      }
+      toast.success(getTranslation(lang, 'expenses.categoryDeleted'));
+    } catch (err) {
+      toast.error(translateExpenseApiError(lang, err));
     }
-    const next = categories.filter(c => c.id !== cat.id);
-    saveStoredExpenseCategories(next);
-    onCategoriesChange(next);
-    if (value === getCategoryOptionValue(cat)) {
-      onChange('');
-    }
-    toast.success(getTranslation(lang, 'expenses.categoryDeleted'));
   };
 
   return (
@@ -223,7 +190,7 @@ export default function InlineCategorySelector({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <input
               type="text"
               value={newName}
@@ -234,6 +201,16 @@ export default function InlineCategorySelector({
               placeholder={getTranslation(lang, 'expenses.categoryNamePlaceholder')}
               className="w-full px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
             />
+            <select
+              value={newGroupType}
+              onChange={e => setNewGroupType(e.target.value as ExpenseGroupType)}
+              className="w-full px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            >
+              <option value="Fixed">{getTranslation(lang, 'expenses.groupFixed')}</option>
+              <option value="Variable">{getTranslation(lang, 'expenses.groupVariable')}</option>
+              <option value="Marketing">{getTranslation(lang, 'expenses.groupMarketing')}</option>
+              <option value="HiddenLoss">{getTranslation(lang, 'expenses.groupHiddenLoss')}</option>
+            </select>
             <input
               type="text"
               inputMode="decimal"

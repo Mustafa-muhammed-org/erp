@@ -53,6 +53,8 @@ public class AppDbContext : DbContext
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<ExpenseCategory> ExpenseCategories => Set<ExpenseCategory>();
     public DbSet<ExpenseVoucher> ExpenseVouchers => Set<ExpenseVoucher>();
+    public DbSet<ExpenseAllocation> ExpenseAllocations => Set<ExpenseAllocation>();
+    public DbSet<ExpenseBudget> ExpenseBudgets => Set<ExpenseBudget>();
     public DbSet<SalesQuotation> SalesQuotations => Set<SalesQuotation>();
     public DbSet<SalesQuotationItem> SalesQuotationItems => Set<SalesQuotationItem>();
     public DbSet<PriceList> PriceLists => Set<PriceList>();
@@ -102,6 +104,8 @@ public class AppDbContext : DbContext
     public DbSet<DeliveryShipmentItem> DeliveryShipmentItems => Set<DeliveryShipmentItem>();
     public DbSet<DeliveryStatusLog> DeliveryStatusLogs => Set<DeliveryStatusLog>();
     public DbSet<DeliverySyncOutbox> DeliverySyncOutboxes => Set<DeliverySyncOutbox>();
+    public DbSet<InventoryBatch> InventoryBatches => Set<InventoryBatch>();
+    public DbSet<InventoryBatchAllocation> InventoryBatchAllocations => Set<InventoryBatchAllocation>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -406,16 +410,22 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<ExpenseCategory>(entity =>
         {
             entity.HasIndex(ec => new { ec.TenantId, ec.Code });
+            entity.HasIndex(ec => new { ec.TenantId, ec.GroupType, ec.IsActive });
             entity.Property(ec => ec.MonthlyBudgetCap).HasColumnType("numeric(18, 4)");
             entity.HasMany(ec => ec.Vouchers)
                 .WithOne(v => v.ExpenseCategory)
                 .HasForeignKey(v => v.ExpenseCategoryId)
                 .OnDelete(DeleteBehavior.SetNull);
+            entity.HasMany(ec => ec.Budgets)
+                .WithOne(b => b.Category)
+                .HasForeignKey(b => b.CategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ExpenseVoucher>(entity =>
         {
             entity.HasIndex(ev => new { ev.TenantId, ev.VoucherNumber });
+            entity.HasIndex(ev => new { ev.TenantId, ev.BranchId, ev.VoucherDate });
             entity.Property(ev => ev.Amount).HasColumnType("numeric(18, 4)");
             entity.Property(ev => ev.ExchangeRate).HasColumnType("numeric(18, 4)");
             entity.Property(ev => ev.BaseCurrencyAmount).HasColumnType("numeric(18, 4)");
@@ -425,11 +435,36 @@ public class AppDbContext : DbContext
                 .HasForeignKey(ev => ev.CashBoxId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            entity.HasOne(ev => ev.ReversalOfExpense)
+                .WithMany()
+                .HasForeignKey(ev => ev.ReversalOfExpenseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             entity.HasIndex(ev => ev.RecurringExpenseId);
             entity.HasOne(ev => ev.RecurringExpense)
                 .WithMany()
                 .HasForeignKey(ev => ev.RecurringExpenseId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasMany(ev => ev.Allocations)
+                .WithOne(a => a.Expense)
+                .HasForeignKey(a => a.ExpenseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ExpenseAllocation>(entity =>
+        {
+            entity.HasIndex(a => new { a.TenantId, a.BranchId, a.ExpenseId });
+            entity.HasIndex(a => new { a.TenantId, a.ExpenseId, a.BranchId }).IsUnique();
+            entity.Property(a => a.AllocatedAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(a => a.AllocationPercentage).HasColumnType("numeric(18, 4)");
+        });
+
+        modelBuilder.Entity<ExpenseBudget>(entity =>
+        {
+            entity.HasIndex(b => new { b.TenantId, b.CategoryId, b.BranchId });
+            entity.Property(b => b.LimitAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(b => b.WarningThresholdPercent).HasColumnType("numeric(18, 4)");
         });
 
         // 2. Sales Quotations Configurations
@@ -716,6 +751,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<RecurringExpense>(entity =>
         {
             entity.HasIndex(re => new { re.TenantId, re.IsActive, re.IsDeleted, re.NextDueDate });
+            entity.HasIndex(re => new { re.TenantId, re.BranchId, re.CategoryId });
             entity.Property(re => re.Amount).HasColumnType("numeric(18, 4)");
         });
 
@@ -1229,6 +1265,64 @@ public class AppDbContext : DbContext
             entity.HasOne(o => o.Provider)
                 .WithMany()
                 .HasForeignKey(o => o.ProviderId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<InventoryBatch>(entity =>
+        {
+            entity.ToTable("inventory_batches");
+            entity.HasKey(b => b.Id);
+            entity.HasIndex(b => new { b.TenantId, b.WarehouseId, b.ProductId, b.BatchNumber }).IsUnique();
+            entity.HasIndex(b => new { b.TenantId, b.WarehouseId, b.ProductId, b.ExpiryDate });
+            entity.HasIndex(b => new { b.TenantId, b.Status, b.ExpiryDate });
+            entity.HasIndex(b => new { b.TenantId, b.AlertLevel, b.ExpiryDate });
+            entity.HasIndex(b => new { b.TenantId, b.BatchNumber });
+            entity.Property(b => b.InitialQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(b => b.RemainingQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(b => b.ReservedQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(b => b.UnitCost).HasColumnType("numeric(18, 4)");
+            entity.Property(b => b.ClearanceDiscountPercent).HasColumnType("numeric(5, 2)");
+
+            entity.HasOne(b => b.Warehouse)
+                .WithMany()
+                .HasForeignKey(b => b.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(b => b.Product)
+                .WithMany()
+                .HasForeignKey(b => b.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(b => b.Supplier)
+                .WithMany()
+                .HasForeignKey(b => b.SupplierId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<InventoryBatchAllocation>(entity =>
+        {
+            entity.ToTable("inventory_batch_allocations");
+            entity.HasKey(a => a.Id);
+            entity.HasIndex(a => new { a.TenantId, a.DocumentType, a.DocumentId });
+            entity.HasIndex(a => new { a.TenantId, a.BatchId, a.Status });
+            entity.Property(a => a.Quantity).HasColumnType("numeric(18, 4)");
+            entity.Property(a => a.ReservedQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(a => a.ReturnedQuantity).HasColumnType("numeric(18, 4)");
+            entity.Property(a => a.UnitCost).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(a => a.Batch)
+                .WithMany()
+                .HasForeignKey(a => a.BatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(a => a.Product)
+                .WithMany()
+                .HasForeignKey(a => a.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(a => a.Warehouse)
+                .WithMany()
+                .HasForeignKey(a => a.WarehouseId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

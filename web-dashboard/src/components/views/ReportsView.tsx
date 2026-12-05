@@ -9,6 +9,7 @@ import { getStoredTenants } from '../../services/tenantService';
 import { useSettings } from '../../context/settings-context';
 import { useTenantPlan } from '../../hooks/useTenantPlan';
 import { getTranslation } from '../../lib/i18n';
+import ProfitabilityBreakEvenWidget from '../finance/ProfitabilityBreakEvenWidget';
 
 interface ReportsViewProps {
   lang: 'en' | 'ar';
@@ -434,6 +435,9 @@ export default function ReportsView({ lang, onOpenAiAssistant, tenantPlan }: Rep
           </div>
         </div>
       )}
+
+      {/* SECTION 1.5: OPERATING EXPENSES & NET PROFITABILITY / BREAK-EVEN ENGINE */}
+      <ProfitabilityBreakEvenWidget lang={lang} />
 
       {/* SECTION 2: FORMAL INVENTORY LEDGERS & EXPORTABLE AUDIT REPORTS */}
       <div>

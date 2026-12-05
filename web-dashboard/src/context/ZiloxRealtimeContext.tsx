@@ -13,12 +13,22 @@ export type RealtimeEventType =
   | 'INVOICE_OR_TREASURY_UPDATED'
   | 'LOYALTY_UPDATED'
   | 'ENTITLEMENTS_UPDATED'
+  | 'PREP_ORDER_CREATED'
+  | 'PREP_ORDER_UPDATED'
+  | 'PREP_ORDER_CANCELLED'
+  | 'PREP_ORDER_PREPARED'
+  | 'PREP_ORDER_HANDED_OVER'
+  | 'RETURN_ARRIVED'
   | 'FORCE_LOGOUT';
 
 export interface ZiloxRealtimeEventPayload {
   eventType: RealtimeEventType | string;
   entityId?: string | null;
   timestamp: string;
+  warehouseId?: string | null;
+  referenceNumber?: string | null;
+  itemCount?: number | null;
+  reason?: string | null;
 }
 
 export type RealtimeConnectionStatus =
@@ -33,7 +43,9 @@ interface ZiloxRealtimeContextValue {
   financeVersion: number;
   loyaltyVersion: number;
   entitlementsVersion: number;
+  warehouseVersion: number;
   lastEvent: ZiloxRealtimeEventPayload | null;
+  lastWarehouseEvent: ZiloxRealtimeEventPayload | null;
   reconnect: () => void;
 }
 
@@ -43,7 +55,9 @@ const ZiloxRealtimeContext = createContext<ZiloxRealtimeContextValue>({
   financeVersion: 0,
   loyaltyVersion: 0,
   entitlementsVersion: 0,
+  warehouseVersion: 0,
   lastEvent: null,
+  lastWarehouseEvent: null,
   reconnect: () => {},
 });
 
@@ -83,7 +97,9 @@ export const ZiloxRealtimeProvider: React.FC<{ children: React.ReactNode }> = ({
   const [financeVersion, setFinanceVersion] = useState(0);
   const [loyaltyVersion, setLoyaltyVersion] = useState(0);
   const [entitlementsVersion, setEntitlementsVersion] = useState(0);
+  const [warehouseVersion, setWarehouseVersion] = useState(0);
   const [lastEvent, setLastEvent] = useState<ZiloxRealtimeEventPayload | null>(null);
+  const [lastWarehouseEvent, setLastWarehouseEvent] = useState<ZiloxRealtimeEventPayload | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const coalescedTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -128,6 +144,25 @@ export const ZiloxRealtimeProvider: React.FC<{ children: React.ReactNode }> = ({
         window.dispatchEvent(new CustomEvent('zilox_features_updated', { detail: payload }));
         window.dispatchEvent(new CustomEvent('zilox_realtime_entitlements', { detail: payload }));
         break;
+      case 'PREP_ORDER_CREATED':
+      case 'PREP_ORDER_UPDATED':
+      case 'PREP_ORDER_CANCELLED':
+      case 'PREP_ORDER_PREPARED':
+      case 'PREP_ORDER_HANDED_OVER':
+      case 'RETURN_ARRIVED':
+        setWarehouseVersion(v => v + 1);
+        setLastWarehouseEvent(payload);
+        setInventoryVersion(v => v + 1);
+        window.dispatchEvent(new CustomEvent('zilox_realtime_warehouse', { detail: payload }));
+        window.dispatchEvent(new CustomEvent('zilox_realtime_inventory', { detail: payload }));
+        break;
+      case 'EXPIRY_ALERT_TRIGGERED':
+        setWarehouseVersion(v => v + 1);
+        setLastWarehouseEvent(payload);
+        setInventoryVersion(v => v + 1);
+        window.dispatchEvent(new CustomEvent('zilox_realtime_expiry', { detail: payload }));
+        window.dispatchEvent(new CustomEvent('zilox_realtime_inventory', { detail: payload }));
+        break;
       default:
         break;
     }
@@ -135,6 +170,18 @@ export const ZiloxRealtimeProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const scheduleCoalescedDispatch = useCallback(
     (payload: ZiloxRealtimeEventPayload) => {
+      const isWarehouseAlert =
+        payload.eventType === 'PREP_ORDER_CREATED' ||
+        payload.eventType === 'PREP_ORDER_UPDATED' ||
+        payload.eventType === 'PREP_ORDER_CANCELLED' ||
+        payload.eventType === 'PREP_ORDER_PREPARED' ||
+        payload.eventType === 'PREP_ORDER_HANDED_OVER' ||
+        payload.eventType === 'RETURN_ARRIVED' ||
+        payload.eventType === 'EXPIRY_ALERT_TRIGGERED';
+      if (isWarehouseAlert) {
+        emitDomainInvalidation(payload);
+        return;
+      }
       const key = payload.eventType || 'UNKNOWN';
       const existingTimer = coalescedTimersRef.current[key];
       if (existingTimer) {
@@ -254,7 +301,9 @@ export const ZiloxRealtimeProvider: React.FC<{ children: React.ReactNode }> = ({
         financeVersion,
         loyaltyVersion,
         entitlementsVersion,
+        warehouseVersion,
         lastEvent,
+        lastWarehouseEvent,
         reconnect,
       }}
     >

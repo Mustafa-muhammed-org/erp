@@ -126,7 +126,24 @@
       "ERR_DEFECTIVE_ALREADY_FINALIZED": "تم إغلاق هذا السجل مسبقاً (إتلاف نهائي أو إعادة للمخزون).",
       "ERR_DEFECTIVE_CREATE_FAILED": "تعذر حفظ الصنف التالف في قاعدة البيانات.",
       "ERR_DEFECTIVE_UPDATE_FAILED": "تعذر تحديث حالة الصنف التالف.",
-      "ERR_TENANT_CONTEXT_REQUIRED": "تعذر التحقق من هوية المتجر."
+      "ERR_TENANT_CONTEXT_REQUIRED": "تعذر التحقق من هوية المتجر.",
+      "ERR_BATCH_EXPIRY_REQUIRED": "هذا الصنف خاضع لتتبع الصلاحية؛ يرجى إدخال تاريخ الانتهاء.",
+      "ERR_INVALID_PRODUCTION_DATE": "تاريخ الإنتاج لا يمكن أن يكون بعد تاريخ الانتهاء.",
+      "ERR_BATCH_SPLIT_QUANTITY_MISMATCH": "مجموع كميات الدفعات المجزأة يجب أن يطابق الكمية الإجمالية للبند.",
+      "ERR_PAST_EXPIRY_DATE": "لا يمكن استلام دفعة بتاريخ صلاحية منتهي دون صلاحية وتفعيل الحجر الصحي الإداري.",
+      "ERR_EXPIRED_RECEIPT_OVERRIDE_FORBIDDEN": "ليس لديك صلاحية اعتماد استلام دفعات منتهية الصلاحية في الحجر الصحي.",
+      "ERR_BATCH_NUMBER_EXPIRY_CONFLICT": "رقم التشغيلة/الدفعة مسجل مسبقاً في هذا المستودع بتاريخ صلاحية مختلف.",
+      "ERR_BATCH_NOT_FOUND": "الدفعة أو التشغيلة المطلوبة غير موجودة.",
+      "ERR_BATCH_QUARANTINED": "هذه الدفعة محجوزة في الحجر الصحي ولا يمكن بيعها.",
+      "ERR_INSUFFICIENT_BATCH_STOCK": "الرصيد المتاح في هذه الدفعة غير كافٍ لإتمام العملية.",
+      "ERR_BATCH_EXPIRED": "لا يمكن بيع هذه الدفعة لأنها منتهية الصلاحية.",
+      "ERR_BATCH_ALREADY_DEPLETED": "تم إتلاف هذه الدفعة أو نفدت كميتها بالكامل مسبقاً.",
+      "ERR_BATCH_HAS_RESERVED_STOCK": "لا يمكن إتلاف الدفعة لوجود كميات محجوزة ضمن أوامر تجهيز معلقة.",
+      "ERR_INVALID_CLEARANCE_DISCOUNT": "نسبة خصم التصفية يجب أن تكون أكبر من 0% ولا تتجاوز 95%.",
+      "ERR_BATCH_NOT_ELIGIBLE_FOR_CLEARANCE": "لا يمكن تطبيق عرض تصفية على دفعة منتهية الصلاحية أو نافدة.",
+      "ERR_BATCH_DISPOSE_FAILED": "تعذر تنفيذ إتلاف وشطب الدفعة المنتهية.",
+      "ERR_CLEARANCE_PROMO_FAILED": "تعذر حفظ عرض التصفية على الدفعة.",
+      "ERR_BATCH_QUARANTINE_FAILED": "تعذر تحديث حالة الحجر الصحي للدفعة."
     },
     "BACKUP": {
       "ERR_INVALID_BACKUP_FILE": "ملف النسخة الاحتياطية غير صالح أو تالف أو لا يطابق البصمة الرقمية (Checksum).",
@@ -159,7 +176,10 @@
       "QUOTATION_ALREADY_CONVERTED": "تم تحويل عرض السعر هذا مسبقاً إلى فاتورة بيع",
       "QUOTATION_EXPIRED": "عرض السعر منتهي الصلاحية ولا يمكن تحويله إلى فاتورة",
       "PRICE_LIST_NOT_FOUND": "قائمة الأسعار المحددة غير موجودة",
-      "PRICE_LIST_CODE_EXISTS": "رمز قائمة الأسعار مسجل مسبقاً"
+      "PRICE_LIST_CODE_EXISTS": "رمز قائمة الأسعار مسجل مسبقاً",
+      "ERR_CANCEL_REASON_REQUIRED": "يرجى كتابة سبب إلغاء الفاتورة.",
+      "ERR_INVOICE_ALREADY_CANCELLED": "هذه الفاتورة ملغاة مسبقاً.",
+      "ERR_INVOICE_HAS_RETURNS": "لا يمكن إلغاء فاتورة تحتوي على مرتجعات مسجلة."
     },
     "PURCHASES": {
       "PURCHASE_BILL_NOT_FOUND": "فاتورة الشراء الأصلية غير موجودة",
@@ -209,7 +229,20 @@
       "ERR_VOUCHER_NOT_FOUND": "سند المصروف المطلوب غير موجود.",
       "ERR_VOUCHER_ALREADY_APPROVED": "تم اعتماد وصرف هذا السند مسبقاً.",
       "ERR_VOUCHER_CANNOT_BE_APPROVED": "لا يمكن اعتماد هذا السند في حالته الحالية.",
-      "ERR_EXPENSE_APPROVAL_FAILED": "حدث خطأ أثناء اعتماد سند المصروف والخصم من الخزينة."
+      "ERR_EXPENSE_APPROVAL_FAILED": "حدث خطأ أثناء اعتماد سند المصروف والخصم من الخزينة.",
+      "ERR_EXPENSE_ALREADY_REVERSED": "تم عكس وإبطال سند المصروف هذا مسبقاً ولا يمكن عكسه مرتين.",
+      "ERR_EXPENSE_LOCKED_PERIOD": "تعذر الترحيل أو العكس لأن تاريخ السند يقع ضمن فترة مغلقة أو مستقبلية غير صالحة.",
+      "ERR_EXPENSE_INVALID_ALLOCATION": "توزيع المصروف على الفروع غير صالح: تأكد من صحة الفروع وأن مجموع الحصص يساوي 100% والمبالغ تطابق إجمالي السند.",
+      "ERR_EXPENSE_DRAWER_CLOSED": "درج الكاشير مغلق حالياً؛ افتح وردية كاشير نشطة أولاً أو اختر مصدراً مالياً آخر (بنك / محفظة / سلفة مالك).",
+      "ERR_EXPENSE_INVALID_BUDGET_THRESHOLD": "نسبة تنبيه الميزانية يجب أن تكون بين 1% و 100%.",
+      "ERR_CONCURRENCY_LOCK_TIMEOUT": "هذا الحساب المالي قيد المعالجة الآن، يرجى المحاولة بعد لحظات.",
+      "ERR_PROFITABILITY_FAILED": "تعذر احتساب تقرير الربحية ونقطة التعادل من الخادم.",
+      "ERR_VOUCHER_NOT_IN_DRAFT": "لا يمكن تعديل هذا السند لأنه لم يعد في حالة مسودة.",
+      "ERR_UNKNOWN": "حدث خطأ غير متوقع في وحدة المصاريف.",
+      "ERR_EXPENSES_SERVER_ERROR": "حدث خطأ داخلي في خدمة المصاريف على الخادم؛ يرجى مراجعة سجلات الخادم.",
+      "ERR_ENDPOINT_NOT_FOUND": "واجهة برمجة المصاريف غير متوفرة بعد على الخادم؛ يرجى التحقق من اكتمال نشر آخر تحديث.",
+      "ERR_FORBIDDEN_PERMISSION_DENIED": "ليس لديك الصلاحية المطلوبة لعرض أو تعديل المصاريف.",
+      "ERR_UNAUTHORIZED": "انتهت صلاحية الجلسة أو لم يتم تسجيل الدخول؛ يرجى إعادة تسجيل الدخول."
     },
     "LEDGER": {
       "IMMUTABLE": "سجل القيود غير قابل للتعديل أو الحذف إطلاقاً",
@@ -229,7 +262,10 @@
       "ERR_NO_ACTIVE_SHIFT": "لا توجد وردية كاشير مفتوحة حالياً؛ يرجى فتح وردية قبل إتمام البيع.",
       "ERR_SHIFT_SERVER_ERROR": "حدث خطأ داخلي في خدمة الورديات على الخادم؛ يرجى مراجعة سجلات الخادم.",
       "ERR_ENDPOINT_NOT_FOUND": "واجهة برمجة الورديات غير متوفرة بعد على الخادم؛ يرجى التحقق من اكتمال نشر آخر تحديث.",
-      "ERR_FORBIDDEN_PERMISSION_DENIED": "ليس لديك الصلاحية المطلوبة لإدارة أو عرض الورديات."
+      "ERR_FORBIDDEN_PERMISSION_DENIED": "ليس لديك الصلاحية المطلوبة لإدارة أو عرض الورديات.",
+      "ERR_BATCH_EXPIRED": "ممنوع البيع: هذه الدفعة منتهية الصلاحية، يرجى سحبها من الرف فوراً.",
+      "ERR_BATCH_QUARANTINED": "هذه الدفعة موقوفة بالحجر الصحي ولا يسمح ببيعها.",
+      "ERR_INSUFFICIENT_BATCH_STOCK": "الكمية المتوفرة غير كافية في الدفعات الصالحة للبيع."
     },
     "SECURITY": {
       "ERR_FORBIDDEN_PERMISSION_DENIED": "ليس لديك الصلاحية المطلوبة للوصول إلى هذا المورد أو تنفيذ هذا الإجراء.",
@@ -304,7 +340,9 @@
       "ERR_INVALID_SHELF_STATUS": "حالة الرف المحددة غير صالحة.",
       "ERR_SHELF_NOT_EMPTY": "لا يمكن حذف هذا الرف لأنه يحتوي على أصناف مسكنة؛ أزل الأصناف أولاً.",
       "ERR_SHELF_UNASSIGN_FAILED": "تعذر إزالة الصنف من الرف المحدد.",
-      "ERR_SHELF_DELETE_FAILED": "تعذر حذف الرف."
+      "ERR_SHELF_DELETE_FAILED": "تعذر حذف الرف.",
+      "ERR_CASHBOX_NOT_FOUND": "لم يتم العثور على حساب الخزينة النشط لإتمام الاسترداد.",
+      "ERR_INSUFFICIENT_FUNDS": "الرصيد الحالي في الصندوق/الخزينة غير كافٍ لإتمام الاسترداد."
     },
     "AUTH": {
       "ERR_AUTH_IDENTIFIER_REQUIRED": "يرجى إدخال اسم المستخدم أو البريد الإلكتروني أو رقم الهاتف.",
@@ -390,7 +428,14 @@
       "ERR_INSUFFICIENT_STOCK": "الرصيد المتوفر في المستودع المصدر غير كافٍ لإتمام هذه المناقلة.",
       "ERR_WAREHOUSE_NOT_LINKED_TO_BRANCH": "المستودع المحدد غير مرتبط بالفرع النشط.",
       "ERR_LINKED_WAREHOUSE_SALES_DISABLED": "البيع من المخازن المرتبطة معطّل لهذا الفرع.",
-      "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE": "مخزون المحل الداخلي مملوك لفرعه فقط ولا يمكن ربطه بفروع أخرى."
+      "ERR_CANNOT_LINK_INTERNAL_WAREHOUSE": "مخزون المحل الداخلي مملوك لفرعه فقط ولا يمكن ربطه بفروع أخرى.",
+      "ERR_CANNOT_CANCEL_AFTER_PREPARATION": "تعذّر الإلغاء: تم تجهيز هذا الطلب أو صرفه بالفعل.",
+      "ERR_CANNOT_EDIT_AFTER_PREPARATION": "تعذّر التعديل: تم تجهيز هذا الطلب أو صرفه أو إلغاؤه.",
+      "ERR_CANNOT_RETURN_UNDISPATCHED_INVOICE": "لا يمكن إرجاع فاتورة لم تُصرف من المستودع بعد؛ يرجى استخدام الإلغاء قبل التجهيز.",
+      "ERR_DISPATCH_ORDER_CANCELLED": "تم إلغاء أمر التجهيز هذا قبل التحضير ولا يمكن تنفيذه.",
+      "ERR_ALREADY_PREPARED": "تم تأكيد تجهيز هذا الطلب مسبقاً وبانتظار التسليم للسائق.",
+      "ERR_DISPATCH_NOT_FOUND": "أمر التجهيز المطلوب غير موجود.",
+      "ERR_INVALID_RETURN_CONDITION": "يرجى تصنيف حالة البضاعة المرتجعة (صالحة للبيع أو تالفة)."
     },
     "PRIVACY": {
       "ERR_SUPPORT_CODE_REQUIRED": "قفل الخصوصية مفعّل لهذه المنشأة — يرجى إدخال رمز الدعم المؤقت من 6 أرقام.",
@@ -454,6 +499,16 @@
       "ERR_PAYMENT_ACCOUNT_BRANCH_MISMATCH": "الحساب المختار تابع لفرع آخر.",
       "ERR_PAYMENT_ACCOUNT_TYPE_MISMATCH": "نوع الحساب لا يناسب طريقة الدفع (البطاقة والحوالة لحساب بنكي، وزين كاش لمحفظة إلكترونية).",
       "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "عملة الحساب تختلف عن العملة الأساسية للشركة."
+    },
+    "PURCHASES": {
+      "ERR_INVALID_REFUND_METHOD": "طريقة الاسترداد المحددة غير صالحة.",
+      "ERR_BATCH_SUPPLIER_RETURN_FAILED": "تعذر تنفيذ إرجاع الدفعة إلى المورد.",
+      "ERR_SUPPLIER_NOT_FOUND": "المورد المحدد غير موجود.",
+      "ERR_TREASURY_ACCOUNT_NOT_FOUND": "حساب الخزينة المحدد غير موجود أو معطل."
+    },
+    "COMMON": {
+      "ERR_UNKNOWN": "حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى.",
+      "ERR_NETWORK": "تعذّر الاتصال بالخادم، يرجى التحقق من الشبكة."
     }
   },
   "ERR_RETURN_LINE_AMBIGUOUS": "هذه المادة موجودة بأكثر من سطر في الفاتورة. حدّد السطر المراد إرجاعه.",

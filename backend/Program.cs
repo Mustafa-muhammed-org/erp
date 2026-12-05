@@ -109,6 +109,8 @@ builder.Services.AddSingleton<IZiloxConnectionRegistry, ZiloxConnectionRegistry>
 builder.Services.AddScoped<IBranchContextService, BranchContextService>();
 builder.Services.AddScoped<IBranchService, BranchService>();
 builder.Services.AddScoped<IStockTransferService, StockTransferService>();
+builder.Services.AddScoped<IInventoryBatchService, InventoryBatchService>();
+builder.Services.AddHostedService<ExpiryScannerBackgroundService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IPaymentAccountResolver, PaymentAccountResolver>();
 builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
@@ -116,6 +118,9 @@ builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
 builder.Services.AddScoped<ITenantPlanService, TenantPlanService>();
 builder.Services.AddScoped<IFeatureGateService, FeatureGateService>();
 builder.Services.AddScoped<IPlanEntitlementResolver, PlanEntitlementResolver>();
+builder.Services.AddScoped<IProfitabilityEngineService, ProfitabilityEngineService>();
+builder.Services.AddScoped<IProfitabilityCacheInvalidator>(sp =>
+    (ProfitabilityEngineService)sp.GetRequiredService<IProfitabilityEngineService>());
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<IPriceListService, PriceListService>();
@@ -847,6 +852,9 @@ using (var scope = app.Services.CreateScope())
                 RunScriptSafe("56_opening_balances.sql");
                 RunScriptSafe("57_unified_delivery_system.sql");
                 RunScriptSafe("59_branch_payment_accounts.sql");
+                RunScriptSafe("58_warehouse_fulfillment_returns.sql");
+                RunScriptSafe("60_batch_and_expiry_tracking.sql");
+                RunScriptSafe("61_operating_expenses_profitability_engine.sql");
                 RunScriptSafe("60_rma_invoice_item_link.sql");
             }
 

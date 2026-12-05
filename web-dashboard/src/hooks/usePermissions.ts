@@ -324,6 +324,15 @@ function checkAliases(target: string, perms: Set<string>): boolean {
     case 'inventory.opening_balance.manage':
       return perms.has('inventory.opening_balance.manage');
 
+    case 'inventory.batches.view':
+      return perms.has('inventory.batches.view') || perms.has('permissions.inventory.batchesview');
+
+    case 'inventory.batches.manage':
+      return perms.has('inventory.batches.manage') || perms.has('permissions.inventory.batchesmanage');
+
+    case 'pos.expired_sale.override':
+      return perms.has('pos.expired_sale.override') || perms.has('permissions.pos.expiredsaleoverride');
+
     // Treasury
     case 'finance.ledger':
     case 'treasury.accounts.view':

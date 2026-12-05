@@ -16,6 +16,7 @@ public static class Permissions
         public const string ShiftsManage = "pos.shifts.manage";
         public const string DiscountApply = "pos.discount.apply";
         public const string PriceOverride = "pos.price.override";
+        public const string ExpiredSaleOverride = "pos.expired_sale.override";
         public const string DrawerOpen = "pos.drawer.open";
     }
 
@@ -84,6 +85,8 @@ public static class Permissions
         public const string OpeningBalanceManage = "inventory.opening_balance.manage";
         public const string SerialsView = "inventory.serials.view";
         public const string SerialsManage = "inventory.serials.manage";
+        public const string BatchesView = "inventory.batches.view";
+        public const string BatchesManage = "inventory.batches.manage";
     }
 
     public static class Warehouses
@@ -177,6 +180,7 @@ public static class Permissions
             POS.ShiftsManage,
             POS.DiscountApply,
             POS.PriceOverride,
+            POS.ExpiredSaleOverride,
             POS.DrawerOpen,
 
             Sales.InvoicesView,
@@ -225,6 +229,8 @@ public static class Permissions
             Warehouses.Manage,
             Inventory.SerialsView,
             Inventory.SerialsManage,
+            Inventory.BatchesView,
+            Inventory.BatchesManage,
 
             Delivery.OrdersViewAssigned,
             Delivery.OrdersViewAll,
@@ -290,6 +296,7 @@ public static class Permissions
         Sales.CustomersManage,
         Inventory.ItemsView,
         Inventory.PricesView,
+        Inventory.BatchesView,
         Delivery.OrdersViewAll,
         Delivery.OrdersAssign
     };
@@ -304,6 +311,8 @@ public static class Permissions
         Inventory.ReceivingManage,
         Inventory.SerialsView,
         Inventory.SerialsManage,
+        Inventory.BatchesView,
+        Inventory.BatchesManage,
         Delivery.OrdersViewAll,
         Delivery.StockReturn
     };
@@ -326,6 +335,8 @@ public static class Permissions
         Inventory.ValuationView,
         Inventory.CostPriceView,
         Inventory.SerialsView,
+        Inventory.BatchesView,
+        Inventory.BatchesManage,
         Treasury.AccountsView,
         Treasury.VouchersManage,
         Treasury.CashBoxesManage,
@@ -386,6 +397,8 @@ public static class Permissions
         Inventory.ReceivingManage,
         Inventory.SerialsView,
         Inventory.SerialsManage,
+        Inventory.BatchesView,
+        Inventory.BatchesManage,
         Delivery.OrdersViewAssigned,
         Delivery.OrdersViewAll,
         Delivery.OrdersAssign,

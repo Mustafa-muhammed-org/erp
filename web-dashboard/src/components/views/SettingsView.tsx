@@ -341,6 +341,108 @@ export default function SettingsView({
     openUpgradeModal,
   } = useTenantPlan();
   const [togglingModuleKey, setTogglingModuleKey] = useState<string | null>(null);
+  const [expiryWarningDays, setExpiryWarningDays] = useState<number>(
+    Number(effectiveUser?.features?.expiryAlertDaysWarning ?? 60)
+  );
+  const [expiryCriticalDays, setExpiryCriticalDays] = useState<number>(
+    Number(effectiveUser?.features?.expiryAlertDaysCritical ?? 30)
+  );
+  const [posCriticalWarnDays, setPosCriticalWarnDays] = useState<number>(
+    Number(effectiveUser?.features?.posCriticalExpiryWarningDays ?? 15)
+  );
+  const [allowExpiredSaleOverride, setAllowExpiredSaleOverride] = useState<boolean>(
+    Boolean(effectiveUser?.features?.allowExpiredSaleOverride)
+  );
+  const [autoQuarantineExpired, setAutoQuarantineExpired] = useState<boolean>(
+    effectiveUser?.features?.autoQuarantineExpiredBatches !== false
+  );
+  const [isSavingExpirySettings, setIsSavingExpirySettings] = useState<boolean>(false);
+
+  React.useEffect(() => {
+    const token = getStoredJwtToken();
+    if (!token || !canManageSystemSettings || isPersonalMode) return;
+    let cancelled = false;
+    fetch('/api/company/settings', { headers: getTenantAuthHeaders() })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        const f = data.features || data;
+        if (typeof f.expiryAlertDaysWarning === 'number') setExpiryWarningDays(f.expiryAlertDaysWarning);
+        if (typeof f.expiryAlertDaysCritical === 'number') setExpiryCriticalDays(f.expiryAlertDaysCritical);
+        if (typeof f.posCriticalExpiryWarningDays === 'number') setPosCriticalWarnDays(f.posCriticalExpiryWarningDays);
+        if (typeof f.allowExpiredSaleOverride === 'boolean') setAllowExpiredSaleOverride(f.allowExpiredSaleOverride);
+        if (typeof f.autoQuarantineExpiredBatches === 'boolean') setAutoQuarantineExpired(f.autoQuarantineExpiredBatches);
+      })
+      .catch((err) => {
+        console.warn('Failed to load expiry threshold settings:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canManageSystemSettings, isPersonalMode]);
+
+  const handleSaveExpirySettings = async () => {
+    const token = getStoredJwtToken();
+    if (!token) {
+      toast.error(getTranslation(settingsLang, 'errors.ERR_UNAUTHORIZED'));
+      return;
+    }
+    setIsSavingExpirySettings(true);
+    try {
+      const res = await fetch('/api/company/settings', {
+        method: 'PUT',
+        headers: {
+          ...getTenantAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          expiryAlertDaysWarning: expiryWarningDays,
+          expiryAlertDaysCritical: expiryCriticalDays,
+          posCriticalExpiryWarningDays: posCriticalWarnDays,
+          allowExpiredSaleOverride,
+          autoQuarantineExpiredBatches: autoQuarantineExpired,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        const code = body?.errorCode || 'ERR_UNKNOWN';
+        toast.error(getTranslation(settingsLang, `errors.${code}`, code));
+        return;
+      }
+
+      const currentSession = getStoredAuthSession();
+      if (currentSession?.features) {
+        currentSession.features.expiryAlertDaysWarning = expiryWarningDays;
+        currentSession.features.expiryAlertDaysCritical = expiryCriticalDays;
+        currentSession.features.posCriticalExpiryWarningDays = posCriticalWarnDays;
+        currentSession.features.allowExpiredSaleOverride = allowExpiredSaleOverride;
+        currentSession.features.autoQuarantineExpiredBatches = autoQuarantineExpired;
+        saveStoredAuthSession(currentSession);
+        safeSet(KEYS.AUTH_SESSION, currentSession);
+      }
+
+      window.dispatchEvent(new CustomEvent('zilox_features_updated', {
+        detail: {
+          expiryAlertDaysWarning: expiryWarningDays,
+          expiryAlertDaysCritical: expiryCriticalDays,
+          posCriticalExpiryWarningDays: posCriticalWarnDays,
+          allowExpiredSaleOverride,
+          autoQuarantineExpiredBatches: autoQuarantineExpired,
+        },
+      }));
+      window.dispatchEvent(new CustomEvent('zilox_query_invalidate', {
+        detail: { queryKey: ['currentUser', 'auth', 'companySettings', 'tenantFeatures'] },
+      }));
+      toast.success(getTranslation(settingsLang, 'inventory.expiry.quarantineUpdated'));
+    } catch {
+      toast.error(getTranslation(settingsLang, 'errors.ERR.COMMON.ERR_NETWORK'));
+    } finally {
+      setIsSavingExpirySettings(false);
+    }
+  };
   const settingsLang: 'ar' | 'en' = propLang || (isAr ? 'ar' : 'en');
   const proPillLabel = getTranslation(settingsLang, 'plans.tiers.Business.shortName');
   const enterprisePillLabel = getTranslation(settingsLang, 'plans.tiers.Enterprise.shortName');
@@ -2911,6 +3013,75 @@ export default function SettingsView({
                 );
               })}
             </div>
+
+            {/* Tenant Batch & Expiry Thresholds (FEFO) */}
+            <SectionCard
+              icon={<CalendarClock className="w-4 h-4" />}
+              title={getTranslation(settingsLang, 'inventory.expiry.settingsSectionTitle')}
+            >
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <FieldRow label={getTranslation(settingsLang, 'inventory.expiry.settingsWarningDays')}>
+                  <input
+                    type="number"
+                    min={1}
+                    max={730}
+                    dir="ltr"
+                    value={expiryWarningDays}
+                    onChange={(e) => setExpiryWarningDays(Math.max(1, Number(e.target.value) || 60))}
+                    className="w-full h-9 px-3 rounded-lg border border-border bg-background text-sm text-foreground tabular-nums outline-none focus:border-primary"
+                  />
+                </FieldRow>
+                <FieldRow label={getTranslation(settingsLang, 'inventory.expiry.settingsCriticalDays')}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    dir="ltr"
+                    value={expiryCriticalDays}
+                    onChange={(e) => setExpiryCriticalDays(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full h-9 px-3 rounded-lg border border-border bg-background text-sm text-foreground tabular-nums outline-none focus:border-primary"
+                  />
+                </FieldRow>
+                <FieldRow label={getTranslation(settingsLang, 'inventory.expiry.settingsPosWarnDays')}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    dir="ltr"
+                    value={posCriticalWarnDays}
+                    onChange={(e) => setPosCriticalWarnDays(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full h-9 px-3 rounded-lg border border-border bg-background text-sm text-foreground tabular-nums outline-none focus:border-primary"
+                  />
+                </FieldRow>
+              </div>
+
+              <div className="space-y-3 pt-1">
+                <SwitchRow
+                  title={getTranslation(settingsLang, 'inventory.expiry.settingsAllowExpiredOverride')}
+                  checked={allowExpiredSaleOverride}
+                  onToggle={() => setAllowExpiredSaleOverride((prev) => !prev)}
+                  isAr={isAr}
+                />
+                <SwitchRow
+                  title={getTranslation(settingsLang, 'inventory.expiry.settingsAutoQuarantine')}
+                  checked={autoQuarantineExpired}
+                  onToggle={() => setAutoQuarantineExpired((prev) => !prev)}
+                  isAr={isAr}
+                />
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={isSavingExpirySettings}
+                  onClick={handleSaveExpirySettings}
+                  className="inline-flex items-center gap-2 h-10 px-5 rounded-lg bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {isSavingExpirySettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>{getTranslation(settingsLang, 'inventory.expiry.confirm')}</span>
+                </button>
+              </div>
+            </SectionCard>
           </div>
         );
       })()}

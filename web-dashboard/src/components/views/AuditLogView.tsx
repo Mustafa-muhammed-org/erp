@@ -78,6 +78,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const MODULE_ENTITY_MAP: Record<Exclude<ModuleFilter, 'ALL'>, string[]> = {
   sales: [
     'sales_invoices',
+    'salesinvoice',
     'sales_invoice_items',
     'sales_quotations',
     'sales_returns',
@@ -91,14 +92,21 @@ const MODULE_ENTITY_MAP: Record<Exclude<ModuleFilter, 'ALL'>, string[]> = {
     'loyalty_notifications',
     'pos_shifts',
     'cashier_shifts',
-    'price_lists'
+    'price_lists',
+    'delivery_shipments',
+    'driver_cod_settlements'
   ],
-  purchases: ['purchase_bills', 'purchase_returns', 'suppliers'],
+  purchases: ['purchase_bills', 'purchase_returns', 'suppliers', 'goods_receipt_orders'],
   treasury: ['cash_boxes', 'treasury_transactions', 'expense_vouchers', 'expense_categories', 'recurring_expenses', 'partners'],
   inventory: [
     'warehouse_stock',
     'stock_movements',
+    'stock_transfers',
+    'stock_counts',
     'products',
+    'categories',
+    'product_bundles',
+    'opening_balance_batches',
     'warehousefloorlayout',
     'warehousefloorbinallocation',
     'product_serials',
@@ -109,8 +117,34 @@ const MODULE_ENTITY_MAP: Record<Exclude<ModuleFilter, 'ALL'>, string[]> = {
     'warehouse_dispatch_orders'
   ],
   staff: ['users', 'staff_users', 'employees', 'employee_financial_transactions'],
-  system: ['tenants', 'settings', 'audit_logs', 'privacy_settings', 'shift_configurations']
+  system: ['tenants', 'tenant', 'tenant_support_tokens', 'branches', 'settings', 'audit_logs', 'privacy_settings', 'shift_configurations']
 };
+
+function flattenAuditPayload(
+  obj: Record<string, unknown> | null,
+  prefix = '',
+  depth = 0
+): Record<string, unknown> | null {
+  if (!obj) return null;
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    const flatKey = prefix ? `${prefix}.${key}` : key;
+    if (
+      depth < 2 &&
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      const nested = flattenAuditPayload(value as Record<string, unknown>, flatKey, depth + 1);
+      if (nested && Object.keys(nested).length > 0) {
+        Object.assign(result, nested);
+        continue;
+      }
+    }
+    result[flatKey] = value;
+  }
+  return result;
+}
 
 function safeParseJsonObject(raw?: string | null): Record<string, unknown> | null {
   if (!raw || !raw.trim()) return null;
@@ -196,6 +230,7 @@ function formatRelativeTimeLabel(iso: string, lang: 'ar' | 'en'): string {
 
 function humanizeCodeFallback(code: string): string {
   return toLatinDigits(code)
+    .replace(/\./g, ' • ')
     .replace(/[_-]+/g, ' ')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .trim();
@@ -417,7 +452,14 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
 
   const getActionBadgeClass = (action: string) => {
     const upper = (action || '').toUpperCase();
-    if (upper.includes('VOID') || upper.includes('DELETE') || upper.includes('CANCEL') || upper === 'TREASURY_PAYMENT') {
+    if (
+      upper.includes('VOID') ||
+      upper.includes('DELETE') ||
+      upper.includes('CANCEL') ||
+      upper.includes('RESET') ||
+      upper.includes('REJECT') ||
+      upper === 'TREASURY_PAYMENT'
+    ) {
       return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25';
     }
     if (
@@ -433,7 +475,11 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
       upper.includes('DISCOUNT') ||
       upper.includes('PRICE') ||
       upper.includes('UPDATE') ||
-      upper.includes('SAVE')
+      upper.includes('SAVE') ||
+      upper.includes('RESTORE') ||
+      upper.includes('PRIVACY') ||
+      upper.includes('SUPPORT') ||
+      upper.includes('DISCREPANCY')
     ) {
       return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25';
     }
@@ -520,6 +566,17 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
     if (typeof val === 'number') {
       return formatLatinNumber(val, { maximumFractionDigits: 4 });
     }
+    if (Array.isArray(val)) {
+      if (val.length === 0) return '—';
+      const formattedItems = val.map((item) => {
+        if (item !== null && typeof item === 'object') {
+          return toLatinDigits(JSON.stringify(item));
+        }
+        const rawItem = String(item).trim();
+        return resolveDictLookup(lang, 'enumValues', rawItem) || toLatinDigits(rawItem);
+      });
+      return formattedItems.join(' • ');
+    }
     if (typeof val === 'object') {
       return toLatinDigits(JSON.stringify(val));
     }
@@ -531,6 +588,10 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
 
     if (UUID_REGEX.test(strVal)) {
       return `#${strVal.slice(0, 8).toUpperCase()}`;
+    }
+
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(strVal)) {
+      return formatExplicitTimestamp(strVal);
     }
 
     // Format numeric string values cleanly with thousand separators unless it's an account/phone/year/code field
@@ -549,8 +610,8 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
   }, [lang]);
 
   const extractDiffFields = useCallback((entry: AuditLogEntry): DiffFieldRow[] => {
-    const oldObj = safeParseJsonObject(entry.oldValuesJson);
-    const newObj = safeParseJsonObject(entry.newValuesJson);
+    const oldObj = flattenAuditPayload(safeParseJsonObject(entry.oldValuesJson));
+    const newObj = flattenAuditPayload(safeParseJsonObject(entry.newValuesJson));
     if (!oldObj && !newObj) return [];
 
     const rawKeys = Array.from(new Set([
@@ -586,14 +647,33 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
       'status',
       'gridcols',
       'gridrows',
-      'elementcount'
+      'elementcount',
+      'deletedcounts.salesinvoices',
+      'deletedcounts.products',
+      'deletedcounts.stockmovements',
+      'deletedcounts.customers',
+      'deletedcounts.purchasebills',
+      'deletedcounts.treasurytransactions',
+      'resetcounts.cashboxesbalancezeroed',
+      'resetcounts.walkincustomersreset',
+      'warehousesrestored',
+      'productsrestored',
+      'salesrestored',
+      'vouchersrestored',
+      'accessmode',
+      'mustchangepassword'
     ]);
 
     const getPriority = (k: string, hasOld: boolean, hasNew: boolean, rawOld: unknown, rawNew: unknown, isTechId: boolean) => {
-      if (isTechId) return 3;
+      if (isTechId) return 4;
+      const lower = k.toLowerCase();
+      if (priorityKeys.has(lower)) return 0;
+      if ((lower.startsWith('deletedcounts.') || lower.startsWith('resetcounts.')) && typeof rawNew === 'number' && rawNew > 0) {
+        return 1;
+      }
       const isUnchanged = hasOld && hasNew && JSON.stringify(rawOld) === JSON.stringify(rawNew);
-      if (isUnchanged) return 2;
-      return priorityKeys.has(k.toLowerCase()) ? 0 : 1;
+      if (isUnchanged) return 3;
+      return 2;
     };
 
     const rows = rawKeys
@@ -603,7 +683,13 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
         const rawOld = hasOld ? oldObj![k] : null;
         const rawNew = hasNew ? newObj![k] : null;
         const bothEmptyArrays = Array.isArray(rawOld) && rawOld.length === 0 && Array.isArray(rawNew) && rawNew.length === 0;
-        return !bothEmptyArrays;
+        if (bothEmptyArrays) return false;
+        const lower = k.toLowerCase();
+        // Omit 0-count rows from nested reset summaries so deleted/zeroed items stand out clearly
+        if ((lower.startsWith('deletedcounts.') || lower.startsWith('resetcounts.')) && !hasOld && rawNew === 0) {
+          return false;
+        }
+        return true;
       })
       .map((k) => {
       const hasOld = Boolean(oldObj && k in oldObj);
@@ -916,6 +1002,13 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
                   const remainingCount = Math.max(0, previewSource.length - previewDiffs.length);
                   const isCopied = copiedId === entry.id;
 
+                  const isCriticalAction =
+                    entry.actionType === 'TENANT_SELECTIVE_RESET' ||
+                    entry.actionType === 'BACKUP_RESTORE' ||
+                    entry.actionType === 'PRIVACY_LOCK_CHANGED' ||
+                    entry.actionType === 'ADMIN_ISSUED_PASSWORD_RESET' ||
+                    entry.actionType === 'SUPPORT_SESSION_STARTED';
+
                   return (
                     <tr
                       key={entry.id}
@@ -923,7 +1016,9 @@ export default function AuditLogView({ lang }: AuditLogViewProps) {
                         setShowTechnicalMeta(false);
                         setInspectedEntry(entry);
                       }}
-                      className="hover:bg-muted/35 transition-colors align-middle cursor-pointer"
+                      className={`hover:bg-muted/35 transition-colors align-middle cursor-pointer ${
+                        isCriticalAction ? 'bg-rose-500/[0.04]' : ''
+                      }`}
                     >
                       {/* Timestamp */}
                       <td className="py-3 px-4 whitespace-nowrap">

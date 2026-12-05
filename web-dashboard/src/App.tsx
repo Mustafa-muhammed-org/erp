@@ -92,6 +92,7 @@ import EditWarehouseModal from './components/modals/EditWarehouseModal';
 import QuickExpenseModal from './components/modals/QuickExpenseModal';
 import { QuickOperationsBar } from './components/QuickOperationsBar';
 import InventoryView from './components/views/InventoryView';
+import ExpiryRadarView from './components/views/ExpiryRadarView';
 import OpeningBalanceView from './components/views/OpeningBalanceView';
 import ForbiddenView from './components/views/ForbiddenView';
 import InvoicesView from './components/views/InvoicesView';
@@ -227,6 +228,7 @@ const NAV_TITLES: Record<string, { ar: string; en: string }> = {
   'Suppliers': { ar: 'الموردون', en: 'Suppliers' },
   'Inventory & Items': { ar: 'المنتجات', en: 'Products' },
   'Serial & Warranty Tracking': { ar: 'الأرقام التسلسلية والضمان', en: 'Serial & Warranty Tracking' },
+  'Expiry Radar': { ar: 'رادار الصلاحية والدفعات', en: 'Expiry Radar & Batches' },
   'Transfers & In-Transit': { ar: 'المناقلات المخزنية', en: 'Stock Transfers' },
   'Stock Counts': { ar: 'الجرد والتسويات', en: 'Audits & Adjustments' },
   'Opening Balance': { ar: 'الرصيد الافتتاحي', en: 'Opening Balance' },
@@ -850,8 +852,11 @@ function DashboardApp() {
         const mapped: SalesInvoice[] = rows.map((r: any) => {
           const pm = String(r.paymentMethod || 'CASH').toLowerCase();
           const ps = String(r.paymentStatus || 'PAID').toUpperCase();
+          const invStatus = String(r.status || 'ACTIVE').toUpperCase();
           const status: SalesInvoice['status'] =
-            ps === 'REFUNDED' || r.returnStatus === 'FULL_RETURN'
+            invStatus === 'CANCELLED'
+              ? 'cancelled'
+              : ps === 'REFUNDED' || r.returnStatus === 'FULL_RETURN'
               ? 'refunded'
               : ps === 'CREDIT' || pm === 'credit' || pm === 'installment'
               ? 'credit'
@@ -887,6 +892,10 @@ function DashboardApp() {
             sourceModule: r.source === 'StandardInvoice' ? 'STANDARD_INVOICE' : 'POS',
             dispenseMode: r.dispenseMode || 'IN_STORE',
             fulfillmentStatus: r.fulfillmentStatus || 'FULFILLED',
+            invoiceStatus: invStatus,
+            dispatchStatus: r.dispatchStatus ? String(r.dispatchStatus).toUpperCase() : undefined,
+            cancelledAt: r.cancelledAt ? String(r.cancelledAt) : undefined,
+            cancelReason: r.cancelReason ? String(r.cancelReason) : undefined,
             returnStatus: r.returnStatus || 'NONE',
             returnedAmount: Number(r.returnedAmount || 0),
             status,
@@ -1239,6 +1248,10 @@ function DashboardApp() {
           shelf: p.shelfLocation ? String(p.shelfLocation) : '',
           requiresSerialNumber: Boolean(p.requiresSerialNumber),
           warrantyMonths: Number(p.warrantyMonths) || 0,
+          hasExpiryDate: Boolean(p.hasExpiryDate),
+          defaultShelfLifeDays: p.defaultShelfLifeDays != null ? Number(p.defaultShelfLifeDays) : null,
+          expiryAlertDaysWarning: p.expiryAlertDaysWarning != null ? Number(p.expiryAlertDaysWarning) : null,
+          expiryAlertDaysCritical: p.expiryAlertDaysCritical != null ? Number(p.expiryAlertDaysCritical) : null,
           updatedAt: String(p.updatedAt || new Date().toISOString().slice(0, 10)),
         };
         });
@@ -2945,6 +2958,26 @@ function DashboardApp() {
                 )
               );
             }}
+            onInvoiceCancelled={(invoiceId, reason) => {
+              const nowIso = new Date().toISOString();
+              setInvoices((prev) =>
+                prev.map((i) =>
+                  i.id === invoiceId
+                    ? {
+                        ...i,
+                        status: 'cancelled',
+                        invoiceStatus: 'CANCELLED',
+                        dispatchStatus: 'CANCELLED',
+                        fulfillmentStatus: 'CANCELLED',
+                        cancelledAt: nowIso,
+                        cancelReason: reason,
+                      }
+                    : i
+                )
+              );
+              window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
+              window.dispatchEvent(new CustomEvent('zilox_realtime_finance'));
+            }}
           />
         )}
 
@@ -3103,6 +3136,11 @@ function DashboardApp() {
         {/* View: Serial & Warranty Tracking */}
         {activeNav === 'Serial & Warranty Tracking' && (
           <SerialTrackingView lang={lang} initialSerialLookup={serialLookupQuery} />
+        )}
+
+        {/* View: Expiry Radar & Batches */}
+        {activeNav === 'Expiry Radar' && (
+          <ExpiryRadarView warehouses={warehouses} lang={lang} />
         )}
 
         {/* View: Opening Balance (Owner/Admin only) */}

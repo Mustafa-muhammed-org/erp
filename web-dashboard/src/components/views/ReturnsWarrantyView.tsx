@@ -16,8 +16,10 @@ import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
+import { formatLatinDateTime, formatLatinNumber, toLatinDigits } from '../../lib/formatters';
 import { Product, Warehouse, TransactionDetail } from '../../types/warehouse';
+import { ModalBackdropPortal } from '../ui/dialog';
+import { Button } from '../ui/button';
 import {
   RotateCcw,
   Search,
@@ -52,6 +54,10 @@ interface ReturnRequest {
   decision: 'PENDING_INSPECTION' | 'APPROVED_RESTOCKED' | 'SENT_TO_MAINTENANCE' | 'REJECTED';
   isRestocked?: boolean;
   returnQuantity?: number;
+  conditionGrade?: string;
+  sellableQuantity?: number;
+  damagedQuantity?: number;
+  inspectionNotes?: string;
   refundAmount: number;
   currency?: string;
   date: string;
@@ -75,6 +81,7 @@ export default function ReturnsWarrantyView({
   currentUser
 }: ReturnsWarrantyViewProps) {
   const tr = (key: string, fallback?: string) => getTranslation(lang, `ui.rma.${key}`, fallback);
+  const dt = (key: string, fallback?: string) => getTranslation(lang, `dispatchQueue.${key}`, fallback);
   const { formatMoney, settings } = useSettings();
   const { activeBranchId, isAllBranchesMode } = useBranch();
   const [activeTab, setActiveTab] = useState<'returns' | 'defective'>('returns');
@@ -97,6 +104,21 @@ export default function ReturnsWarrantyView({
   const [errorToastMsg, setErrorToastMsg] = useState('');
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
   const [processingRmaId, setProcessingRmaId] = useState<string | null>(null);
+  const [gradingTarget, setGradingTarget] = useState<ReturnRequest | null>(null);
+  const [conditionGrade, setConditionGrade] = useState<'SELLABLE' | 'DAMAGED' | 'PARTIAL'>('SELLABLE');
+  const [sellableQtyInput, setSellableQtyInput] = useState('0');
+  const [damagedQtyInput, setDamagedQtyInput] = useState('0');
+  const [inspectionNotes, setInspectionNotes] = useState('');
+
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && gradingTarget && !processingRmaId) {
+        setGradingTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [gradingTarget, processingRmaId]);
 
   const actorName = currentUser?.fullName || currentUser?.username || currentUser?.name || 'System';
 
@@ -136,6 +158,10 @@ export default function ReturnsWarrantyView({
           decision: (r.decision as any) || 'PENDING_INSPECTION',
           isRestocked: Boolean(r.isRestocked || r.decision === 'APPROVED_RESTOCKED'),
           returnQuantity: Number(r.returnQuantity) || 1,
+          conditionGrade: r.conditionGrade ? String(r.conditionGrade) : undefined,
+          sellableQuantity: r.sellableQuantity !== undefined && r.sellableQuantity !== null ? Number(r.sellableQuantity) : undefined,
+          damagedQuantity: r.damagedQuantity !== undefined && r.damagedQuantity !== null ? Number(r.damagedQuantity) : undefined,
+          inspectionNotes: r.inspectionNotes ? String(r.inspectionNotes) : undefined,
           refundAmount: Number(r.refundAmount) || 0,
           currency: r.currency || 'IQD',
           date: r.createdAt ? String(r.createdAt).split('T')[0] : ''
@@ -273,53 +299,111 @@ export default function ReturnsWarrantyView({
     return body?.domain ? getTranslation(lang, `errors.ERR.${body.domain}.${code}`, flat) : flat;
   };
 
-  const handleApproveRestock = async (id: string) => {
-    const target = returnsList.find(r => r.id === id);
-    if (!target || target.decision === 'APPROVED_RESTOCKED' || processingRmaId === id) return;
+  const openGradingModal = (target: ReturnRequest) => {
+    const qty = Number(target.returnQuantity) || 1;
+    setGradingTarget(target);
+    setConditionGrade('SELLABLE');
+    setSellableQtyInput(String(qty));
+    setDamagedQtyInput('0');
+    setInspectionNotes('');
+  };
 
-    setProcessingRmaId(id);
-    try {
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-      const remoteId = target.backendRmaId || (uuidRegex.test(target.id) ? target.id : null);
+  const handleGradingConditionChange = (next: 'SELLABLE' | 'DAMAGED' | 'PARTIAL') => {
+    setConditionGrade(next);
+    const total = Number(gradingTarget?.returnQuantity) || 1;
+    if (next === 'SELLABLE') {
+      setSellableQtyInput(String(total));
+      setDamagedQtyInput('0');
+    } else if (next === 'DAMAGED') {
+      setSellableQtyInput('0');
+      setDamagedQtyInput(String(total));
+    } else {
+      const half = Math.floor(total / 2);
+      setSellableQtyInput(String(half));
+      setDamagedQtyInput(String(total - half));
+    }
+  };
 
-      // Stock and money move only on the server. A return the server does not know cannot be approved.
-      if (!remoteId) {
-        showErrorToast(getTranslation(lang, 'errors.ERR_RETURN_NOT_ON_SERVER'));
+  const handleSubmitGrading = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = gradingTarget;
+    if (!target || processingRmaId === target.id) return;
+
+    const totalQty = Number(target.returnQuantity);
+    let sellableQty: number;
+    let damagedQty: number;
+    if (conditionGrade === 'SELLABLE') {
+      sellableQty = totalQty;
+      damagedQty = 0;
+    } else if (conditionGrade === 'DAMAGED') {
+      sellableQty = 0;
+      damagedQty = totalQty;
+    } else {
+      sellableQty = Number(toLatinDigits(sellableQtyInput));
+      damagedQty = Number(toLatinDigits(damagedQtyInput));
+      const validSplit = Number.isInteger(sellableQty) && Number.isInteger(damagedQty)
+        && sellableQty > 0 && damagedQty > 0 && sellableQty + damagedQty === totalQty;
+      if (!validSplit) {
+        showErrorToast(getTranslation(lang, 'errors.ERR.INVENTORY.ERR_INVALID_RETURN_CONDITION'));
         return;
       }
+    }
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const remoteId = target.backendRmaId || (uuidRegex.test(target.id) ? target.id : null);
+    // Stock and money move only on the server. A return the server does not know cannot be approved.
+    if (!remoteId) {
+      showErrorToast(getTranslation(lang, 'errors.ERR_RETURN_NOT_ON_SERVER'));
+      return;
+    }
+
+    setProcessingRmaId(target.id);
+    try {
+      let res: Response;
       try {
-        const res = await fetch(`/api/invoices/returns/${encodeURIComponent(remoteId)}/approve`, {
+        res = await fetch(`/api/invoices/returns/${encodeURIComponent(remoteId)}/approve`, {
           method: 'POST',
           headers: getAuthHeaders(),
-          body: JSON.stringify({ warehouseId: uuidRegex.test(target.warehouseId || '') ? target.warehouseId : null })
+          body: JSON.stringify({
+            warehouseId: uuidRegex.test(target.warehouseId || '') ? target.warehouseId : null,
+            conditionGrade,
+            sellableQuantity: sellableQty,
+            damagedQuantity: damagedQty,
+            inspectionNotes: inspectionNotes.trim() || undefined
+          })
         });
-        if (!res.ok) {
-          showErrorToast(translateServerError(await res.json().catch(() => null)));
-          return;
-        }
       } catch {
         showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
         return;
       }
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        showErrorToast(translateServerError(body));
+        return;
+      }
 
-      const { restockedWarehouseName: resolvedWhName, reversedLoyaltyPoints } = applyLocalRestock(target);
+      // The server sets the decision: restocked when any unit is sellable, otherwise quarantined.
+      const nextDecision = String(body?.decision || (sellableQty > 0 ? 'APPROVED_RESTOCKED' : 'SENT_TO_MAINTENANCE'));
       const updated = returnsList.map(r =>
-        r.id === id
+        r.id === target.id
           ? {
               ...r,
-              decision: 'APPROVED_RESTOCKED' as const,
-              isRestocked: true,
-              warehouseName: r.warehouseName || resolvedWhName
+              decision: nextDecision as ReturnRequest['decision'],
+              isRestocked: sellableQty > 0,
+              conditionGrade,
+              sellableQuantity: sellableQty,
+              damagedQuantity: damagedQty,
+              inspectionNotes: inspectionNotes.trim() || undefined,
+              warehouseName: body?.warehouseName || r.warehouseName
             }
           : r
       );
       setReturnsList(updated);
       saveStoredRMA(updated);
-      showToast(
-        reversedLoyaltyPoints > 0
-          ? `${tr('restockApprovedToast')} — ${getTranslation(lang, 'ui.loyalty.reversedOnReturnToast').replace('{points}', reversedLoyaltyPoints.toLocaleString('en-US'))}`
-          : tr('restockApprovedToast')
-      );
+      setGradingTarget(null);
+      void fetchDefectiveItems();
+      window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
+      showToast(dt('receiveSuccessToast').replace('{rma}', target.rmaNumber));
     } finally {
       setProcessingRmaId(null);
     }
@@ -678,21 +762,32 @@ export default function ReturnsWarrantyView({
                             type="button"
                             className="btn-clean-success"
                             disabled={processingRmaId === r.id}
-                            onClick={() => handleApproveRestock(r.id)}
+                            onClick={() => openGradingModal(r)}
                           >
                             <Check size={14} />
-                            <span>{processingRmaId === r.id ? tr('processingBtn') : tr('approveRestockBtn')}</span>
+                            <span>{processingRmaId === r.id ? tr('processingBtn') : dt('receiveReturnBtn')}</span>
                           </button>
                         </div>
                       ) : r.decision === 'APPROVED_RESTOCKED' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                          <CheckCircle2 size={14} />
-                          <span>{tr('statusRestockedBadge')}</span>
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${
+                            r.conditionGrade === 'PARTIAL'
+                              ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                              : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                          }`}>
+                            <CheckCircle2 size={14} />
+                            <span>{r.conditionGrade === 'PARTIAL' ? dt('returnPartialBadge') : tr('statusRestockedBadge')}</span>
+                          </span>
+                          {r.conditionGrade === 'PARTIAL' && (
+                            <span className="text-[11px] text-muted-foreground tabular-nums">
+                              {dt('sellableQtyLabel')}: {formatLatinNumber(r.sellableQuantity ?? 0)} | {dt('damagedQtyLabel')}: {formatLatinNumber(r.damagedQuantity ?? 0)}
+                            </span>
+                          )}
+                        </div>
                       ) : r.decision === 'SENT_TO_MAINTENANCE' ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
                           <Wrench size={14} />
-                          <span>{tr('statusMaintenanceBadge')}</span>
+                          <span>{r.conditionGrade === 'DAMAGED' ? dt('returnDamagedBadge') : tr('statusMaintenanceBadge')}</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20">
@@ -945,6 +1040,132 @@ export default function ReturnsWarrantyView({
           showToast(tr('defectiveCreatedToast'));
         }}
       />
+
+      {/* Return Inspection & Condition Grading Modal */}
+      {gradingTarget && (
+        <ModalBackdropPortal
+          onClose={() => !processingRmaId && setGradingTarget(null)}
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+        >
+          <form
+            onSubmit={handleSubmitGrading}
+            className="w-full max-w-lg bg-card border border-border rounded-2xl shadow-2xl p-5 space-y-4 text-foreground"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div>
+                <h3 className="text-base font-bold m-0">{dt('receiveModalTitle')}</h3>
+                <p className="text-xs text-muted-foreground m-0 mt-0.5">
+                  <span className="font-mono font-semibold" dir="ltr">{gradingTarget.rmaNumber}</span> — {gradingTarget.productName} ({formatLatinNumber(gradingTarget.returnQuantity || 1)} {tr('pcsUnit')})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(processingRmaId)}
+                onClick={() => setGradingTarget(null)}
+                className="p-1 rounded-md text-muted-foreground hover:text-foreground"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-bold">{dt('conditionGradeLabel')}</label>
+              <div className="grid grid-cols-1 gap-2">
+                {(
+                  [
+                    { id: 'SELLABLE', title: dt('conditionSellable'), hint: dt('conditionSellableHint') },
+                    { id: 'DAMAGED', title: dt('conditionDamaged'), hint: dt('conditionDamagedHint') },
+                    { id: 'PARTIAL', title: dt('conditionPartial'), hint: dt('conditionPartialHint') }
+                  ] as const
+                ).map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleGradingConditionChange(opt.id)}
+                    className={`w-full text-start p-3 rounded-xl border transition-colors ${
+                      conditionGrade === opt.id
+                        ? 'border-primary bg-primary/10'
+                        : 'border-border bg-background hover:bg-muted/60'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-foreground">{opt.title}</div>
+                    <div className="text-[11px] text-muted-foreground mt-0.5">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {conditionGrade === 'PARTIAL' && (
+              <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-muted/60 border border-border">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">{dt('sellableQtyLabel')}</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    value={sellableQtyInput}
+                    onChange={(e) => {
+                      const val = toLatinDigits(e.target.value).replace(/\D/g, '');
+                      const total = Number(gradingTarget.returnQuantity) || 1;
+                      setSellableQtyInput(val);
+                      const num = Math.min(total, Number(val) || 0);
+                      setDamagedQtyInput(String(Math.max(0, total - num)));
+                    }}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">{dt('damagedQtyLabel')}</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    value={damagedQtyInput}
+                    onChange={(e) => {
+                      const val = toLatinDigits(e.target.value).replace(/\D/g, '');
+                      const total = Number(gradingTarget.returnQuantity) || 1;
+                      setDamagedQtyInput(val);
+                      const num = Math.min(total, Number(val) || 0);
+                      setSellableQtyInput(String(Math.max(0, total - num)));
+                    }}
+                    className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">{dt('inspectionNotesLabel')}</label>
+              <input
+                type="text"
+                value={inspectionNotes}
+                onChange={(e) => setInspectionNotes(e.target.value)}
+                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={Boolean(processingRmaId)}
+                onClick={() => setGradingTarget(null)}
+              >
+                {dt('cancel')}
+              </Button>
+              <Button
+                type="submit"
+                disabled={Boolean(processingRmaId)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-1.5"
+              >
+                <Check size={15} />
+                <span>{processingRmaId ? dt('receivingBtn') : dt('confirmReceiveBtn')}</span>
+              </Button>
+            </div>
+          </form>
+        </ModalBackdropPortal>
+      )}
     </div>
   );
 }

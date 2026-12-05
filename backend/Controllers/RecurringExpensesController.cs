@@ -85,6 +85,7 @@ public class RecurringExpensesController : ControllerBase
     }
 
     [HttpPost("{id:guid}/confirm")]
+    [HttpPost("{id:guid}/execute")]
     [HasPermission(Permissions.Treasury.ExpensesCreate)]
     public async Task<ActionResult<ApiResponse<ConfirmRecurringExpenseResponseDto>>> Confirm(
         Guid id,
