@@ -602,11 +602,20 @@ public class PurchaseBillsController : ControllerBase
                 selectedCashBox.UpdatedAt = DateTime.UtcNow;
             }
 
-            var billNumber = $"PUR-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            // A purchase bill is a money document and must belong to a tenant; its number and the
+            // receipt number come from the tenant's sequences inside this transaction (no random fallback).
+            var documentTenantId = branchAccess.TenantId != Guid.Empty ? branchAccess.TenantId : (tenantId ?? Guid.Empty);
+            if (documentTenantId == Guid.Empty)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { errorCode = "ERR_TENANT_REQUIRED", domain = "PURCHASE" });
+            }
+
+            var billNumber = await _sequenceGenerator.NextCodeAsync(documentTenantId, SequenceEntityType.PurchaseBill);
             var purchaseBill = new PurchaseBill
             {
                 Id = Guid.NewGuid(),
-                TenantId = tenantId,
+                TenantId = documentTenantId,
                 BranchId = resolvedBranchId,
                 BillNumber = billNumber,
                 SupplierId = supplier.Id,
@@ -633,15 +642,12 @@ public class PurchaseBillsController : ControllerBase
                 CreatedAt = DateTime.UtcNow
             };
 
-            var effectiveGrnTenantId = branchAccess.TenantId != Guid.Empty ? branchAccess.TenantId : (tenantId ?? Guid.Empty);
-            var receiptNumber = effectiveGrnTenantId != Guid.Empty
-                ? await _sequenceGenerator.NextCodeAsync(effectiveGrnTenantId, SequenceEntityType.GoodsReceipt)
-                : $"GRN-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            var receiptNumber = await _sequenceGenerator.NextCodeAsync(documentTenantId, SequenceEntityType.GoodsReceipt);
 
             var goodsReceipt = new GoodsReceiptOrder
             {
                 Id = Guid.NewGuid(),
-                TenantId = effectiveGrnTenantId != Guid.Empty ? effectiveGrnTenantId : tenantId,
+                TenantId = documentTenantId,
                 BranchId = resolvedBranchId,
                 WarehouseId = warehouse.Id,
                 PurchaseBillId = purchaseBill.Id,
@@ -965,7 +971,7 @@ public class PurchaseBillsController : ControllerBase
                 _context.GoodsReceiptOrderItems.Add(new GoodsReceiptOrderItem
                 {
                     Id = Guid.NewGuid(),
-                    TenantId = effectiveGrnTenantId != Guid.Empty ? effectiveGrnTenantId : tenantId,
+                    TenantId = documentTenantId,
                     GoodsReceiptOrderId = goodsReceipt.Id,
                     PurchaseBillItemId = billItem.Id,
                     ProductId = targetProduct.Id,
