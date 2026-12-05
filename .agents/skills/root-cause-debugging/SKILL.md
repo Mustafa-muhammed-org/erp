@@ -38,7 +38,7 @@ Questions that usually find the cause here:
 - Is the tenant resolved from the token, or from a header that may be stale?
 - Does the table exist with the columns EF expects on this database? (schema drift: three SQL init files disagree with the EF model)
 - Is the value written by two different code paths (e.g. `stock_movements` and `inventory_transactions`)?
-- Is a startup script changing data at every boot? (`Program.cs` runs SQL scripts on startup, including `17_remove_seeded_expense_categories.sql`)
+- Was a schema script applied to this database? (`SELECT * FROM schema_scripts_applied ORDER BY applied_at_utc`)
 
 ## Phase 3 — Prove the cause
 

@@ -8,7 +8,7 @@ description: Use for any change in backend/ (ASP.NET Core 8 + EF Core + PostgreS
 ## Ground truth — how it works today
 
 - Single project: `backend/ERP.Warehouse.Api.csproj`, namespace `ERP.Warehouse.Api`.
-- `Program.cs` (~760 lines) wires DI, JWT, CORS, Swagger, static files **and** runs SQL scripts plus inline DDL against the database at every startup (see `database-schema`).
+- `Program.cs` (~760 lines) wires DI, JWT, CORS, Swagger, static files and calls `Data/SchemaScriptRunner.cs`, which applies the numbered SQL scripts once per database before the API starts (see `database-schema`).
 - `Controllers/` — 36 controllers. Routes are mixed: `api/[controller]`, `api/v1/...`. 21 controllers inject `AppDbContext` directly and contain business logic.
 - `Services/` — service classes with interfaces (`IInventoryService`, `IDiscountEngineService`, …) registered as scoped in `Program.cs`. `DiscountEngineService` holds the POS/sales flow.
 - `Models/` — EF entities (`Entities.cs`) and DTOs. MediatR is **not installed**. `Application/Sales/Commands/CreateInstallmentContractCommand.cs` and `PayInstallmentCommand.cs` are used: `InstallmentsController` instantiates their handlers by hand. `LoginCommand`, `CreateSalesInvoiceCommand`, `DispatchStockCommand` and `Domain/Entities/*` are dead code. Do not add new "command handlers", and do not introduce MediatR.
@@ -83,6 +83,5 @@ description: Use for any change in backend/ (ASP.NET Core 8 + EF Core + PostgreS
 | Sales | discount without cap, negative qty, stock check without lock, random invoice numbers | B1–B3 |
 | Returns / installments / shifts | no financial effect; balance never reduced; shift close adds cash twice | B4–B6 |
 | Purchases | cost = last purchase price, FIFO layers written never consumed; cancel ignores payments | 2.5 |
-| Startup | `17_remove_seeded_expense_categories.sql` deletes data at every boot | 2.5 |
 
 Do not fix these as drive-bys. If your task touches one, follow the matching domain skill and report it.

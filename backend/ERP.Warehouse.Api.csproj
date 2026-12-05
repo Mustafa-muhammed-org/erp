@@ -24,4 +24,15 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.0" />
   </ItemGroup>
 
+  <!-- The schema scripts are part of the build: Data/SchemaScriptRunner.cs applies them from these resources. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../database/scripts/*.sql" LogicalName="schema/scripts/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../database/render_full_init.sql" LogicalName="schema/render_full_init.sql" />
+  </ItemGroup>
+
+  <Target Name="EnsureSchemaScriptsPresent" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)/../database/render_full_init.sql') Or !Exists('$(MSBuildProjectDirectory)/../database/scripts')"
+           Text="database/render_full_init.sql and database/scripts must sit next to backend/: the API embeds them and applies them at startup." />
+  </Target>
+
 </Project>

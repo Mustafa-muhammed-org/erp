@@ -43,7 +43,7 @@ cd backend && PORT=5000 ASPNETCORE_ENVIRONMENT=Development dotnet run --project 
 npm --prefix web-dashboard run dev   # http://localhost:5174, proxies /api → :5000
 ```
 
-Startup applies SQL scripts and DDL from `Program.cs`. Read the startup log: a warning like "script failed" means the schema may be incomplete — that is a real failure, not noise.
+Startup applies the schema scripts through `Data/SchemaScriptRunner.cs`. The log lists each script applied and ends with `Schema scripts: N applied now`. A script failure stops the API with a `crit` log naming the script.
 
 ## 3. End-to-end reproduction
 
