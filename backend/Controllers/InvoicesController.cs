@@ -28,6 +28,7 @@ public class InvoicesController : ControllerBase
     private readonly ILogger<InvoicesController> _logger;
     private readonly IBranchContextService _branchContext;
     private readonly IInventoryBatchService _batchService;
+    private readonly IInventoryCostService _costService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
@@ -38,6 +39,7 @@ public class InvoicesController : ControllerBase
         ILogger<InvoicesController> logger,
         IBranchContextService branchContext,
         IInventoryBatchService batchService,
+        IInventoryCostService costService,
         IRealtimeEventPublisher? realtimePublisher = null,
         IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
@@ -47,6 +49,7 @@ public class InvoicesController : ControllerBase
         _logger = logger;
         _branchContext = branchContext;
         _batchService = batchService;
+        _costService = costService;
         _realtimePublisher = realtimePublisher;
         _profitabilityCache = profitabilityCache;
     }
@@ -616,9 +619,23 @@ public class InvoicesController : ControllerBase
                 }
             }
 
+            // Weighted-average costing: restocked units come back at the cost recorded on the
+            // invoice lines (quantity-weighted when one product is on several lines). Bundle
+            // components carry no cost of their own on the invoice, so they come back at the
+            // current average (UnitCost above), which leaves the average unchanged.
+            var originalCostByProduct = invoice.Items
+                .Where(it => !(it.Product != null && it.Product.IsBundle && it.Product.BundleComponents.Count > 0)
+                    && it.Quantity > 0 && it.UnitCostPrice > 0m)
+                .GroupBy(it => new { WarehouseId = it.SourceWarehouseId ?? fallbackWhId, it.ProductId })
+                .ToDictionary(
+                    g => (g.Key.WarehouseId, g.Key.ProductId),
+                    g => WeightedAverageCost.Round(g.Sum(it => it.Quantity * it.UnitCostPrice) / g.Sum(it => (decimal)it.Quantity)));
+
             var groupedAdjustments = physicalAdjustments
                 .GroupBy(x => new { x.WarehouseId, x.ProductId })
-                .Select(g => (g.Key.WarehouseId, g.Key.ProductId, Qty: g.Sum(i => i.Quantity), UnitCost: g.First().UnitCost))
+                .Select(g => (g.Key.WarehouseId, g.Key.ProductId, Qty: g.Sum(i => i.Quantity),
+                    UnitCost: originalCostByProduct.TryGetValue((g.Key.WarehouseId, g.Key.ProductId), out var originalCost) ? originalCost : g.First().UnitCost,
+                    AtOriginalCost: originalCostByProduct.ContainsKey((g.Key.WarehouseId, g.Key.ProductId))))
                 .OrderBy(x => x.WarehouseId)
                 .ThenBy(x => x.ProductId)
                 .ToList();
@@ -652,7 +669,7 @@ public class InvoicesController : ControllerBase
                     invoice.Id);
             }
 
-            foreach (var (whId, prodId, qty, unitCost) in groupedAdjustments)
+            foreach (var (whId, prodId, qty, unitCost, atOriginalCost) in groupedAdjustments)
             {
                 var stock = await _context.WarehouseStocks
                     .FromSqlInterpolated($@"SELECT * FROM warehouse_stock WHERE warehouse_id = {whId} AND product_id = {prodId} FOR UPDATE")
@@ -714,6 +731,24 @@ public class InvoicesController : ControllerBase
 
                     if (sellableRestored > 0)
                     {
+                        if (atOriginalCost)
+                        {
+                            if (effectiveCancelTenantId == Guid.Empty)
+                            {
+                                await tx.RollbackAsync();
+                                return BadRequest(new { errorCode = "ERR_TENANT_REQUIRED", domain = "SECURITY" });
+                            }
+                            try
+                            {
+                                await _costService.ApplyInboundAsync(effectiveCancelTenantId, prodId, sellableRestored, unitCost);
+                            }
+                            catch (InventoryCostException ex)
+                            {
+                                await tx.RollbackAsync();
+                                return StatusCode(ex.StatusCode, new { errorCode = ex.ErrorCode, domain = ex.Domain, metadata = ex.Metadata });
+                            }
+                        }
+
                         if (stock == null)
                         {
                             stock = new WarehouseStock

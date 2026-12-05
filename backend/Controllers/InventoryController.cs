@@ -329,7 +329,7 @@ public class InventoryController : ControllerBase
                                 ProductId = request.ProductId,
                                 BatchId = batch.Id,
                                 Quantity = (int)Math.Round(batchQty, MidpointRounding.AwayFromZero),
-                                UnitCost = batch.UnitCost
+                                UnitCost = product.CostPrice
                             });
                         }
                     }

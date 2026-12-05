@@ -603,7 +603,7 @@ export default function EditProductModal({
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between">
                           <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                            <span>{t('editProduct.costPrice')} *</span>
+                            <span>{t('editProduct.costPrice')}</span>
                             <span
                               title={t('editProduct.costPriceHiddenTooltip')}
                               className="inline-flex items-center text-muted-foreground cursor-help"
@@ -613,20 +613,23 @@ export default function EditProductModal({
                           </label>
                           <span className="text-[11px] font-mono text-muted-foreground">{effectiveCurrencySymbol}</span>
                         </div>
+                        {/* The cost is the weighted average kept by the server; it is not edited here. */}
                         <Input
                           type="number"
-                          step="any"
-                          min="0"
-                          value={costPrice || ''}
-                          onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
-                          required
+                          value={costPrice}
+                          readOnly
+                          aria-readonly="true"
+                          aria-describedby="edit-product-cost-system-managed"
                           dir="ltr"
-                          className={`h-9 font-mono text-xs font-semibold tabular-nums ${
+                          className={`h-9 font-mono text-xs font-semibold tabular-nums cursor-default ${
                             isCostPriceInvalid
                               ? 'border-destructive bg-red-500/5 text-destructive ring-1 ring-destructive'
-                              : 'bg-background border-border text-foreground'
+                              : 'bg-muted border-border text-muted-foreground'
                           }`}
                         />
+                        <p id="edit-product-cost-system-managed" className="text-[11px] leading-snug text-muted-foreground">
+                          {t('editProduct.costPriceSystemManaged')}
+                        </p>
                       </div>
                     )}
 

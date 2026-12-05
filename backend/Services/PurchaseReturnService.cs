@@ -18,14 +18,17 @@ public class PurchaseReturnService : IPurchaseReturnService
     private readonly AppDbContext _context;
     private readonly ILogger<PurchaseReturnService> _logger;
     private readonly IBranchContextService? _branchContext;
+    private readonly IInventoryCostService _costService;
 
     public PurchaseReturnService(
         AppDbContext context,
         ILogger<PurchaseReturnService> logger,
+        IInventoryCostService costService,
         IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
+        _costService = costService;
         _branchContext = branchContext;
     }
 
@@ -285,6 +288,26 @@ public class PurchaseReturnService : IPurchaseReturnService
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_NOT_IN_DRAFT", "PURCHASES");
             }
 
+            var costTenantId = pReturn.TenantId ?? _context.CurrentTenantId;
+            if (!costTenantId.HasValue || costTenantId.Value == Guid.Empty)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_TENANT_REQUIRED", "SECURITY");
+            }
+
+            // The goods go back at the landed cost they were received at (weighted-average costing);
+            // lines received before landed costs existed fall back to the bill's unit cost.
+            var returnedBillItemIds = pReturn.Items.Select(i => i.PurchaseBillItemId).Distinct().ToList();
+            var receivedCostByBillItemId = await _context.GoodsReceiptOrderItems
+                .AsNoTracking()
+                .Where(gi => gi.PurchaseBillItemId.HasValue && returnedBillItemIds.Contains(gi.PurchaseBillItemId.Value)
+                    && gi.GoodsReceiptOrder != null && gi.GoodsReceiptOrder.Status == GoodsReceiptStatuses.Received)
+                .Select(gi => new { BillItemId = gi.PurchaseBillItemId!.Value, gi.UnitCost })
+                .ToListAsync();
+            var receivedCostLookup = receivedCostByBillItemId
+                .GroupBy(x => x.BillItemId)
+                .ToDictionary(g => g.Key, g => g.First().UnitCost);
+
             // 1. Warehouse Stock Verification & Deduction
             foreach (var item in pReturn.Items)
             {
@@ -303,6 +326,19 @@ public class PurchaseReturnService : IPurchaseReturnService
                             ["requestedReturnQty"] = requiredQty,
                             ["availableStock"] = stock?.AvailableToPromise ?? 0
                         });
+                }
+
+                var returnedUnitCost = receivedCostLookup.TryGetValue(item.PurchaseBillItemId, out var receivedCost)
+                    ? receivedCost
+                    : item.UnitCost;
+                try
+                {
+                    await _costService.ApplyOutboundAtCostAsync(costTenantId.Value, item.ProductId, requiredQty, returnedUnitCost);
+                }
+                catch (InventoryCostException ex)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<PurchaseReturnDto>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata);
                 }
 
                 stock.Quantity -= requiredQty;

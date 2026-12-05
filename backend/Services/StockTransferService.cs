@@ -359,7 +359,7 @@ public sealed class StockTransferService : IStockTransferService
                                 ProductId = prod.Id,
                                 BatchId = alloc.BatchId,
                                 Quantity = allocQty,
-                                UnitCost = alloc.UnitCost
+                                UnitCost = prod.CostPrice
                             });
                             movementItems.Add(new StockMovementItem
                             {
@@ -368,7 +368,7 @@ public sealed class StockTransferService : IStockTransferService
                                 ProductId = prod.Id,
                                 BatchId = alloc.BatchId,
                                 Quantity = allocQty,
-                                UnitCost = alloc.UnitCost
+                                UnitCost = prod.CostPrice
                             });
                         }
                     }

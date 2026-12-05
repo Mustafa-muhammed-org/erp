@@ -198,6 +198,7 @@ public class InventoryBatchService : IInventoryBatchService
     private readonly ILogger<InventoryBatchService> _logger;
     private readonly IDatabase? _redisDb;
     private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
+    private readonly IInventoryCostService _costService;
 
     public InventoryBatchService(
         AppDbContext context,
@@ -205,6 +206,7 @@ public class InventoryBatchService : IInventoryBatchService
         IAuditLogService auditLogService,
         IRealtimeEventPublisher realtimePublisher,
         ILogger<InventoryBatchService> logger,
+        IInventoryCostService costService,
         IConnectionMultiplexer? redis = null,
         IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
@@ -213,6 +215,7 @@ public class InventoryBatchService : IInventoryBatchService
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
         _logger = logger;
+        _costService = costService;
         _redisDb = redis?.GetDatabase();
         _profitabilityCache = profitabilityCache;
     }
@@ -1630,7 +1633,14 @@ public class InventoryBatchService : IInventoryBatchService
 
             var now = DateTime.UtcNow;
             var reason = string.IsNullOrWhiteSpace(request.Reason) ? "EXPIRY_WRITE_OFF" : request.Reason.Trim();
-            var totalLossValue = Math.Round(disposeQty * batch.UnitCost, 4, MidpointRounding.AwayFromZero);
+            if (batch.Product == null)
+            {
+                await tx.RollbackAsync(ct);
+                throw new BatchOperationException(StatusCodes.Status404NotFound, "ERR_PRODUCT_NOT_FOUND", "INVENTORY");
+            }
+            // Weighted-average costing: written-off units leave at the product's current average.
+            var writeOffUnitCost = batch.Product.CostPrice;
+            var totalLossValue = Math.Round(disposeQty * writeOffUnitCost, 4, MidpointRounding.AwayFromZero);
 
             batch.RemainingQuantity = 0m;
             batch.Status = InventoryBatchStatuses.WrittenOff;
@@ -1662,7 +1672,7 @@ public class InventoryBatchService : IInventoryBatchService
                         ProductId = batch.ProductId,
                         BatchId = batch.Id,
                         Quantity = wholeDisposeQty,
-                        UnitCost = batch.UnitCost
+                        UnitCost = writeOffUnitCost
                     }
                 }
             };
@@ -1811,6 +1821,18 @@ public class InventoryBatchService : IInventoryBatchService
                         ["availableStock"] = (stock?.Quantity ?? 0) - (stock?.ReservedQuantity ?? 0),
                         ["requestedReturnQty"] = wholeReturnQty
                     });
+            }
+
+            // The lot goes back to the supplier at the cost it was received at, the same amount the
+            // supplier is credited below; this moves the product's weighted average.
+            try
+            {
+                await _costService.ApplyOutboundAtCostAsync(tenantId, batch.ProductId, wholeReturnQty, batch.UnitCost, ct);
+            }
+            catch (InventoryCostException ex)
+            {
+                await tx.RollbackAsync(ct);
+                throw new BatchOperationException(ex.StatusCode, ex.ErrorCode, ex.Domain, ex.Metadata);
             }
 
             stock.Quantity -= wholeReturnQty;

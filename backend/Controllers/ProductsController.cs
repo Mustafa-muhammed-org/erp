@@ -22,6 +22,7 @@ public class ProductsController : ControllerBase
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
     private readonly IInventoryBatchService _batchService;
+    private readonly IInventoryCostService _costService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public ProductsController(
@@ -32,6 +33,7 @@ public class ProductsController : ControllerBase
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
         IInventoryBatchService batchService,
+        IInventoryCostService costService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -41,6 +43,7 @@ public class ProductsController : ControllerBase
         _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
         _batchService = batchService;
+        _costService = costService;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -756,13 +759,31 @@ public class ProductsController : ControllerBase
         var canEditCost = HasCostPricePermission(User);
         var canEditPrices = HasPriceViewPermission(User);
 
+        // The cost is the system-maintained weighted average. It can be set by hand only while the
+        // tenant holds none of the product; otherwise the change needs a revaluation document.
+        var costChangeRequested = canEditCost && updatedProduct.CostPrice > 0
+            && WeightedAverageCost.Round(updatedProduct.CostPrice) != product.CostPrice;
+        await using var costTx = costChangeRequested ? await _context.Database.BeginTransactionAsync() : null;
+        if (costChangeRequested)
+        {
+            var costTenantId = product.TenantId ?? _context.CurrentTenantId;
+            if (!costTenantId.HasValue || costTenantId.Value == Guid.Empty)
+            {
+                return BadRequest(ApiResponse<object>.Fail("ERR_TENANT_REQUIRED", "SECURITY"));
+            }
+            try
+            {
+                await _costService.SetManualCostAsync(costTenantId.Value, product.Id, updatedProduct.CostPrice);
+            }
+            catch (InventoryCostException ex)
+            {
+                return StatusCode(ex.StatusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata));
+            }
+        }
+
         product.Name = updatedProduct.Name;
         product.Sku = updatedProduct.Sku;
         product.Barcode = updatedProduct.Barcode;
-        if (canEditCost && updatedProduct.CostPrice > 0)
-        {
-            product.CostPrice = updatedProduct.CostPrice;
-        }
         if (canEditPrices)
         {
             product.SellingPrice = updatedProduct.SellingPrice;
@@ -861,6 +882,10 @@ public class ProductsController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
+        if (costTx != null)
+        {
+            await costTx.CommitAsync();
+        }
         var updTenantId = product.TenantId ?? _context.CurrentTenantId;
         if (_realtimePublisher != null && updTenantId.HasValue && updTenantId.Value != Guid.Empty)
         {

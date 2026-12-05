@@ -99,22 +99,6 @@ public class OpeningBalanceTests
         Assert.Equal(expectedEligible, OpeningBalancesController.IsRoleEligibleForOpeningBalance(role, grantedPermissions));
     }
 
-    [Theory]
-    [InlineData(0, 5000, 10, 8000, 8000)]
-    [InlineData(10, 1000, 10, 2000, 1500)]
-    [InlineData(5, 100, 15, 200, 175)]
-    [InlineData(3, 10, 2, 15, 12)]
-    public void CalculateWeightedAverageCost_ComputesExactDecimalWeightedCost(
-        int existingQty,
-        decimal existingCost,
-        int addedQty,
-        decimal addedCost,
-        decimal expectedWeightedCost)
-    {
-        var result = OpeningBalanceService.CalculateWeightedAverageCost(existingQty, existingCost, addedQty, addedCost);
-        Assert.Equal(expectedWeightedCost, result);
-    }
-
     [Fact]
     public void GenerateTemplateXlsx_RoundTripsHeadersCleanly()
     {

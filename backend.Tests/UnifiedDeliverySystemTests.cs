@@ -145,7 +145,8 @@ public class UnifiedDeliverySystemTests
             null!,
             new TenantSequenceGenerator(db),
             null!,
-            null)
+            null!,
+            null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = driverPrincipal } }
         };

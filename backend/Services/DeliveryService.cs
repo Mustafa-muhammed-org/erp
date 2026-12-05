@@ -103,6 +103,7 @@ public sealed class DeliveryService : IDeliveryService
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IConnectionMultiplexer? _redis;
     private readonly ILogger<DeliveryService> _logger;
+    private readonly IInventoryCostService _costService;
 
     private static readonly IReadOnlyDictionary<string, HashSet<string>> AllowedTransitions =
         new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
@@ -133,6 +134,7 @@ public sealed class DeliveryService : IDeliveryService
         ITenantSequenceGenerator sequenceGenerator,
         IDeliveryProviderAdapterFactory adapterFactory,
         ILogger<DeliveryService> logger,
+        IInventoryCostService costService,
         IAuditLogService? auditLogService = null,
         IRealtimeEventPublisher? realtimePublisher = null,
         IConnectionMultiplexer? redis = null)
@@ -141,6 +143,7 @@ public sealed class DeliveryService : IDeliveryService
         _sequenceGenerator = sequenceGenerator;
         _adapterFactory = adapterFactory;
         _logger = logger;
+        _costService = costService;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
         _redis = redis;
@@ -917,6 +920,11 @@ public sealed class DeliveryService : IDeliveryService
 
             return DeliveryOperationResult<DeliveryShipmentDto>.Ok(MapToDto(reloaded ?? shipment));
         }
+        catch (InventoryCostException ex)
+        {
+            if (tx != null) await tx.RollbackAsync(ct);
+            return DeliveryOperationResult<DeliveryShipmentDto>.Fail(ex.ErrorCode, null, ex.StatusCode);
+        }
         catch (Exception ex)
         {
             if (tx != null) await tx.RollbackAsync(ct);
@@ -1626,6 +1634,28 @@ public sealed class DeliveryService : IDeliveryService
             .Select(g => (Product: g.First().Product, Quantity: g.Sum(x => x.Quantity)))
             .ToList();
 
+        // Weighted-average costing: returned units come back at the cost recorded on the invoice
+        // lines (quantity-weighted). Bundle components, and shipments without an invoice, have no
+        // recorded cost, so they come back at the current average, which leaves it unchanged.
+        var originalCostByProduct = new Dictionary<Guid, decimal>();
+        if (shipment.SalesInvoiceId.HasValue)
+        {
+            var invoiceCostLines = await _context.SalesInvoiceItems
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(ii => ii.InvoiceId == shipment.SalesInvoiceId.Value
+                    && ii.TenantId == tenantId
+                    && ii.Quantity > 0 && ii.UnitCostPrice > 0m
+                    && !(ii.Product != null && ii.Product.IsBundle && ii.Product.BundleComponents.Any()))
+                .Select(ii => new { ii.ProductId, ii.Quantity, ii.UnitCostPrice })
+                .ToListAsync(ct);
+            originalCostByProduct = invoiceCostLines
+                .GroupBy(l => l.ProductId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => WeightedAverageCost.Round(g.Sum(l => l.Quantity * l.UnitCostPrice) / g.Sum(l => (decimal)l.Quantity)));
+        }
+
         if (groupedPlan.Count > 0)
         {
             var stockMovement = new StockMovement
@@ -1649,12 +1679,19 @@ public sealed class DeliveryService : IDeliveryService
             {
                 var ws = _context.Database.IsRelational()
                     ? await _context.WarehouseStocks
-                        .FromSqlInterpolated($@"SELECT * FROM warehouse_stocks WHERE warehouse_id = {effectiveWhId} AND product_id = {physProduct.Id} FOR UPDATE")
+                        .FromSqlInterpolated($@"SELECT * FROM warehouse_stock WHERE tenant_id = {tenantId} AND warehouse_id = {effectiveWhId} AND product_id = {physProduct.Id} FOR UPDATE")
                         .IgnoreQueryFilters()
                         .FirstOrDefaultAsync(ct)
                     : await _context.WarehouseStocks
                         .IgnoreQueryFilters()
                         .FirstOrDefaultAsync(w => w.WarehouseId == effectiveWhId && w.ProductId == physProduct.Id, ct);
+
+                var restockUnitCost = physProduct.CostPrice;
+                if (originalCostByProduct.TryGetValue(physProduct.Id, out var originalCost))
+                {
+                    await _costService.ApplyInboundAsync(tenantId, physProduct.Id, qty, originalCost, ct);
+                    restockUnitCost = originalCost;
+                }
 
                 if (ws == null)
                 {
@@ -1683,7 +1720,7 @@ public sealed class DeliveryService : IDeliveryService
                     MovementId = stockMovement.Id,
                     ProductId = physProduct.Id,
                     Quantity = qty,
-                    UnitCost = physProduct.CostPrice
+                    UnitCost = restockUnitCost
                 });
 
                 _context.InventoryTransactions.Add(new InventoryTransaction

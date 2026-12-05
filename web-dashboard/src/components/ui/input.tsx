@@ -126,7 +126,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         name={dynamicName}
         step={step}
         inputMode={resolvedInputMode}
-        readOnly={!isWritable && preventAutofill}
+        readOnly={Boolean(readOnly) || (!isWritable && preventAutofill)}
         data-no-digit-normalize={skipDigitNormalize ? 'true' : undefined}
         onFocus={(e) => {
           unlockField();

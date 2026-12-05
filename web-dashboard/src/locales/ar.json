@@ -2532,6 +2532,7 @@
     "unitMeter": "متر",
     "costPrice": "سعر التكلفة",
     "costPriceHiddenTooltip": "محجوب عن موظفي المبيعات والكاشير",
+    "costPriceSystemManaged": "متوسط مرجّح لكلفة المخزون المستلم، يحدّثه النظام تلقائياً",
     "sellingPrice": "سعر البيع",
     "minSellingPrice": "أقل سعر مسموح",
     "netProfit": "صافي الربح:",
