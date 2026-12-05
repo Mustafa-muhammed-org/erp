@@ -295,7 +295,15 @@
       "ERR_PARTNER_NOT_FOUND": "لم يتم العثور على سجل الشريك المطلوب.",
       "ERR_INVALID_TRANSACTION_AMOUNT": "مبلغ الحركة المالية يجب أن يكون أكبر من صفر.",
       "ERR_INVALID_PARTNER_TRANSACTION_TYPE": "نوع حركة الشريك غير صالح.",
-      "ERR_INVALID_CAPITAL_AMOUNT": "مبلغ رأس المال لا يمكن أن يكون سالباً."
+      "ERR_INVALID_CAPITAL_AMOUNT": "مبلغ رأس المال لا يمكن أن يكون سالباً.",
+      "ERR_TREASURY_ACCOUNT_REQUIRED": "اختر الصندوق الذي تُسجَّل عليه الحركة.",
+      "ERR_TREASURY_ACCOUNT_NOT_FOUND": "الصندوق المختار غير موجود أو غير فعّال.",
+      "ERR_INSUFFICIENT_TREASURY_BALANCE": "رصيد الصندوق المختار لا يكفي لهذا المبلغ.",
+      "ERR_BRANCH_ACCESS_DENIED": "ليس لديك صلاحية على فرع هذا الصندوق.",
+      "ERR_PARTNER_TRANSACTION_FAILED": "تعذّر تسجيل حركة الشريك. لم يتغير أي رصيد.",
+      "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "تعذّر تحميل الصناديق من الخادم.",
+      "ERR_UNAUTHORIZED": "يجب تسجيل الدخول لتسجيل حركات الشركاء.",
+      "ERR_NETWORK": "تعذّر الاتصال بالخادم. لم يُسجَّل شيء."
     },
     "RECURRING": {
       "ERR_RECURRING_TITLE_REQUIRED": "عنوان المصروف الثابت مطلوب.",

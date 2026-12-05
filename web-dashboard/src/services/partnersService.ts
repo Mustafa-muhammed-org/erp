@@ -7,8 +7,6 @@ import {
   getStoredQuickExpenses,
   getStoredAuthSession,
   resolveProductUnitCost,
-  recordTreasuryInflow,
-  recordTreasuryOutflow,
   safeGet,
   safeSet
 } from './storageService';
@@ -82,6 +80,8 @@ export interface RecordPartnerTransactionPayload {
   notes?: string | null;
   shiftId?: string | null;
   deductFromTreasury: boolean;
+  /** The cash box the money leaves or enters; required when deductFromTreasury is true. */
+  cashBoxId?: string | null;
 }
 
 interface LocalPartnerRecord {
@@ -480,68 +480,41 @@ export async function recordPartnerTransaction(
   if (payload.amount <= 0) {
     throw createApiError('ERR_INVALID_TRANSACTION_AMOUNT');
   }
-
-  const token = getAuthToken();
-  if (token && isUuid(partnerId)) {
-    try {
-      const res = await fetch(`/api/partners/${encodeURIComponent(partnerId)}/transactions`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          ...payload,
-          shiftId: isUuid(payload.shiftId) ? payload.shiftId : null
-        })
-      });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && json.data) {
-        return json.data;
-      }
-      if (res.status >= 400 && res.status < 500 && json?.errorCode) {
-        throw createApiError(json.errorCode, json.metadata);
-      }
-    } catch (err: any) {
-      if (err?.message?.startsWith('ERR_')) throw err;
-    }
+  if (payload.deductFromTreasury && !isUuid(payload.cashBoxId)) {
+    throw createApiError('ERR_TREASURY_ACCOUNT_REQUIRED');
   }
 
-  const partners = safeGet<LocalPartnerRecord[]>(KEYS.PARTNERS, []);
-  const partnerIdx = partners.findIndex(p => p.id === partnerId);
-  if (partnerIdx < 0) {
+  // Partner money moves are recorded by the server only: there is no local copy to fall back to.
+  if (!getAuthToken()) {
+    throw createApiError('ERR_UNAUTHORIZED');
+  }
+  if (!isUuid(partnerId)) {
     throw createApiError('ERR_PARTNER_NOT_FOUND');
   }
 
-  if (payload.transactionType === 'CapitalInjection') {
-    const nextPartners = [...partners];
-    nextPartners[partnerIdx] = {
-      ...nextPartners[partnerIdx],
-      capitalAmount: round4(nextPartners[partnerIdx].capitalAmount + payload.amount)
-    };
-    safeSet(KEYS.PARTNERS, nextPartners);
-    if (payload.deductFromTreasury) {
-      recordTreasuryInflow('CASH', payload.amount, 'ACC-01');
-    }
-  } else {
-    // Partner Withdrawal / ProfitPayout NEVER writes to Expenses; it reduces treasury cash if enabled.
-    if (payload.deductFromTreasury) {
-      recordTreasuryOutflow('CASH', payload.amount, 'ACC-01');
-    }
+  let res: Response;
+  try {
+    res = await fetch(`/api/partners/${encodeURIComponent(partnerId)}/transactions`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        transactionType: payload.transactionType,
+        amount: payload.amount,
+        notes: payload.notes ?? null,
+        shiftId: isUuid(payload.shiftId) ? payload.shiftId : null,
+        deductFromTreasury: payload.deductFromTreasury,
+        cashBoxId: payload.deductFromTreasury ? payload.cashBoxId : null
+      })
+    });
+  } catch {
+    throw createApiError('ERR_NETWORK');
   }
 
-  const authUser = getStoredAuthSession();
-  const tx: PartnerTransactionItem = {
-    id: `PTX-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-    partnerId,
-    transactionType: payload.transactionType,
-    amount: round4(payload.amount),
-    notes: payload.notes?.trim() || null,
-    shiftId: payload.shiftId || null,
-    createdBy: authUser?.fullName || authUser?.username || authUser?.role || null,
-    createdAt: new Date().toISOString()
-  };
-
-  const existingTxs = safeGet<PartnerTransactionItem[]>(KEYS.PARTNER_TRANSACTIONS, []);
-  safeSet(KEYS.PARTNER_TRANSACTIONS, [tx, ...existingTxs]);
-  return tx;
+  const json = await res.json().catch(() => null);
+  if (res.ok && json?.success && json.data) {
+    return json.data;
+  }
+  throw createApiError(json?.errorCode || 'ERR_PARTNER_TRANSACTION_FAILED', json?.metadata);
 }
 
 export async function fetchPartnerStatement(

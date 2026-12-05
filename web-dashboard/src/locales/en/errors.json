@@ -295,7 +295,15 @@
       "ERR_PARTNER_NOT_FOUND": "Requested partner record was not found.",
       "ERR_INVALID_TRANSACTION_AMOUNT": "Transaction amount must be greater than zero.",
       "ERR_INVALID_PARTNER_TRANSACTION_TYPE": "Invalid partner transaction type.",
-      "ERR_INVALID_CAPITAL_AMOUNT": "Invested capital amount cannot be negative."
+      "ERR_INVALID_CAPITAL_AMOUNT": "Invested capital amount cannot be negative.",
+      "ERR_TREASURY_ACCOUNT_REQUIRED": "Choose the cash box this movement is posted to.",
+      "ERR_TREASURY_ACCOUNT_NOT_FOUND": "The chosen cash box does not exist or is inactive.",
+      "ERR_INSUFFICIENT_TREASURY_BALANCE": "The chosen cash box does not have enough balance for this amount.",
+      "ERR_BRANCH_ACCESS_DENIED": "You do not have access to this cash box's branch.",
+      "ERR_PARTNER_TRANSACTION_FAILED": "The partner movement could not be recorded. No balance changed.",
+      "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "Cash boxes could not be loaded from the server.",
+      "ERR_UNAUTHORIZED": "Sign in to record partner movements.",
+      "ERR_NETWORK": "Could not reach the server. Nothing was recorded."
     },
     "RECURRING": {
       "ERR_RECURRING_TITLE_REQUIRED": "Recurring expense title is required.",

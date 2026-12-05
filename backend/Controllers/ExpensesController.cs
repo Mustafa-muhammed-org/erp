@@ -276,6 +276,7 @@ public class ExpensesController : ControllerBase
     [HttpPost("/api/expenses/{id:guid}/void")]
     [HttpPost("vouchers/{id:guid}/void")]
     [HttpPost("vouchers/{id:guid}/reverse")]
+    [HasPermission(Permissions.Treasury.ExpensesApprove)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> VoidVoucher(
         Guid id,
         [FromBody] VoidExpenseVoucherRequest? request,

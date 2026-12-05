@@ -236,6 +236,62 @@ function mapLocalAccounts(includeInactive = false): TreasuryAccountRecord[] {
     .filter(acc => includeInactive || acc.isActive);
 }
 
+/** One row of GET /api/treasury/accounts, as the server sends it. */
+interface ServerAccountRow {
+  id: string;
+  code?: string | null;
+  name?: string | null;
+  accountType?: string | null;
+  accountSubtype?: string | null;
+  currency?: string | null;
+  currentBalance?: number | string | null;
+  walletOrAccountNumber?: string | null;
+  isDefaultPos?: boolean | null;
+  notes?: string | null;
+  isActive?: boolean | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+function mapServerAccountRow(row: ServerAccountRow): TreasuryAccountRecord {
+  return {
+    id: String(row.id),
+    code: String(row.code || ''),
+    name: String(row.name || ''),
+    accountType: normalizeAccountType(row.accountType, row.code, row.name),
+    accountSubtype: normalizeAccountSubtype(row.accountSubtype, row.accountType, row.code, row.name),
+    currency: String(row.currency || 'IQD'),
+    currentBalance: Number(row.currentBalance),
+    walletOrAccountNumber: row.walletOrAccountNumber ?? null,
+    isDefaultPos: Boolean(row.isDefaultPos),
+    notes: row.notes ?? null,
+    isActive: row.isActive !== false,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  };
+}
+
+/**
+ * Active treasury accounts from the server only. Throws an Error whose message is an error code
+ * on any failure, so callers show the error instead of local placeholder accounts.
+ */
+export async function fetchServerTreasuryAccounts(): Promise<TreasuryAccountRecord[]> {
+  if (!getAuthToken()) {
+    throw new Error('ERR_UNAUTHORIZED');
+  }
+  let res: Response;
+  try {
+    res = await fetch('/api/treasury/accounts?includeInactive=false', { headers: authHeaders() });
+  } catch {
+    throw new Error('ERR_NETWORK');
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !Array.isArray(body)) {
+    throw new Error(body?.errorCode || 'ERR_TREASURY_ACCOUNTS_LOAD_FAILED');
+  }
+  return body.map(mapServerAccountRow);
+}
+
 export async function fetchTreasuryAccountsList(includeInactive = false): Promise<TreasuryAccountRecord[]> {
   const token = getAuthToken();
   if (token) {
@@ -246,21 +302,7 @@ export async function fetchTreasuryAccountsList(includeInactive = false): Promis
       if (res.ok) {
         const rows = await res.json().catch(() => null);
         if (Array.isArray(rows)) {
-          return rows.map((row: any) => ({
-            id: String(row.id),
-            code: String(row.code || ''),
-            name: String(row.name || ''),
-            accountType: normalizeAccountType(row.accountType, row.code, row.name),
-            accountSubtype: normalizeAccountSubtype(row.accountSubtype, row.accountType, row.code, row.name),
-            currency: String(row.currency || 'IQD'),
-            currentBalance: Number(row.currentBalance) || 0,
-            walletOrAccountNumber: row.walletOrAccountNumber ?? null,
-            isDefaultPos: Boolean(row.isDefaultPos),
-            notes: row.notes ?? null,
-            isActive: row.isActive !== false,
-            createdAt: row.createdAt,
-            updatedAt: row.updatedAt
-          }));
+          return rows.map(mapServerAccountRow);
         }
       }
     } catch {
