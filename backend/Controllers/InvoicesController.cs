@@ -1164,17 +1164,20 @@ public class InvoicesController : ControllerBase
                 else if (string.Equals(invoice.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase))
                 {
                     var targetCashBoxId = request?.RefundCashBoxId ?? invoice.TreasuryAccountId;
+                    // The box must belong to the invoice's tenant. The raw SQL carries the condition itself:
+                    // the global tenant filter is skipped for platform super admins.
+                    var invoiceTenantId = invoice.TenantId;
                     CashBox? cashBox = null;
                     if (targetCashBoxId.HasValue && targetCashBoxId.Value != Guid.Empty)
                     {
                         cashBox = await _context.CashBoxes
-                            .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {targetCashBoxId.Value} AND is_active = true FOR UPDATE")
+                            .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {targetCashBoxId.Value} AND tenant_id = {invoiceTenantId} AND is_active = true FOR UPDATE")
                             .FirstOrDefaultAsync();
                     }
                     else
                     {
                         var defaultBoxId = await _context.CashBoxes
-                            .Where(cb => cb.IsActive)
+                            .Where(cb => cb.IsActive && cb.TenantId == invoiceTenantId)
                             .OrderByDescending(cb => cb.IsDefaultPos)
                             .ThenBy(cb => cb.Code)
                             .Select(cb => (Guid?)cb.Id)
@@ -1182,7 +1185,7 @@ public class InvoicesController : ControllerBase
                         if (defaultBoxId.HasValue)
                         {
                             cashBox = await _context.CashBoxes
-                                .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} FOR UPDATE")
+                                .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} AND tenant_id = {invoiceTenantId} FOR UPDATE")
                                 .FirstOrDefaultAsync();
                         }
                     }
@@ -1285,9 +1288,9 @@ public class InvoicesController : ControllerBase
 
             invoice.Status = "CANCELLED";
             invoice.FulfillmentStatus = "CANCELLED";
-            invoice.PaymentStatus = string.Equals(invoice.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase) && !isCreditOrInstallment
-                ? "REFUNDED"
-                : "CANCELLED";
+            // VOID is the only cancelled value sales_invoices_payment_status_check allows. Whether money
+            // went back is recorded by the REFUND treasury row or the CREDIT_NOTE customer ledger row above.
+            invoice.PaymentStatus = "VOID";
             invoice.CancelledAt = now;
             invoice.CancelledBy = CurrentActorName;
             invoice.CancelReason = reason;
