@@ -755,8 +755,11 @@ public class DiscountEngineService : IDiscountEngineService
 
                 string? primaryShelfLocation = null;
 
+                // Weighted-average costing: the cost of goods sold is the product's current average
+                // (a bundle costs the sum of its components' averages). Expiry batches decide which
+                // units leave (FEFO) but not what they cost.
                 decimal resolvedLineUnitCost = (product.IsBundle && product.BundleComponents.Count > 0)
-                    ? product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity)
+                    ? WeightedAverageCost.Round(product.BundleComponents.Sum(bc => (bc.ComponentProduct?.CostPrice ?? 0m) * bc.Quantity))
                     : product.CostPrice;
 
                 BatchAllocationPlanResult? lineBatchPlan = null;
@@ -765,7 +768,6 @@ public class DiscountEngineService : IDiscountEngineService
 
                 if (product.IsBundle && product.BundleComponents.Count > 0)
                 {
-                    decimal bundleFifoCost = 0m;
                     foreach (var comp in product.BundleComponents)
                     {
                         var requiredCompQty = (int)Math.Ceiling(comp.Quantity * itemReq.Quantity);
@@ -794,18 +796,10 @@ public class DiscountEngineService : IDiscountEngineService
                         if (deferStockForDispatchQueue)
                         {
                             compStock.ReservedQuantity += requiredCompQty;
-                            bundleFifoCost += (compBatchPlan != null ? compBatchPlan.WeightedUnitCost : (comp.ComponentProduct?.CostPrice ?? 0m)) * comp.Quantity;
                         }
                         else
                         {
-                            var compUnitCost = compBatchPlan != null
-                                ? compBatchPlan.WeightedUnitCost
-                                : await ConsumeFifoCostAsync(
-                                    fulfillmentWarehouseId,
-                                    comp.ComponentProductId,
-                                    requiredCompQty,
-                                    comp.ComponentProduct?.CostPrice ?? 0m);
-                            bundleFifoCost += compUnitCost * comp.Quantity;
+                            var compUnitCost = comp.ComponentProduct?.CostPrice ?? 0m;
                             compStock.Quantity -= requiredCompQty;
 
                             if (compBatchPlan != null && compBatchPlan.Allocations.Count > 0)
@@ -817,7 +811,7 @@ public class DiscountEngineService : IDiscountEngineService
                                         ProductId = comp.ComponentProductId,
                                         BatchId = alloc.BatchId,
                                         Quantity = (int)Math.Round(alloc.Quantity, MidpointRounding.AwayFromZero),
-                                        UnitCost = alloc.UnitCost
+                                        UnitCost = compUnitCost
                                     });
                                 }
                             }
@@ -853,7 +847,6 @@ public class DiscountEngineService : IDiscountEngineService
                             });
                         }
                     }
-                    resolvedLineUnitCost = Math.Round(bundleFifoCost, 4, MidpointRounding.AwayFromZero);
                 }
                 else
                 {
@@ -878,7 +871,6 @@ public class DiscountEngineService : IDiscountEngineService
                             itemReq.AllowExpiredSaleOverride,
                             callerHasExpiredOverridePermission,
                             actorForBatch);
-                        resolvedLineUnitCost = lineBatchPlan.WeightedUnitCost;
                     }
 
                     if (deferStockForDispatchQueue)
@@ -888,15 +880,7 @@ public class DiscountEngineService : IDiscountEngineService
                     }
                     else
                     {
-                        // Immediate storefront sale: consume FEFO/FIFO cost batches & deduct stock
-                        if (lineBatchPlan == null)
-                        {
-                            resolvedLineUnitCost = await ConsumeFifoCostAsync(
-                                fulfillmentWarehouseId,
-                                product.Id,
-                                itemReq.Quantity,
-                                product.CostPrice);
-                        }
+                        // Immediate storefront sale: deduct stock at the current average cost
                         stock.Quantity -= itemReq.Quantity;
 
                         if (lineBatchPlan != null && lineBatchPlan.Allocations.Count > 0)
@@ -908,7 +892,7 @@ public class DiscountEngineService : IDiscountEngineService
                                     ProductId = product.Id,
                                     BatchId = alloc.BatchId,
                                     Quantity = (int)Math.Round(alloc.Quantity, MidpointRounding.AwayFromZero),
-                                    UnitCost = alloc.UnitCost
+                                    UnitCost = resolvedLineUnitCost
                                 });
                             }
                         }
@@ -2109,7 +2093,7 @@ public class DiscountEngineService : IDiscountEngineService
                             ProductId = productId,
                             BatchId = alloc.BatchId,
                             Quantity = (int)Math.Round(alloc.Quantity, MidpointRounding.AwayFromZero),
-                            UnitCost = alloc.UnitCost
+                            UnitCost = product?.CostPrice ?? 0m
                         });
                     }
                 }
@@ -2327,43 +2311,6 @@ public class DiscountEngineService : IDiscountEngineService
         _context.Customers.Add(walkIn);
 
         return walkIn;
-    }
-
-    private async Task<decimal> ConsumeFifoCostAsync(Guid warehouseId, Guid productId, int quantity, decimal fallbackUnitCost)
-    {
-        if (quantity <= 0) return fallbackUnitCost;
-
-        var batches = await _context.FifoCostBatches
-            .FromSqlInterpolated($@"SELECT * FROM fifo_cost_batches
-                WHERE warehouse_id = {warehouseId} AND product_id = {productId} AND is_exhausted = false AND remaining_quantity > 0
-                ORDER BY batch_date ASC, created_at ASC
-                FOR UPDATE")
-            .ToListAsync();
-
-        if (batches.Count == 0) return fallbackUnitCost;
-
-        int remainingToConsume = quantity;
-        decimal totalCost = 0m;
-        foreach (var batch in batches)
-        {
-            if (remainingToConsume <= 0) break;
-            int take = Math.Min(remainingToConsume, batch.RemainingQuantity);
-            totalCost += take * batch.UnitCost;
-            batch.RemainingQuantity -= take;
-            if (batch.RemainingQuantity <= 0)
-            {
-                batch.RemainingQuantity = 0;
-                batch.IsExhausted = true;
-            }
-            remainingToConsume -= take;
-        }
-
-        if (remainingToConsume > 0)
-        {
-            totalCost += remainingToConsume * fallbackUnitCost;
-        }
-
-        return Math.Round(totalCost / quantity, 4, MidpointRounding.AwayFromZero);
     }
 
     private async Task<CashBox> ResolveSaleTreasuryAccountAsync(SalesInvoice salesInvoice, Guid? tenantId, string canonicalMethod)

@@ -2532,6 +2532,7 @@
     "unitMeter": "Meter",
     "costPrice": "Cost Price",
     "costPriceHiddenTooltip": "Hidden from cashiers and sales staff",
+    "costPriceSystemManaged": "Weighted average of received stock, kept by the system",
     "sellingPrice": "Selling Price",
     "minSellingPrice": "Min Selling Price",
     "netProfit": "Net Profit:",

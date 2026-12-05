@@ -199,6 +199,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
     private readonly IRealtimeEventPublisher? _realtimePublisher;
     private readonly IInventoryBatchService _batchService;
     private readonly ILogger<OpeningBalanceService> _logger;
+    private readonly IInventoryCostService _costService;
 
     public OpeningBalanceService(
         AppDbContext context,
@@ -207,6 +208,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         IAuditLogService auditLogService,
         IInventoryBatchService batchService,
         ILogger<OpeningBalanceService> logger,
+        IInventoryCostService costService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -215,30 +217,8 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         _auditLogService = auditLogService;
         _batchService = batchService;
         _logger = logger;
+        _costService = costService;
         _realtimePublisher = realtimePublisher;
-    }
-
-    public static decimal CalculateWeightedAverageCost(
-        int existingQty,
-        decimal existingUnitCost,
-        int addedQty,
-        decimal addedUnitCost)
-    {
-        var roundedAdded = Math.Round(Math.Max(0m, addedUnitCost), 4, MidpointRounding.AwayFromZero);
-        if (addedQty <= 0)
-        {
-            return Math.Round(Math.Max(0m, existingUnitCost), 4, MidpointRounding.AwayFromZero);
-        }
-
-        if (existingQty <= 0)
-        {
-            return roundedAdded;
-        }
-
-        var safeExistingCost = Math.Max(0m, existingUnitCost);
-        var totalCost = (existingQty * safeExistingCost) + (addedQty * roundedAdded);
-        var totalQty = existingQty + addedQty;
-        return Math.Round(totalCost / totalQty, 4, MidpointRounding.AwayFromZero);
     }
 
     public byte[] GenerateTemplateXlsx() =>
@@ -462,7 +442,7 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
         var existingProducts = await _context.Products
             .AsNoTracking()
             .Where(p => p.TenantId == tenantId)
-            .Include(p => p.WarehouseStocks.Where(ws => ws.WarehouseId == warehouseId))
+            .Include(p => p.WarehouseStocks)
             .ToListAsync(ct);
 
         var productsBySku = new Dictionary<string, Product>(StringComparer.OrdinalIgnoreCase);
@@ -587,9 +567,14 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 }
             }
 
-            var existingQty = matchedProduct?.WarehouseStocks.FirstOrDefault()?.Quantity ?? 0;
+            var existingQty = matchedProduct?.WarehouseStocks.Where(ws => ws.WarehouseId == warehouseId).Sum(ws => ws.Quantity) ?? 0;
             var prevCost = matchedProduct?.CostPrice ?? 0m;
-            var resultingWeighted = CalculateWeightedAverageCost(existingQty, prevCost, qty, unitCost);
+            // Preview of the weighted average, which is kept across all the tenant's warehouses
+            // (stock in transit between warehouses is counted when the batch is posted).
+            var tenantOnHand = matchedProduct?.WarehouseStocks.Sum(ws => (decimal)ws.Quantity) ?? 0m;
+            var resultingWeighted = qty > 0 && unitCost >= 0m
+                ? WeightedAverageCost.AfterReceipt(tenantOnHand, prevCost, qty, unitCost)
+                : WeightedAverageCost.Round(prevCost);
             var roundedCost = Math.Round(unitCost, 4, MidpointRounding.AwayFromZero);
             var roundedSale = Math.Round(sellingPrice, 4, MidpointRounding.AwayFromZero);
             var lineTotal = qty > 0
@@ -993,6 +978,10 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 .Where(ws => ws.TenantId == tenantId && ws.WarehouseId == warehouseId && existingProductIds.Contains(ws.ProductId))
                 .ToDictionaryAsync(ws => ws.ProductId, ct);
 
+            // The warehouse was loaded without tracking; attach it as existing so the batch's
+            // navigation does not make EF insert the warehouse row again.
+            _context.Warehouses.Attach(warehouse);
+
             var batch = new OpeningBalanceBatch
             {
                 Id = Guid.NewGuid(),
@@ -1039,11 +1028,21 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
 
                 stockRows.TryGetValue(product.Id, out var existingStock);
                 int previousQty = existingStock?.Quantity ?? 0;
-                decimal previousUnitCost = entry.IsNewProduct ? 0m : product.CostPrice;
                 decimal unitCost = Math.Round(lineReq.CostPrice, 4, MidpointRounding.AwayFromZero);
-                decimal resultingWeightedCost = entry.IsNewProduct
-                    ? unitCost
-                    : CalculateWeightedAverageCost(previousQty, previousUnitCost, lineReq.Quantity, unitCost);
+
+                // Weighted-average costing across all the tenant's warehouses, under the product
+                // row lock; applied before this line's quantity is added to stock.
+                InventoryCostChange costChange;
+                try
+                {
+                    costChange = await _costService.ApplyInboundAsync(tenantId, product.Id, lineReq.Quantity, unitCost, ct);
+                }
+                catch (InventoryCostException ex)
+                {
+                    throw new OpeningBalanceDomainException(ex.ErrorCode, ex.StatusCode, ex.Metadata);
+                }
+                decimal previousUnitCost = entry.IsNewProduct ? 0m : costChange.PreviousAverage;
+                decimal resultingWeightedCost = costChange.NewAverage;
 
                 decimal sellingPrice = lineReq.SellingPrice > 0m
                     ? Math.Round(lineReq.SellingPrice, 4, MidpointRounding.AwayFromZero)
@@ -1051,7 +1050,6 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
 
                 if (!entry.IsNewProduct)
                 {
-                    product.CostPrice = resultingWeightedCost;
                     if (lineReq.SellingPrice > 0m)
                     {
                         product.SellingPrice = sellingPrice;
@@ -1191,22 +1189,6 @@ public sealed class OpeningBalanceService : IOpeningBalanceService
                 }
 
                 batch.Items.Add(batchItem);
-
-                _context.FifoCostBatches.Add(new FifoCostBatch
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = tenantId,
-                    ProductId = product.Id,
-                    WarehouseId = warehouse.Id,
-                    PurchaseBillId = null,
-                    BatchReference = referenceNumber,
-                    BatchDate = effectiveUtc,
-                    InitialQuantity = lineReq.Quantity,
-                    RemainingQuantity = lineReq.Quantity,
-                    UnitCost = unitCost,
-                    IsExhausted = false,
-                    CreatedAt = nowUtc
-                });
 
                 _context.InventoryTransactions.Add(new InventoryTransaction
                 {

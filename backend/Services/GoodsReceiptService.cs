@@ -106,6 +106,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
     private readonly IAuditLogService _auditLogService;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IInventoryBatchService _batchService;
+    private readonly IInventoryCostService _costService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public GoodsReceiptService(
@@ -115,6 +116,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         IAuditLogService auditLogService,
         IHttpContextAccessor httpContextAccessor,
         IInventoryBatchService batchService,
+        IInventoryCostService costService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -123,6 +125,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         _auditLogService = auditLogService;
         _httpContextAccessor = httpContextAccessor;
         _batchService = batchService;
+        _costService = costService;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -624,6 +627,18 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
                             FOR UPDATE")
                         .FirstOrDefaultAsync(ct);
 
+                    // Weighted-average cost: the received units come in at the line's landed cost.
+                    // Applied before the quantity is added, under the product row lock.
+                    try
+                    {
+                        await _costService.ApplyInboundAsync(tenantId, orderItem.ProductId, wholeReceivedQty, orderItem.UnitCost, ct);
+                    }
+                    catch (InventoryCostException ex)
+                    {
+                        await tx.RollbackAsync(ct);
+                        return Fail<GoodsReceiptOrderDto>(ex.StatusCode, ex.ErrorCode, ex.Domain, ex.Metadata);
+                    }
+
                     Guid? matchedShelfId = (!string.IsNullOrWhiteSpace(shelfCode) && shelfByCode.TryGetValue(shelfCode, out var sid))
                         ? sid
                         : null;
@@ -736,22 +751,6 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
                         Reason = $"استلام مخزني فعلي - {order.ReceiptNumber} ({order.SourceReference})",
                         ReferenceUserId = actorReference,
                         Notes = !string.IsNullOrWhiteSpace(reqItem.Notes) ? reqItem.Notes.Trim() : order.SupplierName,
-                        CreatedAt = nowUtc
-                    });
-
-                    _context.FifoCostBatches.Add(new FifoCostBatch
-                    {
-                        Id = Guid.NewGuid(),
-                        TenantId = tenantId,
-                        ProductId = orderItem.ProductId,
-                        WarehouseId = order.WarehouseId,
-                        PurchaseBillId = order.PurchaseBillId,
-                        BatchReference = $"{order.SourceReference}/{order.ReceiptNumber}",
-                        BatchDate = nowUtc,
-                        InitialQuantity = wholeReceivedQty,
-                        RemainingQuantity = wholeReceivedQty,
-                        UnitCost = orderItem.UnitCost,
-                        IsExhausted = false,
                         CreatedAt = nowUtc
                     });
 

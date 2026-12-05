@@ -24,6 +24,7 @@ public class PurchaseBillsController : ControllerBase
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
     private readonly IInventoryBatchService _batchService;
+    private readonly IInventoryCostService _costService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public PurchaseBillsController(
@@ -33,6 +34,7 @@ public class PurchaseBillsController : ControllerBase
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
         IInventoryBatchService batchService,
+        IInventoryCostService costService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -41,6 +43,7 @@ public class PurchaseBillsController : ControllerBase
         _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
         _batchService = batchService;
+        _costService = costService;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -661,9 +664,19 @@ public class PurchaseBillsController : ControllerBase
             _context.PurchaseBills.Add(purchaseBill);
             _context.GoodsReceiptOrders.Add(goodsReceipt);
 
+            // Landed cost per unit (spec D7): each line carries its share of the bill discount and the
+            // shipping cost, by line value. This is the cost the goods enter inventory at on receipt.
+            var landedUnitCosts = WeightedAverageCost.LandedUnitCosts(
+                computed.Lines.Select(l => ((decimal)l.Quantity, l.LineTotal)).ToList(),
+                computed.DiscountAmount,
+                computed.ShippingCost);
+            var lineIndex = -1;
+
             // Process Each Line Item (quantities, unit costs and line totals validated and computed above)
             foreach (var line in computed.Lines)
             {
+                lineIndex++;
+                var landedUnitCost = landedUnitCosts[lineIndex];
                 var itemDto = line.Item;
                 Product? targetProduct = null;
 
@@ -742,7 +755,8 @@ public class PurchaseBillsController : ControllerBase
                         Name = itemDto.Name.Trim(),
                         CategoryId = catId,
                         UnitOfMeasure = itemDto.UnitOfMeasure,
-                        CostPrice = roundedUnitCost,
+                        // No stock yet: the first receipt sets the average to its landed cost.
+                        CostPrice = landedUnitCost,
                         SellingPrice = resolvedSellingPrice,
                         RequiresSerialNumber = itemDto.RequiresSerialTracking ?? itemDto.RequiresSerialNumber ?? false,
                         WarrantyMonths = Math.Max(0, itemDto.WarrantyMonths ?? 0),
@@ -759,7 +773,8 @@ public class PurchaseBillsController : ControllerBase
                 }
                 else
                 {
-                    targetProduct.CostPrice = roundedUnitCost;
+                    // The cost of an existing product is not touched here: the bill only orders the
+                    // goods. The weighted average moves when they are received (GoodsReceiptService).
                     if (itemDto.RequiresSerialTracking.HasValue)
                     {
                         targetProduct.RequiresSerialNumber = itemDto.RequiresSerialTracking.Value;
@@ -972,7 +987,9 @@ public class PurchaseBillsController : ControllerBase
                     OrderedQuantity = effectiveQty,
                     ReceivedQuantity = null,
                     DiscrepancyQuantity = 0.0000m,
-                    UnitCost = roundedUnitCost,
+                    // Landed cost (supplier price less discount share plus shipping share): the cost
+                    // the received units enter the weighted average at.
+                    UnitCost = landedUnitCost,
                     ShelfLocation = string.IsNullOrWhiteSpace(existingShelf) ? null : existingShelf.Trim(),
                     SerialNumbersJson = rawSerials.Count > 0 ? JsonSerializer.Serialize(rawSerials) : null,
                     RequiresSerialNumber = targetProduct.RequiresSerialNumber,
@@ -1214,6 +1231,19 @@ public class PurchaseBillsController : ControllerBase
                     .ToDictionary(i => i.PurchaseBillItemId!.Value, i => (int)Math.Round(i.ReceivedQuantity ?? i.OrderedQuantity, MidpointRounding.AwayFromZero))
                     ?? new Dictionary<Guid, int>();
 
+                // The goods leave at the landed cost they were received at (weighted-average costing).
+                var receivedCostByItemId = linkedReceipt?.Items
+                    .Where(i => i.PurchaseBillItemId.HasValue)
+                    .ToDictionary(i => i.PurchaseBillItemId!.Value, i => i.UnitCost)
+                    ?? new Dictionary<Guid, decimal>();
+
+                var costTenantId = bill.TenantId ?? tenantId;
+                if (!costTenantId.HasValue || costTenantId.Value == Guid.Empty)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { errorCode = "ERR_TENANT_REQUIRED" });
+                }
+
                 var reversalMovement = new StockMovement
                 {
                     Id = Guid.NewGuid(),
@@ -1248,6 +1278,19 @@ public class PurchaseBillsController : ControllerBase
                         return BadRequest(new { errorCode = "ERR_INSUFFICIENT_STOCK_FOR_VOID" });
                     }
 
+                    var reversedUnitCost = receivedCostByItemId.TryGetValue(item.Id, out var receivedCost)
+                        ? receivedCost
+                        : item.UnitCost;
+                    try
+                    {
+                        await _costService.ApplyOutboundAtCostAsync(costTenantId.Value, item.ProductId, qtyToReverse, reversedUnitCost);
+                    }
+                    catch (InventoryCostException ex)
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(ex.StatusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata));
+                    }
+
                     stock.Quantity -= qtyToReverse;
                     stock.LastCountedAt = DateTime.UtcNow;
                     anyReversedMovement = true;
@@ -1259,26 +1302,8 @@ public class PurchaseBillsController : ControllerBase
                         MovementId = reversalMovement.Id,
                         ProductId = item.ProductId,
                         Quantity = qtyToReverse,
-                        UnitCost = item.UnitCost
+                        UnitCost = reversedUnitCost
                     });
-
-                    var fifoBatches = await _context.FifoCostBatches
-                        .Where(fb => fb.PurchaseBillId == bill.Id && fb.ProductId == item.ProductId)
-                        .ToListAsync();
-
-                    var remainingToDeduct = qtyToReverse;
-                    foreach (var batch in fifoBatches)
-                    {
-                        if (remainingToDeduct <= 0) break;
-                        var deduct = Math.Min(batch.RemainingQuantity, remainingToDeduct);
-                        batch.RemainingQuantity -= deduct;
-                        if (batch.RemainingQuantity <= 0)
-                        {
-                            batch.RemainingQuantity = 0;
-                            batch.IsExhausted = true;
-                        }
-                        remainingToDeduct -= deduct;
-                    }
                 }
 
                 if (anyReversedMovement)

@@ -321,7 +321,7 @@ public class DispatchAndGoodsReceiptTests
     [Fact]
     public async Task ProductsController_Storekeeper_BlockedFromCreateUpdateDelete()
     {
-        var controller = new ProductsController(null!, null!, null!, null!, null!, null!)
+        var controller = new ProductsController(null!, null!, null!, null!, null!, null!, null!, null!)
         {
             ControllerContext = new ControllerContext
             {

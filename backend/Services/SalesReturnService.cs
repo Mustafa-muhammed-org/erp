@@ -82,12 +82,14 @@ public class SalesReturnService : ISalesReturnService
     private readonly IBranchContextService? _branchContext;
     private readonly IInventoryBatchService? _batchService;
     private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
+    private readonly IInventoryCostService _costService;
 
     public SalesReturnService(
         AppDbContext context,
         ILogger<SalesReturnService> logger,
         ITenantSequenceGenerator sequenceGenerator,
         IPaymentAccountResolver paymentAccounts,
+        IInventoryCostService costService,
         IConnectionMultiplexer? redis = null,
         ILoyaltyService? loyaltyService = null,
         IAuditLogService? auditLogService = null,
@@ -100,6 +102,7 @@ public class SalesReturnService : ISalesReturnService
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
         _paymentAccounts = paymentAccounts;
+        _costService = costService;
         _redis = redis;
         _redisDb = _redis?.GetDatabase();
         _loyaltyService = loyaltyService;
@@ -299,7 +302,7 @@ public class SalesReturnService : ISalesReturnService
             SalesReturnRefundOutcome refundOutcome = SalesReturnRefundOutcome.Nothing;
             if (shouldRestockNow)
             {
-                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, effectiveActor);
+                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, invoiceItem.UnitCostPrice, effectiveActor);
                 refundOutcome = await ApplyRefundAsync(invoice, refund, rmaRecord.RmaNumber, rmaRecord.Id, rmaRecord.CustomerName, effectiveActor);
                 UpdateReturnStatus(invoice, existingReturns, request.ReturnQuantity);
                 if (_loyaltyService != null)
@@ -575,7 +578,7 @@ public class SalesReturnService : ISalesReturnService
 
             if (sellableQty > 0 && physicalSellablePlan.Count > 0)
             {
-                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalSellablePlan, effectiveActor);
+                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalSellablePlan, invoiceItem.UnitCostPrice, effectiveActor);
             }
 
             if (damagedQty > 0)
@@ -867,7 +870,7 @@ public class SalesReturnService : ISalesReturnService
                 _context.RmaReturnRequests.Add(rmaRecord);
                 firstRmaId ??= rmaRecord.Id;
 
-                await ApplyAtomicRestockAsync(rmaRecord, warehouse, plan, actorName);
+                await ApplyAtomicRestockAsync(rmaRecord, warehouse, plan, line.UnitCostPrice, actorName);
                 touched.Add((warehouse.Id, plan.Select(x => x.Product).Append(product).ToList()));
 
                 if (_loyaltyService != null)
@@ -1420,6 +1423,7 @@ public class SalesReturnService : ISalesReturnService
         RmaReturnRequest rmaRecord,
         Models.Warehouse targetWarehouse,
         List<(Product Product, int Quantity, bool FromBundle)> physicalRestockPlan,
+        decimal originalUnitCost,
         string actorName)
     {
         var now = DateTime.UtcNow;
@@ -1469,6 +1473,28 @@ public class SalesReturnService : ISalesReturnService
                     .FromSqlInterpolated($@"SELECT * FROM warehouse_stock WHERE warehouse_id = {targetWarehouse.Id} AND product_id = {physProduct.Id} FOR UPDATE")
                     .FirstOrDefaultAsync();
 
+                // Weighted-average costing: a returned item comes back at the cost recorded on the
+                // invoice line, which moves the average. Bundle components have no cost of their own
+                // on the invoice (and old lines may have none), so they come back at the current
+                // average, which leaves it unchanged.
+                var restockUnitCost = physProduct.CostPrice;
+                if (!fromBundle && originalUnitCost > 0m)
+                {
+                    if (effectiveTenantId == Guid.Empty)
+                    {
+                        throw new SalesReturnException("ERR_TENANT_REQUIRED", StatusCodes.Status401Unauthorized);
+                    }
+                    try
+                    {
+                        await _costService.ApplyInboundAsync(effectiveTenantId, physProduct.Id, sellableRestored, originalUnitCost);
+                    }
+                    catch (InventoryCostException ex)
+                    {
+                        throw new SalesReturnException(ex.ErrorCode, ex.StatusCode);
+                    }
+                    restockUnitCost = originalUnitCost;
+                }
+
                 if (warehouseStock == null)
                 {
                     warehouseStock = new WarehouseStock
@@ -1493,7 +1519,7 @@ public class SalesReturnService : ISalesReturnService
                     ProductId = physProduct.Id,
                     BatchId = restoredBatchId,
                     Quantity = sellableRestored,
-                    UnitCost = physProduct.CostPrice
+                    UnitCost = restockUnitCost
                 });
 
                 _context.InventoryTransactions.Add(new InventoryTransaction

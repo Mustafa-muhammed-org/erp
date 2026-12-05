@@ -81,6 +81,7 @@ builder.Services.AddScoped<IBranchContextService, BranchContextService>();
 builder.Services.AddScoped<IBranchService, BranchService>();
 builder.Services.AddScoped<IStockTransferService, StockTransferService>();
 builder.Services.AddScoped<IInventoryBatchService, InventoryBatchService>();
+builder.Services.AddScoped<IInventoryCostService, InventoryCostService>();
 builder.Services.AddHostedService<ExpiryScannerBackgroundService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IPaymentAccountResolver, PaymentAccountResolver>();
