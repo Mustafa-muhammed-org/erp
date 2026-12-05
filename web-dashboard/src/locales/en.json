@@ -1293,6 +1293,7 @@
       "colQuantity": "Qty",
       "colUnitCost": "Cost Price",
       "colLineTotal": "Total",
+      "scannedTotalDiffersHint": "The scanned total {amount} differs from quantity × cost. Correct the quantity or cost.",
       "badgeMatched": "Matched",
       "badgeLowMatch": "Possible Match",
       "badgeUnmatched": "Unmatched Item",
