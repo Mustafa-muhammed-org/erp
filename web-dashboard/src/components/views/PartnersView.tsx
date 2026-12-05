@@ -20,7 +20,7 @@ import {
 } from '@/components/shared/icons';
 import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
-import { formatLatinDateTime } from '../../lib/formatters';
+import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { useSettings } from '../../context/settings-context';
 import { getStoredActiveShift } from '../../services/storageService';
 import {
@@ -36,6 +36,7 @@ import {
   fetchPartnerStatement,
   formatPartnerErrorMessage
 } from '../../services/partnersService';
+import { fetchServerTreasuryAccounts, TreasuryAccountRecord } from '../../services/treasuryService';
 import { StatusBadge } from '../ui/StatusBadge';
 import { EmptyState } from '../ui/EmptyState';
 import { ModalBackdropPortal } from '../ui/dialog';
@@ -75,6 +76,10 @@ export default function PartnersView({ lang }: PartnersViewProps) {
   const [txType, setTxType] = useState<PartnerTransactionType>('Withdrawal');
   const [txAmount, setTxAmount] = useState('');
   const [txDeductTreasury, setTxDeductTreasury] = useState(true);
+  const [txCashBoxId, setTxCashBoxId] = useState('');
+  const [txAccounts, setTxAccounts] = useState<TreasuryAccountRecord[]>([]);
+  const [txAccountsError, setTxAccountsError] = useState('');
+  const [isLoadingTxAccounts, setIsLoadingTxAccounts] = useState(false);
   const [txShiftId, setTxShiftId] = useState('');
   const [txNotes, setTxNotes] = useState('');
   const [txError, setTxError] = useState('');
@@ -211,14 +216,29 @@ export default function PartnersView({ lang }: PartnersViewProps) {
     }
   };
 
+  const loadTxAccounts = useCallback(async () => {
+    setIsLoadingTxAccounts(true);
+    setTxAccountsError('');
+    try {
+      setTxAccounts(await fetchServerTreasuryAccounts());
+    } catch (err: unknown) {
+      setTxAccounts([]);
+      setTxAccountsError(formatPartnerErrorMessage(err, lang));
+    } finally {
+      setIsLoadingTxAccounts(false);
+    }
+  }, [lang]);
+
   const openTransactionModal = (partner: PartnerItemSummary) => {
     setTxTargetPartner(partner);
     setTxType('Withdrawal');
     setTxAmount('');
     setTxDeductTreasury(true);
+    setTxCashBoxId('');
     setTxShiftId('');
     setTxNotes('');
     setTxError('');
+    loadTxAccounts();
   };
 
   const handleSubmitTransaction = async (e: React.FormEvent) => {
@@ -231,6 +251,10 @@ export default function PartnersView({ lang }: PartnersViewProps) {
       setTxError(getTranslation(lang, 'errors.ERR.PARTNERS.ERR_INVALID_TRANSACTION_AMOUNT'));
       return;
     }
+    if (txDeductTreasury && !txCashBoxId) {
+      setTxError(getTranslation(lang, 'errors.ERR.PARTNERS.ERR_TREASURY_ACCOUNT_REQUIRED'));
+      return;
+    }
 
     setIsPostingTx(true);
     try {
@@ -238,6 +262,7 @@ export default function PartnersView({ lang }: PartnersViewProps) {
         transactionType: txType,
         amount: amountNum,
         deductFromTreasury: txDeductTreasury,
+        cashBoxId: txDeductTreasury ? txCashBoxId : null,
         shiftId: txShiftId || null,
         notes: txNotes.trim() || null
       });
@@ -905,6 +930,43 @@ export default function PartnersView({ lang }: PartnersViewProps) {
                   </div>
                 </label>
               </div>
+
+              {txDeductTreasury && (
+                <div className="space-y-1.5">
+                  <label htmlFor="tx-cashbox-select" className="text-xs font-semibold text-foreground">
+                    {getTranslation(lang, 'ui.partners.txCashBoxLabel')} *
+                  </label>
+                  {txAccountsError ? (
+                    <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-xs text-destructive flex items-center justify-between gap-2">
+                      <span>{txAccountsError}</span>
+                      <button
+                        type="button"
+                        onClick={loadTxAccounts}
+                        className="shrink-0 font-semibold underline underline-offset-2"
+                      >
+                        {getTranslation(lang, 'ui.partners.txCashBoxRetry')}
+                      </button>
+                    </div>
+                  ) : (
+                    <select
+                      id="tx-cashbox-select"
+                      value={txCashBoxId}
+                      onChange={e => setTxCashBoxId(e.target.value)}
+                      disabled={isLoadingTxAccounts}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-60"
+                    >
+                      <option value="">
+                        {getTranslation(lang, isLoadingTxAccounts ? 'ui.partners.txCashBoxLoading' : 'ui.partners.txCashBoxPlaceholder')}
+                      </option>
+                      {txAccounts.map(acc => (
+                        <option key={acc.id} value={acc.id}>
+                          {`${acc.name} — ${formatLatinNumber(acc.currentBalance)} ${acc.currency}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">

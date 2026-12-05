@@ -19,6 +19,7 @@ public class RecurringExpenseDto
     public int? IntervalDays { get; set; }
     public DateTimeOffset NextDueDate { get; set; }
     public DateTimeOffset? LastExecutedDate { get; set; }
+    public DateTimeOffset? LastRunDate => LastExecutedDate;
     public string ExecutionMode { get; set; } = RecurringExpenseExecutionMode.RemindAndConfirm;
     public bool IsActive { get; set; }
     public bool IsDue { get; set; }
@@ -71,6 +72,10 @@ public class ConfirmRecurringExpenseRequest
 {
     public decimal? ActualAmount { get; set; }
     public Guid? CashBoxId { get; set; }
+    [MaxLength(30)]
+    public string? PaymentSource { get; set; }
+    [MaxLength(100)]
+    public string? ShiftId { get; set; }
 
     [MaxLength(500)]
     public string? Notes { get; set; }

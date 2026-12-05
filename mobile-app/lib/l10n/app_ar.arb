@@ -35,5 +35,9 @@
   "seedDefaultsBtn": "تحميل قالب المحروقات الافتراضي",
   "trueNetProfit": "صافي الربح الحقيقي",
   "breakEvenTarget": "هدف مبيعات التعادل",
-  "errExpenseDrawerClosed": "يجب فتح وردية كاشير فعالة قبل الصرف من الدرج"
+  "errExpenseDrawerClosed": "يجب فتح وردية كاشير فعالة قبل الصرف من الدرج",
+  "tabRecurring": "الدورية والثابتة",
+  "nextDueLabel": "الاستحقاق القادم",
+  "lastRunLabel": "آخر تنفيذ",
+  "executeNowBtn": "تنفيذ الآن"
 }

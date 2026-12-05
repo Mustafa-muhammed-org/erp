@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle2, CalendarClock, AlertTriangle, X } from '@/components/shared/icons';
 import { toast } from 'sonner';
-import { RecurringExpenseRule } from '../types/businessModules';
+import { ExpensePaymentSource, RecurringExpenseRule } from '../types/businessModules';
 import { getTranslation } from '../lib/i18n';
+import { formatDueDateDDMMYYYY, formatLatinNumber } from '../lib/formatters';
 import { useSettings } from '../context/settings-context';
+import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../services/treasuryService';
+import { fetchCurrentActiveShiftIdApi } from '../services/profitabilityService';
 import {
   confirmRecurringExpense,
   formatRecurringErrorMessage,
@@ -15,7 +18,7 @@ interface ConfirmRecurringExpenseModalProps {
   rule: RecurringExpenseRule | null;
   lang: 'en' | 'ar';
   onClose: () => void;
-  onConfirmed: () => void;
+  onConfirmed: (updatedRule?: RecurringExpenseRule) => void | Promise<void>;
 }
 
 export default function ConfirmRecurringExpenseModal({
@@ -28,16 +31,50 @@ export default function ConfirmRecurringExpenseModal({
   const { formatMoney } = useSettings();
 
   const [actualAmount, setActualAmount] = useState('');
+  const [paymentSource, setPaymentSource] = useState<ExpensePaymentSource>('CashDrawer');
+  const [cashBoxId, setCashBoxId] = useState('');
+  const [shiftId, setShiftId] = useState('');
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
   const [notes, setNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [prevRuleId, setPrevRuleId] = useState<string | null>(null);
+
+  if (rule && rule.id !== prevRuleId) {
+    setPrevRuleId(rule.id);
+    setActualAmount(String(rule.amount));
+    setPaymentSource((rule.paymentSource as ExpensePaymentSource) || 'CashDrawer');
+    setCashBoxId(rule.cashBoxId || '');
+    setNotes('');
+    setErrorMsg('');
+  } else if (!rule && prevRuleId !== null) {
+    setPrevRuleId(null);
+  }
 
   useEffect(() => {
-    if (rule) {
-      setActualAmount(String(rule.amount));
-      setNotes('');
-      setErrorMsg('');
-    }
+    if (!rule) return;
+    let cancelled = false;
+    fetchTreasuryAccountsList(false)
+      .then(rows => {
+        if (cancelled) return;
+        setTreasuryAccounts(rows);
+        if (!rule.cashBoxId && rows.length > 0) {
+          setCashBoxId(prev => prev || rows[0].id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTreasuryAccounts([]);
+      });
+    fetchCurrentActiveShiftIdApi()
+      .then(activeId => {
+        if (!cancelled && activeId) setShiftId(activeId);
+      })
+      .catch(() => {
+        // Active shift lookup is optional
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [rule]);
 
   if (!rule) return null;
@@ -52,19 +89,27 @@ export default function ConfirmRecurringExpenseModal({
       return;
     }
 
+    const requiresCashBox =
+      paymentSource === 'CashDrawer' ||
+      paymentSource === 'BankAccount' ||
+      paymentSource === 'EWallet';
+
     setIsSubmitting(true);
     try {
-      await confirmRecurringExpense(rule.id, {
+      const updatedRule = await confirmRecurringExpense(rule.id, {
         actualAmount: parsedAmount,
+        paymentSource,
+        cashBoxId: requiresCashBox && cashBoxId ? cashBoxId : null,
+        shiftId: paymentSource === 'CashDrawer' && shiftId.trim() ? shiftId.trim() : null,
         notes: notes.trim() || null
       });
       const msg = getTranslation(lang, 'ui.recurringExpenses.confirmedToast')
         .replace('{title}', rule.title)
         .replace('{amount}', formatMoney(parsedAmount));
       toast.success(msg);
-      onConfirmed();
+      await onConfirmed(updatedRule);
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setErrorMsg(formatRecurringErrorMessage(err, lang));
     } finally {
       setIsSubmitting(false);
@@ -99,10 +144,16 @@ export default function ConfirmRecurringExpenseModal({
         </div>
 
         <form onSubmit={handleConfirm} className="p-5 space-y-4">
-          <div className="p-3 rounded-xl bg-muted/50 border border-border space-y-1 text-xs">
+          <div className="p-3 rounded-xl bg-muted/50 border border-border space-y-1.5 text-xs">
             <div className="flex items-center justify-between text-foreground font-semibold">
               <span>{rule.category}</span>
               <span className="text-muted-foreground">{formatRecurringScheduleLabel(rule, lang)}</span>
+            </div>
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span>{getTranslation(lang, 'ui.recurringExpenses.nextDuePrefix')}</span>
+              <span className="font-mono font-semibold text-foreground tabular-nums" dir="ltr">
+                {formatDueDateDDMMYYYY(rule.nextDueDate)}
+              </span>
             </div>
             <p className="text-muted-foreground">
               {getTranslation(lang, 'ui.recurringExpenses.confirmModalSubtitle')}
@@ -131,6 +182,63 @@ export default function ConfirmRecurringExpenseModal({
               className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-base font-bold text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
             />
           </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-foreground">
+              {getTranslation(lang, 'expenses.paymentSourceLabel')}
+            </label>
+            <select
+              value={paymentSource}
+              onChange={e => setPaymentSource(e.target.value as ExpensePaymentSource)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            >
+              <option value="CashDrawer">{getTranslation(lang, 'expenses.sourceCashDrawer')}</option>
+              <option value="BankAccount">{getTranslation(lang, 'expenses.sourceBankAccount')}</option>
+              <option value="EWallet">{getTranslation(lang, 'expenses.sourceEWallet')}</option>
+              <option value="OwnerLoan">{getTranslation(lang, 'expenses.sourceOwnerLoan')}</option>
+              <option value="External">{getTranslation(lang, 'expenses.sourceExternal')}</option>
+            </select>
+          </div>
+
+          {(paymentSource === 'CashDrawer' || paymentSource === 'BankAccount' || paymentSource === 'EWallet') ? (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground">
+                {getTranslation(lang, 'expenses.cashBox')}
+              </label>
+              <select
+                value={cashBoxId}
+                onChange={e => setCashBoxId(e.target.value)}
+                required
+                className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                {treasuryAccounts.map(acc => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({formatLatinNumber(acc.currentBalance)} {acc.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground p-2.5 rounded-lg bg-muted/40 border border-border">
+              {getTranslation(lang, 'expenses.externalNoCashBoxHint')}
+            </p>
+          )}
+
+          {paymentSource === 'CashDrawer' && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground">
+                {getTranslation(lang, 'expenses.shiftIdLabel')}
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                value={shiftId}
+                onChange={e => setShiftId(e.target.value)}
+                placeholder="SHF-..."
+                className="w-full px-3.5 py-2 rounded-xl bg-background border border-border text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-foreground">

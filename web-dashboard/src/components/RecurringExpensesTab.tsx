@@ -20,7 +20,7 @@ import {
   RecurringExecutionMode
 } from '../types/businessModules';
 import { getTranslation, MESSAGES } from '../lib/i18n';
-import { formatLatinDate } from '../lib/formatters';
+import { formatDueDateDDMMYYYY } from '../lib/formatters';
 import { useSettings } from '../context/settings-context';
 import {
   fetchRecurringExpenses,
@@ -289,13 +289,13 @@ export default function RecurringExpensesTab({
               >
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-foreground truncate">{rule.title}</div>
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 tabular-nums" dir="ltr">
-                    <span className="font-semibold text-amber-600 dark:text-amber-400">
-                      {formatMoney(rule.amount)}
-                    </span>
-                    <span>•</span>
-                    <span>{formatLatinDate(rule.nextDueDate, isAr ? 'ar' : 'en')}</span>
-                  </div>
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 tabular-nums" dir="ltr">
+                      <span className="font-semibold text-amber-600 dark:text-amber-400">
+                        {formatMoney(rule.amount)}
+                      </span>
+                      <span>•</span>
+                      <span>{formatDueDateDDMMYYYY(rule.nextDueDate)}</span>
+                    </div>
                 </div>
                 <button
                   type="button"
@@ -333,7 +333,7 @@ export default function RecurringExpensesTab({
             onClick={loadRules}
             disabled={isLoading}
             className="p-2 rounded-xl border border-border bg-card hover:bg-muted text-foreground transition-colors"
-            title={getTranslation(lang, 'actions.refresh', isAr ? 'تحديث' : 'Refresh')}
+            title={getTranslation(lang, 'ui.recurringExpenses.refreshTooltip')}
           >
             <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
           </button>
@@ -389,6 +389,9 @@ export default function RecurringExpensesTab({
                   <th className="py-3.5 px-4 text-start font-semibold">
                     {getTranslation(lang, 'ui.recurringExpenses.colNextDue')}
                   </th>
+                  <th className="py-3.5 px-4 text-start font-semibold">
+                    {getTranslation(lang, 'ui.recurringExpenses.colLastRun')}
+                  </th>
                   <th className="py-3.5 px-4 text-center font-semibold">
                     {getTranslation(lang, 'ui.recurringExpenses.colStatus')}
                   </th>
@@ -437,10 +440,24 @@ export default function RecurringExpensesTab({
                         />
                       )}
                     </td>
-                    <td className="py-3.5 px-4 text-xs tabular-nums" dir="ltr">
-                      <span className={rule.isDue ? 'font-bold text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}>
-                        {formatLatinDate(rule.nextDueDate, isAr ? 'ar' : 'en')}
+                    <td className="py-3.5 px-4 text-xs tabular-nums">
+                      <span
+                        dir="ltr"
+                        className={`inline-block font-mono ${rule.isDue ? 'font-bold text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}
+                      >
+                        {formatDueDateDDMMYYYY(rule.nextDueDate)}
                       </span>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs tabular-nums">
+                      {rule.lastExecutedDate || rule.lastRunDate ? (
+                        <span dir="ltr" className="inline-block font-mono text-muted-foreground">
+                          {formatDueDateDDMMYYYY(rule.lastExecutedDate || rule.lastRunDate)}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground/70">
+                          {getTranslation(lang, 'ui.recurringExpenses.neverExecuted')}
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       {!rule.isActive ? (
@@ -465,14 +482,25 @@ export default function RecurringExpensesTab({
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="flex items-center justify-end gap-1.5">
-                        {rule.isActive && rule.isDue && (
+                        {rule.isActive && (
                           <button
                             type="button"
                             onClick={() => setConfirmTarget(rule)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-xs font-semibold transition-colors"
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                              rule.isDue
+                                ? 'bg-primary/15 text-primary hover:bg-primary/25'
+                                : 'bg-muted hover:bg-primary/10 text-foreground hover:text-primary border border-border'
+                            }`}
                           >
                             <CheckCircle2 size={13} />
-                            <span>{getTranslation(lang, 'ui.recurringExpenses.confirmPaymentBtn')}</span>
+                            <span>
+                              {getTranslation(
+                                lang,
+                                rule.isDue
+                                  ? 'ui.recurringExpenses.confirmPaymentBtn'
+                                  : 'ui.recurringExpenses.executeNowBtn'
+                              )}
+                            </span>
                           </button>
                         )}
                         <button
@@ -868,8 +896,11 @@ export default function RecurringExpensesTab({
         rule={confirmTarget}
         lang={lang}
         onClose={() => setConfirmTarget(null)}
-        onConfirmed={() => {
-          loadRules();
+        onConfirmed={async updatedRule => {
+          if (updatedRule) {
+            setRules(prev => prev.map(r => (r.id === updatedRule.id ? { ...r, ...updatedRule } : r)));
+          }
+          await loadRules();
           onExpensesUpdated?.();
         }}
       />

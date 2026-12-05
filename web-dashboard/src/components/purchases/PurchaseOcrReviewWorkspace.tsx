@@ -56,7 +56,10 @@ interface EditableOcrItem {
   quantity: number;
   unitCostPrice: number;
   sellingPriceInput: string;
+  /** Always quantity × unit cost (4 decimals), the amount the server recomputes and checks. */
   lineTotal: number;
+  /** The line total read from the scanned invoice, kept only to warn when it disagrees. */
+  scannedLineTotal: number | null;
   matchConfidence: 'High' | 'Low' | 'None';
   warehouseStock: number;
   searchQuery: string;
@@ -209,7 +212,8 @@ export default function PurchaseOcrReviewWorkspace({
         quantity: qty,
         unitCostPrice: cost,
         sellingPriceInput: isMatchedItem && catalogSelling > 0 ? String(catalogSelling) : '',
-        lineTotal: it.lineTotal > 0 ? Number(it.lineTotal) : Number((qty * cost).toFixed(4)),
+        lineTotal: Number((qty * cost).toFixed(4)),
+        scannedLineTotal: it.lineTotal > 0 ? Number(it.lineTotal) : null,
         matchConfidence: isMatchedItem ? (it.matchConfidence || 'High') : 'None',
         warehouseStock: matched ? Number(matched.currentStock) || 0 : (Number(it.warehouseStock) || 0),
         searchQuery: '',
@@ -227,7 +231,8 @@ export default function PurchaseOcrReviewWorkspace({
     [items]
   );
   const netTotal = useMemo(
-    () => Math.max(0, Number((subtotal - (Number(invoiceDiscount) || 0)).toFixed(4))),
+    // No clamp: a discount above the subtotal is refused on submit instead of hidden here.
+    () => Number((subtotal - (Number(invoiceDiscount) || 0)).toFixed(4)),
     [subtotal, invoiceDiscount]
   );
 
@@ -350,6 +355,7 @@ export default function PurchaseOcrReviewWorkspace({
         unitCostPrice: 0,
         sellingPriceInput: '',
         lineTotal: 0,
+        scannedLineTotal: null,
         matchConfidence: 'None',
         warehouseStock: 0,
         searchQuery: '',
@@ -403,8 +409,12 @@ export default function PurchaseOcrReviewWorkspace({
         setErrorMessage(tr('errRowUnresolved'));
         return;
       }
-      if (row.quantity <= 0 || row.unitCostPrice < 0) {
-        setErrorMessage(tr('errNoValidItems'));
+      if (!Number.isInteger(Number(row.quantity)) || row.quantity <= 0) {
+        setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_QUANTITY' }, lang));
+        return;
+      }
+      if (row.unitCostPrice < 0) {
+        setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_UNIT_COST' }, lang));
         return;
       }
       const parsedSelling = parsePositiveSellingPrice(row.sellingPriceInput);
@@ -412,6 +422,12 @@ export default function PurchaseOcrReviewWorkspace({
         setErrorMessage(tr('errSellingPriceRequired'));
         return;
       }
+    }
+
+    const discountValue = Number(invoiceDiscount) || 0;
+    if (discountValue < 0 || discountValue > subtotal) {
+      setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_DISCOUNT' }, lang));
+      return;
     }
 
     const rawPaid = Number(paidAmountInput);
@@ -1056,15 +1072,13 @@ export default function PurchaseOcrReviewWorkspace({
                       {/* Column 5: Line Total + Subtle Delete Icon */}
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.0001"
-                            value={row.lineTotal}
-                            onChange={(e) => updateItem(idx, { lineTotal: Math.max(0, parseFloat(e.target.value) || 0) })}
+                          {/* Derived, not editable: the server recomputes quantity × unit cost and refuses a different total */}
+                          <output
                             dir="ltr"
-                            className="w-full h-8 px-2 rounded-lg border border-border bg-background text-xs font-mono font-bold tabular-nums text-end text-foreground"
-                          />
+                            className="w-full h-8 px-2 flex items-center justify-end rounded-lg border border-border bg-muted/40 text-xs font-mono font-bold tabular-nums text-foreground"
+                          >
+                            {formatAmount(row.lineTotal)}
+                          </output>
                           <button
                             type="button"
                             onClick={() => setItems(prev => prev.filter((_, i) => i !== idx))}
@@ -1074,6 +1088,11 @@ export default function PurchaseOcrReviewWorkspace({
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
+                        {row.scannedLineTotal !== null && Math.abs(row.scannedLineTotal - row.lineTotal) > 0.01 && (
+                          <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5 leading-tight">
+                            {tr('scannedTotalDiffersHint').replace('{amount}', formatAmount(row.scannedLineTotal))}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );

@@ -16,7 +16,6 @@ import {
   AlertTriangle,
   MessageCircle,
   RotateCcw,
-  Pencil,
   Ban
 } from '@/components/shared/icons';
 import { SalesInvoice, Product } from '../../types/warehouse';
@@ -27,7 +26,7 @@ import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { localizeWarehouse } from '../../lib/localeHelpers';
 import { getTranslation } from '../../lib/i18n';
-import { apiClient } from '../../lib/api-client';
+import { getTenantAuthHeaders } from '../../lib/api-client';
 import { ActiveShift, getStoredActiveShift, getStoredAuthSession } from '../../services/storageService';
 import { formatActiveShiftLabel } from '../../lib/salesWarehouseUtils';
 import { formatInvoiceWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
@@ -60,7 +59,6 @@ export interface SalesInvoicesViewProps {
   onNavigateToCreate?: () => void;
   onNavigateToShifts?: () => void;
   onOpenInvoiceDetails: (invoice: SalesInvoice) => void;
-  onEditInvoice?: (invoice: SalesInvoice) => void;
   onInvoiceReturned?: (invoiceId: string, returnStatus: string, returnedAmount: number) => void;
   onInvoiceCancelled?: (invoiceId: string, reason: string) => void;
 }
@@ -73,7 +71,6 @@ export default function SalesInvoicesView({
   onNavigateToCreate,
   onNavigateToShifts,
   onOpenInvoiceDetails,
-  onEditInvoice,
   onInvoiceReturned,
   onInvoiceCancelled
 }: SalesInvoicesViewProps) {
@@ -122,27 +119,39 @@ export default function SalesInvoicesView({
   const [returnModalInvoice, setReturnModalInvoice] = useState<SalesInvoice | null>(null);
   const [returnableItems, setReturnableItems] = useState<ReturnableInvoiceItem[]>([]);
   const [returnQuantities, setReturnQuantities] = useState<Record<string, number>>({});
-  const [returnSettlement, setReturnSettlement] = useState<'CashBoxRefund' | 'CreditOrInstallmentAdjustment'>('CashBoxRefund');
   const [returnNotes, setReturnNotes] = useState('');
   const [isLoadingReturnItems, setIsLoadingReturnItems] = useState(false);
   const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
 
+  // Server error bodies are { errorCode, domain }: look up the domain key first, then the flat one.
+  const translateReturnError = (
+    body: { errorCode?: string; domain?: string } | null,
+    fallbackKey = 'invoices.returnFailed'
+  ): string => {
+    const code = body?.errorCode;
+    if (code) {
+      if (body?.domain) {
+        const domainKey = `errors.ERR.${body.domain}.${code}`;
+        const domainText = getTranslation(lang, domainKey, '');
+        if (domainText && domainText !== domainKey) return domainText;
+      }
+      const flatKey = `errors.${code}`;
+      const flatText = getTranslation(lang, flatKey, '');
+      if (flatText && flatText !== flatKey) return flatText;
+    }
+    return getTranslation(lang, fallbackKey);
+  };
+
+  // Where the server will send the money, shown before confirming. The server decides; this only describes it.
+  const refundDestinationHint = (inv: SalesInvoice): string => {
+    if (inv.paymentMethod === 'installment') return getTranslation(lang, 'invoices.refundHintInstallment');
+    if (inv.paymentMethod === 'credit' || inv.status === 'credit') return getTranslation(lang, 'invoices.refundHintCustomerAccount');
+    return getTranslation(lang, 'invoices.refundHintTreasury');
+  };
+
   const [cancelModalInvoice, setCancelModalInvoice] = useState<SalesInvoice | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
-
-  const resolveApiError = (err: any, fallbackKey: string) => {
-    const code = err?.response?.data?.errorCode || err?.errorCode;
-    if (code) {
-      for (const domain of ['SALES', 'INVENTORY', 'TREASURY', 'COMMON']) {
-        const msg = getTranslation(lang, `errors.ERR.${domain}.${code}`, '');
-        if (msg) return msg;
-      }
-      const direct = getTranslation(lang, `errors.${code}`, '');
-      if (direct) return direct;
-    }
-    return err?.response?.data?.message || err?.message || getTranslation(lang, fallbackKey);
-  };
 
   useEffect(() => {
     const onEscape = (e: KeyboardEvent) => {
@@ -158,36 +167,29 @@ export default function SalesInvoicesView({
     e.stopPropagation();
     setReturnModalInvoice(inv);
     setReturnNotes('');
-    setReturnSettlement(
-      inv.paymentMethod === 'credit' || inv.paymentMethod === 'installment' || inv.status === 'credit'
-        ? 'CreditOrInstallmentAdjustment'
-        : 'CashBoxRefund'
-    );
+    setReturnableItems([]);
+    setReturnQuantities({});
     setIsLoadingReturnItems(true);
     try {
-      const items = (await apiClient.get(`/api/invoices/${inv.id}/returnable-items`)) as ReturnableInvoiceItem[];
-      const list = Array.isArray(items) ? items : [];
+      const res = await fetch(`/api/invoices/${encodeURIComponent(inv.id)}/returnable-items`, {
+        headers: getTenantAuthHeaders(),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(body)) {
+        toast.error(translateReturnError(body));
+        setReturnModalInvoice(null);
+        return;
+      }
+      const list = body as ReturnableInvoiceItem[];
       setReturnableItems(list);
       const initial: Record<string, number> = {};
       list.forEach((it) => {
-        initial[it.productId] = 0;
+        initial[it.itemId] = 0;
       });
       setReturnQuantities(initial);
     } catch {
-      const fallbackItems: ReturnableInvoiceItem[] = (inv.items || []).map((it) => ({
-        itemId: it.productId,
-        productId: it.productId,
-        productName: isAr ? it.nameAr : (it.nameEn || it.nameAr),
-        sku: it.sku || '',
-        soldQty: it.quantity,
-        alreadyReturnedQty: 0,
-        remainingReturnableQty: it.quantity,
-        unitPrice: it.unitPrice,
-      }));
-      setReturnableItems(fallbackItems);
-      const initial: Record<string, number> = {};
-      fallbackItems.forEach((it) => { initial[it.productId] = 0; });
-      setReturnQuantities(initial);
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
+      setReturnModalInvoice(null);
     } finally {
       setIsLoadingReturnItems(false);
     }
@@ -196,7 +198,7 @@ export default function SalesInvoicesView({
   const handleReturnAll = () => {
     const next: Record<string, number> = {};
     returnableItems.forEach((it) => {
-      next[it.productId] = it.remainingReturnableQty;
+      next[it.itemId] = Math.max(0, it.remainingReturnableQty);
     });
     setReturnQuantities(next);
   };
@@ -204,7 +206,7 @@ export default function SalesInvoicesView({
   const handleSubmitReturn = async () => {
     if (!returnModalInvoice) return;
     const itemsPayload = returnableItems
-      .map((it) => ({ productId: it.productId, quantity: Number(returnQuantities[it.productId] || 0) }))
+      .map((it) => ({ invoiceItemId: it.itemId, productId: it.productId, quantity: Number(returnQuantities[it.itemId] || 0) }))
       .filter((x) => x.quantity > 0);
     if (itemsPayload.length === 0) {
       toast.error(getTranslation(lang, 'invoices.returnNoItemsSelected'));
@@ -212,21 +214,45 @@ export default function SalesInvoicesView({
     }
     setIsSubmittingReturn(true);
     try {
-      const res = (await apiClient.post(`/api/sales/invoices/${returnModalInvoice.id}/return`, {
-        items: itemsPayload,
-        refundSettlement: returnSettlement,
-        notes: returnNotes.trim() || undefined,
-      })) as {
+      const res = await fetch(`/api/sales/invoices/${encodeURIComponent(returnModalInvoice.id)}/return`, {
+        method: 'POST',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({
+          items: itemsPayload,
+          notes: returnNotes.trim() || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.rmaNumber) {
+        toast.error(translateReturnError(body));
+        return;
+      }
+      const result = body as {
         invoiceId: string;
         rmaNumber: string;
         returnedAmount: number;
         returnStatus: string;
+        refundTarget: 'TREASURY' | 'CUSTOMER_ACCOUNT' | 'INSTALLMENT_CONTRACT' | 'NONE';
+        refundAccountName?: string | null;
       };
-      toast.success(getTranslation(lang, 'invoices.returnSuccess').replace('{{rma}}', res.rmaNumber));
-      onInvoiceReturned?.(returnModalInvoice.id, res.returnStatus, res.returnedAmount);
+      const amountText = formatLatinNumber(result.returnedAmount);
+      const destination =
+        result.refundTarget === 'TREASURY'
+          ? getTranslation(lang, 'invoices.refundDoneTreasury')
+              .replace('{{amount}}', amountText)
+              .replace('{{account}}', result.refundAccountName || '')
+          : result.refundTarget === 'CUSTOMER_ACCOUNT'
+            ? getTranslation(lang, 'invoices.refundDoneCustomerAccount').replace('{{amount}}', amountText)
+            : result.refundTarget === 'INSTALLMENT_CONTRACT'
+              ? getTranslation(lang, 'invoices.refundDoneInstallment').replace('{{amount}}', amountText)
+              : '';
+      toast.success(getTranslation(lang, 'invoices.returnSuccess').replace('{{rma}}', result.rmaNumber), {
+        description: destination || undefined,
+      });
+      onInvoiceReturned?.(returnModalInvoice.id, result.returnStatus, result.returnedAmount);
       setReturnModalInvoice(null);
-    } catch (err: any) {
-      toast.error(resolveApiError(err, 'invoices.returnFailed'));
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
     } finally {
       setIsSubmittingReturn(false);
     }
@@ -248,17 +274,23 @@ export default function SalesInvoicesView({
 
     setIsSubmittingCancel(true);
     try {
-      await apiClient.post(`/api/invoices/${encodeURIComponent(cancelModalInvoice.id)}/cancel`, {
-        reason: cancelReason.trim(),
+      const res = await fetch(`/api/invoices/${encodeURIComponent(cancelModalInvoice.id)}/cancel`, {
+        method: 'POST',
+        headers: getTenantAuthHeaders(),
+        body: JSON.stringify({ reason: cancelReason.trim() }),
       });
+      if (!res.ok) {
+        toast.error(translateReturnError(await res.json().catch(() => null), 'errors.ERR.COMMON.ERR_UNKNOWN'));
+        return;
+      }
       const cancelledNo = cancelModalInvoice.invoiceNo;
       const cancelledId = cancelModalInvoice.id;
       const reasonText = cancelReason.trim();
       setCancelModalInvoice(null);
       onInvoiceCancelled?.(cancelledId, reasonText);
       toast.success(getTranslation(lang, 'invoices.cancelSuccessToast').replace('{invoice}', cancelledNo));
-    } catch (err: any) {
-      toast.error(resolveApiError(err, 'errors.ERR.COMMON.ERR_UNKNOWN'));
+    } catch {
+      toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
     } finally {
       setIsSubmittingCancel(false);
     }
@@ -286,7 +318,8 @@ export default function SalesInvoicesView({
   const paidAmount = activeInvoices.filter(inv => inv.status === 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
   const pendingCount = activeInvoices.filter(inv => inv.status === 'pending').length;
   const creditCount = activeInvoices.filter(inv => inv.status === 'credit').length;
-  const outstandingAmount = activeInvoices.filter(inv => inv.status !== 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
+  // Only unpaid and credit invoices are owed; a fully returned ('refunded') invoice owes nothing.
+  const outstandingAmount = activeInvoices.filter(inv => inv.status === 'pending' || inv.status === 'credit').reduce((sum, inv) => sum + (inv.total || 0), 0);
   const collectedRatio = totalRevenue > 0 ? paidAmount / totalRevenue : null;
   const statusTabs: { id: 'ALL' | 'PAID' | 'PENDING' | 'CREDIT'; label: string; count: number; activeText: string }[] = [
     { id: 'ALL', label: isAr ? 'الكل' : 'All', count: invoices.length, activeText: 'text-foreground' },
@@ -531,6 +564,7 @@ export default function SalesInvoicesView({
                   const isCancelled = inv.status === 'cancelled' || inv.invoiceStatus === 'CANCELLED';
                   const isPaid = inv.status === 'paid' && !isCancelled;
                   const isCredit = inv.status === 'credit' && !isCancelled;
+                  const isRefunded = inv.status === 'refunded';
                   const isPreparedOrFulfilled =
                     inv.dispatchStatus === 'PREPARED' ||
                     inv.dispatchStatus === 'FULFILLED' ||
@@ -603,7 +637,8 @@ export default function SalesInvoicesView({
                               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                               <span>{getTranslation(lang, 'invoices.cancelledBadge')}</span>
                             </span>
-                          ) : (
+                          ) : !isRefunded && (
+                            /* A fully returned invoice owes nothing: the full-return badge alone describes it */
                             <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                               isPaid
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
@@ -613,9 +648,11 @@ export default function SalesInvoicesView({
                             }`}>
                               <span className={`w-1.5 h-1.5 rounded-full ${isPaid ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                               <span>
-                                {isAr
-                                  ? (isPaid ? 'مسددة بالكامل' : isCredit ? 'آجل / ذمة' : 'بانتظار السداد')
-                                  : inv.status.toUpperCase()}
+                                {getTranslation(lang, isPaid
+                                  ? 'invoices.paymentStatusPaid'
+                                  : isCredit
+                                    ? 'invoices.paymentStatusCredit'
+                                    : 'invoices.paymentStatusPending')}
                               </span>
                             </span>
                           )}
@@ -630,7 +667,7 @@ export default function SalesInvoicesView({
                               {getTranslation(lang, 'invoices.partialReturnBadge')}
                             </span>
                           )}
-                          {inv.returnStatus === 'FULL_RETURN' && (
+                          {(inv.returnStatus === 'FULL_RETURN' || isRefunded) && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
                               {getTranslation(lang, 'invoices.fullReturnBadge')}
                             </span>
@@ -666,21 +703,6 @@ export default function SalesInvoicesView({
                                 >
                                   <RotateCcw size={13} />
                                   <span>{getTranslation(lang, 'invoices.returnBtn')}</span>
-                                </Button>
-                              )}
-                              {onEditInvoice && !isPreparedOrFulfilled && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 px-2.5 text-xs gap-1 text-blue-700 dark:text-blue-300 border-blue-500/30 hover:bg-blue-500/10"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onEditInvoice(inv);
-                                  }}
-                                >
-                                  <Pencil size={13} />
-                                  <span>{getTranslation(lang, 'invoices.editBtn')}</span>
                                 </Button>
                               )}
                               {canCancelBeforePrep && (
@@ -806,9 +828,9 @@ export default function SalesInvoicesView({
               <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
                 <div className="divide-y divide-border rounded-xl border border-border">
                   {returnableItems.map((item) => {
-                    const qty = returnQuantities[item.productId] || 0;
+                    const qty = returnQuantities[item.itemId] || 0;
                     return (
-                      <div key={item.productId} className="flex items-center justify-between gap-3 p-3">
+                      <div key={item.itemId} className="flex items-center justify-between gap-3 p-3">
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-semibold m-0 truncate">{item.productName}</p>
                           <p className="text-xs text-muted-foreground m-0 mt-0.5 tabular-nums">
@@ -825,7 +847,7 @@ export default function SalesInvoicesView({
                             onClick={() =>
                               setReturnQuantities((prev) => ({
                                 ...prev,
-                                [item.productId]: Math.max(0, (prev[item.productId] || 0) - 1),
+                                [item.itemId]: Math.max(0, (prev[item.itemId] || 0) - 1),
                               }))
                             }
                           >
@@ -841,7 +863,7 @@ export default function SalesInvoicesView({
                             onClick={() =>
                               setReturnQuantities((prev) => ({
                                 ...prev,
-                                [item.productId]: Math.min(item.remainingReturnableQty, (prev[item.productId] || 0) + 1),
+                                [item.itemId]: Math.min(item.remainingReturnableQty, (prev[item.itemId] || 0) + 1),
                               }))
                             }
                           >
@@ -853,19 +875,9 @@ export default function SalesInvoicesView({
                   })}
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold mb-1.5">
-                    {getTranslation(lang, 'invoices.refundSettlementLabel')}
-                  </label>
-                  <select
-                    value={returnSettlement}
-                    onChange={(e) => setReturnSettlement(e.target.value as 'CashBoxRefund' | 'CreditOrInstallmentAdjustment')}
-                    className="w-full h-9 rounded-lg border border-border bg-background px-3 text-sm"
-                  >
-                    <option value="CashBoxRefund">{getTranslation(lang, 'invoices.settlementCashBox')}</option>
-                    <option value="CreditOrInstallmentAdjustment">{getTranslation(lang, 'invoices.settlementCreditOrInstallment')}</option>
-                  </select>
-                </div>
+                <p className="text-xs text-muted-foreground m-0 rounded-lg border border-border bg-muted/40 px-3 py-2">
+                  {refundDestinationHint(returnModalInvoice)}
+                </p>
 
                 <div>
                   <label className="block text-xs font-semibold mb-1.5">

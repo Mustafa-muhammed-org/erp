@@ -84,13 +84,48 @@ export function formatLatinPercent(
 }
 
 /**
+ * Formats a date or calendar due date cleanly as DD/MM/YYYY with ASCII 0-9 digits.
+ * Calendar-midnight UTC values preserve their UTC day so browser timezones never shift due dates.
+ */
+export function formatDueDateDDMMYYYY(value: Date | string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') {
+    const normalized = toLatinDigits(value).trim();
+    const midnightMatch = normalized.match(
+      /^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.\d+)?(?:Z|[+-]00:00)?$)/i
+    );
+    if (midnightMatch) {
+      return `${midnightMatch[3]}/${midnightMatch[2]}/${midnightMatch[1]}`;
+    }
+  }
+  const date = toSafeDate(value);
+  if (!date) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Baghdad',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    numberingSystem: 'latn',
+  }).formatToParts(date);
+  const dd = parts.find(p => p.type === 'day')?.value ?? '';
+  const mm = parts.find(p => p.type === 'month')?.value ?? '';
+  const yyyy = parts.find(p => p.type === 'year')?.value ?? '';
+  if (!dd || !mm || !yyyy) return '';
+  return toLatinDigits(`${dd}/${mm}/${yyyy}`);
+}
+
+/**
  * Formats a date using Latin digits (numberingSystem: 'latn').
+ * Defaults to clean zero-padded DD/MM/YYYY when custom options are not provided.
  */
 export function formatLatinDate(
   value: Date | string | number,
   locale: string = 'ar',
   options?: Intl.DateTimeFormatOptions
 ): string {
+  if (!options) {
+    return formatDueDateDDMMYYYY(value);
+  }
   const date = toSafeDate(value);
   if (!date) return '';
   const targetLocale = locale.toLowerCase().startsWith('ar') ? 'ar-IQ' : 'en-US';

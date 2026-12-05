@@ -344,6 +344,7 @@ public class FinanceController : ControllerBase
     /// Lists active Treasury Safes and Bank Accounts for direct routing on Standard Sales Invoices.
     /// </summary>
     [HttpGet("treasury-accounts")]
+    [HasPermission(Permissions.Treasury.AccountsView)]
     public async Task<ActionResult<IEnumerable<object>>> GetTreasuryAccounts([FromQuery] Guid? branchId = null)
     {
         var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: false);

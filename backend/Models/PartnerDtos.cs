@@ -17,6 +17,8 @@ public class RecordPartnerTransactionRequestDto
     public string? Notes { get; set; }
     public string? ShiftId { get; set; }
     public bool DeductFromTreasury { get; set; } = true;
+    /// <summary>The cash box the money leaves or enters. Required when DeductFromTreasury is true.</summary>
+    public Guid? CashBoxId { get; set; }
 }
 
 public class PartnerItemSummaryDto

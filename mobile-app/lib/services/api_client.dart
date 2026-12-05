@@ -369,4 +369,39 @@ class ApiClient {
       throw _extractBatchException(e);
     }
   }
+
+  Future<List<RecurringExpenseModel>> getRecurringExpenses() async {
+    try {
+      final response = await dio.get('/api/expenses/recurring');
+      final envelope = response.data as Map<String, dynamic>;
+      final list = envelope['data'] as List? ?? const [];
+      return list
+          .map((e) => RecurringExpenseModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RecurringExpenseModel> confirmRecurringExpense(
+    String id, {
+    Decimal? actualAmount,
+    String? paymentSource,
+    String? shiftId,
+    String? notes,
+  }) async {
+    try {
+      final response = await dio.post('/api/expenses/recurring/$id/confirm', data: {
+        if (actualAmount != null) 'actualAmount': double.parse(actualAmount.toString()),
+        if (paymentSource != null && paymentSource.isNotEmpty) 'paymentSource': paymentSource,
+        if (shiftId != null && shiftId.isNotEmpty) 'shiftId': shiftId,
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      final data = Map<String, dynamic>.from(envelope['data'] as Map);
+      return RecurringExpenseModel.fromJson(Map<String, dynamic>.from(data['rule'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
 }

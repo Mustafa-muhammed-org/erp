@@ -112,6 +112,7 @@ public static class SchemaScriptRunner
         "65_refresh_tokens_and_otp.sql",
         "66_multi_branch_schema_and_backfill.sql",
         "67_internal_store_and_branch_warehouse_links.sql",
+        "60_rma_invoice_item_link.sql",
     };
 
     public static void Apply(string connectionString, ILogger logger)

@@ -36,8 +36,16 @@ public class ExpensesController : ControllerBase
     [HasPermission(Permissions.Treasury.ExpensesView)]
     public async Task<ActionResult<ApiResponse<List<ExpenseCategoryDto>>>> GetCategories(CancellationToken ct)
     {
-        var categories = await _expenseService.GetCategoriesAsync(ct);
-        return Ok(ApiResponse<List<ExpenseCategoryDto>>.Ok(categories));
+        try
+        {
+            var categories = await _expenseService.GetCategoriesAsync(ct);
+            return Ok(ApiResponse<List<ExpenseCategoryDto>>.Ok(categories));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load expense categories.");
+            return StatusCode(500, ApiResponse<List<ExpenseCategoryDto>>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPost("categories/seed-defaults")]
@@ -46,12 +54,20 @@ public class ExpensesController : ControllerBase
         [FromQuery] string? locale = null,
         CancellationToken ct = default)
     {
-        var result = await _expenseService.SeedDefaultCategoriesAsync(locale, ct);
-        if (!result.Success)
+        try
         {
-            return BadRequest(result);
+            var result = await _expenseService.SeedDefaultCategoriesAsync(locale, ct);
+            if (!result.Success)
+            {
+                return BadRequest(result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to seed default expense categories.");
+            return StatusCode(500, ApiResponse<List<ExpenseCategoryDto>>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpGet("budgets")]
@@ -60,8 +76,16 @@ public class ExpensesController : ControllerBase
         [FromQuery] Guid? branchId = null,
         CancellationToken ct = default)
     {
-        var list = await _expenseService.GetBudgetsAsync(branchId, ct);
-        return Ok(ApiResponse<List<ExpenseBudgetStatusDto>>.Ok(list));
+        try
+        {
+            var list = await _expenseService.GetBudgetsAsync(branchId, ct);
+            return Ok(ApiResponse<List<ExpenseBudgetStatusDto>>.Ok(list));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load expense budgets.");
+            return StatusCode(500, ApiResponse<List<ExpenseBudgetStatusDto>>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPut("budgets")]
@@ -70,12 +94,20 @@ public class ExpensesController : ControllerBase
         [FromBody] UpsertExpenseBudgetRequest request,
         CancellationToken ct = default)
     {
-        var result = await _expenseService.UpsertBudgetAsync(request, CurrentUserName, ct);
-        if (!result.Success)
+        try
         {
-            return BadRequest(result);
+            var result = await _expenseService.UpsertBudgetAsync(request, CurrentUserName, ct);
+            if (!result.Success)
+            {
+                return BadRequest(result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to upsert expense budget.");
+            return StatusCode(500, ApiResponse<ExpenseBudgetStatusDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPost("categories")]
@@ -129,73 +161,122 @@ public class ExpensesController : ControllerBase
         [FromQuery] Guid? branchId = null,
         [FromQuery] string? budgetStatus = null)
     {
-        var vouchers = await _expenseService.GetVouchersAsync(fromDate, toDate, categoryId, status, groupType, branchId, budgetStatus);
-        return Ok(ApiResponse<List<ExpenseVoucherDto>>.Ok(vouchers));
+        try
+        {
+            var vouchers = await _expenseService.GetVouchersAsync(fromDate, toDate, categoryId, status, groupType, branchId, budgetStatus);
+            return Ok(ApiResponse<List<ExpenseVoucherDto>>.Ok(vouchers));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load expense vouchers.");
+            return StatusCode(500, ApiResponse<List<ExpenseVoucherDto>>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpGet("vouchers/{id:guid}")]
     [HasPermission(Permissions.Treasury.ExpensesView)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> GetVoucherById(Guid id)
     {
-        var voucher = await _expenseService.GetVoucherByIdAsync(id);
-        if (voucher == null)
+        try
         {
-            return NotFound(ApiResponse<ExpenseVoucherDto>.Fail("ERR_VOUCHER_NOT_FOUND", "EXPENSES"));
+            var voucher = await _expenseService.GetVoucherByIdAsync(id);
+            if (voucher == null)
+            {
+                return NotFound(ApiResponse<ExpenseVoucherDto>.Fail("ERR_VOUCHER_NOT_FOUND", "EXPENSES"));
+            }
+            return Ok(ApiResponse<ExpenseVoucherDto>.Ok(voucher));
         }
-        return Ok(ApiResponse<ExpenseVoucherDto>.Ok(voucher));
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load expense voucher {VoucherId}.", id);
+            return StatusCode(500, ApiResponse<ExpenseVoucherDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPost("vouchers")]
     [HasPermission(Permissions.Treasury.ExpensesCreate)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> CreateVoucher([FromBody] CreateExpenseVoucherRequest request)
     {
-        var result = await _expenseService.CreateVoucherAsync(request, CurrentUserName);
-        if (!result.Success)
+        try
         {
-            return BadRequest(result);
+            var result = await _expenseService.CreateVoucherAsync(request, CurrentUserName);
+            if (!result.Success)
+            {
+                return BadRequest(result);
+            }
+            return CreatedAtAction(nameof(GetVoucherById), new { id = result.Data!.Id }, result);
         }
-        return CreatedAtAction(nameof(GetVoucherById), new { id = result.Data!.Id }, result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to create expense voucher.");
+            return StatusCode(500, ApiResponse<ExpenseVoucherDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPut("vouchers/{id:guid}")]
     [HasPermission(Permissions.Treasury.ExpensesEdit)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> UpdateVoucher(Guid id, [FromBody] UpdateExpenseVoucherRequest request)
     {
-        var result = await _expenseService.UpdateVoucherAsync(id, request, CurrentUserName);
-        if (!result.Success)
+        try
         {
-            return BadRequest(result);
+            var result = await _expenseService.UpdateVoucherAsync(id, request, CurrentUserName);
+            if (!result.Success)
+            {
+                return BadRequest(result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to update expense voucher {VoucherId}.", id);
+            return StatusCode(500, ApiResponse<ExpenseVoucherDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPost("vouchers/{id:guid}/approve")]
     [HasPermission(Permissions.Treasury.ExpensesApprove)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> ApproveVoucher(Guid id, [FromBody] ApproveExpenseVoucherRequest request)
     {
-        var result = await _expenseService.ApproveVoucherAsync(id, request, CurrentUserName);
-        if (!result.Success)
+        try
         {
-            return BadRequest(result);
+            var result = await _expenseService.ApproveVoucherAsync(id, request, CurrentUserName);
+            if (!result.Success)
+            {
+                return BadRequest(result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to approve expense voucher {VoucherId}.", id);
+            return StatusCode(500, ApiResponse<ExpenseVoucherDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPost("vouchers/{id:guid}/reject")]
     [HasPermission(Permissions.Treasury.ExpensesApprove)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> RejectVoucher(Guid id, [FromQuery] string? reason)
     {
-        var result = await _expenseService.RejectVoucherAsync(id, CurrentUserName, reason);
-        if (!result.Success)
+        try
         {
-            return BadRequest(result);
+            var result = await _expenseService.RejectVoucherAsync(id, CurrentUserName, reason);
+            if (!result.Success)
+            {
+                return BadRequest(result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reject expense voucher {VoucherId}.", id);
+            return StatusCode(500, ApiResponse<ExpenseVoucherDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 
     [HttpPost("/api/expenses/{id:guid}/void")]
     [HttpPost("vouchers/{id:guid}/void")]
     [HttpPost("vouchers/{id:guid}/reverse")]
+    [HasPermission(Permissions.Treasury.ExpensesApprove)]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> VoidVoucher(
         Guid id,
         [FromBody] VoidExpenseVoucherRequest? request,
@@ -255,7 +336,15 @@ public class ExpensesController : ControllerBase
         [FromQuery] DateTime? endDate,
         [FromQuery] Guid? branchId = null)
     {
-        var summary = await _expenseService.GetSummaryAsync(startDate, endDate, branchId);
-        return Ok(ApiResponse<ExpensesSummaryDto>.Ok(summary));
+        try
+        {
+            var summary = await _expenseService.GetSummaryAsync(startDate, endDate, branchId);
+            return Ok(ApiResponse<ExpensesSummaryDto>.Ok(summary));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load expenses summary.");
+            return StatusCode(500, ApiResponse<ExpensesSummaryDto>.Fail("ERR_EXPENSES_SERVER_ERROR", "EXPENSES"));
+        }
     }
 }

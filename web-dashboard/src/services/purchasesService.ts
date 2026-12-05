@@ -477,6 +477,11 @@ export async function createPurchaseBill(
       warehouseId: targetWarehouseUuid || input.targetWarehouseId,
       paymentType: normalizePaymentType(json?.paymentType || input.paymentType),
       paymentTerms: normalizePaymentTerm(json?.paymentType || input.paymentType),
+      // The server computes every amount from the lines; keep its figures, not the form's.
+      subtotal: Number(json?.subtotal ?? input.subtotal),
+      discount: Number(json?.discountAmount ?? input.discountAmount),
+      shippingCost: Number(json?.shippingCost ?? input.shippingCost),
+      netTotal: Number(json?.netTotal ?? input.netTotal),
       amountPaid: Number(json?.paidAmount ?? input.paidAmount),
       balanceDue: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),
       remainingAmount: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),

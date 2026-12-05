@@ -370,3 +370,81 @@ class ProfitabilityInsightModel {
     );
   }
 }
+
+/// Formats an ISO date or UTC timestamp cleanly as DD/MM/YYYY with ASCII digits (0-9).
+String formatDueDateDDMMYYYY(String? rawIso) {
+  if (rawIso == null || rawIso.trim().isEmpty) return '';
+  final trimmed = rawIso.trim();
+  final midnightMatch = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.\d+)?(?:Z|[+-]00:00)?$)',
+  ).firstMatch(trimmed);
+  if (midnightMatch != null) {
+    return '${midnightMatch.group(3)}/${midnightMatch.group(2)}/${midnightMatch.group(1)}';
+  }
+  final parsed = DateTime.tryParse(trimmed);
+  if (parsed == null) return trimmed;
+  final baghdad = parsed.toUtc().add(const Duration(hours: 3));
+  final dd = baghdad.day.toString().padLeft(2, '0');
+  final mm = baghdad.month.toString().padLeft(2, '0');
+  final yyyy = baghdad.year.toString().padLeft(4, '0');
+  return '$dd/$mm/$yyyy';
+}
+
+class RecurringExpenseModel {
+  final String id;
+  final String title;
+  final String category;
+  final Decimal amount;
+  final String frequency;
+  final int? dayOfMonth;
+  final int? dayOfWeek;
+  final int? intervalDays;
+  final String nextDueDate;
+  final String? lastExecutedDate;
+  final String executionMode;
+  final bool isActive;
+  final bool isDue;
+  final Decimal projectedMonthlyAmount;
+  final bool exceedsMonthlyCap;
+  final String? notes;
+
+  RecurringExpenseModel({
+    required this.id,
+    required this.title,
+    required this.category,
+    required this.amount,
+    required this.frequency,
+    this.dayOfMonth,
+    this.dayOfWeek,
+    this.intervalDays,
+    required this.nextDueDate,
+    this.lastExecutedDate,
+    required this.executionMode,
+    required this.isActive,
+    required this.isDue,
+    required this.projectedMonthlyAmount,
+    required this.exceedsMonthlyCap,
+    this.notes,
+  });
+
+  factory RecurringExpenseModel.fromJson(Map<String, dynamic> json) {
+    return RecurringExpenseModel(
+      id: json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      category: json['category']?.toString() ?? '',
+      amount: parseSafeDecimal(json['amount']),
+      frequency: json['frequency']?.toString() ?? 'Monthly',
+      dayOfMonth: (json['dayOfMonth'] as num?)?.toInt(),
+      dayOfWeek: (json['dayOfWeek'] as num?)?.toInt(),
+      intervalDays: (json['intervalDays'] as num?)?.toInt(),
+      nextDueDate: json['nextDueDate']?.toString() ?? '',
+      lastExecutedDate: (json['lastExecutedDate'] ?? json['lastRunDate'])?.toString(),
+      executionMode: json['executionMode']?.toString() ?? 'RemindAndConfirm',
+      isActive: json['isActive'] != false,
+      isDue: json['isDue'] == true,
+      projectedMonthlyAmount: parseSafeDecimal(json['projectedMonthlyAmount']),
+      exceedsMonthlyCap: json['exceedsMonthlyCap'] == true,
+      notes: json['notes']?.toString(),
+    );
+  }
+}
