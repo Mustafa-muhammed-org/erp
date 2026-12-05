@@ -58,6 +58,79 @@ public class PurchaseBillsController : ControllerBase
     }
 
     /// <summary>
+    /// Largest difference accepted between an amount the client shows and the one computed here.
+    /// It only absorbs floating-point rounding in the browser; anything larger is a real disagreement.
+    /// </summary>
+    private const decimal ClientTotalTolerance = 0.01m;
+
+    private sealed record PurchaseBillLine(PurchaseBillItemInputDto Item, int Quantity, decimal UnitCost, decimal LineTotal);
+
+    private sealed record PurchaseBillTotals(
+        IReadOnlyList<PurchaseBillLine> Lines,
+        decimal Subtotal,
+        decimal DiscountAmount,
+        decimal ShippingCost,
+        decimal NetTotal,
+        string? ErrorCode = null,
+        int StatusCode = StatusCodes.Status400BadRequest,
+        decimal? ExpectedNetTotal = null);
+
+    /// <summary>
+    /// Validates the lines and computes every amount of a purchase bill:
+    /// line total = quantity × unit cost, subtotal = Σ line totals, net = subtotal − discount + shipping.
+    /// Quantities must be whole and positive (stock is counted in whole units); unit cost, discount and
+    /// shipping must not be negative and the discount cannot exceed the subtotal. The client's line
+    /// totals, subtotal and net total are compared with the result and the bill is refused when they differ.
+    /// </summary>
+    private static PurchaseBillTotals ComputePurchaseBillTotals(CreatePurchaseBillDto dto)
+    {
+        PurchaseBillTotals Fail(string code, int status = StatusCodes.Status400BadRequest, decimal? expectedNet = null) =>
+            new(Array.Empty<PurchaseBillLine>(), 0m, 0m, 0m, 0m, code, status, expectedNet);
+
+        var lines = new List<PurchaseBillLine>(dto.Items.Count);
+        foreach (var item in dto.Items)
+        {
+            if (item.Quantity <= 0m || item.Quantity != decimal.Truncate(item.Quantity) || item.Quantity > int.MaxValue)
+            {
+                return Fail("ERR_INVALID_PURCHASE_QUANTITY");
+            }
+            if (item.UnitCost < 0m)
+            {
+                return Fail("ERR_INVALID_PURCHASE_UNIT_COST");
+            }
+
+            var quantity = (int)item.Quantity;
+            var unitCost = Math.Round(item.UnitCost, 4, MidpointRounding.AwayFromZero);
+            var lineTotal = Math.Round(quantity * unitCost, 4, MidpointRounding.AwayFromZero);
+            lines.Add(new PurchaseBillLine(item, quantity, unitCost, lineTotal));
+        }
+
+        var subtotal = lines.Sum(l => l.LineTotal);
+        var discount = Math.Round(dto.DiscountAmount, 4, MidpointRounding.AwayFromZero);
+        var shipping = Math.Round(dto.ShippingCost, 4, MidpointRounding.AwayFromZero);
+        if (discount < 0m || discount > subtotal)
+        {
+            return Fail("ERR_INVALID_PURCHASE_DISCOUNT");
+        }
+        if (shipping < 0m)
+        {
+            return Fail("ERR_INVALID_PURCHASE_SHIPPING_COST");
+        }
+
+        var netTotal = subtotal - discount + shipping;
+
+        var linesDisagree = lines.Any(l => Math.Abs(l.Item.LineTotal - l.LineTotal) > ClientTotalTolerance);
+        if (linesDisagree ||
+            Math.Abs(dto.Subtotal - subtotal) > ClientTotalTolerance ||
+            Math.Abs(dto.NetTotal - netTotal) > ClientTotalTolerance)
+        {
+            return Fail("ERR_PURCHASE_TOTAL_MISMATCH", StatusCodes.Status422UnprocessableEntity, netTotal);
+        }
+
+        return new PurchaseBillTotals(lines, subtotal, discount, shipping, netTotal);
+    }
+
+    /// <summary>
     /// POST /api/purchases/extract-from-image
     /// Extracts purchase invoice data via Vision AI (Gemini) and performs strictly read-only supplier/catalog matching.
     /// NEVER mutates inventory or supplier balances.
@@ -235,6 +308,20 @@ public class PurchaseBillsController : ControllerBase
             }
         }
 
+        // Every amount of the bill is computed here from the lines; the client's totals are only
+        // compared against the result, so a bill is never posted for an amount the server did not compute.
+        var computed = ComputePurchaseBillTotals(dto);
+        if (computed.ErrorCode != null)
+        {
+            return StatusCode(computed.StatusCode, new
+            {
+                success = false,
+                errorCode = computed.ErrorCode,
+                domain = "PURCHASES",
+                expectedNetTotal = computed.ExpectedNetTotal
+            });
+        }
+
         var rawPaymentType = !string.IsNullOrWhiteSpace(dto.PaymentType)
             ? dto.PaymentType.Trim()
             : (!string.IsNullOrWhiteSpace(dto.PaymentTerms) ? dto.PaymentTerms.Trim() : "Cash");
@@ -252,7 +339,7 @@ public class PurchaseBillsController : ControllerBase
             return BadRequest(new { errorCode = "ERR_INVALID_PAYMENT_TYPE" });
         }
 
-        var netTotal = Math.Round(dto.NetTotal, 4, MidpointRounding.AwayFromZero);
+        var netTotal = computed.NetTotal;
         if (netTotal <= 0m)
         {
             return BadRequest(new { errorCode = "ERR_INVALID_PAYMENT_AMOUNT" });
@@ -276,7 +363,7 @@ public class PurchaseBillsController : ControllerBase
                     return BadRequest(new { errorCode = "ERR_TREASURY_ACCOUNT_REQUIRED" });
                 }
                 paidAmount = Math.Round(dto.PaidAmount, 4, MidpointRounding.AwayFromZero);
-                if (Math.Abs(paidAmount - netTotal) > 0.0001m)
+                if (Math.Abs(paidAmount - netTotal) > ClientTotalTolerance)
                 {
                     return BadRequest(new { errorCode = "ERR_INVALID_PAYMENT_AMOUNT" });
                 }
@@ -307,7 +394,7 @@ public class PurchaseBillsController : ControllerBase
                 }
                 remainingAmount = Math.Round(netTotal - paidAmount, 4, MidpointRounding.AwayFromZero);
                 if (dto.RemainingAmount.HasValue &&
-                    Math.Abs(Math.Round(dto.RemainingAmount.Value, 4, MidpointRounding.AwayFromZero) - remainingAmount) > 0.0001m)
+                    Math.Abs(Math.Round(dto.RemainingAmount.Value, 4, MidpointRounding.AwayFromZero) - remainingAmount) > ClientTotalTolerance)
                 {
                     return BadRequest(new { errorCode = "ERR_INVALID_PAYMENT_AMOUNT" });
                 }
@@ -325,23 +412,34 @@ public class PurchaseBillsController : ControllerBase
 
         try
         {
+            // The supplier row is locked before its balance is read (lock order: supplier, then cash box,
+            // the order the supplier payment uses). Ids are resolved untracked first so the locked load
+            // returns fresh values instead of an already-tracked copy.
             Supplier? supplier = null;
+            Guid? existingSupplierId = null;
             if (dto.SupplierId.HasValue && dto.SupplierId.Value != Guid.Empty)
             {
-                supplier = await _context.Suppliers
-                    .FirstOrDefaultAsync(s => s.Id == dto.SupplierId.Value && (!tenantId.HasValue || s.TenantId == tenantId.Value));
+                existingSupplierId = await _context.Suppliers
+                    .AsNoTracking()
+                    .Where(s => s.Id == dto.SupplierId.Value && (!tenantId.HasValue || s.TenantId == tenantId.Value))
+                    .Select(s => (Guid?)s.Id)
+                    .FirstOrDefaultAsync();
             }
 
-            if (supplier == null && !string.IsNullOrWhiteSpace(dto.NewSupplierName))
+            if (existingSupplierId == null && !string.IsNullOrWhiteSpace(dto.NewSupplierName))
             {
                 var trimmedSup = dto.NewSupplierName.Trim();
-                supplier = await _context.Suppliers
-                    .FirstOrDefaultAsync(s =>
+                existingSupplierId = await _context.Suppliers
+                    .AsNoTracking()
+                    .Where(s =>
                         s.CompanyName.ToLower() == trimmedSup.ToLower() &&
                         s.IsActive &&
-                        (!tenantId.HasValue || s.TenantId == tenantId.Value));
+                        (!tenantId.HasValue || s.TenantId == tenantId.Value))
+                    .OrderBy(s => s.CreatedAt)
+                    .Select(s => (Guid?)s.Id)
+                    .FirstOrDefaultAsync();
 
-                if (supplier == null)
+                if (existingSupplierId == null)
                 {
                     supplier = new Supplier
                     {
@@ -358,6 +456,13 @@ public class PurchaseBillsController : ControllerBase
                     };
                     _context.Suppliers.Add(supplier);
                 }
+            }
+
+            if (existingSupplierId.HasValue)
+            {
+                supplier = await _context.Suppliers
+                    .FromSqlInterpolated($@"SELECT * FROM suppliers WHERE id = {existingSupplierId.Value} FOR UPDATE")
+                    .FirstOrDefaultAsync();
             }
 
             if (supplier == null)
@@ -437,23 +542,39 @@ public class PurchaseBillsController : ControllerBase
             decimal previousCashBoxBalance = 0.0000m;
             if (paidAmount > 0m)
             {
+                Guid? cashBoxId = null;
                 if (requestedCashAccountId.HasValue)
                 {
-                    selectedCashBox = await _context.CashBoxes
-                        .FirstOrDefaultAsync(cb =>
+                    cashBoxId = await _context.CashBoxes
+                        .AsNoTracking()
+                        .Where(cb =>
                             cb.Id == requestedCashAccountId.Value &&
                             cb.IsActive &&
-                            (!tenantId.HasValue || cb.TenantId == tenantId.Value));
+                            (!tenantId.HasValue || cb.TenantId == tenantId.Value))
+                        .Select(cb => (Guid?)cb.Id)
+                        .FirstOrDefaultAsync();
                 }
                 else if (!string.IsNullOrWhiteSpace(dto.TreasuryAccountId))
                 {
                     var code = dto.TreasuryAccountId.Trim().ToUpperInvariant();
-                    selectedCashBox = await _context.CashBoxes
+                    cashBoxId = await _context.CashBoxes
+                        .AsNoTracking()
                         .OrderBy(cb => cb.Code)
-                        .FirstOrDefaultAsync(cb =>
+                        .Where(cb =>
                             cb.IsActive &&
                             (!tenantId.HasValue || cb.TenantId == tenantId.Value) &&
-                            (cb.Code.ToUpper() == code || (code == "ACC-01" && cb.Code.ToUpper() == "CB-01")));
+                            (cb.Code.ToUpper() == code || (code == "ACC-01" && cb.Code.ToUpper() == "CB-01")))
+                        .Select(cb => (Guid?)cb.Id)
+                        .FirstOrDefaultAsync();
+                }
+
+                // Locked before the balance check, so two bills paid from the same box cannot both
+                // pass the check and overwrite each other's deduction.
+                if (cashBoxId.HasValue)
+                {
+                    selectedCashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {cashBoxId.Value} AND is_active = true FOR UPDATE")
+                        .FirstOrDefaultAsync();
                 }
 
                 if (selectedCashBox == null)
@@ -493,9 +614,9 @@ public class PurchaseBillsController : ControllerBase
                 TargetWarehouseId = warehouse.Id,
                 PaymentType = normalizedPaymentType,
                 PaymentTerms = normalizedPaymentType.ToUpperInvariant(),
-                Subtotal = Math.Round(dto.Subtotal, 4, MidpointRounding.AwayFromZero),
-                DiscountAmount = Math.Round(dto.DiscountAmount, 4, MidpointRounding.AwayFromZero),
-                ShippingCost = Math.Round(dto.ShippingCost, 4, MidpointRounding.AwayFromZero),
+                Subtotal = computed.Subtotal,
+                DiscountAmount = computed.DiscountAmount,
+                ShippingCost = computed.ShippingCost,
                 NetTotal = netTotal,
                 PaidAmount = paidAmount,
                 RemainingAmount = remainingAmount,
@@ -537,9 +658,10 @@ public class PurchaseBillsController : ControllerBase
             _context.PurchaseBills.Add(purchaseBill);
             _context.GoodsReceiptOrders.Add(goodsReceipt);
 
-            // Process Each Line Item
-            foreach (var itemDto in dto.Items)
+            // Process Each Line Item (quantities, unit costs and line totals validated and computed above)
+            foreach (var line in computed.Lines)
             {
+                var itemDto = line.Item;
                 Product? targetProduct = null;
 
                 if (!itemDto.IsNewProduct && itemDto.ProductId.HasValue && itemDto.ProductId.Value != Guid.Empty)
@@ -564,10 +686,10 @@ public class PurchaseBillsController : ControllerBase
                     }
                 }
 
-                int effectiveQty = Math.Max(1, (int)Math.Round(itemDto.Quantity, MidpointRounding.AwayFromZero));
+                int effectiveQty = line.Quantity;
                 bool isNewlyCreated = false;
                 decimal resolvedSellingPrice;
-                decimal roundedUnitCost = Math.Round(itemDto.UnitCost, 4, MidpointRounding.AwayFromZero);
+                decimal roundedUnitCost = line.UnitCost;
 
                 if (targetProduct == null)
                 {
@@ -675,7 +797,7 @@ public class PurchaseBillsController : ControllerBase
                     Quantity = effectiveQty,
                     UnitCost = roundedUnitCost,
                     SellingPrice = resolvedSellingPrice,
-                    LineTotal = Math.Round(itemDto.Quantity * roundedUnitCost, 4, MidpointRounding.AwayFromZero),
+                    LineTotal = line.LineTotal,
                     IsNewlyCreatedProduct = isNewlyCreated,
                     CreatedAt = DateTime.UtcNow
                 };
@@ -856,6 +978,9 @@ public class PurchaseBillsController : ControllerBase
                 goodsReceiptId = goodsReceipt.Id,
                 goodsReceiptNumber = goodsReceipt.ReceiptNumber,
                 paymentType = purchaseBill.PaymentType,
+                subtotal = purchaseBill.Subtotal,
+                discountAmount = purchaseBill.DiscountAmount,
+                shippingCost = purchaseBill.ShippingCost,
                 netTotal = purchaseBill.NetTotal,
                 paidAmount = purchaseBill.PaidAmount,
                 remainingAmount = purchaseBill.RemainingAmount,

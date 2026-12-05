@@ -1180,6 +1180,7 @@
       "colQuantity": "الكمية",
       "colUnitCost": "سعر الكلفة",
       "colLineTotal": "الإجمالي",
+      "scannedTotalDiffersHint": "المبلغ في الصورة {amount} يختلف عن الكمية × الكلفة. صحّح الكمية أو الكلفة.",
       "badgeMatched": "مطابق",
       "badgeLowMatch": "مطابقة تقريبية",
       "badgeUnmatched": "صنف غير مطابق",

@@ -107,7 +107,11 @@ export default function CreatePurchaseInvoiceForm({
   // Line items state (auto-populated if converting from PO!)
   const [lineItems, setLineItems] = useState<PurchaseInvoiceItem[]>(() => {
     if (initialData?.items && initialData.items.length > 0) {
-      return initialData.items;
+      // Line totals are always quantity × unit cost at the server's precision, whatever the source document held.
+      return initialData.items.map(it => ({
+        ...it,
+        lineTotal: Number(((Number(it.quantity) || 0) * (Number(it.unitCost) || 0)).toFixed(4))
+      }));
     }
     return [
       {
@@ -196,7 +200,8 @@ export default function CreatePurchaseInvoiceForm({
     ? Number(((subtotal * (discountValue || 0)) / 100).toFixed(2))
     : (discountValue || 0);
 
-  const netTotal = Math.max(0, subtotal - calculatedDiscount + (shippingCost || 0));
+  // No clamp: a discount above the subtotal is refused on submit instead of hidden here.
+  const netTotal = subtotal - calculatedDiscount + (shippingCost || 0);
 
   // Sync amount paid based on payment terms
   useEffect(() => {
@@ -234,7 +239,8 @@ export default function CreatePurchaseInvoiceForm({
       const target = { ...next[index], ...updates };
       const qty = Number(target.quantity) || 0;
       const cost = Number(target.unitCost) || 0;
-      target.lineTotal = Number((qty * cost).toFixed(2));
+      // Same precision as the server (4 decimals), which recomputes and checks every line total.
+      target.lineTotal = Number((qty * cost).toFixed(4));
       next[index] = target;
       return next;
     });
@@ -388,9 +394,27 @@ export default function CreatePurchaseInvoiceForm({
       return;
     }
 
-    const validItems = lineItems.filter(it => it.nameAr.trim() && it.quantity > 0 && it.unitCost >= 0);
-    if (validItems.length === 0) {
+    // Blank rows (no name, nothing to pay) are ignored. Every other row is sent, so it must be valid:
+    // the subtotal shown is the sum of exactly the lines the server will receive and recompute.
+    const validItems = lineItems.filter(it => it.nameAr.trim() || (Number(it.lineTotal) || 0) !== 0);
+    if (validItems.length === 0 || validItems.some(it => !it.nameAr.trim())) {
       setErrorMessage(getTranslation(lang, 'purchasesModule.errItemsRequired'));
+      return;
+    }
+    if (validItems.some(it => !Number.isInteger(Number(it.quantity)) || Number(it.quantity) <= 0)) {
+      setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_QUANTITY' }, lang));
+      return;
+    }
+    if (validItems.some(it => Number(it.unitCost) < 0)) {
+      setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_UNIT_COST' }, lang));
+      return;
+    }
+    if (calculatedDiscount < 0 || calculatedDiscount > subtotal) {
+      setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_DISCOUNT' }, lang));
+      return;
+    }
+    if ((shippingCost || 0) < 0) {
+      setErrorMessage(formatPurchaseErrorMessage({ errorCode: 'ERR_INVALID_PURCHASE_SHIPPING_COST' }, lang));
       return;
     }
 
@@ -421,7 +445,7 @@ export default function CreatePurchaseInvoiceForm({
     }));
 
     const mismatchedSerialRow = completeItems.find(
-      it => it.serialNumbers && it.serialNumbers.length > 0 && it.serialNumbers.length !== Math.max(1, Math.round(Number(it.quantity) || 1))
+      it => it.serialNumbers && it.serialNumbers.length > 0 && it.serialNumbers.length !== Number(it.quantity)
     );
     if (mismatchedSerialRow) {
       setErrorMessage(getTranslation(lang, 'errors.ERR_SERIAL_COUNT_MISMATCH'));
