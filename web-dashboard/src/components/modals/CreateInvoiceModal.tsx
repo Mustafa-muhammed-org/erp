@@ -35,7 +35,6 @@ import {
   getEffectiveProductStock,
   getStoredCustomers,
   resolveOrCreateLocalCustomer,
-  getStoredTreasuryAccounts,
   getStoredLoyaltySettings,
   calculateLoyaltyCurrencyEquivalent,
   calculateProfitBasedEarnedPoints,
@@ -47,6 +46,11 @@ import { getTranslation } from '../../lib/i18n';
 import { ModalBackdropPortal } from '../ui/dialog';
 import { useBranch } from '../../context/BranchContext';
 import { syncWarehousesFromServer } from '../../services/purchasesService';
+import {
+  fetchTreasuryAccountsList,
+  formatTreasuryErrorMessage,
+  TreasuryAccountRecord
+} from '../../services/treasuryService';
 import { getStoredJwtToken } from '../../lib/api-client';
 import { toLatinDigits } from '../../lib/formatters';
 import {
@@ -122,11 +126,8 @@ export default function CreateInvoiceModal({
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'credit'>('cash');
-  const [treasuryAccounts] = useState<any[]>(() => getStoredTreasuryAccounts());
-  const [selectedTreasuryAccountId, setSelectedTreasuryAccountId] = useState<string>(() => {
-    const accounts = getStoredTreasuryAccounts();
-    return accounts.find(a => a.id === 'ACC-01' || a.type === 'CASH')?.id || accounts[0]?.id || 'ACC-01';
-  });
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
+  const [selectedTreasuryAccountId, setSelectedTreasuryAccountId] = useState<string>('');
   const [selectedProductId, setSelectedProductId] = useState<string>(products[0]?.id || '');
   const [itemQty, setItemQty] = useState<number>(1);
   const [discount, setDiscount] = useState<number>(0);
@@ -190,6 +191,29 @@ export default function CreateInvoiceModal({
       clearInterval(interval);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    fetchTreasuryAccountsList(false)
+      .then(rows => {
+        if (cancelled) return;
+        setTreasuryAccounts(rows);
+        setSelectedTreasuryAccountId(prev => {
+          if (prev && rows.some(a => a.id === prev)) return prev;
+          return (rows.find(a => a.isDefaultPos) || rows.find(a => a.accountType === 'Cashbox') || rows[0])?.id || '';
+        });
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setTreasuryAccounts([]);
+        setSelectedTreasuryAccountId('');
+        setErrorMsg(formatTreasuryErrorMessage(err, lang));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang]);
 
   if (!isOpen) return null;
 
@@ -347,6 +371,11 @@ export default function CreateInvoiceModal({
       return;
     }
 
+    if (paymentMethod !== 'credit' && !treasuryAccounts.some(a => a.id === selectedTreasuryAccountId)) {
+      setErrorMsg(formatTreasuryErrorMessage({ errorCode: 'ERR_TREASURY_ACCOUNT_REQUIRED' }, lang));
+      return;
+    }
+
     let resolvedCustomer;
     try {
       resolvedCustomer = resolveOrCreateLocalCustomer({
@@ -459,8 +488,8 @@ export default function CreateInvoiceModal({
       warehouseName: resolvedWarehouseName,
       shiftId: liveShiftForStamp?.id || activeShift?.id || null,
       sourceModule: 'STANDARD_INVOICE',
-      treasuryAccountId: paymentMethod !== 'credit' ? (selectedTreasuryAccountId || 'ACC-01') : undefined,
-      treasuryAccountName: paymentMethod !== 'credit' ? (chosenTreasury?.nameAr || chosenTreasury?.name) : undefined,
+      treasuryAccountId: paymentMethod !== 'credit' ? selectedTreasuryAccountId : undefined,
+      treasuryAccountName: paymentMethod !== 'credit' ? chosenTreasury?.name : undefined,
       dispenseMode,
       fulfillmentStatus: isWarehouseDispatch && !getStoredJwtToken() ? 'PENDING_DISPATCH' : 'FULFILLED',
       dispatchOrderId: dispatchOrder?.id,
@@ -680,7 +709,7 @@ export default function CreateInvoiceModal({
                 >
                   {treasuryAccounts.map(acc => (
                     <option key={acc.id} value={acc.id}>
-                      {isAr ? (acc.nameAr || acc.name) : (acc.nameEn || acc.name)}
+                      {acc.name}
                     </option>
                   ))}
                 </select>

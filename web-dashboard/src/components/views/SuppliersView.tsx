@@ -53,16 +53,23 @@ export default function SuppliersView({ lang }: SuppliersViewProps) {
   const [category, setCategory] = useState(getTranslation(lang, 'suppliersModule.defaultCategory'));
   const [rating, setRating] = useState('4.8');
   const [formError, setFormError] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   const loadSuppliersAndTreasury = useCallback(async () => {
-    const [supList, cashList] = await Promise.all([fetchSuppliers(), fetchTreasuryAccounts()]);
-    setSuppliers(supList);
-    setTreasuryAccounts(cashList);
-    setPayCashAccountId(prev => {
-      if (prev && cashList.some(a => a.id === prev)) return prev;
-      return (cashList.find(a => a.isPrimary) || cashList[0])?.id || '';
-    });
-  }, []);
+    try {
+      const [supList, cashList] = await Promise.all([fetchSuppliers(), fetchTreasuryAccounts()]);
+      setLoadError('');
+      setSuppliers(supList);
+      setTreasuryAccounts(cashList);
+      setPayCashAccountId(prev => {
+        if (prev && cashList.some(a => a.id === prev)) return prev;
+        return (cashList.find(a => a.isPrimary) || cashList[0])?.id || '';
+      });
+    } catch (err) {
+      setTreasuryAccounts([]);
+      setLoadError(formatPurchaseErrorMessage(err, lang));
+    }
+  }, [lang]);
 
   useEffect(() => {
     loadSuppliersAndTreasury();
@@ -200,6 +207,13 @@ export default function SuppliersView({ lang }: SuppliersViewProps) {
         <div className="toast-banner glass-panel" style={{ position: 'fixed', bottom: '24px', left: '24px', zIndex: 9999 }}>
           <Check size={16} className="green-text" />
           <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {loadError && (
+        <div role="alert" className="mb-4 p-3 bg-destructive/10 border border-destructive/20 text-destructive rounded-xl text-xs font-bold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{loadError}</span>
         </div>
       )}
 

@@ -2,5 +2,5 @@
   "_comment": "Quality baselines enforced by CI. A change may never raise these numbers. When a change lowers one, lower it here in the same PR (ratchet). Measured 2026-12-05 on main fa91216.",
   "backendBuildWarnings": 3,
   "dashboardLintErrors": 47,
-  "dashboardLintWarnings": 612
+  "dashboardLintWarnings": 609
 }

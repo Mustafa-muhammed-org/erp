@@ -103,6 +103,7 @@ export default function PurchaseOcrReviewWorkspace({
   // Form State
   const [suppliers, setSuppliers] = useState(() => getStoredSuppliers());
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryCashBoxOption[]>([]);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const nonBundleProducts = useMemo(() => products.filter(p => !p.isBundle), [products]);
 
   useEffect(() => {
@@ -114,6 +115,8 @@ export default function PurchaseOcrReviewWorkspace({
         if (prev && accs.some(a => a.id === prev)) return prev;
         return (accs.find(a => a.isPrimary) || accs[0])?.id || '';
       });
+    }).catch(err => {
+      if (active) setErrorMessage(formatPurchaseErrorMessage(err, lang));
     });
 
     fetchSuppliers().then(remoteSuppliers => {
@@ -147,7 +150,7 @@ export default function PurchaseOcrReviewWorkspace({
     return () => {
       active = false;
     };
-  }, [extracted.supplierName]);
+  }, [extracted.supplierName, lang]);
 
   const [createNewSupplier, setCreateNewSupplier] = useState<boolean>(
     !extracted.matchedSupplierId && Boolean(extracted.supplierName?.trim())
@@ -223,7 +226,6 @@ export default function PurchaseOcrReviewWorkspace({
   );
 
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isPosting, setIsPosting] = useState(false);
 
   const subtotal = useMemo(

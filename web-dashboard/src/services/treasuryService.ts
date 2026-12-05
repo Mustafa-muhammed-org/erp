@@ -1,12 +1,5 @@
-import {
-  getStoredTreasuryAccounts,
-  saveStoredTreasuryAccounts,
-  getStoredTreasuryVouchers,
-  saveStoredTreasuryVouchers
-} from './storageService';
 import { getAuthToken, isUuid } from './purchasesService';
 import { getTranslation } from '../lib/i18n';
-import { formatLatinDateTime } from '../lib/formatters';
 
 export type TreasuryAccountType = 'Cashbox' | 'BankAccount' | 'DigitalWallet';
 export type TreasuryAccountSubtype = 'CASH' | 'ZAINCASH' | 'QICARD' | 'BANK';
@@ -216,26 +209,6 @@ export function formatTreasuryErrorMessage(err: any, lang: string): string {
   return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
 }
 
-function mapLocalAccounts(includeInactive = false): TreasuryAccountRecord[] {
-  const raw = getStoredTreasuryAccounts();
-  return raw
-    .map((acc: any, idx: number) => {
-      const accountType = normalizeAccountType(acc.accountType || acc.type, acc.code || acc.id, acc.nameAr || acc.name);
-      return {
-        id: String(acc.id),
-        code: String(acc.code || acc.accountNumber || acc.id || `CB-0${idx + 1}`),
-        name: String(acc.nameAr || acc.name || acc.nameEn || ''),
-        nameAr: acc.nameAr || acc.name,
-        nameEn: acc.nameEn || acc.name,
-        accountType,
-        currency: String(acc.currency || 'IQD'),
-        currentBalance: Number(acc.balanceIqd ?? acc.currentBalance ?? acc.balanceUsd ?? 0),
-        isActive: acc.isActive !== false
-      };
-    })
-    .filter(acc => includeInactive || acc.isActive);
-}
-
 /** One row of GET /api/treasury/accounts, as the server sends it. */
 interface ServerAccountRow {
   id: string;
@@ -292,24 +265,54 @@ export async function fetchServerTreasuryAccounts(): Promise<TreasuryAccountReco
   return body.map(mapServerAccountRow);
 }
 
-export async function fetchTreasuryAccountsList(includeInactive = false): Promise<TreasuryAccountRecord[]> {
-  const token = getAuthToken();
-  if (token) {
-    try {
-      const res = await fetch(`/api/treasury/accounts?includeInactive=${includeInactive ? 'true' : 'false'}`, {
-        headers: authHeaders()
-      });
-      if (res.ok) {
-        const rows = await res.json().catch(() => null);
-        if (Array.isArray(rows)) {
-          return rows.map(mapServerAccountRow);
-        }
-      }
-    } catch {
-      // Fallback
-    }
+/**
+ * Sends one treasury request to the server. Throws an Error whose message is an error code:
+ * ERR_UNAUTHORIZED without a session, ERR_NETWORK when the server cannot be reached, otherwise
+ * the server's errorCode (or `fallbackCode`). Nothing is ever written locally.
+ */
+async function treasuryRequest<T>(url: string, init: RequestInit, fallbackCode: string): Promise<T | null> {
+  if (!getAuthToken()) throw new Error('ERR_UNAUTHORIZED');
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers: authHeaders() });
+  } catch {
+    throw new Error('ERR_NETWORK');
   }
-  return mapLocalAccounts(includeInactive);
+  const json = (await res.json().catch(() => null)) as (T & { errorCode?: string }) | null;
+  if (!res.ok) throw new Error(json?.errorCode || fallbackCode);
+  return json;
+}
+
+/** One voucher row as GET /api/treasury/vouchers and the voucher POSTs send it. */
+interface ServerVoucherRow {
+  id: string;
+  cashBoxId: string;
+  cashBoxName?: string | null;
+  cashBoxCode?: string | null;
+  accountType?: string | null;
+  currency?: string | null;
+  transactionType?: string | null;
+  amount: number | string;
+  balanceAfter: number | string;
+  referenceNumber?: string | null;
+  partyName?: string | null;
+  partyType?: string | null;
+  customerId?: string | null;
+  supplierId?: string | null;
+  voucherDate?: string | null;
+  notes?: string | null;
+  createdBy?: string | null;
+  createdAt?: string | null;
+}
+
+export async function fetchTreasuryAccountsList(includeInactive = false): Promise<TreasuryAccountRecord[]> {
+  const rows = await treasuryRequest<ServerAccountRow[]>(
+    `/api/treasury/accounts?includeInactive=${includeInactive ? 'true' : 'false'}`,
+    {},
+    'ERR_TREASURY_ACCOUNTS_LOAD_FAILED'
+  );
+  if (!Array.isArray(rows)) throw new Error('ERR_TREASURY_ACCOUNTS_LOAD_FAILED');
+  return rows.map(mapServerAccountRow);
 }
 
 export async function fetchTreasuryVouchers(params?: {
@@ -318,99 +321,75 @@ export async function fetchTreasuryVouchers(params?: {
   type?: string;
   search?: string;
 }): Promise<{ items: TreasuryVoucherRecord[]; totalCount: number }> {
-  const token = getAuthToken();
-  if (token) {
-    try {
-      const qs = new URLSearchParams();
-      if (params?.page) qs.set('page', String(params.page));
-      if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
-      if (params?.type && params.type !== 'ALL') qs.set('type', params.type);
-      if (params?.search?.trim()) qs.set('search', params.search.trim());
+  const qs = new URLSearchParams();
+  if (params?.page) qs.set('page', String(params.page));
+  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+  if (params?.type && params.type !== 'ALL') qs.set('type', params.type);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
 
-      const res = await fetch(`/api/treasury/vouchers?${qs.toString()}`, {
-        headers: authHeaders()
-      });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        if (json && Array.isArray(json.items)) {
-          return {
-            items: json.items.map((tx: any) => ({
-              id: String(tx.id),
-              cashBoxId: String(tx.cashBoxId),
-              cashBoxName: String(tx.cashBoxName || ''),
-              cashBoxCode: String(tx.cashBoxCode || ''),
-              accountType: normalizeAccountType(tx.accountType, tx.cashBoxCode, tx.cashBoxName),
-              currency: String(tx.currency || 'IQD'),
-              transactionType: String(tx.transactionType || 'PAYMENT'),
-              amount: Number(tx.amount) || 0,
-              balanceAfter: Number(tx.balanceAfter) || 0,
-              referenceNumber: String(tx.referenceNumber || tx.id.slice(0, 8)),
-              partyName: String(tx.partyName || ''),
-              partyType: (tx.partyType as TreasuryVoucherPartyType) || (tx.customerId ? 'Customer' : tx.supplierId ? 'Supplier' : 'General'),
-              customerId: tx.customerId ? String(tx.customerId) : null,
-              supplierId: tx.supplierId ? String(tx.supplierId) : null,
-              voucherDate: String(tx.voucherDate || tx.createdAt || new Date().toISOString()),
-              notes: String(tx.notes || ''),
-              createdBy: tx.createdBy ?? null,
-              createdAt: String(tx.createdAt || new Date().toISOString())
-            })),
-            totalCount: Number(json.totalCount) || json.items.length
-          };
-        }
-      }
-    } catch {
-      // Fallback
-    }
-  }
+  const json = await treasuryRequest<{ items?: ServerVoucherRow[]; totalCount?: number }>(
+    `/api/treasury/vouchers?${qs.toString()}`,
+    {},
+    'ERR_TREASURY_VOUCHERS_LOAD_FAILED'
+  );
+  if (!json || !Array.isArray(json.items)) throw new Error('ERR_TREASURY_VOUCHERS_LOAD_FAILED');
+  return {
+    items: json.items.map((tx: ServerVoucherRow) => ({
+      id: String(tx.id),
+      cashBoxId: String(tx.cashBoxId),
+      cashBoxName: String(tx.cashBoxName || ''),
+      cashBoxCode: String(tx.cashBoxCode || ''),
+      accountType: normalizeAccountType(tx.accountType, tx.cashBoxCode, tx.cashBoxName),
+      currency: String(tx.currency || 'IQD'),
+      transactionType: String(tx.transactionType || 'PAYMENT'),
+      amount: Number(tx.amount) || 0,
+      balanceAfter: Number(tx.balanceAfter) || 0,
+      referenceNumber: String(tx.referenceNumber || tx.id.slice(0, 8)),
+      partyName: String(tx.partyName || ''),
+      partyType: (tx.partyType as TreasuryVoucherPartyType) || (tx.customerId ? 'Customer' : tx.supplierId ? 'Supplier' : 'General'),
+      customerId: tx.customerId ? String(tx.customerId) : null,
+      supplierId: tx.supplierId ? String(tx.supplierId) : null,
+      voucherDate: String(tx.voucherDate || tx.createdAt || new Date().toISOString()),
+      notes: String(tx.notes || ''),
+      createdBy: tx.createdBy ?? null,
+      createdAt: String(tx.createdAt || new Date().toISOString())
+    })),
+    totalCount: Number(json.totalCount) || json.items.length
+  };
+}
 
-  const localVouchers = getStoredTreasuryVouchers();
-  const mapped: TreasuryVoucherRecord[] = localVouchers.map((v: any) => ({
+function mapServerVoucher(v: ServerVoucherRow, transactionType: 'RECEIPT' | 'PAYMENT', defaultParty: TreasuryVoucherPartyType): TreasuryVoucherRecord {
+  return {
     id: String(v.id),
-    cashBoxId: String(v.cashBoxId || ''),
-    cashBoxName: String(v.accountName || ''),
-    cashBoxCode: String(v.accountCode || ''),
-    accountType: normalizeAccountType(v.accountType, v.accountCode, v.accountName),
+    cashBoxId: String(v.cashBoxId),
+    cashBoxName: String(v.cashBoxName || ''),
+    cashBoxCode: String(v.cashBoxCode || ''),
+    accountType: normalizeAccountType(v.accountType),
     currency: String(v.currency || 'IQD'),
-    transactionType: String(v.transactionType || v.type || 'PAYMENT'),
-    amount: Number(v.amount) || 0,
-    balanceAfter: Number(v.balanceAfter) || 0,
-    referenceNumber: String(v.voucherNo || ''),
+    transactionType,
+    amount: Number(v.amount),
+    balanceAfter: Number(v.balanceAfter),
+    referenceNumber: String(v.referenceNumber),
     partyName: String(v.partyName || ''),
-    voucherDate: String(v.voucherDate || v.date || new Date().toISOString()),
+    partyType: (v.partyType as TreasuryVoucherPartyType) || defaultParty,
+    customerId: v.customerId ? String(v.customerId) : null,
+    supplierId: v.supplierId ? String(v.supplierId) : null,
+    voucherDate: String(v.voucherDate),
     notes: String(v.notes || ''),
-    createdAt: String(v.createdAt || v.date || new Date().toISOString())
-  }));
-
-  const search = params?.search?.trim().toLowerCase() || '';
-  const typeFilter = (params?.type || 'ALL').toUpperCase();
-  const filtered = mapped.filter(v => {
-    const matchesType =
-      typeFilter === 'ALL' ||
-      (typeFilter === 'TRANSFER'
-        ? v.transactionType === 'TRANSFER_OUT' || v.transactionType === 'TRANSFER_IN'
-        : v.transactionType.toUpperCase() === typeFilter);
-    const matchesSearch =
-      !search ||
-      v.referenceNumber.toLowerCase().includes(search) ||
-      v.partyName.toLowerCase().includes(search) ||
-      v.cashBoxName.toLowerCase().includes(search) ||
-      v.notes.toLowerCase().includes(search);
-    return matchesType && matchesSearch;
-  });
-
-  return { items: filtered, totalCount: filtered.length };
+    createdAt: String(v.createdAt)
+  };
 }
 
 export async function createReceiptVoucher(input: CreateTreasuryVoucherInput): Promise<TreasuryVoucherRecord> {
   const amount = Math.round((Number(input.amount) || 0) * 10000) / 10000;
   if (amount <= 0) throw new Error('ERR_INVALID_AMOUNT');
   if (!input.accountId) throw new Error('ERR_TREASURY_ACCOUNT_REQUIRED');
+  if (!isUuid(input.accountId)) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
 
-  const token = getAuthToken();
-  if (token && isUuid(input.accountId)) {
-    const res = await fetch('/api/treasury/vouchers/receipt', {
+  const json = await treasuryRequest<{ voucher?: ServerVoucherRow }>(
+    '/api/treasury/vouchers/receipt',
+    {
       method: 'POST',
-      headers: authHeaders(),
       body: JSON.stringify({
         accountId: input.accountId,
         amount,
@@ -421,99 +400,24 @@ export async function createReceiptVoucher(input: CreateTreasuryVoucherInput): P
         notes: input.notes?.trim() || null,
         voucherDate: input.voucherDate ? new Date(input.voucherDate).toISOString() : null
       })
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(json?.errorCode || 'ERR_TREASURY_VOUCHER_FAILED');
-    notifyTreasuryUpdated();
-    const v = json.voucher;
-    return {
-      id: String(v.id),
-      cashBoxId: String(v.cashBoxId),
-      cashBoxName: String(v.cashBoxName || ''),
-      cashBoxCode: String(v.cashBoxCode || ''),
-      accountType: normalizeAccountType(v.accountType),
-      currency: String(v.currency || 'IQD'),
-      transactionType: 'RECEIPT',
-      amount: Number(v.amount),
-      balanceAfter: Number(v.balanceAfter),
-      referenceNumber: String(v.referenceNumber),
-      partyName: String(v.partyName || ''),
-      partyType: (v.partyType as TreasuryVoucherPartyType) || (v.customerId ? 'Customer' : 'General'),
-      customerId: v.customerId ? String(v.customerId) : null,
-      supplierId: v.supplierId ? String(v.supplierId) : null,
-      voucherDate: String(v.voucherDate),
-      notes: String(v.notes || ''),
-      createdAt: String(v.createdAt)
-    };
-  }
-
-  // Local fallback
-  const stored = getStoredTreasuryAccounts();
-  const idx = stored.findIndex((a: any) => a.id === input.accountId && a.isActive !== false);
-  if (idx < 0) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-
-  const target = stored[idx];
-  const prevBal = Number(target.balanceIqd ?? target.currentBalance ?? 0);
-  const nextBal = Math.round((prevBal + amount) * 10000) / 10000;
-  stored[idx] = {
-    ...target,
-    balanceIqd: nextBal,
-    balanceUsd: Math.round(nextBal / 1520),
-    currentBalance: nextBal
-  };
-  saveStoredTreasuryAccounts(stored);
-
-  const voucherNo = `RV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-  const voucherDate = input.voucherDate || new Date().toISOString();
-  const existingVouchers = getStoredTreasuryVouchers();
-  const localRecord = {
-    id: `TV-RV-${Date.now()}`,
-    voucherNo,
-    type: 'RECEIPT',
-    transactionType: 'RECEIPT',
-    cashBoxId: target.id,
-    accountName: target.nameAr || target.name,
-    accountCode: target.code || target.id,
-    partyName: input.partyName?.trim() || '',
-    amount,
-    balanceAfter: nextBal,
-    currency: target.currency || 'IQD',
-    date: formatLatinDateTime(voucherDate, 'ar'),
-    voucherDate,
-    notes: [input.reference?.trim(), input.notes?.trim()].filter(Boolean).join(' — '),
-    createdAt: new Date().toISOString()
-  };
-  saveStoredTreasuryVouchers([localRecord, ...existingVouchers]);
+    },
+    'ERR_TREASURY_VOUCHER_FAILED'
+  );
+  if (!json?.voucher) throw new Error('ERR_TREASURY_VOUCHER_FAILED');
   notifyTreasuryUpdated();
-
-  return {
-    id: localRecord.id,
-    cashBoxId: localRecord.cashBoxId,
-    cashBoxName: localRecord.accountName,
-    cashBoxCode: localRecord.accountCode,
-    accountType: normalizeAccountType(target.accountType || target.type),
-    currency: localRecord.currency,
-    transactionType: 'RECEIPT',
-    amount,
-    balanceAfter: nextBal,
-    referenceNumber: voucherNo,
-    partyName: localRecord.partyName,
-    voucherDate,
-    notes: localRecord.notes,
-    createdAt: localRecord.createdAt
-  };
+  return mapServerVoucher(json.voucher, 'RECEIPT', json.voucher.customerId ? 'Customer' : 'General');
 }
 
 export async function createPaymentVoucher(input: CreateTreasuryVoucherInput): Promise<TreasuryVoucherRecord> {
   const amount = Math.round((Number(input.amount) || 0) * 10000) / 10000;
   if (amount <= 0) throw new Error('ERR_INVALID_AMOUNT');
   if (!input.accountId) throw new Error('ERR_TREASURY_ACCOUNT_REQUIRED');
+  if (!isUuid(input.accountId)) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
 
-  const token = getAuthToken();
-  if (token && isUuid(input.accountId)) {
-    const res = await fetch('/api/treasury/vouchers/payment', {
+  const json = await treasuryRequest<{ voucher?: ServerVoucherRow }>(
+    '/api/treasury/vouchers/payment',
+    {
       method: 'POST',
-      headers: authHeaders(),
       body: JSON.stringify({
         accountId: input.accountId,
         amount,
@@ -524,89 +428,12 @@ export async function createPaymentVoucher(input: CreateTreasuryVoucherInput): P
         notes: input.notes?.trim() || null,
         voucherDate: input.voucherDate ? new Date(input.voucherDate).toISOString() : null
       })
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(json?.errorCode || 'ERR_TREASURY_VOUCHER_FAILED');
-    notifyTreasuryUpdated();
-    const v = json.voucher;
-    return {
-      id: String(v.id),
-      cashBoxId: String(v.cashBoxId),
-      cashBoxName: String(v.cashBoxName || ''),
-      cashBoxCode: String(v.cashBoxCode || ''),
-      accountType: normalizeAccountType(v.accountType),
-      currency: String(v.currency || 'IQD'),
-      transactionType: 'PAYMENT',
-      amount: Number(v.amount),
-      balanceAfter: Number(v.balanceAfter),
-      referenceNumber: String(v.referenceNumber),
-      partyName: String(v.partyName || ''),
-      partyType: (v.partyType as TreasuryVoucherPartyType) || (v.supplierId ? 'Supplier' : 'General'),
-      customerId: v.customerId ? String(v.customerId) : null,
-      supplierId: v.supplierId ? String(v.supplierId) : null,
-      voucherDate: String(v.voucherDate),
-      notes: String(v.notes || ''),
-      createdAt: String(v.createdAt)
-    };
-  }
-
-  // Local fallback
-  const stored = getStoredTreasuryAccounts();
-  const idx = stored.findIndex((a: any) => a.id === input.accountId && a.isActive !== false);
-  if (idx < 0) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-
-  const target = stored[idx];
-  const prevBal = Number(target.balanceIqd ?? target.currentBalance ?? 0);
-  if (prevBal < amount) throw new Error('ERR_INSUFFICIENT_TREASURY_BALANCE');
-
-  const nextBal = Math.round((prevBal - amount) * 10000) / 10000;
-  stored[idx] = {
-    ...target,
-    balanceIqd: nextBal,
-    balanceUsd: Math.round(nextBal / 1520),
-    currentBalance: nextBal
-  };
-  saveStoredTreasuryAccounts(stored);
-
-  const voucherNo = `PV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-  const voucherDate = input.voucherDate || new Date().toISOString();
-  const existingVouchers = getStoredTreasuryVouchers();
-  const localRecord = {
-    id: `TV-PV-${Date.now()}`,
-    voucherNo,
-    type: 'PAYMENT',
-    transactionType: 'PAYMENT',
-    cashBoxId: target.id,
-    accountName: target.nameAr || target.name,
-    accountCode: target.code || target.id,
-    partyName: input.partyName?.trim() || '',
-    amount,
-    balanceAfter: nextBal,
-    currency: target.currency || 'IQD',
-    date: formatLatinDateTime(voucherDate, 'ar'),
-    voucherDate,
-    notes: [input.reference?.trim(), input.notes?.trim()].filter(Boolean).join(' — '),
-    createdAt: new Date().toISOString()
-  };
-  saveStoredTreasuryVouchers([localRecord, ...existingVouchers]);
+    },
+    'ERR_TREASURY_VOUCHER_FAILED'
+  );
+  if (!json?.voucher) throw new Error('ERR_TREASURY_VOUCHER_FAILED');
   notifyTreasuryUpdated();
-
-  return {
-    id: localRecord.id,
-    cashBoxId: localRecord.cashBoxId,
-    cashBoxName: localRecord.accountName,
-    cashBoxCode: localRecord.accountCode,
-    accountType: normalizeAccountType(target.accountType || target.type),
-    currency: localRecord.currency,
-    transactionType: 'PAYMENT',
-    amount,
-    balanceAfter: nextBal,
-    referenceNumber: voucherNo,
-    partyName: localRecord.partyName,
-    voucherDate,
-    notes: localRecord.notes,
-    createdAt: localRecord.createdAt
-  };
+  return mapServerVoucher(json.voucher, 'PAYMENT', json.voucher.supplierId ? 'Supplier' : 'General');
 }
 
 export async function transferTreasuryFunds(input: TreasuryTransferInput): Promise<{ transferRef: string }> {
@@ -614,12 +441,12 @@ export async function transferTreasuryFunds(input: TreasuryTransferInput): Promi
   if (amount <= 0) throw new Error('ERR_INVALID_AMOUNT');
   if (!input.fromAccountId || !input.toAccountId) throw new Error('ERR_TREASURY_ACCOUNT_REQUIRED');
   if (input.fromAccountId === input.toAccountId) throw new Error('ERR_SAME_TREASURY_ACCOUNT');
+  if (!isUuid(input.fromAccountId) || !isUuid(input.toAccountId)) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
 
-  const token = getAuthToken();
-  if (token && isUuid(input.fromAccountId) && isUuid(input.toAccountId)) {
-    const res = await fetch('/api/treasury/transfers', {
+  const json = await treasuryRequest<{ transferRef?: string }>(
+    '/api/treasury/transfers',
+    {
       method: 'POST',
-      headers: authHeaders(),
       body: JSON.stringify({
         fromAccountId: input.fromAccountId,
         toAccountId: input.toAccountId,
@@ -628,70 +455,12 @@ export async function transferTreasuryFunds(input: TreasuryTransferInput): Promi
         notes: input.notes?.trim() || null,
         voucherDate: input.voucherDate ? new Date(input.voucherDate).toISOString() : null
       })
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(json?.errorCode || 'ERR_TREASURY_TRANSFER_FAILED');
-    notifyTreasuryUpdated();
-    return { transferRef: String(json.transferRef) };
-  }
-
-  // Local fallback
-  const stored = getStoredTreasuryAccounts();
-  const sIdx = stored.findIndex((a: any) => a.id === input.fromAccountId && a.isActive !== false);
-  const dIdx = stored.findIndex((a: any) => a.id === input.toAccountId && a.isActive !== false);
-  if (sIdx < 0 || dIdx < 0) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-
-  const sBal = Number(stored[sIdx].balanceIqd ?? stored[sIdx].currentBalance ?? 0);
-  if (sBal < amount) throw new Error('ERR_INSUFFICIENT_TREASURY_BALANCE');
-
-  const dBal = Number(stored[dIdx].balanceIqd ?? stored[dIdx].currentBalance ?? 0);
-  const nextS = Math.round((sBal - amount) * 10000) / 10000;
-  const nextD = Math.round((dBal + amount) * 10000) / 10000;
-
-  stored[sIdx] = { ...stored[sIdx], balanceIqd: nextS, balanceUsd: Math.round(nextS / 1520), currentBalance: nextS };
-  stored[dIdx] = { ...stored[dIdx], balanceIqd: nextD, balanceUsd: Math.round(nextD / 1520), currentBalance: nextD };
-  saveStoredTreasuryAccounts(stored);
-
-  const transferRef = `TR-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-  const nowIso = input.voucherDate || new Date().toISOString();
-  const existing = getStoredTreasuryVouchers();
-  saveStoredTreasuryVouchers([
-    {
-      id: `TV-TR-IN-${Date.now()}`,
-      voucherNo: transferRef,
-      type: 'RECEIPT',
-      transactionType: 'TRANSFER_IN',
-      cashBoxId: stored[dIdx].id,
-      accountName: stored[dIdx].nameAr || stored[dIdx].name,
-      partyName: stored[sIdx].nameAr || stored[sIdx].name,
-      amount,
-      balanceAfter: nextD,
-      currency: stored[dIdx].currency || 'IQD',
-      date: formatLatinDateTime(nowIso, 'ar'),
-      voucherDate: nowIso,
-      notes: [input.reference?.trim(), input.notes?.trim()].filter(Boolean).join(' — '),
-      createdAt: new Date().toISOString()
     },
-    {
-      id: `TV-TR-OUT-${Date.now() + 1}`,
-      voucherNo: transferRef,
-      type: 'PAYMENT',
-      transactionType: 'TRANSFER_OUT',
-      cashBoxId: stored[sIdx].id,
-      accountName: stored[sIdx].nameAr || stored[sIdx].name,
-      partyName: stored[dIdx].nameAr || stored[dIdx].name,
-      amount,
-      balanceAfter: nextS,
-      currency: stored[sIdx].currency || 'IQD',
-      date: formatLatinDateTime(nowIso, 'ar'),
-      voucherDate: nowIso,
-      notes: [input.reference?.trim(), input.notes?.trim()].filter(Boolean).join(' — '),
-      createdAt: new Date().toISOString()
-    },
-    ...existing
-  ]);
+    'ERR_TREASURY_TRANSFER_FAILED'
+  );
+  if (!json?.transferRef) throw new Error('ERR_TREASURY_TRANSFER_FAILED');
   notifyTreasuryUpdated();
-  return { transferRef };
+  return { transferRef: String(json.transferRef) };
 }
 
 export async function createTreasuryAccount(input: UpsertTreasuryAccountInput): Promise<TreasuryAccountRecord> {
@@ -804,30 +573,12 @@ export async function updateTreasuryAccount(
 }
 
 export async function toggleTreasuryAccountActive(id: string): Promise<void> {
-  const token = getAuthToken();
-  if (token && isUuid(id)) {
-    const res = await fetch(`/api/treasury/accounts/${encodeURIComponent(id)}/toggle`, {
-      method: 'PATCH',
-      headers: authHeaders()
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(json?.errorCode || 'ERR_TREASURY_ACCOUNT_SAVE_FAILED');
-    notifyTreasuryUpdated();
-    return;
-  }
-
-  const stored = getStoredTreasuryAccounts();
-  const idx = stored.findIndex((a: any) => a.id === id);
-  if (idx < 0) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-
-  const currentlyActive = stored[idx].isActive !== false;
-  if (currentlyActive) {
-    const activeCount = stored.filter((a: any) => a.isActive !== false).length;
-    if (activeCount <= 1) throw new Error('ERR_LAST_ACTIVE_TREASURY_ACCOUNT');
-  }
-
-  stored[idx] = { ...stored[idx], isActive: !currentlyActive };
-  saveStoredTreasuryAccounts(stored);
+  if (!isUuid(id)) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
+  await treasuryRequest(
+    `/api/treasury/accounts/${encodeURIComponent(id)}/toggle`,
+    { method: 'PATCH' },
+    'ERR_TREASURY_ACCOUNT_SAVE_FAILED'
+  );
   notifyTreasuryUpdated();
 }
 

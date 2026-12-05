@@ -5,7 +5,7 @@ import { ExpensePaymentSource, RecurringExpenseRule } from '../types/businessMod
 import { getTranslation } from '../lib/i18n';
 import { formatDueDateDDMMYYYY, formatLatinNumber } from '../lib/formatters';
 import { useSettings } from '../context/settings-context';
-import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../services/treasuryService';
+import { fetchTreasuryAccountsList, formatTreasuryErrorMessage, TreasuryAccountRecord } from '../services/treasuryService';
 import { fetchCurrentActiveShiftIdApi } from '../services/profitabilityService';
 import {
   confirmRecurringExpense,
@@ -62,8 +62,10 @@ export default function ConfirmRecurringExpenseModal({
           setCashBoxId(prev => prev || rows[0].id);
         }
       })
-      .catch(() => {
-        if (!cancelled) setTreasuryAccounts([]);
+      .catch(err => {
+        if (cancelled) return;
+        setTreasuryAccounts([]);
+        setErrorMsg(formatTreasuryErrorMessage(err, lang));
       });
     fetchCurrentActiveShiftIdApi()
       .then(activeId => {
@@ -75,7 +77,7 @@ export default function ConfirmRecurringExpenseModal({
     return () => {
       cancelled = true;
     };
-  }, [rule]);
+  }, [rule, lang]);
 
   if (!rule) return null;
 

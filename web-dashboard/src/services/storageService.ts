@@ -2,7 +2,7 @@ import { Product, SalesInvoice, Warehouse, WarehouseStockBreakdown, WarehouseDis
 import { TransactionDetail } from '../components/TransactionModal';
 import { localizeCategory, localizeUnit, localizeWarehouse } from '../lib/localeHelpers';
 import { parseDateSafely } from '../utils/dateFormatter';
-import { formatLatinDateTime, formatLatinNumber, formatLatinTime, toLatinDigits } from '../lib/formatters';
+import { formatLatinNumber, formatLatinTime, toLatinDigits } from '../lib/formatters';
 import { disposeZiloxRealtimeConnection } from '../context/ZiloxRealtimeContext';
 import { UserAccount, DEFAULT_USER_ACCOUNTS, UserProfile, UserRole } from '../types/rbac';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchaseJournalEntry } from '../types/purchases';
@@ -1124,48 +1124,14 @@ export interface PurchaseInvoiceTransactionResult {
 
 export function executePurchaseInvoiceTransaction(
   invoice: PurchaseInvoice,
-  options?: { skipTreasuryDeduction?: boolean; skipStockIncrement?: boolean }
+  options?: { skipStockIncrement?: boolean }
 ): PurchaseInvoiceTransactionResult {
-  // 0. Validate Treasury Balance & Deduct Cash Outflow if amountPaid > 0 (unless already deducted atomically on backend)
-  const paidAmt = Number(invoice.amountPaid) || 0;
-  let targetCashAccount: any = null;
-  if (paidAmt > 0 && !options?.skipTreasuryDeduction) {
-    const accounts = getStoredTreasuryAccounts();
-    const preferredId = invoice.cashAccountId || invoice.paidFromAccount;
-    targetCashAccount = preferredId
-      ? accounts.find(a => a.id === preferredId)
-      : accounts.find(a => a.id === 'ACC-01' || a.type === 'CASH');
-    if (!targetCashAccount) {
-      throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-    }
-    const availableBalance = Number(targetCashAccount.balanceIqd ?? targetCashAccount.balanceUsd ?? 0);
-    if (availableBalance < paidAmt) {
-      throw new Error('ERR_INSUFFICIENT_TREASURY_BALANCE');
-    }
-    recordTreasuryOutflow('CASH', paidAmt, targetCashAccount.id);
-
-    const existingVouchers = getStoredTreasuryVouchers();
-    saveStoredTreasuryVouchers([
-      {
-        id: `TV-PUR-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-        voucherNo: invoice.billNumber,
-        type: 'PAYMENT',
-        partyName: invoice.supplierName,
-        amount: paidAmt,
-        currency: 'IQD',
-        accountName: targetCashAccount.nameAr || targetCashAccount.name || preferredId || 'ACC-01',
-        date: formatLatinDateTime(new Date(), 'ar'),
-        notes: `${invoice.billNumber} - ${invoice.supplierName}`
-      },
-      ...existingVouchers
-    ]);
-  }
-
+  // Payments are recorded by the server (POST /api/purchases); this only mirrors the posted bill locally.
   // 1. Save purchase invoice
   const currentInvoices = getStoredPurchaseInvoices();
   const normalizedInvoice: PurchaseInvoice = {
     ...invoice,
-    cashAccountName: invoice.cashAccountName || targetCashAccount?.nameAr || targetCashAccount?.name || undefined
+    cashAccountName: invoice.cashAccountName || undefined
   };
   const updatedInvoices = [normalizedInvoice, ...currentInvoices];
   saveStoredPurchaseInvoices(updatedInvoices);
@@ -1383,82 +1349,6 @@ export function executePurchaseInvoiceTransaction(
     updatedProducts,
     createdTransactions: newTransactions
   };
-}
-
-export function cancelLocalPurchaseInvoice(billId: string, reason?: string): PurchaseInvoice {
-  const invoices = getStoredPurchaseInvoices();
-  const target = invoices.find(inv => inv.id === billId || inv.billNumber === billId);
-  if (!target) throw new Error('ERR_PURCHASE_BILL_NOT_FOUND');
-  if (target.status === 'CANCELLED') throw new Error('ERR_PURCHASE_ALREADY_CANCELLED');
-
-  const products = getStoredProducts();
-  const nextProducts = [...products];
-  for (const item of target.items) {
-    const idx = nextProducts.findIndex(
-      p => (item.productId && p.id === item.productId) ||
-           (item.sku && p.sku.toLowerCase() === item.sku.toLowerCase())
-    );
-    if (idx >= 0) {
-      const currentQty = Number(nextProducts[idx].currentStock) || 0;
-      if (currentQty < item.quantity) {
-        throw new Error('ERR_INSUFFICIENT_STOCK_FOR_VOID');
-      }
-      const nextQty = currentQty - item.quantity;
-      nextProducts[idx] = {
-        ...nextProducts[idx],
-        currentStock: nextQty,
-        status: nextQty > (nextProducts[idx].minStockAlert || 5) ? 'available' : (nextQty > 0 ? 'low' : 'out_of_stock')
-      };
-    }
-  }
-  saveStoredProducts(nextProducts);
-
-  const due = Number(target.remainingAmount ?? target.balanceDue) || 0;
-  if (target.supplierId && due > 0) {
-    const suppliers = getStoredSuppliers();
-    const sIdx = suppliers.findIndex(s => s.id === target.supplierId);
-    if (sIdx >= 0) {
-      const prevBal = Number(suppliers[sIdx].currentBalance || 0);
-      suppliers[sIdx].currentBalance = Math.max(0, Number((prevBal - due).toFixed(4)));
-      saveStoredSuppliers(suppliers);
-    }
-  }
-
-  const paid = Number(target.amountPaid) || 0;
-  const accountId = target.cashAccountId || target.paidFromAccount;
-  if (paid > 0 && accountId) {
-    recordTreasuryInflow('CASH', paid, accountId);
-    const accounts = getStoredTreasuryAccounts();
-    const matchedAcc = accounts.find(a => a.id === accountId);
-    const existingVouchers = getStoredTreasuryVouchers();
-    saveStoredTreasuryVouchers([
-      {
-        id: `TV-REF-${Date.now()}`,
-        voucherNo: target.billNumber,
-        type: 'RECEIPT',
-        partyName: target.supplierName,
-        amount: paid,
-        currency: 'IQD',
-        accountName: matchedAcc?.nameAr || matchedAcc?.name || accountId,
-        date: formatLatinDateTime(new Date(), 'ar'),
-        notes: reason?.trim() || target.billNumber
-      },
-      ...existingVouchers
-    ]);
-  }
-
-  const cancelledInvoice: PurchaseInvoice = {
-    ...target,
-    status: 'CANCELLED',
-    cancelledAt: new Date().toISOString(),
-    cancelReason: reason?.trim() || null
-  };
-  saveStoredPurchaseInvoices(invoices.map(inv => (inv.id === target.id ? cancelledInvoice : inv)));
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
-    window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-  }
-  return cancelledInvoice;
 }
 
 export interface PosSaleTransactionRequest {
@@ -2466,82 +2356,6 @@ export function saveStoredActiveShift(shift: ActiveShift | null): void {
   }
 }
 
-export function recordTreasuryInflow(method: string, amount: number, preferredAccountId?: string): void {
-  const normMethod = (method || '').toUpperCase();
-  const numAmount = Number(amount) || 0;
-  if (numAmount <= 0) return;
-
-  const accounts = getStoredTreasuryAccounts();
-  const isCash = normMethod === 'CASH' || normMethod === 'نقد' || normMethod === 'نقداً';
-  const targetId = preferredAccountId
-    ? preferredAccountId
-    : isCash
-    ? 'ACC-01'
-    : (accounts.find(a => a.type === 'BANK')?.id || 'ACC-01');
-  let matched = false;
-
-  const updated = accounts.map(acc => {
-    if (acc.id === targetId || (!matched && !preferredAccountId && isCash && (acc.type === 'CASH' || acc.id === 'ACC-01'))) {
-      matched = true;
-      const isLargeIqd = numAmount > 10000;
-      const addedIqd = isLargeIqd ? numAmount : Math.round(numAmount * 1520);
-      const addedUsd = isLargeIqd ? Math.round(numAmount / 1520) : numAmount;
-      return {
-        ...acc,
-        balanceIqd: (Number(acc.balanceIqd) || 0) + addedIqd,
-        balanceUsd: (Number(acc.balanceUsd) || 0) + addedUsd
-      };
-    }
-    return acc;
-  });
-
-  saveStoredTreasuryAccounts(updated);
-}
-
-/**
- * Deducts cash/bank outflow from Treasury (used for partner withdrawals/payouts, NOT logged as store expense).
- */
-export function recordTreasuryOutflow(method: string, amount: number, preferredAccountId?: string): void {
-  const normMethod = (method || '').toUpperCase();
-  const numAmount = Number(amount) || 0;
-  if (numAmount <= 0) return;
-
-  const accounts = getStoredTreasuryAccounts();
-  const isCash = normMethod === 'CASH' || normMethod === 'نقد' || normMethod === 'نقداً';
-  const targetId = preferredAccountId
-    ? preferredAccountId
-    : isCash
-    ? 'ACC-01'
-    : (accounts.find(a => a.type === 'BANK')?.id || 'ACC-01');
-  let matched = false;
-
-  const updated = accounts.map(acc => {
-    if (acc.id === targetId || (!matched && !preferredAccountId && isCash && (acc.type === 'CASH' || acc.id === 'ACC-01'))) {
-      matched = true;
-      const isLargeIqd = numAmount > 10000;
-      const deductIqd = isLargeIqd ? numAmount : Math.round(numAmount * 1520);
-      const deductUsd = isLargeIqd ? Math.round(numAmount / 1520) : numAmount;
-      return {
-        ...acc,
-        balanceIqd: Math.max(0, (Number(acc.balanceIqd) || 0) - deductIqd),
-        balanceUsd: Math.max(0, (Number(acc.balanceUsd) || 0) - deductUsd)
-      };
-    }
-    return acc;
-  });
-
-  saveStoredTreasuryAccounts(updated);
-}
-
-/**
- * Transfers POS cash drawer balance to the Main Safe (ACC-01) upon closing the shift / Z-Report.
- */
-export function transferShiftDrawerToMainSafe(amount: number): void {
-  const numAmount = Number(amount) || 0;
-  if (numAmount <= 0) return;
-  recordTreasuryInflow('CASH', numAmount, 'ACC-01');
-}
-
 export function recordShiftSale(method: string, amount: number, targetShiftId?: string): void {
   const normMethod = (method || '').toUpperCase();
   const numAmount = Number(amount) || 0;
@@ -2700,80 +2514,6 @@ export function getAvailablePosTerminals(presets: string[] = ['كاشير 1', '�
 }
 
 // --- DOMAIN HELPERS FOR STRICT MULTI-TENANCY ---
-export function getStoredTreasuryAccounts(): any[] {
-  const existing = safeGet<any[] | null>(KEYS.TREASURY_ACCOUNTS, null);
-  const invoices = safeGet<any[]>(KEYS.INVOICES, []);
-  const paidCashSum = invoices
-    .filter(inv => inv && (inv.status === 'paid' || inv.status === 'PAID') && ((inv.paymentMethod || '').toUpperCase() === 'CASH' || !inv.paymentMethod))
-    .reduce((sum, inv) => sum + (Number(inv.total) || 0), 0);
-
-  if (existing && Array.isArray(existing) && existing.length > 0) {
-    let modified = false;
-    const normalized = existing.map(acc => {
-      let updated = { ...acc };
-      if (acc.id === 'ACC-01') {
-        if (acc.name?.includes('صندوق') || !acc.nameEn) {
-          updated.name = 'Main Cash Safe';
-          updated.nameAr = 'صندوق الكاش الرئيسي';
-          updated.nameEn = 'Main Cash Safe';
-          modified = true;
-        }
-        // Self-heal: If cash safe balance is 0 but there are recorded cash sales
-        if ((!updated.balanceIqd || Number(updated.balanceIqd) === 0) && paidCashSum > 0) {
-          updated.balanceIqd = paidCashSum;
-          updated.balanceUsd = Math.round(paidCashSum / 1520);
-          modified = true;
-        }
-      }
-      return updated;
-    });
-    if (modified) {
-      safeSet(KEYS.TREASURY_ACCOUNTS, normalized);
-    }
-    return normalized;
-  }
-  const defaultAccounts = [
-    { 
-      id: 'ACC-01', 
-      name: 'Main Cash Safe', 
-      nameAr: 'صندوق الكاش الرئيسي', 
-      nameEn: 'Main Cash Safe', 
-      type: 'CASH', 
-      balanceUsd: paidCashSum > 0 ? Math.round(paidCashSum / 1520) : 0, 
-      balanceIqd: paidCashSum, 
-      currency: 'IQD' 
-    },
-    {
-      id: 'ACC-02',
-      name: 'Primary Bank Account',
-      nameAr: 'الحساب البنكي الرئيسي',
-      nameEn: 'Primary Bank Account',
-      type: 'BANK',
-      balanceUsd: 0,
-      balanceIqd: 0,
-      currency: 'IQD'
-    }
-  ];
-  safeSet(KEYS.TREASURY_ACCOUNTS, defaultAccounts);
-  return defaultAccounts;
-}
-
-export function saveStoredTreasuryAccounts(accounts: any[]): void {
-  safeSet(KEYS.TREASURY_ACCOUNTS, accounts);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('erp_treasury_updated', { detail: accounts }));
-  }
-}
-
-export function getStoredTreasuryVouchers(): any[] {
-  const existing = safeGet<any[] | null>(KEYS.TREASURY_VOUCHERS, null);
-  return existing || [];
-}
-
-export function saveStoredTreasuryVouchers(vouchers: any[]): void {
-  safeSet(KEYS.TREASURY_VOUCHERS, vouchers);
-}
-
 export function normalizeLoyaltyPhone(phone?: string | null): string {
   if (!phone) return '';
   const converted = String(phone)

@@ -43,7 +43,6 @@ import {
   saveStoredPastShifts,
   getStoredInvoices,
   getLocalShiftBreakdown,
-  transferShiftDrawerToMainSafe,
   recordLocalAuditLog
 } from '../../services/storageService';
 import { SalesInvoice } from '../../types/warehouse';
@@ -740,14 +739,6 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       openTrigger: 'Manual',
       closeTrigger: 'Manual'
     };
-
-    const drawerCashForSafe = Math.max(
-      0,
-      (countedNum > 0 ? countedNum : expectedCash) - (activeShift.openingFloat || 0)
-    );
-    if (drawerCashForSafe > 0) {
-      transferShiftDrawerToMainSafe(drawerCashForSafe);
-    }
 
     saveStoredActiveShift(null);
     setActiveShift(null);

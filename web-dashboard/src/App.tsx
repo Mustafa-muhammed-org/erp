@@ -71,6 +71,7 @@ import DashboardSystemAlertsPanel from './components/DashboardSystemAlertsPanel'
 import { RecurringExpenseRule } from './types/businessModules';
 import { fetchDueRecurringExpenses } from './services/recurringExpensesService';
 import { fetchDashboardSummary, DashboardSummaryResponse } from './services/partnersService';
+import { formatTreasuryErrorMessage } from './services/treasuryService';
 import { useTenantFeatures } from './hooks/useAuth';
 import { usePermissions } from './hooks/usePermissions';
 import { TenantPlanProvider } from './context/TenantPlanContext';
@@ -190,11 +191,6 @@ import {
   getStoredProductBundles,
   applyLocalCheckoutLoyalty,
   resolveProductUnitCost,
-  getStoredTreasuryAccounts,
-  getStoredCustomers,
-  getInstallmentStats,
-  getStoredExpenseVouchers,
-  getStoredQuickExpenses,
   recordLocalAuditLog
 } from './services/storageService';
 import { syncWarehouseToServer, warehouseApiRef, WarehouseSyncResult } from './services/warehouseSync';
@@ -334,6 +330,7 @@ function DashboardApp() {
   const [expensesInitialTab, setExpensesInitialTab] = useState<'VOUCHERS' | 'RECURRING'>('VOUCHERS');
   const [dueRecurringExpenses, setDueRecurringExpenses] = useState<RecurringExpenseRule[]>([]);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [dashboardSummaryError, setDashboardSummaryError] = useState('');
   const [localInventoryNonce, setLocalInventoryNonce] = useState(0);
   const { isFeatureEnabled } = useTenantFeatures();
   const { plan: tenantPlan, canAccess, isFeatureVisible, usage: planUsage, openUpgradeModal } = useTenantPlan();
@@ -1932,14 +1929,6 @@ function DashboardApp() {
     });
   }, [warehouses, products]);
 
-  // Dynamic Valuation calculation from physical products only (bundles derive value from components)
-  const totalStockValuation = useMemo(() => {
-    const filtered = selectedWarehouseId === 'ALL'
-      ? products
-      : products.filter(p => p.warehouseId === selectedWarehouseId);
-    return filtered.filter(p => !p.isBundle).reduce((acc, p) => acc + (Number(p.costPrice || 0) * Number(p.currentStock || 0)), 0);
-  }, [products, selectedWarehouseId]);
-
   // Dynamic Low stock alerts count (physical products only)
   const lowStockCount = useMemo(() => {
     const filtered = selectedWarehouseId === 'ALL'
@@ -1962,114 +1951,6 @@ function DashboardApp() {
     );
   }, [currentUser, hasPermission]);
 
-  const localDashboardMetrics = useMemo(() => {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const tomorrowStart = new Date(startOfToday.getTime() + 86400000);
-    let periodStart: Date;
-    let periodEndExclusive = tomorrowStart;
-
-    if (selectedDateRangeId === 'today') {
-      periodStart = startOfToday;
-    } else if (selectedDateRangeId === 'week') {
-      periodStart = new Date(startOfToday.getTime() - 6 * 86400000);
-    } else if (selectedDateRangeId === 'last_month') {
-      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      periodStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
-      periodEndExclusive = thisMonthStart;
-    } else if (selectedDateRangeId === 'year') {
-      periodStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-    } else if (selectedDateRangeId === 'custom') {
-      const parsedFrom = customDateFrom ? parseDateSafely(customDateFrom) : null;
-      const parsedTo = customDateTo ? parseDateSafely(customDateTo) : null;
-      const baseFrom = parsedFrom && !isNaN(parsedFrom.getTime())
-        ? new Date(parsedFrom.getFullYear(), parsedFrom.getMonth(), parsedFrom.getDate(), 0, 0, 0, 0)
-        : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const baseTo = parsedTo && !isNaN(parsedTo.getTime())
-        ? new Date(parsedTo.getFullYear(), parsedTo.getMonth(), parsedTo.getDate(), 0, 0, 0, 0)
-        : startOfToday;
-      if (baseFrom <= baseTo) {
-        periodStart = baseFrom;
-        periodEndExclusive = new Date(baseTo.getTime() + 86400000);
-      } else {
-        periodStart = baseTo;
-        periodEndExclusive = new Date(baseFrom.getTime() + 86400000);
-      }
-    } else {
-      periodStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-    }
-
-    const inPeriod = (rawDate?: string) => {
-      if (!rawDate) return false;
-      const d = parseDateSafely(rawDate);
-      return Boolean(d && !isNaN(d.getTime()) && d >= periodStart && d < periodEndExclusive);
-    };
-
-    const selectedWarehouseObj = selectedWarehouseId === 'ALL'
-      ? null
-      : warehouses.find(w => w.id === selectedWarehouseId) || null;
-    const periodInvoices = invoices.filter(inv => {
-      if (inv.status === 'refunded') return false;
-      const whMatch =
-        selectedWarehouseId === 'ALL' ||
-        !selectedWarehouseObj ||
-        !inv.warehouseName ||
-        inv.warehouseName === selectedWarehouseObj.nameEn ||
-        inv.warehouseName === selectedWarehouseObj.nameAr ||
-        inv.warehouseName === selectedWarehouseObj.code;
-      return whMatch && inPeriod(inv.createdAt || inv.date);
-    });
-
-    const periodSales = periodInvoices.reduce((sum, inv) => sum + Number(inv.total ?? 0), 0);
-    const storedBundles = getStoredProductBundles();
-    const periodCogs = periodInvoices.reduce((sum, inv) => {
-      const items = Array.isArray(inv.items) ? inv.items : [];
-      return sum + items.reduce((itemSum, it) => {
-        const prod = products.find(p => p.id === it.productId || p.sku === it.sku);
-        const unitCost = resolveProductUnitCost(prod, products, storedBundles);
-        return itemSum + unitCost * Number(it.quantity || 0);
-      }, 0);
-    }, 0);
-
-    const vouchers = getStoredExpenseVouchers().filter(ev => ev.status === 'Approved' && inPeriod(ev.approvedAt || ev.createdAt));
-    const quickExpenses = getStoredQuickExpenses().filter(qe => inPeriod(qe.createdAt));
-    const periodExpenses =
-      vouchers.reduce((s, v) => s + Number(v.amount ?? 0) * Number(v.exchangeRate || 1), 0) +
-      quickExpenses.reduce((s, q) => s + Number(q.amount ?? 0), 0);
-
-    const accounts = getStoredTreasuryAccounts();
-    let treasuryCash = 0;
-    let treasuryBank = 0;
-    for (const acc of accounts) {
-      if (acc.isActive === false) continue;
-      const bal = Number(acc.currentBalance ?? acc.balance ?? 0);
-      const t = String(acc.accountType ?? acc.type ?? 'CASH').toUpperCase();
-      if (t === 'BANK' || t === 'BANKACCOUNT' || t === 'WALLET' || t === 'DIGITALWALLET') {
-        treasuryBank += bal;
-      } else {
-        treasuryCash += bal;
-      }
-    }
-
-    const customersList = getStoredCustomers().filter(c => !c.isDefaultCashCustomer && Number(c.balance ?? c.currentBalance ?? 0) > 0);
-    const receivablesBalance = customersList.reduce((s, c) => s + Number(c.balance ?? c.currentBalance ?? 0), 0);
-    const instStats = getInstallmentStats();
-
-    return {
-      periodSales,
-      invoicesCount: periodInvoices.length,
-      netProfit: periodSales - periodCogs - periodExpenses,
-      treasuryCash,
-      treasuryBank,
-      treasuryTotal: treasuryCash + treasuryBank,
-      receivablesBalance,
-      receivablesCustomersCount: customersList.length,
-      overdueCount: instStats.overdueCount,
-      overdueAmount: instStats.overdueAmount,
-      installmentsRemaining: instStats.totalRemainingAmount
-    };
-  }, [invoices, products, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo]);
-
   useEffect(() => {
     let active = true;
     if (!currentUser || activeNav !== 'Dashboard') return;
@@ -2080,15 +1961,19 @@ function DashboardApp() {
       !isAllBranchesMode && activeBranchId ? activeBranchId : undefined
     )
       .then(data => {
-        if (active) setDashboardSummary(data);
+        if (!active) return;
+        setDashboardSummary(data);
+        setDashboardSummaryError('');
       })
-      .catch(() => {
-        if (active) setDashboardSummary(null);
+      .catch(err => {
+        if (!active) return;
+        setDashboardSummary(null);
+        setDashboardSummaryError(formatTreasuryErrorMessage(err, lang));
       });
     return () => {
       active = false;
     };
-  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, invoices.length, transactions.length, financeVersion, inventoryVersion, activeBranchId, isAllBranchesMode]);
+  }, [currentUser?.id, activeNav, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, invoices.length, transactions.length, financeVersion, inventoryVersion, activeBranchId, isAllBranchesMode, lang]);
 
   // Dynamic Shipments & Logistics counters
   const shipmentStats = useMemo(() => {
@@ -2597,19 +2482,8 @@ function DashboardApp() {
           <>
             {/* View 1: Executive Dashboard */}
             {activeNav === 'Dashboard' && (() => {
-              const effectivePeriodSales = dashboardSummary ? dashboardSummary.totalRevenue : localDashboardMetrics.periodSales;
-              const effectiveInvoicesCount = dashboardSummary ? dashboardSummary.invoicesCount : localDashboardMetrics.invoicesCount;
-              const effectiveNetProfit = dashboardSummary ? dashboardSummary.netProfit : localDashboardMetrics.netProfit;
-              const effectiveTreasuryCash = dashboardSummary ? dashboardSummary.treasuryCashBalance : localDashboardMetrics.treasuryCash;
-              const effectiveTreasuryBank = dashboardSummary ? dashboardSummary.treasuryBankBalance : localDashboardMetrics.treasuryBank;
-              const effectiveTreasuryTotal = dashboardSummary ? dashboardSummary.treasuryTotalBalance : localDashboardMetrics.treasuryTotal;
-              const effectiveInventoryValuation = dashboardSummary ? dashboardSummary.inventoryValuation : totalStockValuation;
-              const effectiveLowStockCount = dashboardSummary ? dashboardSummary.lowStockCount : lowStockCount;
-              const effectiveReceivablesBalance = dashboardSummary ? dashboardSummary.receivablesTotalBalance : localDashboardMetrics.receivablesBalance;
-              const effectiveReceivablesCount = dashboardSummary ? dashboardSummary.receivablesCustomersCount : localDashboardMetrics.receivablesCustomersCount;
-              const effectiveOverdueCount = dashboardSummary ? dashboardSummary.overdueInstallmentsCount : localDashboardMetrics.overdueCount;
-              const effectiveOverdueAmount = dashboardSummary ? dashboardSummary.overdueInstallmentsAmount : localDashboardMetrics.overdueAmount;
-              const effectiveInstallmentsRemaining = dashboardSummary ? dashboardSummary.totalInstallmentsRemaining : localDashboardMetrics.installmentsRemaining;
+              // Every figure below comes from the server summary; nothing is computed from local data.
+              const summary = dashboardSummary;
               const activePeriodOpt = DATE_RANGE_OPTIONS.find(o => o.id === selectedDateRangeId) || DATE_RANGE_OPTIONS[0];
               const activePeriodLabel = getTranslation(lang, activePeriodOpt.key);
 
@@ -2648,17 +2522,32 @@ function DashboardApp() {
               }}
             />
 
+            {!summary && (
+              <div
+                role={dashboardSummaryError ? 'alert' : 'status'}
+                className={`flex items-center gap-2 rounded-2xl border p-4 text-xs font-semibold ${
+                  dashboardSummaryError
+                    ? 'border-destructive/20 bg-destructive/10 text-destructive'
+                    : 'border-border bg-muted/60 text-muted-foreground'
+                }`}
+              >
+                {dashboardSummaryError && <AlertTriangle size={15} className="shrink-0" />}
+                <span>{dashboardSummaryError || getTranslation(lang, 'common.loading')}</span>
+              </div>
+            )}
+
             {/* Key figures: period sales leads in Electric Indigo, the rest are calm tiles */}
+            {summary && (
             <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${canViewProfits ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
               <KpiCard
                 variant="lead"
                 icon={Receipt}
                 label={`${getTranslation(lang, 'ui.dashboard.periodSales')} · ${activePeriodLabel}`}
                 onClick={() => setActiveNav('Sales Invoices')}
-                value={formatMoney(effectivePeriodSales)}
+                value={formatMoney(summary.totalRevenue)}
                 footer={
                   <span className="tabular-nums">
-                    {formatLatinNumber(effectiveInvoicesCount)} {getTranslation(lang, 'ui.dashboard.invoiceUnit')}
+                    {formatLatinNumber(summary.invoicesCount)} {getTranslation(lang, 'ui.dashboard.invoiceUnit')}
                   </span>
                 }
               />
@@ -2667,7 +2556,7 @@ function DashboardApp() {
               {canViewProfits && (
                 <KpiCard
                   icon={TrendingUp}
-                  tone={effectiveNetProfit >= 0 ? 'emerald' : 'rose'}
+                  tone={summary.netProfit >= 0 ? 'emerald' : 'rose'}
                   label={getTranslation(lang, 'ui.dashboard.netProfit')}
                   onClick={() => {
                     if (!canAccess('PartnersAndProfitShare')) {
@@ -2690,10 +2579,10 @@ function DashboardApp() {
                       {showValuation ? <Eye size={14} /> : <EyeOff size={14} />}
                     </button>
                   }
-                  valueClassName={effectiveNetProfit < 0 ? 'text-destructive' : undefined}
+                  valueClassName={summary.netProfit < 0 ? 'text-destructive' : undefined}
                   value={
                     showValuation ? (
-                      formatMoney(effectiveNetProfit)
+                      formatMoney(summary.netProfit)
                     ) : (
                       <span className="confidential-masked">
                         •••••••• <span className="confidential-tag">{getTranslation(lang, 'ui.dashboard.confidential')}</span>
@@ -2703,7 +2592,7 @@ function DashboardApp() {
                   visual={
                     showValuation ? (
                       <MarginRing
-                        ratio={effectivePeriodSales > 0 ? effectiveNetProfit / effectivePeriodSales : null}
+                        ratio={summary.totalRevenue > 0 ? summary.netProfit / summary.totalRevenue : null}
                         ariaLabel={getTranslation(lang, 'ui.dashboard.profitMargin')}
                       />
                     ) : undefined
@@ -2717,13 +2606,13 @@ function DashboardApp() {
                 tone="sky"
                 label={getTranslation(lang, 'ui.dashboard.treasuryBalance')}
                 onClick={() => setActiveNav('Finance & Treasury')}
-                value={formatMoney(effectiveTreasuryTotal)}
+                value={formatMoney(summary.treasuryTotalBalance)}
                 footer={
                   <SplitBar
-                    cash={effectiveTreasuryCash}
-                    bank={effectiveTreasuryBank}
-                    cashLabel={`${getTranslation(lang, 'ui.dashboard.cashBreakdown')}: ${formatMoney(effectiveTreasuryCash)}`}
-                    bankLabel={`${getTranslation(lang, 'ui.dashboard.bankBreakdown')}: ${formatMoney(effectiveTreasuryBank)}`}
+                    cash={summary.treasuryCashBalance}
+                    bank={summary.treasuryBankBalance}
+                    cashLabel={`${getTranslation(lang, 'ui.dashboard.cashBreakdown')}: ${formatMoney(summary.treasuryCashBalance)}`}
+                    bankLabel={`${getTranslation(lang, 'ui.dashboard.bankBreakdown')}: ${formatMoney(summary.treasuryBankBalance)}`}
                   />
                 }
               />
@@ -2731,7 +2620,7 @@ function DashboardApp() {
               {/* Inventory Value & Low Stock */}
               <KpiCard
                 icon={Package}
-                tone={effectiveLowStockCount > 0 ? 'amber' : 'primary'}
+                tone={summary.lowStockCount > 0 ? 'amber' : 'primary'}
                 label={getTranslation(lang, 'ui.dashboard.inventoryAndLowStock')}
                 onClick={() => setActiveNav('Inventory & Items')}
                 headerAction={
@@ -2754,7 +2643,7 @@ function DashboardApp() {
                 }
                 value={
                   showValuation && canViewProfits ? (
-                    formatMoney(effectiveInventoryValuation)
+                    formatMoney(summary.inventoryValuation)
                   ) : (
                     <span className="confidential-masked">
                       •••••••• <span className="confidential-tag">{getTranslation(lang, 'ui.dashboard.confidential')}</span>
@@ -2767,21 +2656,21 @@ function DashboardApp() {
                     onClick={(e) => {
                       e.stopPropagation();
                       setActiveNav('Inventory & Items');
-                      if (effectiveLowStockCount > 0) {
+                      if (summary.lowStockCount > 0) {
                         showToast(getTranslation(lang, 'ui.dashboard.openingLowStockToast'));
                       }
                     }}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums border cursor-pointer transition-colors ${
-                      effectiveLowStockCount > 0
+                      summary.lowStockCount > 0
                         ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
                         : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
                     }`}
                   >
-                    {effectiveLowStockCount > 0 ? (
+                    {summary.lowStockCount > 0 ? (
                       <>
                         <AlertTriangle size={12} />
                         <span>
-                          {getTranslation(lang, 'ui.dashboard.lowStockPill').replace('{count}', String(effectiveLowStockCount))}
+                          {getTranslation(lang, 'ui.dashboard.lowStockPill').replace('{count}', String(summary.lowStockCount))}
                         </span>
                       </>
                     ) : (
@@ -2795,6 +2684,7 @@ function DashboardApp() {
               />
 
             </div>
+            )}
 
               {/* Quick Operations */}
               <QuickOperationsBar
@@ -2826,19 +2716,21 @@ function DashboardApp() {
                 <WeeklyStockChart lang={lang} transactions={transactions} />
               </div>
 
+              {summary && (
               <div className="min-w-0 xl:col-span-4">
                 <DashboardReceivablesCard
                   lang={lang}
-                  customerCreditTotal={effectiveReceivablesBalance}
-                  creditCustomersCount={effectiveReceivablesCount}
-                  overdueInstallmentsCount={effectiveOverdueCount}
-                  overdueInstallmentsAmount={effectiveOverdueAmount}
-                  totalInstallmentsRemaining={effectiveInstallmentsRemaining}
+                  customerCreditTotal={summary.receivablesTotalBalance}
+                  creditCustomersCount={summary.receivablesCustomersCount}
+                  overdueInstallmentsCount={summary.overdueInstallmentsCount}
+                  overdueInstallmentsAmount={summary.overdueInstallmentsAmount}
+                  totalInstallmentsRemaining={summary.totalInstallmentsRemaining}
                   showInstallments={isInstallmentsEnabled}
                   onNavigateCustomers={() => setActiveNav('Customers & Loyalty')}
                   onNavigateInstallments={() => setActiveNav('Installments')}
                 />
               </div>
+              )}
             </div>
 
             {/* Executive Partners & Profit Sharing Summary (Owner/Manager RBAC only) */}

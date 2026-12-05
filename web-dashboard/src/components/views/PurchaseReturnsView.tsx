@@ -23,9 +23,13 @@ import {
   getStoredPurchaseReturns, 
   saveStoredPurchaseReturns,
   getStoredPurchaseOrders,
-  getStoredWarehouses,
-  getStoredTreasuryAccounts
+  getStoredWarehouses
 } from '../../services/storageService';
+import {
+  fetchTreasuryAccountsList,
+  formatTreasuryErrorMessage,
+  TreasuryAccountRecord
+} from '../../services/treasuryService';
 import { 
   PurchaseReturn, 
   PurchaseReturnItem, 
@@ -50,7 +54,26 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
   const [returns, setReturns] = useState<PurchaseReturn[]>(() => getStoredPurchaseReturns());
   const [purchaseOrders] = useState<PurchaseOrder[]>(() => getStoredPurchaseOrders());
   const [warehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
-  const [treasuryAccounts] = useState(() => getStoredTreasuryAccounts());
+  const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
+  const [accountsError, setAccountsError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchTreasuryAccountsList(false)
+      .then(rows => {
+        if (cancelled) return;
+        setTreasuryAccounts(rows);
+        setAccountsError('');
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setTreasuryAccounts([]);
+        setAccountsError(formatTreasuryErrorMessage(err, lang));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | PurchaseReturnStatus>('ALL');
@@ -586,6 +609,12 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
                   </select>
+                  {accountsError && (
+                    <p role="alert" className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-destructive">
+                      <AlertCircle size={13} className="shrink-0" />
+                      <span>{accountsError}</span>
+                    </p>
+                  )}
                 </div>
               )}
 

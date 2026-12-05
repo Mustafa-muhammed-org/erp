@@ -27,7 +27,7 @@ import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { getTranslation } from '../../lib/i18n';
 import { formatDueDateDDMMYYYY, formatLatinNumber } from '../../lib/formatters';
-import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../../services/treasuryService';
+import { fetchTreasuryAccountsList, formatTreasuryErrorMessage, TreasuryAccountRecord } from '../../services/treasuryService';
 import { getStoredAuthSession } from '../../services/storageService';
 import { toast } from 'sonner';
 import { checkUserHasPermission } from '../../config/navigationSchema';
@@ -215,6 +215,7 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [accountsError, setAccountsError] = useState('');
   const [isSeedingDefaults, setIsSeedingDefaults] = useState(false);
 
   // Filters
@@ -281,12 +282,15 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
 
   const loadTreasuryAccounts = useCallback(() => {
     fetchTreasuryAccountsList(false)
-      .then(rows => setTreasuryAccounts(rows))
+      .then(rows => {
+        setTreasuryAccounts(rows);
+        setAccountsError('');
+      })
       .catch(err => {
-        console.error('[ExpensesView] Failed to load treasury accounts:', err);
         setTreasuryAccounts([]);
+        setAccountsError(formatTreasuryErrorMessage(err, lang));
       });
-  }, []);
+  }, [lang]);
 
   const loadExpenseData = useCallback(async () => {
     if (isAllBranchesMode) {
@@ -373,11 +377,14 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
 
     fetchTreasuryAccountsList(false)
       .then(rows => {
-        if (!cancelled) setTreasuryAccounts(rows);
+        if (cancelled) return;
+        setTreasuryAccounts(rows);
+        setAccountsError('');
       })
       .catch(err => {
-        console.error('[ExpensesView] Failed to load treasury accounts:', err);
-        if (!cancelled) setTreasuryAccounts([]);
+        if (cancelled) return;
+        setTreasuryAccounts([]);
+        setAccountsError(formatTreasuryErrorMessage(err, lang));
       });
 
     const handleRefresh = () => {
@@ -926,6 +933,13 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
           <span>{getTranslation(lang, 'expenses.tabProfitability')}</span>
         </button>
       </div>
+
+      {accountsError && (
+        <div role="alert" className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+          <AlertTriangle size={15} className="shrink-0" />
+          <span>{accountsError}</span>
+        </div>
+      )}
 
       {/* Error banner if API failed */}
       {loadError && (

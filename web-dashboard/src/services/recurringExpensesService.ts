@@ -3,17 +3,11 @@ import {
   getStoredExpenseCategories,
   getStoredExpenseVouchers,
   saveStoredExpenseVouchers,
-  getStoredTreasuryAccounts,
-  getStoredTreasuryVouchers,
-  saveStoredTreasuryVouchers,
   getStoredAuthSession,
-  recordTreasuryInflow,
-  recordTreasuryOutflow,
   safeGet,
   safeSet
 } from './storageService';
 import {
-  ExpenseVoucher,
   RecurringFrequency,
   RecurringExecutionMode,
   RecurringExpenseRule,
@@ -21,7 +15,6 @@ import {
   ConfirmRecurringExpensePayload
 } from '../types/businessModules';
 import { getTranslation, MESSAGES } from '../lib/i18n';
-import { formatLatinDateTime } from '../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 import { checkUserHasPermission } from '../config/navigationSchema';
 
@@ -163,34 +156,6 @@ export function computeInitialNextDueDate(
   return new Date(today.getTime() + interval * 86400000).toISOString();
 }
 
-function advanceCycleDate(rule: LocalStoredRecurringRule, currentIso: string): string {
-  const cur = toUtcDateStart(new Date(currentIso));
-  const y = cur.getUTCFullYear();
-  const m = cur.getUTCMonth();
-  const d = cur.getUTCDate();
-
-  if (rule.frequency === 'Monthly') {
-    const totalMonths = y * 12 + m + 1;
-    const nextY = Math.floor(totalMonths / 12);
-    const nextM = totalMonths % 12;
-    const targetDay = Math.min(31, Math.max(1, rule.dayOfMonth ?? d));
-    const maxD = daysInMonth(nextY, nextM);
-    return new Date(Date.UTC(nextY, nextM, Math.min(targetDay, maxD))).toISOString();
-  }
-
-  if (rule.frequency === 'Weekly') {
-    return new Date(cur.getTime() + 7 * 86400000).toISOString();
-  }
-
-  if (rule.frequency === 'Yearly') {
-    const targetDay = Math.min(31, Math.max(1, rule.dayOfMonth ?? d));
-    const maxD = daysInMonth(y + 1, m);
-    return new Date(Date.UTC(y + 1, m, Math.min(targetDay, maxD))).toISOString();
-  }
-
-  return new Date(cur.getTime() + Math.max(1, rule.intervalDays ?? 30) * 86400000).toISOString();
-}
-
 function isRuleDue(rule: LocalStoredRecurringRule): boolean {
   if (!rule.isActive || rule.isDeleted) return false;
   const due = toUtcDateStart(new Date(rule.nextDueDate)).getTime();
@@ -240,83 +205,6 @@ function mapLocalDto(rule: LocalStoredRecurringRule, caps?: Map<string, number>)
   };
 }
 
-function postLocalExpenseVoucher(
-  rule: LocalStoredRecurringRule,
-  cycleDateIso: string,
-  amount: number,
-  customNotes?: string | null
-): ExpenseVoucher {
-  const categories = getStoredExpenseCategories();
-  const matchedCat = categories.find(
-    c => c.name.toLowerCase() === rule.category.toLowerCase() || (c.nameAr && c.nameAr === rule.category)
-  );
-  const roundedAmount = Math.round(amount * 10000) / 10000;
-
-  // Enforce sufficient balance on Main Cash Safe (ACC-01) before posting
-  const accounts = getStoredTreasuryAccounts();
-  const cashSafe = accounts.find(a => a.id === 'ACC-01' || a.type === 'CASH');
-  if (!cashSafe) {
-    throw createApiError('ERR_EXPENSE_ACCOUNT_NOT_FOUND');
-  }
-  const availableBalance = Number(cashSafe.balanceIqd ?? cashSafe.balanceUsd ?? 0);
-  if (availableBalance < roundedAmount) {
-    throw createApiError('ERR_INSUFFICIENT_TREASURY_BALANCE');
-  }
-
-  const existingVouchers = getStoredExpenseVouchers();
-  const auth = getStoredAuthSession();
-  const actor = auth?.fullName || auth?.username || 'AutoScheduler';
-
-  const voucher: ExpenseVoucher = {
-    id: `VCH-REC-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-    tenantId: auth?.tenantSlug || 'default',
-    voucherNo: `RECV-${cycleDateIso.slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`,
-    categoryId: matchedCat?.id || '',
-    categoryName: rule.category,
-    treasuryAccountId: cashSafe.id || 'ACC-01',
-    treasuryAccountName: cashSafe.nameAr || cashSafe.name || 'ACC-01',
-    amount: roundedAmount,
-    currency: 'IQD',
-    exchangeRate: 1,
-    recipient: rule.title,
-    paymentMethod: 'Cash',
-    notes: customNotes?.trim() ? `${rule.title} — ${customNotes.trim()}` : (rule.notes ? `${rule.title} — ${rule.notes}` : rule.title),
-    status: 'Approved',
-    approvedBy: actor,
-    approvedAt: new Date().toISOString(),
-    recurringExpenseId: rule.id,
-    createdAt: cycleDateIso,
-    createdBy: actor
-  };
-
-  recordTreasuryOutflow('CASH', voucher.amount, cashSafe.id || 'ACC-01');
-  saveStoredExpenseVouchers([voucher, ...existingVouchers]);
-
-  // Also log linked payment voucher in Treasury Vouchers ledger for full auditability
-  const existingTreasuryVouchers = getStoredTreasuryVouchers();
-  saveStoredTreasuryVouchers([
-    {
-      id: `TV-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-      voucherNo: voucher.voucherNo,
-      type: 'PAYMENT',
-      partyName: rule.title,
-      amount: voucher.amount,
-      currency: 'IQD',
-      accountName: cashSafe.nameAr || cashSafe.name || 'ACC-01',
-      expenseVoucherId: voucher.id,
-      date: formatLatinDateTime(new Date(), 'ar'),
-      notes: voucher.notes || rule.title
-    },
-    ...existingTreasuryVouchers
-  ]);
-
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-  }
-
-  return voucher;
-}
-
 function cleanupLocalTestArtifacts(): void {
   const vouchers = getStoredExpenseVouchers();
   const filteredVouchers = vouchers.filter(v => v.voucherNo !== 'RECV-20261126-1110');
@@ -335,51 +223,6 @@ function cleanupLocalTestArtifacts(): void {
   });
   if (modifiedRules) {
     safeSet(KEYS.RECURRING_EXPENSES, fixedRules);
-  }
-}
-
-function processLocalAutoPostCatchUp(): void {
-  const rules = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  if (rules.length === 0) return;
-
-  const todayMs = toUtcDateStart(new Date()).getTime();
-  let modified = false;
-
-  const updated = rules.map(rule => {
-    if (rule.isDeleted || !rule.isActive || rule.executionMode !== 'AutoPost') {
-      return rule;
-    }
-
-    let cur = { ...rule };
-    let cycles = 0;
-    while (toUtcDateStart(new Date(cur.nextDueDate)).getTime() <= todayMs && cycles < 36) {
-      const cycleDateIso = cur.nextDueDate;
-      const cycleDay = cycleDateIso.slice(0, 10);
-      const existing = getStoredExpenseVouchers().some(
-        v => v.recurringExpenseId === cur.id && (v.createdAt || '').slice(0, 10) === cycleDay && v.status === 'Approved'
-      );
-      if (!existing) {
-        try {
-          postLocalExpenseVoucher(cur, cycleDateIso, cur.amount, null);
-        } catch {
-          // Stop auto-posting if treasury balance is insufficient
-          break;
-        }
-      }
-      cur.lastExecutedDate = new Date().toISOString();
-      cur.nextDueDate = advanceCycleDate(cur, cycleDateIso);
-      cur.updatedAt = new Date().toISOString();
-      cycles++;
-      modified = true;
-    }
-    return cur;
-  });
-
-  if (modified) {
-    safeSet(KEYS.RECURRING_EXPENSES, updated);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-    }
   }
 }
 
@@ -419,7 +262,6 @@ export async function fetchRecurringExpenses(): Promise<RecurringExpenseRule[]> 
     throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
 
-  processLocalAutoPostCatchUp();
   const caps = buildCategoryCapsMap();
   const rules = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, [])
     .filter(r => !r.isDeleted)
@@ -644,58 +486,29 @@ export async function confirmRecurringExpense(
     throw createApiError('ERR_INVALID_RECURRING_AMOUNT');
   }
 
-  const token = getAuthToken();
-  if (token && isUuid(id)) {
-    let res: Response;
-    try {
-      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/confirm`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify(payload)
-      });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success && json.data?.rule) {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-        window.dispatchEvent(new CustomEvent('erp_expenses_updated'));
-        window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-      }
-      return json.data.rule;
-    }
-    throw createApiError(json?.errorCode || 'ERR_RECURRING_CONFIRM_FAILED');
+  if (!getAuthToken()) throw createApiError('ERR_UNAUTHORIZED');
+  if (!isUuid(id)) throw createApiError('ERR_RECURRING_NOT_FOUND');
+
+  let res: Response;
+  try {
+    res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/confirm`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload)
+    });
+  } catch {
+    throw createApiError('ERR_NETWORK');
   }
-
-  const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  const idx = existing.findIndex(r => r.id === id && !r.isDeleted);
-  if (idx < 0) throw createApiError('ERR_RECURRING_NOT_FOUND');
-
-  const rule = existing[idx];
-  const amount = payload.actualAmount ?? rule.amount;
-  if (amount <= 0) throw createApiError('ERR_INVALID_RECURRING_AMOUNT');
-
-  postLocalExpenseVoucher(rule, new Date().toISOString(), amount, payload.notes);
-
-  const todayMs = toUtcDateStart(new Date()).getTime();
-  let nextDue = advanceCycleDate(rule, rule.nextDueDate);
-  while (toUtcDateStart(new Date(nextDue)).getTime() < todayMs) {
-    nextDue = advanceCycleDate(rule, nextDue);
+  const json = await res.json().catch(() => null);
+  if (res.ok && json?.success && json.data?.rule) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+      window.dispatchEvent(new CustomEvent('erp_expenses_updated'));
+      window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
+    }
+    return json.data.rule;
   }
-
-  const updated: LocalStoredRecurringRule = {
-    ...rule,
-    lastExecutedDate: new Date().toISOString(),
-    nextDueDate: nextDue,
-    updatedAt: new Date().toISOString()
-  };
-
-  const nextList = [...existing];
-  nextList[idx] = updated;
-  safeSet(KEYS.RECURRING_EXPENSES, nextList);
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-  return mapLocalDto(updated);
+  throw createApiError(json?.errorCode || 'ERR_RECURRING_CONFIRM_FAILED');
 }
 
 export async function voidExpenseVoucher(voucherId: string, reason: string): Promise<void> {
@@ -703,72 +516,27 @@ export async function voidExpenseVoucher(voucherId: string, reason: string): Pro
   if (trimmedReason.length < 3) {
     throw createApiError('ERR_REVERSAL_REASON_REQUIRED');
   }
+  if (!getAuthToken()) throw createApiError('ERR_UNAUTHORIZED');
+  if (!isUuid(voucherId)) throw createApiError('ERR_VOUCHER_NOT_FOUND');
 
-  const token = getAuthToken();
-  if (token && isUuid(voucherId)) {
-    try {
-      const res = await fetch(`/api/expenses/${encodeURIComponent(voucherId)}/void`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({ reason: trimmedReason })
-      });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('erp_expenses_updated'));
-          window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-        }
-        return;
-      }
-      if (res.status === 403) throw createApiError(json?.errorCode || 'ERR_FORBIDDEN_ACTION');
-      if (res.status >= 400 && res.status < 500 && json?.errorCode) throw createApiError(json.errorCode);
-    } catch (err: any) {
-      if (err?.message?.startsWith('ERR_')) throw err;
-    }
+  let res: Response;
+  try {
+    res = await fetch(`/api/expenses/${encodeURIComponent(voucherId)}/void`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ reason: trimmedReason })
+    });
+  } catch {
+    throw createApiError('ERR_NETWORK');
   }
-
-  const vouchers = getStoredExpenseVouchers();
-  const target = vouchers.find(v => v.id === voucherId);
-  if (!target) throw createApiError('ERR_VOUCHER_NOT_FOUND');
-  if (target.status === 'Voided') throw createApiError('ERR_VOUCHER_ALREADY_VOIDED');
-
-  // Refund ACC-01 ONLY if a treasury outflow voucher was recorded for this expense voucher
-  const treasuryVouchers = getStoredTreasuryVouchers();
-  const hasRecordedDeduction = treasuryVouchers.some(
-    tv => tv.expenseVoucherId === target.id || (tv.voucherNo && tv.voucherNo === target.voucherNo)
-  );
-  if (hasRecordedDeduction && target.status === 'Approved') {
-    recordTreasuryInflow('CASH', target.amount, target.treasuryAccountId || 'ACC-01');
-    saveStoredTreasuryVouchers([
-      {
-        id: `TV-REFUND-${Date.now()}`,
-        voucherNo: `VOID-${target.voucherNo}`,
-        type: 'RECEIPT',
-        partyName: target.recipient,
-        amount: target.amount,
-        currency: 'IQD',
-        accountName: target.treasuryAccountName || 'ACC-01',
-        date: formatLatinDateTime(new Date(), 'ar'),
-        notes: trimmedReason
-      },
-      ...treasuryVouchers
-    ]);
+  const json = await res.json().catch(() => null);
+  if (res.ok && json?.success) {
     if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('erp_expenses_updated'));
       window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
     }
+    return;
   }
-
-  const auth = getStoredAuthSession();
-  const updated = vouchers.map(v =>
-    v.id === voucherId
-      ? {
-          ...v,
-          status: 'Voided' as const,
-          voidedAt: new Date().toISOString(),
-          voidedByUserId: auth?.fullName || auth?.username || auth?.role || 'Admin',
-          voidReason: trimmedReason
-        }
-      : v
-  );
-  saveStoredExpenseVouchers(updated);
+  if (res.status === 403) throw createApiError(json?.errorCode || 'ERR_FORBIDDEN_ACTION');
+  throw createApiError(json?.errorCode || 'ERR_VOUCHER_VOID_FAILED');
 }

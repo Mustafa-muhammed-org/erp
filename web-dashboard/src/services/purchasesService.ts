@@ -1,22 +1,15 @@
 import {
   KEYS,
   getStoredSuppliers,
-  saveStoredSuppliers,
   createSupplier,
   getStoredPurchaseInvoices,
   saveStoredPurchaseInvoices,
   getStoredWarehouses,
   saveStoredWarehouses,
-  getStoredTreasuryAccounts,
-  getStoredTreasuryVouchers,
-  saveStoredTreasuryVouchers,
-  recordTreasuryOutflow,
   executePurchaseInvoiceTransaction,
-  cancelLocalPurchaseInvoice,
   PurchaseInvoiceTransactionResult,
   StoredSupplier,
-  safeGet,
-  safeSet
+  safeGet
 } from './storageService';
 import {
   PurchaseInvoice,
@@ -26,7 +19,6 @@ import {
 } from '../types/purchases';
 import { Warehouse, normalizeWarehouseStorageType } from '../types/warehouse';
 import { getTranslation } from '../lib/i18n';
-import { formatLatinDateTime } from '../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 
 export interface TreasuryCashBoxOption {
@@ -146,6 +138,7 @@ export function formatPurchaseErrorMessage(err: any, lang: string): string {
     `errors.ERR.RECURRING.${rawCode}`,
     `errors.ERR.INVENTORY.${rawCode}`,
     `errors.ERR.SALES.${rawCode}`,
+    `errors.ERR.COMMON.${rawCode}`,
     `ui.purchaseOcr.errors.${rawCode}`
   ];
   for (const key of candidates) {
@@ -155,49 +148,34 @@ export function formatPurchaseErrorMessage(err: any, lang: string): string {
   return rawCode;
 }
 
-function mapLocalStoredAccounts(): TreasuryCashBoxOption[] {
-  const local = getStoredTreasuryAccounts().filter((acc: any) => acc && acc.isActive !== false);
-  return local.map((acc: any, idx: number) => ({
-    id: acc.id,
-    code: acc.code || acc.id || `ACC-0${idx + 1}`,
-    name: acc.nameAr || acc.name || 'صندوق الكاش الرئيسي',
-    nameAr: acc.nameAr || acc.name,
-    nameEn: acc.nameEn || acc.name,
-    currency: acc.currency || 'IQD',
-    currentBalance: Number(acc.balanceIqd ?? acc.currentBalance ?? acc.balanceUsd ?? 0),
-    isPrimary: acc.id === 'ACC-01' || acc.code === 'CB-01' || acc.type === 'CASH' || idx === 0
-  }));
-}
-
+/** Active cash boxes from the server only. Throws an error code; never returns local accounts. */
 export async function fetchTreasuryAccounts(): Promise<TreasuryCashBoxOption[]> {
-  const token = getAuthToken();
-  if (token) {
-    try {
-      const res = await fetch('/api/finance/treasury-accounts', {
-        headers: authHeaders()
-      });
-      if (res.ok) {
-        const rows = await res.json().catch(() => null);
-        if (Array.isArray(rows) && rows.length > 0) {
-          return rows.map((row: any, idx: number) => ({
-            id: String(row.id),
-            code: String(row.code || `CB-0${idx + 1}`),
-            name: String(row.name || ''),
-            currency: String(row.currency || 'IQD'),
-            currentBalance: Number(row.currentBalance) || 0,
-            isPrimary:
-              String(row.code || '').toUpperCase() === 'CB-01' ||
-              String(row.code || '').toUpperCase() === 'ACC-01' ||
-              String(row.name || '').includes('الرئيسي') ||
-              idx === 0
-          }));
-        }
-      }
-    } catch {
-      // Fallback to local treasury accounts
-    }
+  if (!getAuthToken()) throw new Error('ERR_UNAUTHORIZED');
+  let res: Response;
+  try {
+    res = await fetch('/api/finance/treasury-accounts', { headers: authHeaders() });
+  } catch {
+    throw new Error('ERR_NETWORK');
   }
-  return mapLocalStoredAccounts();
+  const rows = (await res.json().catch(() => null)) as
+    | Array<{ id: string; code?: string | null; name?: string | null; currency?: string | null; currentBalance?: number | string | null }>
+    | { errorCode?: string }
+    | null;
+  if (!res.ok || !Array.isArray(rows)) {
+    throw new Error((rows && !Array.isArray(rows) && rows.errorCode) || 'ERR_TREASURY_ACCOUNTS_LOAD_FAILED');
+  }
+  return rows.map((row, idx) => ({
+    id: String(row.id),
+    code: String(row.code || `CB-0${idx + 1}`),
+    name: String(row.name || ''),
+    currency: String(row.currency || 'IQD'),
+    currentBalance: Number(row.currentBalance) || 0,
+    isPrimary:
+      String(row.code || '').toUpperCase() === 'CB-01' ||
+      String(row.code || '').toUpperCase() === 'ACC-01' ||
+      String(row.name || '').includes('الرئيسي') ||
+      idx === 0
+  }));
 }
 
 export async function fetchTreasuryTransactions(): Promise<TreasuryTransactionRecord[]> {
@@ -413,136 +391,122 @@ export async function fetchPurchaseBills(): Promise<PurchaseInvoice[]> {
 export async function createPurchaseBill(
   input: CreatePurchaseBillApiInput
 ): Promise<PurchaseInvoiceTransactionResult> {
-  const token = getAuthToken();
+  if (!getAuthToken()) throw new Error('ERR_UNAUTHORIZED');
 
-  if (token) {
-    const { targetWarehouseUuid, targetWarehouseCode } = await resolveWarehouseTarget(input.targetWarehouseId);
-    const res = await fetch('/api/purchases', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        supplierId: input.supplierId && isUuid(input.supplierId) ? input.supplierId : null,
-        newSupplierName: (!input.supplierId || !isUuid(input.supplierId)) ? (input.newSupplierName || input.localFallbackInvoice.supplierName) : null,
-        newSupplierPhone: input.newSupplierPhone || null,
-        supplierRefNo: input.supplierRefNo.trim(),
-        invoiceDate: input.invoiceDate,
-        targetWarehouseId: targetWarehouseUuid,
-        targetWarehouseCode,
-        paymentType: input.paymentType,
-        paymentTerms: input.paymentType.toUpperCase(),
-        currency: input.currency || null,
-        subtotal: input.subtotal,
-        discountAmount: input.discountAmount,
-        shippingCost: input.shippingCost,
-        netTotal: input.netTotal,
-        paidAmount: input.paidAmount,
-        remainingAmount: input.remainingAmount,
-        balanceDue: input.remainingAmount,
-        cashAccountId: input.cashAccountId && isUuid(input.cashAccountId) ? input.cashAccountId : null,
-        treasuryAccountId: input.cashAccountId || null,
-        notes: input.notes || null,
-        items: input.items.map(it => ({
-          productId: it.productId && isUuid(it.productId) ? it.productId : null,
-          sku: it.sku,
-          barcode: it.barcode,
-          name: it.nameAr || it.nameEn,
-          unitOfMeasure: it.uom,
-          quantity: it.quantity,
-          unitCost: it.unitCost,
-          sellingPrice: it.newSellingPrice || it.currentSellingPrice || 0,
-          lineTotal: it.lineTotal,
-          isNewProduct: Boolean(it.isNewProduct),
-          serialNumbers: it.serialNumbers && it.serialNumbers.length > 0 ? it.serialNumbers : null,
-          requiresSerialTracking: it.requiresSerialNumber ?? null,
-          warrantyMonths: it.warrantyMonths ?? null,
-          hasExpiryDate: it.hasExpiryDate ?? null,
-          batchNumber: it.batchNumber || null,
-          productionDate: it.productionDate || null,
-          expiryDate: it.expiryDate || null,
-          allowExpiredQuarantineOverride: Boolean(it.allowExpiredQuarantineOverride),
-          batchSplits: it.batchSplits && it.batchSplits.length > 0 ? it.batchSplits : null
-        }))
-      })
-    });
+  const { targetWarehouseUuid, targetWarehouseCode } = await resolveWarehouseTarget(input.targetWarehouseId);
+  const res = await fetch('/api/purchases', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({
+      supplierId: input.supplierId && isUuid(input.supplierId) ? input.supplierId : null,
+      newSupplierName: (!input.supplierId || !isUuid(input.supplierId)) ? (input.newSupplierName || input.localFallbackInvoice.supplierName) : null,
+      newSupplierPhone: input.newSupplierPhone || null,
+      supplierRefNo: input.supplierRefNo.trim(),
+      invoiceDate: input.invoiceDate,
+      targetWarehouseId: targetWarehouseUuid,
+      targetWarehouseCode,
+      paymentType: input.paymentType,
+      paymentTerms: input.paymentType.toUpperCase(),
+      currency: input.currency || null,
+      subtotal: input.subtotal,
+      discountAmount: input.discountAmount,
+      shippingCost: input.shippingCost,
+      netTotal: input.netTotal,
+      paidAmount: input.paidAmount,
+      remainingAmount: input.remainingAmount,
+      balanceDue: input.remainingAmount,
+      cashAccountId: input.cashAccountId && isUuid(input.cashAccountId) ? input.cashAccountId : null,
+      treasuryAccountId: input.cashAccountId || null,
+      notes: input.notes || null,
+      items: input.items.map(it => ({
+        productId: it.productId && isUuid(it.productId) ? it.productId : null,
+        sku: it.sku,
+        barcode: it.barcode,
+        name: it.nameAr || it.nameEn,
+        unitOfMeasure: it.uom,
+        quantity: it.quantity,
+        unitCost: it.unitCost,
+        sellingPrice: it.newSellingPrice || it.currentSellingPrice || 0,
+        lineTotal: it.lineTotal,
+        isNewProduct: Boolean(it.isNewProduct),
+        serialNumbers: it.serialNumbers && it.serialNumbers.length > 0 ? it.serialNumbers : null,
+        requiresSerialTracking: it.requiresSerialNumber ?? null,
+        warrantyMonths: it.warrantyMonths ?? null,
+        hasExpiryDate: it.hasExpiryDate ?? null,
+        batchNumber: it.batchNumber || null,
+        productionDate: it.productionDate || null,
+        expiryDate: it.expiryDate || null,
+        allowExpiredQuarantineOverride: Boolean(it.allowExpiredQuarantineOverride),
+        batchSplits: it.batchSplits && it.batchSplits.length > 0 ? it.batchSplits : null
+      }))
+    })
+  });
 
-    const json = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error(json?.errorCode || 'ERR_PURCHASE_POST_FAILED');
-    }
-
-    const syncedInvoice: PurchaseInvoice = {
-      ...input.localFallbackInvoice,
-      id: String(json?.billId || input.localFallbackInvoice.id),
-      billNumber: String(json?.billNumber || input.localFallbackInvoice.billNumber),
-      warehouseId: targetWarehouseUuid || input.targetWarehouseId,
-      paymentType: normalizePaymentType(json?.paymentType || input.paymentType),
-      paymentTerms: normalizePaymentTerm(json?.paymentType || input.paymentType),
-      // The server computes every amount from the lines; keep its figures, not the form's.
-      subtotal: Number(json?.subtotal ?? input.subtotal),
-      discount: Number(json?.discountAmount ?? input.discountAmount),
-      shippingCost: Number(json?.shippingCost ?? input.shippingCost),
-      netTotal: Number(json?.netTotal ?? input.netTotal),
-      amountPaid: Number(json?.paidAmount ?? input.paidAmount),
-      balanceDue: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),
-      remainingAmount: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),
-      cashAccountId: json?.cashAccountId ? String(json.cashAccountId) : (input.cashAccountId || null),
-      cashAccountName: json?.cashAccountName ?? input.cashAccountName ?? null,
-      status: 'POSTED',
-      receivingStatus: (json?.receivingStatus || 'PENDING_RECEIPT') as PurchaseInvoice['receivingStatus'],
-      goodsReceiptId: json?.goodsReceiptId ? String(json.goodsReceiptId) : null,
-      hasReceivingDiscrepancy: false
-    };
-
-    const isPendingReceipt = syncedInvoice.receivingStatus === 'PENDING_RECEIPT';
-    const result = executePurchaseInvoiceTransaction(syncedInvoice, {
-      skipTreasuryDeduction: true,
-      skipStockIncrement: isPendingReceipt
-    });
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
-      window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-    }
-    return result;
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_PURCHASE_POST_FAILED');
   }
 
-  const localResult = executePurchaseInvoiceTransaction(input.localFallbackInvoice);
+  const syncedInvoice: PurchaseInvoice = {
+    ...input.localFallbackInvoice,
+    id: String(json?.billId || input.localFallbackInvoice.id),
+    billNumber: String(json?.billNumber || input.localFallbackInvoice.billNumber),
+    warehouseId: targetWarehouseUuid || input.targetWarehouseId,
+    paymentType: normalizePaymentType(json?.paymentType || input.paymentType),
+    paymentTerms: normalizePaymentTerm(json?.paymentType || input.paymentType),
+    // The server computes every amount from the lines; keep its figures, not the form's.
+    subtotal: Number(json?.subtotal ?? input.subtotal),
+    discount: Number(json?.discountAmount ?? input.discountAmount),
+    shippingCost: Number(json?.shippingCost ?? input.shippingCost),
+    netTotal: Number(json?.netTotal ?? input.netTotal),
+    amountPaid: Number(json?.paidAmount ?? input.paidAmount),
+    balanceDue: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),
+    remainingAmount: Number(json?.remainingAmount ?? json?.balanceDue ?? input.remainingAmount),
+    cashAccountId: json?.cashAccountId ? String(json.cashAccountId) : (input.cashAccountId || null),
+    cashAccountName: json?.cashAccountName ?? input.cashAccountName ?? null,
+    status: 'POSTED',
+    receivingStatus: (json?.receivingStatus || 'PENDING_RECEIPT') as PurchaseInvoice['receivingStatus'],
+    goodsReceiptId: json?.goodsReceiptId ? String(json.goodsReceiptId) : null,
+    hasReceivingDiscrepancy: false
+  };
+
+  const isPendingReceipt = syncedInvoice.receivingStatus === 'PENDING_RECEIPT';
+  const result = executePurchaseInvoiceTransaction(syncedInvoice, {
+    skipStockIncrement: isPendingReceipt
+  });
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
     window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
   }
-  return localResult;
+  return result;
 }
 
 export async function cancelPurchaseBill(billId: string, reason?: string): Promise<void> {
-  const token = getAuthToken();
-  if (token && isUuid(billId)) {
-    const res = await fetch(`/api/purchases/${encodeURIComponent(billId)}/cancel`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ reason: reason?.trim() || null })
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error(json?.errorCode || 'ERR_PURCHASE_CANCEL_FAILED');
-    }
-    const existing = getStoredPurchaseInvoices();
-    if (existing.some(inv => inv.id === billId)) {
-      saveStoredPurchaseInvoices(
-        existing.map(inv =>
-          inv.id === billId
-            ? { ...inv, status: 'CANCELLED', cancelledAt: new Date().toISOString(), cancelReason: reason?.trim() || null }
-            : inv
-        )
-      );
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
-      window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-    }
-    return;
+  if (!getAuthToken()) throw new Error('ERR_UNAUTHORIZED');
+  if (!isUuid(billId)) throw new Error('ERR_PURCHASE_NOT_FOUND');
+  const res = await fetch(`/api/purchases/${encodeURIComponent(billId)}/cancel`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ reason: reason?.trim() || null })
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_PURCHASE_CANCEL_FAILED');
   }
-
-  cancelLocalPurchaseInvoice(billId, reason);
+  const existing = getStoredPurchaseInvoices();
+  if (existing.some(inv => inv.id === billId)) {
+    saveStoredPurchaseInvoices(
+      existing.map(inv =>
+        inv.id === billId
+          ? { ...inv, status: 'CANCELLED', cancelledAt: new Date().toISOString(), cancelReason: reason?.trim() || null }
+          : inv
+      )
+    );
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('erp_purchases_updated'));
+    window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
+  }
 }
 
 export async function fetchSuppliers(): Promise<SupplierDirectoryRecord[]> {
@@ -688,92 +652,29 @@ export async function settleSupplierDebt(
   if (amount <= 0) throw new Error('ERR_INVALID_PAYMENT_AMOUNT');
   if (!payload.cashAccountId) throw new Error('ERR_TREASURY_ACCOUNT_REQUIRED');
 
-  const token = getAuthToken();
-  if (token && isUuid(supplierId)) {
-    const res = await fetch(`/api/suppliers/${encodeURIComponent(supplierId)}/payments`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        amount,
-        cashAccountId: payload.cashAccountId,
-        referenceNumber: payload.referenceNumber?.trim() || null,
-        notes: payload.notes?.trim() || null
-      })
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error(json?.errorCode || 'ERR_SUPPLIER_PAYMENT_FAILED');
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
-    }
-    return {
-      voucherNumber: String(json.voucherNumber),
-      supplierNewBalance: Number(json.supplierNewBalance) || 0,
-      cashAccountNewBalance: json.cashAccountNewBalance !== undefined ? Number(json.cashAccountNewBalance) : undefined
-    };
-  }
-
-  // Local fallback mode
-  const suppliers = getStoredSuppliers();
-  const sIdx = suppliers.findIndex(s => s.id === supplierId);
-  if (sIdx < 0) throw new Error('ERR_SUPPLIER_NOT_FOUND');
-
-  const currentSupplierBal = Number(suppliers[sIdx].currentBalance || 0);
-  if (amount > currentSupplierBal) throw new Error('ERR_PAYMENT_EXCEEDS_SUPPLIER_BALANCE');
-
-  const accounts = getStoredTreasuryAccounts();
-  const cashAcc = accounts.find(a => a.id === payload.cashAccountId);
-  if (!cashAcc) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
-
-  const available = Number(cashAcc.balanceIqd ?? cashAcc.balanceUsd ?? 0);
-  if (available < amount) throw new Error('ERR_INSUFFICIENT_TREASURY_BALANCE');
-
-  recordTreasuryOutflow('CASH', amount, cashAcc.id);
-  const nextSupplierBal = Math.max(0, Math.round((currentSupplierBal - amount) * 10000) / 10000);
-  suppliers[sIdx].currentBalance = nextSupplierBal;
-  saveStoredSuppliers(suppliers);
-
-  const voucherNo = payload.referenceNumber?.trim() || `SUP-PAY-${Date.now().toString().slice(-6)}`;
-  const existingVouchers = getStoredTreasuryVouchers();
-  saveStoredTreasuryVouchers([
-    {
-      id: `TV-SUP-${Date.now()}`,
-      voucherNo,
-      type: 'PAYMENT',
-      partyName: suppliers[sIdx].company,
+  if (!getAuthToken()) throw new Error('ERR_UNAUTHORIZED');
+  if (!isUuid(supplierId)) throw new Error('ERR_SUPPLIER_NOT_FOUND');
+  if (!isUuid(payload.cashAccountId)) throw new Error('ERR_TREASURY_ACCOUNT_NOT_FOUND');
+  const res = await fetch(`/api/suppliers/${encodeURIComponent(supplierId)}/payments`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({
       amount,
-      currency: 'IQD',
-      accountName: cashAcc.nameAr || cashAcc.name || cashAcc.id,
-      date: formatLatinDateTime(new Date(), 'ar'),
-      notes: payload.notes?.trim() || `${voucherNo} - ${suppliers[sIdx].company}`
-    },
-    ...existingVouchers
-  ]);
-
-  const localLedgers = safeGet<SupplierLedgerEntryRecord[]>(LOCAL_SUPPLIER_LEDGERS_KEY, []);
-  safeSet(LOCAL_SUPPLIER_LEDGERS_KEY, [
-    {
-      id: `SL-${Date.now()}`,
-      supplierId,
-      transactionType: 'PAYMENT_VOUCHER',
-      referenceNumber: voucherNo,
-      debit: amount,
-      credit: 0,
-      runningBalance: nextSupplierBal,
-      notes: payload.notes?.trim() || voucherNo,
-      createdAt: new Date().toISOString()
-    },
-    ...localLedgers
-  ]);
-
+      cashAccountId: payload.cashAccountId,
+      referenceNumber: payload.referenceNumber?.trim() || null,
+      notes: payload.notes?.trim() || null
+    })
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.errorCode || 'ERR_SUPPLIER_PAYMENT_FAILED');
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('erp_treasury_updated'));
   }
-
   return {
-    voucherNumber: voucherNo,
-    supplierNewBalance: nextSupplierBal,
-    cashAccountNewBalance: Math.max(0, available - amount)
+    voucherNumber: String(json.voucherNumber),
+    supplierNewBalance: Number(json.supplierNewBalance) || 0,
+    cashAccountNewBalance: json.cashAccountNewBalance !== undefined ? Number(json.cashAccountNewBalance) : undefined
   };
 }
