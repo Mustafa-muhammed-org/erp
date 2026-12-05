@@ -1285,9 +1285,9 @@ public class InvoicesController : ControllerBase
 
             invoice.Status = "CANCELLED";
             invoice.FulfillmentStatus = "CANCELLED";
-            invoice.PaymentStatus = string.Equals(invoice.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase) && !isCreditOrInstallment
-                ? "REFUNDED"
-                : "CANCELLED";
+            // VOID is the only cancelled value sales_invoices_payment_status_check allows. Whether money
+            // went back is recorded by the REFUND treasury row or the CREDIT_NOTE customer ledger row above.
+            invoice.PaymentStatus = "VOID";
             invoice.CancelledAt = now;
             invoice.CancelledBy = CurrentActorName;
             invoice.CancelReason = reason;
