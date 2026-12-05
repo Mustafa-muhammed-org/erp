@@ -2086,9 +2086,13 @@ ALTER TABLE IF EXISTS customers
     ADD COLUMN IF NOT EXISTS loyalty_card_token VARCHAR(128),
     ADD COLUMN IF NOT EXISTS normalized_phone VARCHAR(40);
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_loyalty_member_code
-    ON customers(loyalty_member_code)
-    WHERE loyalty_member_code IS NOT NULL;
+DROP INDEX IF EXISTS uq_customers_loyalty_member_code;
+ALTER TABLE IF EXISTS customers
+    DROP CONSTRAINT IF EXISTS customers_loyalty_member_code_key;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_tenant_loyalty_member_code
+    ON customers (tenant_id, UPPER(loyalty_member_code))
+    WHERE tenant_id IS NOT NULL AND loyalty_member_code IS NOT NULL AND btrim(loyalty_member_code) <> '';
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_loyalty_card_token
     ON customers(loyalty_card_token)

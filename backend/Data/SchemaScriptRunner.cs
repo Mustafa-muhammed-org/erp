@@ -52,7 +52,8 @@ public static class SchemaScriptRunner
 
     /// <summary>
     /// Applied once per database, in this order. Append new scripts at the end.
-    /// Not listed on purpose: 17 (deletes expense categories; its schema part is 68),
+    /// Not listed on purpose: 14 (recreated global uq_customers_loyalty_member_code which collides across tenants after 45 and rewrote rows; its schema part is 70),
+    /// 17 (deletes expense categories; its schema part is 68),
     /// 23 (covered by 63), 51 (moved stock without stock movements; its schema part is 58).
     /// </summary>
     public static readonly IReadOnlyList<string> OrderedScripts = new[]
@@ -60,7 +61,7 @@ public static class SchemaScriptRunner
         "24_entity_model_alignment.sql",
         "62_startup_existing_db_reconciliation.sql",
         "13_profit_based_customer_loyalty.sql",
-        "14_loyalty_rewards_store_and_digital_wallet.sql",
+        "70_loyalty_rewards_schema_tenant_scoped.sql",
         "15_partners_and_profit_distribution.sql",
         "16_recurring_operating_expenses.sql",
         "18_recurring_budget_cap_and_treasury_ledger.sql",
