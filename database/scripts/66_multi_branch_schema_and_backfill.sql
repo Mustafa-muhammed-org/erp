@@ -1,4 +1,4 @@
--- 65_multi_branch_schema_and_backfill.sql
+-- 66_multi_branch_schema_and_backfill.sql
 -- Multi-branch tables and columns, then the one-time BR-01 / branch_id backfill (including stock_movements).
 --
 -- Moved verbatim from the inline startup DDL in backend/Program.cs (always-run block).

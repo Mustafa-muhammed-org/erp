@@ -152,6 +152,16 @@ public class TenantFeatureService : ITenantFeatureService
         if (request.EnableCreditLimits.HasValue) currentFeatures.EnableCreditLimits = request.EnableCreditLimits.Value;
         if (request.EnableBarcodeScales.HasValue) currentFeatures.EnableBarcodeScales = request.EnableBarcodeScales.Value;
         if (request.EnableExpiryDates.HasValue) currentFeatures.EnableExpiryDates = request.EnableExpiryDates.Value;
+        if (request.ExpiryAlertDaysWarning.HasValue)
+            currentFeatures.ExpiryAlertDaysWarning = Math.Clamp(request.ExpiryAlertDaysWarning.Value, 1, 730);
+        if (request.ExpiryAlertDaysCritical.HasValue)
+            currentFeatures.ExpiryAlertDaysCritical = Math.Clamp(request.ExpiryAlertDaysCritical.Value, 0, currentFeatures.ExpiryAlertDaysWarning);
+        if (request.PosCriticalExpiryWarningDays.HasValue)
+            currentFeatures.PosCriticalExpiryWarningDays = Math.Clamp(request.PosCriticalExpiryWarningDays.Value, 0, currentFeatures.ExpiryAlertDaysWarning);
+        if (request.AllowExpiredSaleOverride.HasValue)
+            currentFeatures.AllowExpiredSaleOverride = request.AllowExpiredSaleOverride.Value;
+        if (request.AutoQuarantineExpiredBatches.HasValue)
+            currentFeatures.AutoQuarantineExpiredBatches = request.AutoQuarantineExpiredBatches.Value;
         if (request.EnablePrepSlipPrint.HasValue) currentFeatures.EnablePrepSlipPrint = request.EnablePrepSlipPrint.Value;
         if (request.PrepPrinterName != null)
         {

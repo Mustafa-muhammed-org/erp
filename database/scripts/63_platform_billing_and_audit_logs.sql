@@ -1,4 +1,4 @@
--- 62_platform_billing_and_audit_logs.sql
+-- 63_platform_billing_and_audit_logs.sql
 -- Tenant subscription and backup columns, platform plan/billing tables and audit_logs.
 --
 -- Moved verbatim from the inline startup DDL in backend/Program.cs (always-run block).

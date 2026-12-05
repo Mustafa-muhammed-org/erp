@@ -1,4 +1,4 @@
--- 66_internal_store_and_branch_warehouse_links.sql
+-- 67_internal_store_and_branch_warehouse_links.sql
 -- Store-internal stock warehouses, branch_warehouse_links and expense_vouchers.branch_id, with their one-time backfill.
 --
 -- Moved verbatim from the inline startup DDL in backend/Program.cs (always-run block).

@@ -1,4 +1,4 @@
--- 61_startup_existing_db_reconciliation.sql
+-- 62_startup_existing_db_reconciliation.sql
 -- Column and table reconciliation that used to run only on existing databases at every boot.
 --
 -- Moved verbatim from the inline startup DDL in backend/Program.cs (existing-database branch: incremental columns, warehouse_shelves reconciliation, recurring_expenses).

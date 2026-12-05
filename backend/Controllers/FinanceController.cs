@@ -58,6 +58,8 @@ public class FinanceController : ControllerBase
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IProfitabilityEngineService? _profitabilityEngine;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     public FinanceController(
         AppDbContext context,
@@ -65,7 +67,9 @@ public class FinanceController : ControllerBase
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
         IAuditLogService? auditLogService = null,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IProfitabilityEngineService? profitabilityEngine = null,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _logger = logger;
@@ -73,6 +77,8 @@ public class FinanceController : ControllerBase
         _branchContext = branchContext;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
+        _profitabilityEngine = profitabilityEngine;
+        _profitabilityCache = profitabilityCache;
     }
 
     /// <summary>
@@ -273,6 +279,11 @@ public class FinanceController : ControllerBase
             await _context.SaveChangesAsync();
             await tx.CommitAsync();
 
+            if (_profitabilityCache != null && seqTenantId != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(seqTenantId);
+            }
+
             if (_realtimePublisher != null && seqTenantId != Guid.Empty)
             {
                 await _realtimePublisher.PublishTenantEventAsync(seqTenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, expense.Id.ToString());
@@ -436,6 +447,42 @@ public class FinanceController : ControllerBase
         [FromQuery] DateTime? toDate,
         [FromQuery] Guid? branchId = null)
     {
+        if (_profitabilityEngine != null)
+        {
+            var unified = await _profitabilityEngine.GetProfitabilityReportAsync(fromDate, toDate, branchId);
+            if (!unified.Success || unified.Data == null)
+            {
+                return StatusCode(
+                    unified.ErrorCode == "ERR_BRANCH_ACCESS_DENIED" ? StatusCodes.Status403Forbidden : StatusCodes.Status400BadRequest,
+                    ApiResponse<object>.Fail(unified.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", unified.Domain ?? "BRANCH"));
+            }
+
+            var d = unified.Data;
+            return Ok(ApiResponse<object>.Ok(new
+            {
+                totalRevenue = d.NetSalesExclTax,
+                grossSales = d.GrossSales,
+                totalCogs = d.TotalCogs,
+                grossProfit = d.GrossProfit,
+                totalOperationalExpenses = d.TotalOperatingExpenses,
+                fixedExpenses = d.FixedExpenses,
+                variableExpenses = d.VariableExpenses,
+                marketingExpenses = d.MarketingExpenses,
+                hiddenLossExpenses = d.HiddenLossExpenses,
+                totalUnlinkedLosses = d.TotalUnlinkedLosses,
+                approvedVouchersAmount = d.TotalOperatingExpenses - d.QuickCashExpenses,
+                quickExpensesAmount = d.QuickCashExpenses,
+                netProfit = d.TrueNetProfit,
+                profitMargin = d.NetProfitMarginPercent,
+                dailyBurnRate = d.DailyBurnRate,
+                monthlyBurnRate = d.MonthlyBurnRate,
+                breakEvenRevenueTarget = d.BreakEvenRevenueTarget,
+                totalTreasuryLiquidity = d.TotalTreasuryLiquidity,
+                periodStart = d.PeriodStartUtc,
+                periodEnd = d.PeriodEndUtc
+            }));
+        }
+
         var branchAccess = await _branchContext.ResolveBranchContextAsync(branchId, requireSingleBranch: false, allowAllBranchesMode: true);
         if (!branchAccess.Success)
         {

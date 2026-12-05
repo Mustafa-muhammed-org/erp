@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../l10n/batch_strings.dart';
+import '../l10n/expense_strings.dart';
 import '../services/api_client.dart';
 import 'desktop_pos_screen.dart';
 import 'desktop_settings_screen.dart';
+import 'expiry_radar_screen.dart';
+import 'operating_expenses_screen.dart';
 
 class DesktopShellScreen extends StatefulWidget {
   const DesktopShellScreen({super.key});
@@ -42,14 +46,18 @@ class _DesktopShellScreenState extends State<DesktopShellScreen> {
       case 0:
         return const DesktopPosScreen();
       case 1:
-        return _buildPlaceholderScreen('دليل الأصناف والمخزون', Icons.inventory_2_outlined);
+        return const ExpiryRadarScreen();
       case 2:
-        return _buildPlaceholderScreen('فواتير المبيعات وحركات الصرف', Icons.receipt_long_outlined);
+        return _buildPlaceholderScreen('دليل الأصناف والمخزون', Icons.inventory_2_outlined);
       case 3:
-        return _buildPlaceholderScreen('الخزينة والصناديق النقدية', Icons.account_balance_wallet_outlined);
+        return _buildPlaceholderScreen('فواتير المبيعات وحركات الصرف', Icons.receipt_long_outlined);
       case 4:
-        return _buildPlaceholderScreen('إدارة الورديات وتقرير Z-Report', Icons.lock_clock_outlined);
+        return _buildPlaceholderScreen('الخزينة والصناديق النقدية', Icons.account_balance_wallet_outlined);
       case 5:
+        return _buildPlaceholderScreen('إدارة الورديات وتقرير Z-Report', Icons.lock_clock_outlined);
+      case 6:
+        return const OperatingExpensesScreen();
+      case 7:
         return const DesktopSettingsScreen();
       default:
         return const DesktopPosScreen();
@@ -205,33 +213,43 @@ class _DesktopShellScreenState extends State<DesktopShellScreen> {
                     unselectedIconTheme: const IconThemeData(color: Colors.white38),
                     selectedLabelTextStyle: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 11),
                     unselectedLabelTextStyle: const TextStyle(color: Colors.white38, fontSize: 11),
-                    destinations: const [
-                      NavigationRailDestination(
+                    destinations: [
+                      const NavigationRailDestination(
                         icon: Icon(Icons.point_of_sale_outlined),
                         selectedIcon: Icon(Icons.point_of_sale),
                         label: Text('نقطة البيع POS'),
                       ),
                       NavigationRailDestination(
+                        icon: const Icon(Icons.event_available_outlined),
+                        selectedIcon: const Icon(Icons.event_available),
+                        label: Text(BatchStrings.of(context).expiryRadarNav),
+                      ),
+                      const NavigationRailDestination(
                         icon: Icon(Icons.inventory_2_outlined),
                         selectedIcon: Icon(Icons.inventory_2),
                         label: Text('المخزون'),
                       ),
-                      NavigationRailDestination(
+                      const NavigationRailDestination(
                         icon: Icon(Icons.receipt_long_outlined),
                         selectedIcon: Icon(Icons.receipt_long),
                         label: Text('الفواتير'),
                       ),
-                      NavigationRailDestination(
+                      const NavigationRailDestination(
                         icon: Icon(Icons.account_balance_wallet_outlined),
                         selectedIcon: Icon(Icons.account_balance_wallet),
                         label: Text('الخزينة'),
                       ),
-                      NavigationRailDestination(
+                      const NavigationRailDestination(
                         icon: Icon(Icons.lock_clock_outlined),
                         selectedIcon: Icon(Icons.lock_clock),
                         label: Text('الورديات'),
                       ),
                       NavigationRailDestination(
+                        icon: const Icon(Icons.receipt_outlined),
+                        selectedIcon: const Icon(Icons.receipt),
+                        label: Text(ExpenseStrings.of(context).expensesNav),
+                      ),
+                      const NavigationRailDestination(
                         icon: Icon(Icons.settings_outlined),
                         selectedIcon: Icon(Icons.settings),
                         label: Text('الإعدادات'),

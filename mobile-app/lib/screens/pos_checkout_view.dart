@@ -398,6 +398,14 @@ class _PosCheckoutViewState extends ConsumerState<PosCheckoutView> {
                               );
                               if (success && mounted) {
                                 _showCheckoutSuccessDialog(invoiceNo);
+                              } else if (mounted) {
+                                final err = ref.read(posCheckoutProvider).error?.toString() ?? 'ERR_CHECKOUT_FAILED';
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(err),
+                                    backgroundColor: Colors.red.shade800,
+                                  ),
+                                );
                               }
                             },
                       child: state.isLoading

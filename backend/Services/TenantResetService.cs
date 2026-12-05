@@ -300,6 +300,15 @@ public sealed class TenantResetService : ITenantResetService
                         .ExecuteDeleteAsync(ct);
                 }
 
+                if (await TableExistsAsync("inventory_batch_allocations", ct))
+                {
+                    step = "delete_inventory_batch_allocations";
+                    deletedCounts["inventoryBatchAllocations"] = await _context.InventoryBatchAllocations
+                        .IgnoreQueryFilters()
+                        .Where(a => a.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
                 if (await TableExistsAsync("purchase_returns", ct))
                 {
                     step = "delete_purchase_returns";
@@ -397,9 +406,31 @@ public sealed class TenantResetService : ITenantResetService
                         .ExecuteDeleteAsync(ct);
                 }
 
+                if (await TableExistsAsync("expense_allocations", ct))
+                {
+                    step = "delete_expense_allocations";
+                    deletedCounts["expenseAllocations"] = await _context.ExpenseAllocations
+                        .IgnoreQueryFilters()
+                        .Where(ea => ea.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("expense_budgets", ct))
+                {
+                    step = "delete_expense_budgets";
+                    deletedCounts["expenseBudgets"] = await _context.ExpenseBudgets
+                        .IgnoreQueryFilters()
+                        .Where(eb => eb.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
                 if (await TableExistsAsync("expense_vouchers", ct))
                 {
-                    step = "delete_expense_vouchers";
+                    step = "unlink_and_delete_expense_vouchers";
+                    await _context.ExpenseVouchers
+                        .IgnoreQueryFilters()
+                        .Where(ev => ev.TenantId == tenantId && ev.ReversalOfExpenseId != null)
+                        .ExecuteDeleteAsync(ct);
                     deletedCounts["expenseVouchers"] = await _context.ExpenseVouchers
                         .IgnoreQueryFilters()
                         .Where(ev => ev.TenantId == tenantId)
@@ -528,6 +559,15 @@ public sealed class TenantResetService : ITenantResetService
                     deletedCounts["inventoryTransactions"] = await _context.InventoryTransactions
                         .IgnoreQueryFilters()
                         .Where(t => t.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("inventory_batches", ct))
+                {
+                    step = "delete_inventory_batches";
+                    deletedCounts["inventoryBatches"] = await _context.InventoryBatches
+                        .IgnoreQueryFilters()
+                        .Where(b => b.TenantId == tenantId)
                         .ExecuteDeleteAsync(ct);
                 }
 

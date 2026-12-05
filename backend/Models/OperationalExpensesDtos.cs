@@ -10,20 +10,62 @@ public record ExpenseCategoryDto(
     string? Description,
     bool IsActive,
     DateTime CreatedAt,
-    DateTime? UpdatedAt
+    DateTime? UpdatedAt,
+    string GroupType = "Variable",
+    bool IsDefault = false
 );
 
 public record CreateExpenseCategoryRequest(
     [MaxLength(150)] string Name,
     decimal? MonthlyBudgetCap = null,
-    string? Description = null
+    string? Description = null,
+    string? GroupType = null,
+    [MaxLength(50)] string? Code = null
 );
 
 public record UpdateExpenseCategoryRequest(
     [MaxLength(150)] string Name,
     decimal? MonthlyBudgetCap = null,
     string? Description = null,
-    bool IsActive = true
+    bool IsActive = true,
+    string? GroupType = null
+);
+
+public record ExpenseAllocationInputDto(
+    Guid BranchId,
+    decimal? AllocatedAmount = null,
+    decimal? AllocationPercentage = null
+);
+
+public record ExpenseAllocationDto(
+    Guid Id,
+    Guid BranchId,
+    string BranchName,
+    decimal AllocatedAmount,
+    decimal AllocationPercentage
+);
+
+public record ExpenseBudgetStatusDto(
+    Guid CategoryId,
+    string CategoryCode,
+    string CategoryName,
+    string GroupType,
+    Guid? BranchId,
+    string? BranchName,
+    decimal LimitAmount,
+    decimal WarningThresholdPercent,
+    decimal SpentThisMonth,
+    decimal UtilizationPercent,
+    bool IsWarning,
+    bool IsExceeded
+);
+
+public record UpsertExpenseBudgetRequest(
+    Guid CategoryId,
+    Guid? BranchId = null,
+    [MaxLength(20)] string PeriodType = "Monthly",
+    decimal LimitAmount = 0m,
+    decimal WarningThresholdPercent = 80m
 );
 
 public record ExpenseVoucherDto(
@@ -49,7 +91,17 @@ public record ExpenseVoucherDto(
     DateTime CreatedAt,
     DateTime? VoidedAt = null,
     string? VoidedByUserId = null,
-    string? VoidReason = null
+    string? VoidReason = null,
+    string GroupType = "Variable",
+    string CategoryCode = "",
+    Guid? BranchId = null,
+    string PaymentSource = "CashDrawer",
+    string? ShiftId = null,
+    Guid? ReversalOfExpenseId = null,
+    string? LinkedReferenceType = null,
+    Guid? LinkedReferenceId = null,
+    List<ExpenseAllocationDto>? Allocations = null,
+    ExpenseBudgetStatusDto? BudgetAlert = null
 );
 
 public record CreateExpenseVoucherRequest(
@@ -62,7 +114,14 @@ public record CreateExpenseVoucherRequest(
     string? BeneficiaryName = null,
     string? Notes = null,
     string? ReceiptReference = null,
-    bool AutoApprove = false
+    bool AutoApprove = false,
+    Guid? BranchId = null,
+    DateTime? ExpenseDate = null,
+    string? PaymentSource = null,
+    string? ShiftId = null,
+    string? LinkedReferenceType = null,
+    Guid? LinkedReferenceId = null,
+    List<ExpenseAllocationInputDto>? Allocations = null
 );
 
 public record UpdateExpenseVoucherRequest(
@@ -74,12 +133,19 @@ public record UpdateExpenseVoucherRequest(
     string PaymentMethod,
     string? BeneficiaryName,
     string? Notes,
-    string? ReceiptReference
+    string? ReceiptReference,
+    Guid? BranchId = null,
+    DateTime? ExpenseDate = null,
+    string? PaymentSource = null,
+    string? ShiftId = null,
+    List<ExpenseAllocationInputDto>? Allocations = null
 );
 
 public record ApproveExpenseVoucherRequest(
     Guid? CashBoxId,
-    string? Notes
+    string? Notes,
+    string? PaymentSource = null,
+    string? ShiftId = null
 );
 
 public record VoidExpenseVoucherRequest(
@@ -90,12 +156,21 @@ public record ExpensesSummaryDto(
     decimal TotalOperationalExpenses,
     decimal ApprovedExpensesMonth,
     decimal PendingExpensesCount,
-    List<CategoryExpenseSummaryDto> ByCategory
+    List<CategoryExpenseSummaryDto> ByCategory,
+    List<ExpenseGroupSummaryDto>? ByGroup = null,
+    List<ExpenseBudgetStatusDto>? BudgetAlerts = null
 );
 
 public record CategoryExpenseSummaryDto(
     string CategoryCode,
     string CategoryName,
+    decimal TotalAmount,
+    int VouchersCount,
+    string GroupType = "Variable"
+);
+
+public record ExpenseGroupSummaryDto(
+    string GroupType,
     decimal TotalAmount,
     int VouchersCount
 );

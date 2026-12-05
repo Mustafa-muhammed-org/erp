@@ -5,6 +5,11 @@ namespace ERP.Warehouse.Api.Models;
 public class RecurringExpenseDto
 {
     public Guid Id { get; set; }
+    public Guid? BranchId { get; set; }
+    public Guid? CategoryId { get; set; }
+    public Guid? CashBoxId { get; set; }
+    public string PaymentSource { get; set; } = ExpensePaymentSources.CashDrawer;
+    public bool AutoPostEnabled { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Category { get; set; } = string.Empty;
     public decimal Amount { get; set; }
@@ -27,6 +32,13 @@ public class RecurringExpenseDto
 
 public class UpsertRecurringExpenseRequest
 {
+    public Guid? BranchId { get; set; }
+    public Guid? CategoryId { get; set; }
+    public Guid? CashBoxId { get; set; }
+    [MaxLength(30)]
+    public string? PaymentSource { get; set; }
+    public bool? AutoPostEnabled { get; set; }
+
     [Required]
     [MaxLength(200)]
     public string Title { get; set; } = string.Empty;

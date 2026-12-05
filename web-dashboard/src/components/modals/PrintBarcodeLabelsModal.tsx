@@ -52,14 +52,26 @@ export default function PrintBarcodeLabelsModal({
     if (!frameDoc) return;
 
     const stickersHtml = items.map(item => {
-      const count = quantities[item.id] || 1;
       const skuCode = toLatinDigits(item.sku || '');
       const labelCode = toLatinDigits(item.barcode?.trim() || item.sku || '');
-      const singleSticker = `
-        <div class="sticker-card">
+      const priceStr = toLatinDigits(String(item.newSellingPrice || item.currentSellingPrice || 0));
+      const splits = item.batchSplits && item.batchSplits.length > 0
+        ? item.batchSplits
+        : [{ batchNumber: item.batchNumber || '', expiryDate: item.expiryDate || '', quantity: quantities[item.id] || 1 }];
+
+      return splits.map((sp, spIdx) => {
+        const count = item.batchSplits && item.batchSplits.length > 0
+          ? Math.max(1, Math.round(Number(sp.quantity) || 1))
+          : (quantities[item.id] || 1);
+        const lotMeta = sp.batchNumber ? `LOT: ${toLatinDigits(sp.batchNumber)}` : '';
+        const expMeta = sp.expiryDate ? `EXP: ${toLatinDigits(sp.expiryDate)}` : '';
+        const batchLine = [lotMeta, expMeta].filter(Boolean).join(' | ');
+        const singleSticker = `
+        <div class="sticker-card" data-split="${spIdx}">
           <div class="store-brand">ZILOX ERP • WAREHOUSE & INVENTORY</div>
           <div class="product-title" dir="auto">${item.nameAr}</div>
           <div class="sku-row" dir="ltr">SKU: <strong>${skuCode}</strong> | ${item.uom}</div>
+          ${batchLine ? `<div class="sku-row" dir="ltr" style="color:#b91c1c;font-weight:700;">${batchLine}</div>` : ''}
           <div class="barcode-graphic">
             <svg viewBox="0 0 100 28" width="100%" height="40" preserveAspectRatio="none">
               <rect width="100%" height="100%" fill="#fff"/>
@@ -67,11 +79,12 @@ export default function PrintBarcodeLabelsModal({
             </svg>
           </div>
           <div class="barcode-number" dir="ltr">${labelCode}</div>
-          <div class="price-row" dir="ltr">${toLatinDigits(String(item.newSellingPrice || item.currentSellingPrice || 0))}</div>
+          <div class="price-row" dir="ltr">${priceStr}</div>
           <div class="location-shelf">${warehouseName || ''}</div>
         </div>
       `;
-      return Array(count).fill(singleSticker).join('');
+        return Array(count).fill(singleSticker).join('');
+      }).join('');
     }).join('');
 
     frameDoc.open();

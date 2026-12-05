@@ -16,11 +16,12 @@ import {
   AlertTriangle,
   MessageCircle,
   RotateCcw,
-  Pencil
+  Pencil,
+  Ban
 } from '@/components/shared/icons';
 import { SalesInvoice, Product } from '../../types/warehouse';
 import { Button } from '../ui/button';
-import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
+import { DialogPortal, DialogOverlay, DialogContent, ModalBackdropPortal } from '../ui/dialog';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
@@ -61,6 +62,7 @@ export interface SalesInvoicesViewProps {
   onOpenInvoiceDetails: (invoice: SalesInvoice) => void;
   onEditInvoice?: (invoice: SalesInvoice) => void;
   onInvoiceReturned?: (invoiceId: string, returnStatus: string, returnedAmount: number) => void;
+  onInvoiceCancelled?: (invoiceId: string, reason: string) => void;
 }
 
 export default function SalesInvoicesView({
@@ -72,7 +74,8 @@ export default function SalesInvoicesView({
   onNavigateToShifts,
   onOpenInvoiceDetails,
   onEditInvoice,
-  onInvoiceReturned
+  onInvoiceReturned,
+  onInvoiceCancelled
 }: SalesInvoicesViewProps) {
   const isAr = lang === 'ar';
   const { hasPermission } = usePermissions();
@@ -123,6 +126,33 @@ export default function SalesInvoicesView({
   const [returnNotes, setReturnNotes] = useState('');
   const [isLoadingReturnItems, setIsLoadingReturnItems] = useState(false);
   const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
+
+  const [cancelModalInvoice, setCancelModalInvoice] = useState<SalesInvoice | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
+
+  const resolveApiError = (err: any, fallbackKey: string) => {
+    const code = err?.response?.data?.errorCode || err?.errorCode;
+    if (code) {
+      for (const domain of ['SALES', 'INVENTORY', 'TREASURY', 'COMMON']) {
+        const msg = getTranslation(lang, `errors.ERR.${domain}.${code}`, '');
+        if (msg) return msg;
+      }
+      const direct = getTranslation(lang, `errors.${code}`, '');
+      if (direct) return direct;
+    }
+    return err?.response?.data?.message || err?.message || getTranslation(lang, fallbackKey);
+  };
+
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && cancelModalInvoice && !isSubmittingCancel) {
+        setCancelModalInvoice(null);
+      }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [cancelModalInvoice, isSubmittingCancel]);
 
   const openReturnModal = async (inv: SalesInvoice, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -196,10 +226,41 @@ export default function SalesInvoicesView({
       onInvoiceReturned?.(returnModalInvoice.id, res.returnStatus, res.returnedAmount);
       setReturnModalInvoice(null);
     } catch (err: any) {
-      const errCode = err?.response?.data?.errorCode || err?.errorCode;
-      toast.error(errCode ? getTranslation(lang, `errors.${errCode}`) : getTranslation(lang, 'invoices.returnFailed'));
+      toast.error(resolveApiError(err, 'invoices.returnFailed'));
     } finally {
       setIsSubmittingReturn(false);
+    }
+  };
+
+  const openCancelModal = (inv: SalesInvoice, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCancelModalInvoice(inv);
+    setCancelReason('');
+  };
+
+  const handleSubmitCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelModalInvoice || isSubmittingCancel) return;
+    if (!cancelReason.trim()) {
+      toast.error(getTranslation(lang, 'errors.ERR.SALES.ERR_CANCEL_REASON_REQUIRED'));
+      return;
+    }
+
+    setIsSubmittingCancel(true);
+    try {
+      await apiClient.post(`/api/invoices/${encodeURIComponent(cancelModalInvoice.id)}/cancel`, {
+        reason: cancelReason.trim(),
+      });
+      const cancelledNo = cancelModalInvoice.invoiceNo;
+      const cancelledId = cancelModalInvoice.id;
+      const reasonText = cancelReason.trim();
+      setCancelModalInvoice(null);
+      onInvoiceCancelled?.(cancelledId, reasonText);
+      toast.success(getTranslation(lang, 'invoices.cancelSuccessToast').replace('{invoice}', cancelledNo));
+    } catch (err: any) {
+      toast.error(resolveApiError(err, 'errors.ERR.COMMON.ERR_UNKNOWN'));
+    } finally {
+      setIsSubmittingCancel(false);
     }
   };
 
@@ -218,13 +279,14 @@ export default function SalesInvoicesView({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PAID' | 'PENDING' | 'CREDIT'>('ALL');
 
-  // KPI Calculations
-  const totalRevenue = invoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
-  const paidCount = invoices.filter(inv => inv.status === 'paid').length;
-  const paidAmount = invoices.filter(inv => inv.status === 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
-  const pendingCount = invoices.filter(inv => inv.status === 'pending').length;
-  const creditCount = invoices.filter(inv => inv.status === 'credit').length;
-  const outstandingAmount = invoices.filter(inv => inv.status !== 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
+  // KPI Calculations (exclude pre-dispatch cancelled invoices)
+  const activeInvoices = invoices.filter(inv => inv.status !== 'cancelled' && inv.invoiceStatus !== 'CANCELLED');
+  const totalRevenue = activeInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
+  const paidCount = activeInvoices.filter(inv => inv.status === 'paid').length;
+  const paidAmount = activeInvoices.filter(inv => inv.status === 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
+  const pendingCount = activeInvoices.filter(inv => inv.status === 'pending').length;
+  const creditCount = activeInvoices.filter(inv => inv.status === 'credit').length;
+  const outstandingAmount = activeInvoices.filter(inv => inv.status !== 'paid').reduce((sum, inv) => sum + (inv.total || 0), 0);
   const collectedRatio = totalRevenue > 0 ? paidAmount / totalRevenue : null;
   const statusTabs: { id: 'ALL' | 'PAID' | 'PENDING' | 'CREDIT'; label: string; count: number; activeText: string }[] = [
     { id: 'ALL', label: isAr ? 'الكل' : 'All', count: invoices.length, activeText: 'text-foreground' },
@@ -466,8 +528,21 @@ export default function SalesInvoicesView({
                 </tr>
               ) : (
                 filtered.map(inv => {
-                  const isPaid = inv.status === 'paid';
-                  const isCredit = inv.status === 'credit';
+                  const isCancelled = inv.status === 'cancelled' || inv.invoiceStatus === 'CANCELLED';
+                  const isPaid = inv.status === 'paid' && !isCancelled;
+                  const isCredit = inv.status === 'credit' && !isCancelled;
+                  const isPreparedOrFulfilled =
+                    inv.dispatchStatus === 'PREPARED' ||
+                    inv.dispatchStatus === 'FULFILLED' ||
+                    inv.fulfillmentStatus === 'PREPARED';
+                  const isUndispatchedWarehouseOrder =
+                    inv.dispenseMode === 'WAREHOUSE_DISPATCH' &&
+                    inv.fulfillmentStatus !== 'FULFILLED' &&
+                    !isCancelled;
+                  const canCancelBeforePrep =
+                    !isCancelled &&
+                    !isPreparedOrFulfilled &&
+                    (inv.returnStatus === 'NONE' || !inv.returnStatus);
                   return (
                     <tr 
                       key={inv.id} 
@@ -520,20 +595,36 @@ export default function SalesInvoicesView({
                       {/* Status */}
                       <td className="py-3 px-3">
                         <div className="flex flex-wrap items-center gap-1">
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                            isPaid 
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30' 
-                              : isCredit 
-                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30' 
-                              : 'bg-destructive/15 text-destructive border border-destructive/30'
-                          }`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${isPaid ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                            <span>
-                              {isAr 
-                                ? (isPaid ? 'مسددة بالكامل' : isCredit ? 'آجل / ذمة' : 'بانتظار السداد')
-                                : inv.status.toUpperCase()}
+                          {isCancelled ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"
+                              title={inv.cancelReason}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                              <span>{getTranslation(lang, 'invoices.cancelledBadge')}</span>
                             </span>
-                          </span>
+                          ) : (
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                              isPaid
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                                : isCredit
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                                : 'bg-destructive/15 text-destructive border border-destructive/30'
+                            }`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${isPaid ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                              <span>
+                                {isAr
+                                  ? (isPaid ? 'مسددة بالكامل' : isCredit ? 'آجل / ذمة' : 'بانتظار السداد')
+                                  : inv.status.toUpperCase()}
+                              </span>
+                            </span>
+                          )}
+                          {!isCancelled && isPreparedOrFulfilled && inv.dispenseMode === 'WAREHOUSE_DISPATCH' && inv.fulfillmentStatus !== 'FULFILLED' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                              <Lock size={10} />
+                              <span>{getTranslation(lang, 'invoices.cannotCancelPreparedHint')}</span>
+                            </span>
+                          )}
                           {inv.returnStatus === 'PARTIAL_RETURN' && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                               {getTranslation(lang, 'invoices.partialReturnBadge')}
@@ -563,19 +654,21 @@ export default function SalesInvoicesView({
                             <Eye size={13} />
                             <span>{isAr ? 'عرض' : 'View'}</span>
                           </Button>
-                          {inv.returnStatus !== 'FULL_RETURN' && (
+                          {!isCancelled && inv.returnStatus !== 'FULL_RETURN' && (
                             <>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-8 px-2.5 text-xs gap-1 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/10"
-                                onClick={(e) => openReturnModal(inv, e)}
-                              >
-                                <RotateCcw size={13} />
-                                <span>{getTranslation(lang, 'invoices.returnBtn')}</span>
-                              </Button>
-                              {onEditInvoice && (
+                              {!isUndispatchedWarehouseOrder && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 px-2.5 text-xs gap-1 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/10"
+                                  onClick={(e) => openReturnModal(inv, e)}
+                                >
+                                  <RotateCcw size={13} />
+                                  <span>{getTranslation(lang, 'invoices.returnBtn')}</span>
+                                </Button>
+                              )}
+                              {onEditInvoice && !isPreparedOrFulfilled && (
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -588,6 +681,18 @@ export default function SalesInvoicesView({
                                 >
                                   <Pencil size={13} />
                                   <span>{getTranslation(lang, 'invoices.editBtn')}</span>
+                                </Button>
+                              )}
+                              {canCancelBeforePrep && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 px-2.5 text-xs gap-1 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
+                                  onClick={(e) => openCancelModal(inv, e)}
+                                >
+                                  <Ban size={13} />
+                                  <span>{getTranslation(lang, 'invoices.cancelBtn')}</span>
                                 </Button>
                               )}
                             </>
@@ -797,6 +902,81 @@ export default function SalesInvoicesView({
             </div>
           </DialogContent>
         </DialogPortal>
+      )}
+
+      {/* Pre-Dispatch Cancellation Modal */}
+      {cancelModalInvoice && (
+        <ModalBackdropPortal
+          onClose={() => !isSubmittingCancel && setCancelModalInvoice(null)}
+          dir={isAr ? 'rtl' : 'ltr'}
+        >
+          <form
+            onSubmit={handleSubmitCancel}
+            className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl p-6 space-y-4 text-foreground"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-500/30 shrink-0">
+                  <Ban size={18} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold m-0">
+                    {getTranslation(lang, 'invoices.cancelModalTitle')} — <span className="font-mono" dir="ltr">#{cancelModalInvoice.invoiceNo}</span>
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-1 m-0">
+                    {getTranslation(lang, 'invoices.cancelModalHint')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingCancel}
+                onClick={() => setCancelModalInvoice(null)}
+                className="p-1 rounded-md text-muted-foreground hover:text-foreground"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1.5">
+                {getTranslation(lang, 'invoices.cancelReasonLabel')}
+              </label>
+              <textarea
+                rows={3}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder={getTranslation(lang, 'invoices.cancelReasonPlaceholder')}
+                className="w-full rounded-lg border border-border bg-background p-3 text-sm"
+                required
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSubmittingCancel}
+                onClick={() => setCancelModalInvoice(null)}
+              >
+                {getTranslation(lang, 'common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                disabled={isSubmittingCancel || !cancelReason.trim()}
+                className="bg-rose-600 hover:bg-rose-700 text-white font-bold gap-1.5"
+              >
+                <Ban size={14} />
+                <span>
+                  {isSubmittingCancel
+                    ? getTranslation(lang, 'invoices.cancellingBtn')
+                    : getTranslation(lang, 'invoices.confirmCancelBtn')}
+                </span>
+              </Button>
+            </div>
+          </form>
+        </ModalBackdropPortal>
       )}
     </div>
   );

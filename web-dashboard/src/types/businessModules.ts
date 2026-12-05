@@ -1,5 +1,30 @@
 export type ExpensePaymentMethod = 'Cash' | 'BankTransfer' | 'Check';
-export type ExpenseStatus = 'Draft' | 'Pending' | 'Approved' | 'Rejected' | 'Voided';
+export type ExpensePaymentSource = 'CashDrawer' | 'BankAccount' | 'EWallet' | 'OwnerLoan' | 'External';
+export type ExpenseGroupType = 'Fixed' | 'Variable' | 'Marketing' | 'HiddenLoss';
+export type ExpenseStatus = 'Draft' | 'Pending' | 'Approved' | 'Posted' | 'Rejected' | 'Voided' | 'Reversed' | 'Reversal';
+
+export interface ExpenseAllocation {
+  id?: string;
+  branchId: string;
+  branchName?: string;
+  allocatedAmount: number;
+  allocationPercentage: number;
+}
+
+export interface ExpenseBudgetStatus {
+  categoryId: string;
+  categoryCode: string;
+  categoryName: string;
+  groupType: ExpenseGroupType | string;
+  branchId?: string | null;
+  branchName?: string | null;
+  limitAmount: number;
+  warningThresholdPercent: number;
+  spentThisMonth: number;
+  utilizationPercent: number;
+  isWarning: boolean;
+  isExceeded: boolean;
+}
 
 export interface ExpenseCategory {
   id: string;
@@ -7,6 +32,8 @@ export interface ExpenseCategory {
   code: string;
   name: string;
   nameAr?: string;
+  groupType?: ExpenseGroupType | string;
+  isDefault?: boolean;
   description?: string;
   monthlyBudgetCap?: number;
   budgetLimit?: number;
@@ -21,7 +48,10 @@ export interface ExpenseVoucher {
   tenantId: string;
   voucherNo: string;
   categoryId: string;
+  categoryCode?: string;
   categoryName?: string;
+  groupType?: ExpenseGroupType | string;
+  branchId?: string | null;
   treasuryAccountId: string;
   treasuryAccountName?: string;
   amount: number;
@@ -29,6 +59,11 @@ export interface ExpenseVoucher {
   exchangeRate: number;
   recipient: string;
   paymentMethod: ExpensePaymentMethod;
+  paymentSource?: ExpensePaymentSource | string;
+  shiftId?: string | null;
+  reversalOfExpenseId?: string | null;
+  allocations?: ExpenseAllocation[] | null;
+  budgetAlert?: ExpenseBudgetStatus | null;
   notes?: string;
   attachmentUrl?: string;
   status: ExpenseStatus;
@@ -42,6 +77,121 @@ export interface ExpenseVoucher {
   createdBy?: string;
 }
 
+export interface ProfitabilityGroupBreakdown {
+  groupType: string;
+  amount: number;
+  sharePercent: number;
+  entryCount: number;
+}
+
+export interface ProfitabilityTopCategory {
+  categoryId?: string | null;
+  categoryCode: string;
+  categoryName: string;
+  groupType: string;
+  amount: number;
+  sharePercent: number;
+}
+
+export interface ProfitabilityBranchBreakdown {
+  branchId?: string | null;
+  branchName: string;
+  allocatedAmount: number;
+  unallocatedDirectAmount: number;
+  totalAmount: number;
+}
+
+export interface ProfitabilityReport {
+  periodStartUtc: string;
+  periodEndUtc: string;
+  periodDays: number;
+  branchId?: string | null;
+  grossSales: number;
+  netSalesExclTax: number;
+  collectedSales: number;
+  creditAndInstallmentSales: number;
+  totalReturnsDeducted: number;
+  totalCogs: number;
+  grossProfit: number;
+  grossMarginPercent: number;
+  fixedExpenses: number;
+  variableExpenses: number;
+  marketingExpenses: number;
+  hiddenLossExpenses: number;
+  quickCashExpenses: number;
+  totalOperatingExpenses: number;
+  unlinkedExpiryWriteOffLoss: number;
+  unlinkedShrinkageLoss: number;
+  unlinkedDamagedWriteOffLoss: number;
+  totalUnlinkedLosses: number;
+  trueNetProfit: number;
+  netProfitMarginPercent: number;
+  dailyBurnRate: number;
+  monthlyBurnRate: number;
+  contributionMarginRatioPercent: number;
+  breakEvenRevenueTarget?: number | null;
+  breakEvenProgressPercent: number;
+  isBreakEvenReached: boolean;
+  totalTreasuryLiquidity: number;
+  cacheHit: boolean;
+  groupBreakdown: ProfitabilityGroupBreakdown[];
+  topExpenseCategories: ProfitabilityTopCategory[];
+  branchBreakdown: ProfitabilityBranchBreakdown[];
+  budgetStatuses: ExpenseBudgetStatus[];
+}
+
+export interface ProfitabilitySimulationRequest {
+  fromDate?: string | null;
+  toDate?: string | null;
+  branchId?: string | null;
+  fixedOverheadDelta: number;
+  variableRatioDeltaPercent: number;
+  marginDeltaPercent: number;
+  salesGrowthDeltaPercent: number;
+}
+
+export interface ProfitabilitySimulationResult {
+  baselineNetSales: number;
+  baselineGrossProfit: number;
+  baselineFixedExpenses: number;
+  baselineVariableAndMarketing: number;
+  baselineTrueNetProfit: number;
+  baselineBreakEvenRevenue?: number | null;
+  simulatedNetSales: number;
+  simulatedCogs: number;
+  simulatedGrossProfit: number;
+  simulatedGrossMarginPercent: number;
+  simulatedFixedExpenses: number;
+  simulatedVariableAndMarketing: number;
+  simulatedTotalExpenses: number;
+  simulatedTrueNetProfit: number;
+  simulatedNetProfitDelta: number;
+  simulatedBreakEvenRevenue?: number | null;
+  simulatedDailyBurnRate: number;
+  simulatedMonthlyBurnRate: number;
+  isProfitable: boolean;
+}
+
+export interface ProfitabilityInsightItem {
+  code: string;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string;
+  categoryCode: string;
+  branchName?: string | null;
+  metrics: Record<string, string | number>;
+}
+
+export interface ProfitabilityInsightsResponse {
+  periodStartUtc: string;
+  periodEndUtc: string;
+  currentTrueNetProfit: number;
+  previousTrueNetProfit: number;
+  dailyBurnRate: number;
+  breakEvenRevenueTarget?: number | null;
+  insights: ProfitabilityInsightItem[];
+  narrativeSummary?: string | null;
+  usedAiEnhancement: boolean;
+}
+
 export type RecurringFrequency = 'Monthly' | 'Weekly' | 'Yearly' | 'CustomDays';
 export type RecurringExecutionMode = 'AutoPost' | 'RemindAndConfirm';
 
@@ -49,6 +199,11 @@ export interface RecurringExpenseRule {
   id: string;
   title: string;
   category: string;
+  categoryId?: string | null;
+  branchId?: string | null;
+  cashBoxId?: string | null;
+  paymentSource?: ExpensePaymentSource | string;
+  autoPostEnabled?: boolean;
   amount: number;
   frequency: RecurringFrequency | string;
   dayOfMonth?: number | null;
@@ -70,6 +225,11 @@ export interface RecurringExpenseRule {
 export interface UpsertRecurringExpensePayload {
   title: string;
   category: string;
+  categoryId?: string | null;
+  branchId?: string | null;
+  cashBoxId?: string | null;
+  paymentSource?: ExpensePaymentSource;
+  autoPostEnabled?: boolean;
   amount: number;
   frequency: RecurringFrequency;
   dayOfMonth?: number | null;
@@ -84,6 +244,8 @@ export interface UpsertRecurringExpensePayload {
 export interface ConfirmRecurringExpensePayload {
   actualAmount?: number;
   cashBoxId?: string | null;
+  paymentSource?: ExpensePaymentSource;
+  shiftId?: string | null;
   notes?: string | null;
 }
 

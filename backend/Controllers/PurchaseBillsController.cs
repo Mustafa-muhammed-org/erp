@@ -23,6 +23,7 @@ public class PurchaseBillsController : ControllerBase
     private readonly ILogger<PurchaseBillsController> _logger;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
+    private readonly IInventoryBatchService _batchService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public PurchaseBillsController(
@@ -31,6 +32,7 @@ public class PurchaseBillsController : ControllerBase
         ILogger<PurchaseBillsController> logger,
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
+        IInventoryBatchService batchService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -38,6 +40,7 @@ public class PurchaseBillsController : ControllerBase
         _logger = logger;
         _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
+        _batchService = batchService;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -621,6 +624,8 @@ public class PurchaseBillsController : ControllerBase
                         SellingPrice = resolvedSellingPrice,
                         RequiresSerialNumber = itemDto.RequiresSerialTracking ?? itemDto.RequiresSerialNumber ?? false,
                         WarrantyMonths = Math.Max(0, itemDto.WarrantyMonths ?? 0),
+                        HasExpiryDate = itemDto.HasExpiryDate ?? false,
+                        DefaultShelfLifeDays = itemDto.DefaultShelfLifeDays.HasValue && itemDto.DefaultShelfLifeDays.Value > 0 ? itemDto.DefaultShelfLifeDays.Value : null,
                         MinStockLevel = 5,
                         MaxStockLevel = 1000,
                         IsActive = true,
@@ -645,6 +650,10 @@ public class PurchaseBillsController : ControllerBase
                     {
                         targetProduct.WarrantyMonths = itemDto.WarrantyMonths.Value;
                     }
+                    if (itemDto.HasExpiryDate.HasValue && itemDto.HasExpiryDate.Value && !targetProduct.HasExpiryDate)
+                    {
+                        targetProduct.HasExpiryDate = true;
+                    }
                     if (itemDto.SellingPrice.HasValue && itemDto.SellingPrice.Value > 0m)
                     {
                         var manualSelling = Math.Round(itemDto.SellingPrice.Value, 4, MidpointRounding.AwayFromZero);
@@ -660,6 +669,111 @@ public class PurchaseBillsController : ControllerBase
                         resolvedSellingPrice = targetProduct.SellingPrice;
                     }
                 }
+
+                // Validate batch splits for expiry-tracked products before creating bill/GRN
+                List<BatchSplitInputDto>? resolvedBatchSplits = null;
+                if (targetProduct.HasExpiryDate)
+                {
+                    if (itemDto.BatchSplits != null && itemDto.BatchSplits.Count > 0)
+                    {
+                        resolvedBatchSplits = itemDto.BatchSplits;
+                    }
+                    else if (itemDto.ExpiryDate.HasValue)
+                    {
+                        resolvedBatchSplits = new List<BatchSplitInputDto>
+                        {
+                            new BatchSplitInputDto
+                            {
+                                BatchNumber = itemDto.BatchNumber,
+                                ProductionDate = itemDto.ProductionDate,
+                                ExpiryDate = itemDto.ExpiryDate,
+                                Quantity = effectiveQty,
+                                AllowExpiredQuarantineOverride = itemDto.AllowExpiredQuarantineOverride
+                            }
+                        };
+                    }
+
+                    if (resolvedBatchSplits == null || resolvedBatchSplits.Count == 0)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new
+                        {
+                            success = false,
+                            errorCode = "ERR_BATCH_EXPIRY_REQUIRED",
+                            domain = "INVENTORY",
+                            metadata = new { productId = targetProduct.Id, sku = targetProduct.Sku }
+                        });
+                    }
+
+                    decimal splitTotal = 0m;
+                    var today = _batchService.GetTenantToday();
+                    var canOverrideExpired = ProductsController.HasApproveAdjustmentPermission(User);
+                    foreach (var sp in resolvedBatchSplits)
+                    {
+                        if (sp.Quantity <= 0m)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(new { success = false, errorCode = "ERR_INVALID_QUANTITY", domain = "INVENTORY" });
+                        }
+                        if (!sp.ExpiryDate.HasValue)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(new
+                            {
+                                success = false,
+                                errorCode = "ERR_BATCH_EXPIRY_REQUIRED",
+                                domain = "INVENTORY",
+                                metadata = new { productId = targetProduct.Id, sku = targetProduct.Sku }
+                            });
+                        }
+                        if (sp.ProductionDate.HasValue && sp.ProductionDate.Value > sp.ExpiryDate.Value)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(new { success = false, errorCode = "ERR_INVALID_PRODUCTION_DATE", domain = "INVENTORY" });
+                        }
+                        if (sp.ExpiryDate.Value <= today)
+                        {
+                            if (!sp.AllowExpiredQuarantineOverride)
+                            {
+                                await transaction.RollbackAsync();
+                                return UnprocessableEntity(new
+                                {
+                                    success = false,
+                                    errorCode = "ERR_PAST_EXPIRY_DATE",
+                                    domain = "INVENTORY",
+                                    metadata = new { productId = targetProduct.Id, sku = targetProduct.Sku, expiryDate = sp.ExpiryDate.Value.ToString("yyyy-MM-dd") }
+                                });
+                            }
+                            if (!canOverrideExpired)
+                            {
+                                await transaction.RollbackAsync();
+                                return StatusCode(StatusCodes.Status403Forbidden, new
+                                {
+                                    success = false,
+                                    errorCode = "ERR_EXPIRED_RECEIPT_OVERRIDE_FORBIDDEN",
+                                    domain = "INVENTORY"
+                                });
+                            }
+                        }
+                        splitTotal += sp.Quantity;
+                    }
+
+                    if (Math.Abs(splitTotal - effectiveQty) > 0.0001m)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new
+                        {
+                            success = false,
+                            errorCode = "ERR_BATCH_SPLIT_QUANTITY_MISMATCH",
+                            domain = "INVENTORY",
+                            metadata = new { expectedQuantity = effectiveQty, splitQuantity = splitTotal }
+                        });
+                    }
+                }
+
+                string? batchSplitsJson = resolvedBatchSplits != null && resolvedBatchSplits.Count > 0
+                    ? JsonSerializer.Serialize(resolvedBatchSplits)
+                    : null;
 
                 // Line Item Record
                 var billItem = new PurchaseBillItem
@@ -677,6 +791,7 @@ public class PurchaseBillsController : ControllerBase
                     SellingPrice = resolvedSellingPrice,
                     LineTotal = Math.Round(itemDto.Quantity * roundedUnitCost, 4, MidpointRounding.AwayFromZero),
                     IsNewlyCreatedProduct = isNewlyCreated,
+                    BatchSplitsJson = batchSplitsJson,
                     CreatedAt = DateTime.UtcNow
                 };
                 _context.PurchaseBillItems.Add(billItem);
@@ -739,7 +854,8 @@ public class PurchaseBillsController : ControllerBase
                     ShelfLocation = string.IsNullOrWhiteSpace(existingShelf) ? null : existingShelf.Trim(),
                     SerialNumbersJson = rawSerials.Count > 0 ? JsonSerializer.Serialize(rawSerials) : null,
                     RequiresSerialNumber = targetProduct.RequiresSerialNumber,
-                    WarrantyMonths = effectiveWarrantyMonths
+                    WarrantyMonths = effectiveWarrantyMonths,
+                    BatchSplitsJson = batchSplitsJson
                 });
             }
 

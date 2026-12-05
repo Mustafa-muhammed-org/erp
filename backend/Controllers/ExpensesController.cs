@@ -34,10 +34,48 @@ public class ExpensesController : ControllerBase
 
     [HttpGet("categories")]
     [HasPermission(Permissions.Treasury.ExpensesView)]
-    public async Task<ActionResult<ApiResponse<List<ExpenseCategoryDto>>>> GetCategories()
+    public async Task<ActionResult<ApiResponse<List<ExpenseCategoryDto>>>> GetCategories(CancellationToken ct)
     {
-        var categories = await _expenseService.GetCategoriesAsync();
+        var categories = await _expenseService.GetCategoriesAsync(ct);
         return Ok(ApiResponse<List<ExpenseCategoryDto>>.Ok(categories));
+    }
+
+    [HttpPost("categories/seed-defaults")]
+    [HasPermission(Permissions.Treasury.ExpensesCreate)]
+    public async Task<ActionResult<ApiResponse<List<ExpenseCategoryDto>>>> SeedDefaultCategories(
+        [FromQuery] string? locale = null,
+        CancellationToken ct = default)
+    {
+        var result = await _expenseService.SeedDefaultCategoriesAsync(locale, ct);
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+        return Ok(result);
+    }
+
+    [HttpGet("budgets")]
+    [HasPermission(Permissions.Treasury.ExpensesView)]
+    public async Task<ActionResult<ApiResponse<List<ExpenseBudgetStatusDto>>>> GetBudgets(
+        [FromQuery] Guid? branchId = null,
+        CancellationToken ct = default)
+    {
+        var list = await _expenseService.GetBudgetsAsync(branchId, ct);
+        return Ok(ApiResponse<List<ExpenseBudgetStatusDto>>.Ok(list));
+    }
+
+    [HttpPut("budgets")]
+    [HasPermission(Permissions.Treasury.ExpensesEdit)]
+    public async Task<ActionResult<ApiResponse<ExpenseBudgetStatusDto>>> UpsertBudget(
+        [FromBody] UpsertExpenseBudgetRequest request,
+        CancellationToken ct = default)
+    {
+        var result = await _expenseService.UpsertBudgetAsync(request, CurrentUserName, ct);
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+        return Ok(result);
     }
 
     [HttpPost("categories")]
@@ -86,9 +124,12 @@ public class ExpensesController : ControllerBase
         [FromQuery] DateTime? fromDate,
         [FromQuery] DateTime? toDate,
         [FromQuery] Guid? categoryId,
-        [FromQuery] string? status)
+        [FromQuery] string? status,
+        [FromQuery] string? groupType = null,
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] string? budgetStatus = null)
     {
-        var vouchers = await _expenseService.GetVouchersAsync(fromDate, toDate, categoryId, status);
+        var vouchers = await _expenseService.GetVouchersAsync(fromDate, toDate, categoryId, status, groupType, branchId, budgetStatus);
         return Ok(ApiResponse<List<ExpenseVoucherDto>>.Ok(vouchers));
     }
 
@@ -154,6 +195,7 @@ public class ExpensesController : ControllerBase
 
     [HttpPost("/api/expenses/{id:guid}/void")]
     [HttpPost("vouchers/{id:guid}/void")]
+    [HttpPost("vouchers/{id:guid}/reverse")]
     public async Task<ActionResult<ApiResponse<ExpenseVoucherDto>>> VoidVoucher(
         Guid id,
         [FromBody] VoidExpenseVoucherRequest? request,
@@ -173,6 +215,10 @@ public class ExpensesController : ControllerBase
         if (!result.Success && result.ErrorCode == "ERR_VOUCHER_NOT_FOUND")
         {
             return NotFound(result);
+        }
+        if (!result.Success && result.ErrorCode == "ERR_EXPENSE_ALREADY_REVERSED")
+        {
+            return Conflict(result);
         }
         if (!result.Success)
         {
@@ -206,9 +252,10 @@ public class ExpensesController : ControllerBase
     [HasPermission(Permissions.Treasury.ExpensesView)]
     public async Task<ActionResult<ApiResponse<ExpensesSummaryDto>>> GetSummary(
         [FromQuery] DateTime? startDate,
-        [FromQuery] DateTime? endDate)
+        [FromQuery] DateTime? endDate,
+        [FromQuery] Guid? branchId = null)
     {
-        var summary = await _expenseService.GetSummaryAsync(startDate, endDate);
+        var summary = await _expenseService.GetSummaryAsync(startDate, endDate, branchId);
         return Ok(ApiResponse<ExpensesSummaryDto>.Ok(summary));
     }
 }

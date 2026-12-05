@@ -1,4 +1,4 @@
--- 67_expense_category_schema.sql
+-- 68_expense_category_schema.sql
 -- Schema only: the part of 17_remove_seeded_expense_categories.sql that the entity model needs.
 -- Script 17 is not applied (it deletes expense categories), but it was the only script that gave
 -- a fresh database expense_categories.monthly_budget_cap (mapped by ExpenseCategory) and a

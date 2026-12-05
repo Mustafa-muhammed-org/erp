@@ -30,6 +30,8 @@ public class RecurringExpenseService : IRecurringExpenseService
     private readonly AppDbContext _context;
     private readonly IConnectionMultiplexer? _redis;
     private readonly IAuditLogService? _auditLogService;
+    private readonly ITenantSequenceGenerator? _sequenceGenerator;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
     private readonly ILogger<RecurringExpenseService> _logger;
 
     public RecurringExpenseService(
@@ -40,6 +42,8 @@ public class RecurringExpenseService : IRecurringExpenseService
         _context = context;
         _redis = serviceProvider.GetService<IConnectionMultiplexer>();
         _auditLogService = serviceProvider.GetService<IAuditLogService>();
+        _sequenceGenerator = serviceProvider.GetService<ITenantSequenceGenerator>();
+        _profitabilityCache = serviceProvider.GetService<IProfitabilityCacheInvalidator>();
         _logger = logger;
     }
 
@@ -151,13 +155,21 @@ public class RecurringExpenseService : IRecurringExpenseService
 
         var now = DateTimeOffset.UtcNow;
         var frequency = NormalizeFrequency(request.Frequency);
-        var mode = NormalizeExecutionMode(request.ExecutionMode);
+        var mode = request.AutoPostEnabled == true
+            ? RecurringExpenseExecutionMode.AutoPost
+            : NormalizeExecutionMode(request.ExecutionMode);
+        var paymentSource = ExpensePaymentSources.Normalize(request.PaymentSource);
         var nextDue = request.NextDueDate.HasValue
             ? NormalizeUtcDate(request.NextDueDate.Value)
             : ComputeInitialNextDueDate(frequency, request.DayOfMonth, request.DayOfWeek, request.IntervalDays, now);
 
         var entity = new RecurringExpense
         {
+            BranchId = request.BranchId,
+            CategoryId = request.CategoryId,
+            CashBoxId = request.CashBoxId,
+            PaymentSource = paymentSource,
+            AutoPostEnabled = mode == RecurringExpenseExecutionMode.AutoPost,
             Title = request.Title.Trim(),
             Category = (request.Category ?? string.Empty).Trim(),
             Amount = Math.Round(request.Amount, 4, MidpointRounding.AwayFromZero),
@@ -204,8 +216,18 @@ public class RecurringExpenseService : IRecurringExpenseService
 
         var now = DateTimeOffset.UtcNow;
         var frequency = NormalizeFrequency(request.Frequency);
-        var mode = NormalizeExecutionMode(request.ExecutionMode);
+        var mode = request.AutoPostEnabled == true
+            ? RecurringExpenseExecutionMode.AutoPost
+            : NormalizeExecutionMode(request.ExecutionMode);
 
+        entity.BranchId = request.BranchId;
+        entity.CategoryId = request.CategoryId;
+        entity.CashBoxId = request.CashBoxId;
+        if (!string.IsNullOrWhiteSpace(request.PaymentSource))
+        {
+            entity.PaymentSource = ExpensePaymentSources.Normalize(request.PaymentSource);
+        }
+        entity.AutoPostEnabled = mode == RecurringExpenseExecutionMode.AutoPost;
         entity.Title = request.Title.Trim();
         entity.Category = (request.Category ?? string.Empty).Trim();
         entity.Amount = Math.Round(request.Amount, 4, MidpointRounding.AwayFromZero);
@@ -336,6 +358,11 @@ public class RecurringExpenseService : IRecurringExpenseService
             await _context.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
+            if (_profitabilityCache != null && rule.TenantId.HasValue && rule.TenantId.Value != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(rule.TenantId.Value, ct);
+            }
+
             var caps = await LoadCategoryCapsAsync(ct);
             return ApiResponse<ConfirmRecurringExpenseResponseDto>.Ok(new ConfirmRecurringExpenseResponseDto
             {
@@ -443,6 +470,10 @@ public class RecurringExpenseService : IRecurringExpenseService
             {
                 await _context.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
+                if (_profitabilityCache != null && rule.TenantId.HasValue && rule.TenantId.Value != Guid.Empty)
+                {
+                    await _profitabilityCache.InvalidateTenantCacheAsync(rule.TenantId.Value, ct);
+                }
             }
             else
             {
@@ -471,9 +502,16 @@ public class RecurringExpenseService : IRecurringExpenseService
     {
         var tenantId = rule.TenantId;
         var normCategory = (rule.Category ?? string.Empty).Trim();
+        var paymentSource = ExpensePaymentSources.Normalize(rule.PaymentSource);
 
         ExpenseCategory? category = null;
-        if (!string.IsNullOrWhiteSpace(normCategory))
+        if (rule.CategoryId.HasValue && rule.CategoryId.Value != Guid.Empty)
+        {
+            category = await _context.ExpenseCategories
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(c => c.Id == rule.CategoryId.Value && c.TenantId == tenantId, ct);
+        }
+        if (category == null && !string.IsNullOrWhiteSpace(normCategory))
         {
             category = await _context.ExpenseCategories
                 .IgnoreQueryFilters()
@@ -481,36 +519,55 @@ public class RecurringExpenseService : IRecurringExpenseService
                                           (c.Name.ToLower() == normCategory.ToLower() || c.Code.ToLower() == normCategory.ToLower()), ct);
         }
 
-        CashBox? cashBox = null;
-        if (preferredCashBoxId.HasValue && preferredCashBoxId.Value != Guid.Empty)
-        {
-            cashBox = await _context.CashBoxes
-                .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(cb => cb.Id == preferredCashBoxId.Value && cb.TenantId == tenantId && cb.IsActive, ct);
-        }
-        else
-        {
-            cashBox = await _context.CashBoxes
-                .IgnoreQueryFilters()
-                .OrderBy(cb => cb.Code)
-                .FirstOrDefaultAsync(cb => cb.TenantId == tenantId && cb.IsActive, ct);
-        }
-
-        if (cashBox == null)
-        {
-            return (null, "ERR_EXPENSE_ACCOUNT_NOT_FOUND");
-        }
-
         var roundedAmount = Math.Round(amount, 4, MidpointRounding.AwayFromZero);
-        if (cashBox.CurrentBalance < roundedAmount)
+        CashBox? cashBox = null;
+        if (ExpensePaymentSources.RequiresCashBox(paymentSource))
         {
-            return (null, "ERR_INSUFFICIENT_TREASURY_BALANCE");
+            var requestedBoxId = preferredCashBoxId ?? rule.CashBoxId;
+            if (requestedBoxId.HasValue && requestedBoxId.Value != Guid.Empty)
+            {
+                cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {requestedBoxId.Value} AND tenant_id = {tenantId} AND is_active = true FOR UPDATE")
+                    .IgnoreQueryFilters()
+                    .SingleOrDefaultAsync(ct);
+            }
+            else
+            {
+                var fallbackId = await _context.CashBoxes
+                    .IgnoreQueryFilters()
+                    .Where(cb => cb.TenantId == tenantId && cb.IsActive && (!rule.BranchId.HasValue || cb.BranchId == rule.BranchId))
+                    .OrderByDescending(cb => cb.IsDefaultPos)
+                    .ThenBy(cb => cb.Code)
+                    .Select(cb => (Guid?)cb.Id)
+                    .FirstOrDefaultAsync(ct);
+
+                if (fallbackId.HasValue)
+                {
+                    cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {fallbackId.Value} AND tenant_id = {tenantId} FOR UPDATE")
+                        .IgnoreQueryFilters()
+                        .SingleOrDefaultAsync(ct);
+                }
+            }
+
+            if (cashBox == null)
+            {
+                return (null, "ERR_EXPENSE_ACCOUNT_NOT_FOUND");
+            }
+
+            if (cashBox.CurrentBalance < roundedAmount)
+            {
+                return (null, "ERR_INSUFFICIENT_TREASURY_BALANCE");
+            }
+
+            cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
+            cashBox.UpdatedAt = DateTime.UtcNow;
         }
 
-        cashBox.CurrentBalance -= roundedAmount;
-        cashBox.UpdatedAt = DateTime.UtcNow;
+        var voucherNumber = (_sequenceGenerator != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            ? await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.PaymentVoucher, ct)
+            : $"RECV-{cycleDate:yyyyMMdd}-{rule.Id.ToString("N")[..4].ToUpperInvariant()}";
 
-        var voucherNumber = $"RECV-{cycleDate:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..4].ToUpperInvariant()}";
         var mergedNotes = string.IsNullOrWhiteSpace(customNotes)
             ? rule.Title + (string.IsNullOrWhiteSpace(rule.Notes) ? "" : $" — {rule.Notes}")
             : $"{rule.Title} — {customNotes.Trim()}";
@@ -518,16 +575,19 @@ public class RecurringExpenseService : IRecurringExpenseService
         var nowUtc = DateTime.UtcNow;
         var voucher = new ExpenseVoucher
         {
+            Id = Guid.NewGuid(),
             TenantId = tenantId,
+            BranchId = rule.BranchId ?? cashBox?.BranchId,
             VoucherNumber = voucherNumber,
             VoucherDate = cycleDate.UtcDateTime,
             ExpenseCategoryId = category?.Id,
-            CashBoxId = cashBox.Id,
+            CashBoxId = cashBox?.Id,
             Amount = roundedAmount,
-            Currency = "IQD",
+            Currency = cashBox?.Currency ?? "IQD",
             ExchangeRate = 1.0000m,
             BaseCurrencyAmount = roundedAmount,
-            PaymentMethod = "CASH",
+            PaymentMethod = paymentSource == ExpensePaymentSources.BankAccount ? "BANK_TRANSFER" : paymentSource == ExpensePaymentSources.OwnerLoan ? "OWNER_LOAN" : "CASH",
+            PaymentSource = paymentSource,
             BeneficiaryName = rule.Title,
             Status = "APPROVED",
             ApprovedBy = actor,
@@ -541,19 +601,24 @@ public class RecurringExpenseService : IRecurringExpenseService
 
         _context.ExpenseVouchers.Add(voucher);
 
-        _context.TreasuryTransactions.Add(new TreasuryTransaction
+        if (cashBox != null)
         {
-            TenantId = tenantId,
-            CashBoxId = cashBox.Id,
-            ExpenseVoucherId = voucher.Id,
-            TransactionType = "PAYMENT",
-            Amount = roundedAmount,
-            BalanceAfter = cashBox.CurrentBalance,
-            ReferenceNumber = voucher.VoucherNumber,
-            Notes = voucher.Notes,
-            CreatedBy = actor,
-            CreatedAt = DateTimeOffset.UtcNow
-        });
+            _context.TreasuryTransactions.Add(new TreasuryTransaction
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                BranchId = voucher.BranchId ?? cashBox.BranchId,
+                CashBoxId = cashBox.Id,
+                ExpenseVoucherId = voucher.Id,
+                TransactionType = "PAYMENT",
+                Amount = roundedAmount,
+                BalanceAfter = cashBox.CurrentBalance,
+                ReferenceNumber = voucher.VoucherNumber,
+                Notes = voucher.Notes,
+                CreatedBy = actor,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+        }
 
         _context.AuditLogs.Add(new AuditLog
         {
@@ -569,8 +634,9 @@ public class RecurringExpenseService : IRecurringExpenseService
                 VoucherId = voucher.Id,
                 VoucherNumber = voucher.VoucherNumber,
                 Amount = voucher.Amount,
-                CashBoxId = cashBox.Id,
-                CashBoxBalanceAfter = cashBox.CurrentBalance,
+                PaymentSource = paymentSource,
+                CashBoxId = cashBox?.Id,
+                CashBoxBalanceAfter = cashBox?.CurrentBalance,
                 CycleDate = cycleDate.Date
             }),
             Timestamp = DateTimeOffset.UtcNow
@@ -583,7 +649,7 @@ public class RecurringExpenseService : IRecurringExpenseService
             voucher.ExpenseCategoryId,
             category?.Name ?? normCategory,
             voucher.CashBoxId,
-            cashBox.Name,
+            cashBox?.Name,
             voucher.Amount,
             voucher.Currency,
             voucher.ExchangeRate,
@@ -596,8 +662,14 @@ public class RecurringExpenseService : IRecurringExpenseService
             voucher.Notes,
             voucher.ReceiptReference,
             voucher.CreatedBy,
-            voucher.CreatedAt
-        );
+            voucher.CreatedAt,
+            null,
+            null,
+            null,
+            ExpenseGroupTypes.Normalize(category?.GroupType),
+            category?.Code ?? string.Empty,
+            voucher.BranchId,
+            voucher.PaymentSource);
         return (dto, null);
     }
 
@@ -825,6 +897,11 @@ public class RecurringExpenseService : IRecurringExpenseService
         return new RecurringExpenseDto
         {
             Id = entity.Id,
+            BranchId = entity.BranchId,
+            CategoryId = entity.CategoryId,
+            CashBoxId = entity.CashBoxId,
+            PaymentSource = entity.PaymentSource,
+            AutoPostEnabled = entity.AutoPostEnabled || entity.ExecutionMode == RecurringExpenseExecutionMode.AutoPost,
             Title = entity.Title,
             Category = entity.Category,
             Amount = entity.Amount,

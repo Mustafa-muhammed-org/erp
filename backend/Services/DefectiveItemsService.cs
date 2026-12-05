@@ -30,17 +30,20 @@ public class DefectiveItemsService : IDefectiveItemsService
     private readonly ITenantProvider _tenantProvider;
     private readonly IAuditLogService _auditLogService;
     private readonly ILogger<DefectiveItemsService> _logger;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     public DefectiveItemsService(
         AppDbContext context,
         ITenantProvider tenantProvider,
         IAuditLogService auditLogService,
-        ILogger<DefectiveItemsService> logger)
+        ILogger<DefectiveItemsService> logger,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _auditLogService = auditLogService;
         _logger = logger;
+        _profitabilityCache = profitabilityCache;
     }
 
     public async Task<List<DefectiveItemDto>> GetDefectiveItemsAsync(
@@ -255,6 +258,11 @@ public class DefectiveItemsService : IDefectiveItemsService
 
             await _context.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
+
+            if (_profitabilityCache != null && tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                await _profitabilityCache.InvalidateTenantCacheAsync(tenantId.Value, ct);
+            }
 
             entity.Warehouse = warehouse;
             return ServiceOperationResult<DefectiveItemDto>.Ok(MapToDto(entity));

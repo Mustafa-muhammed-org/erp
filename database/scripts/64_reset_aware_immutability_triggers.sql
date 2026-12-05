@@ -1,4 +1,4 @@
--- 63_reset_aware_immutability_triggers.sql
+-- 64_reset_aware_immutability_triggers.sql
 -- Immutability trigger functions that allow the SuperAdmin transactional reset.
 --
 -- Moved verbatim from the inline startup DDL in backend/Program.cs (always-run block).

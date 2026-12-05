@@ -80,6 +80,8 @@ builder.Services.AddSingleton<IZiloxConnectionRegistry, ZiloxConnectionRegistry>
 builder.Services.AddScoped<IBranchContextService, BranchContextService>();
 builder.Services.AddScoped<IBranchService, BranchService>();
 builder.Services.AddScoped<IStockTransferService, StockTransferService>();
+builder.Services.AddScoped<IInventoryBatchService, InventoryBatchService>();
+builder.Services.AddHostedService<ExpiryScannerBackgroundService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 builder.Services.AddScoped<IPaymentAccountResolver, PaymentAccountResolver>();
 builder.Services.AddScoped<IDiscountEngineService, DiscountEngineService>();
@@ -87,6 +89,9 @@ builder.Services.AddScoped<ITenantFeatureService, TenantFeatureService>();
 builder.Services.AddScoped<ITenantPlanService, TenantPlanService>();
 builder.Services.AddScoped<IFeatureGateService, FeatureGateService>();
 builder.Services.AddScoped<IPlanEntitlementResolver, PlanEntitlementResolver>();
+builder.Services.AddScoped<IProfitabilityEngineService, ProfitabilityEngineService>();
+builder.Services.AddScoped<IProfitabilityCacheInvalidator>(sp =>
+    (ProfitabilityEngineService)sp.GetRequiredService<IProfitabilityEngineService>());
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<IPriceListService, PriceListService>();

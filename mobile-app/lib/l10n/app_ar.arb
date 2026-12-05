@@ -11,5 +11,29 @@
   "btnCompleteSale": "إتمام عملية البيع وطباعة الإيصال",
   "@btnCompleteSale": {
     "description": "نص زر تأكيد وإنهاء عملية البيع"
-  }
+  },
+  "expiryRadarTitle": "رادار الصلاحية والدفعات (FEFO)",
+  "scanBatchesNow": "فحص الدفعات الآن",
+  "kpiWarning": "تقارب الانتهاء (تحذير)",
+  "kpiCritical": "دفعات حرجة",
+  "kpiExpired": "منتهية الصلاحية",
+  "kpiValueAtRisk": "إجمالي القيمة المعرضة للخطر",
+  "filterAll": "الكل",
+  "filterCritical": "حرج",
+  "filterWarning": "قريب الانتهاء",
+  "filterExpired": "منتهي الصلاحية",
+  "filterQuarantined": "محجور",
+  "actionPromo": "عرض تصفية",
+  "actionDispose": "إتلاف وشطب",
+  "pickBatchBtn": "اختيار الدفعة",
+  "autoFefo": "تلقائي (FEFO الأقرب انتهاءً)",
+  "errBatchExpired": "هذا المنتج منتهي الصلاحية ولا يمكن بيعه",
+  "errBatchQuarantined": "هذه الدفعة محجورة ولا يمكن بيعها",
+  "nearExpiryPosWarn": "تنبيه: تقارب هذه الدفعة على الانتهاء خلال {days} يوم",
+  "expensesTitle": "المصاريف التشغيلية وصافي الربح",
+  "profitabilityTitle": "صافي الربح ونقطة التعادل",
+  "seedDefaultsBtn": "تحميل قالب المحروقات الافتراضي",
+  "trueNetProfit": "صافي الربح الحقيقي",
+  "breakEvenTarget": "هدف مبيعات التعادل",
+  "errExpenseDrawerClosed": "يجب فتح وردية كاشير فعالة قبل الصرف من الدرج"
 }

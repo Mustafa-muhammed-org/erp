@@ -25,6 +25,12 @@ public class StockAdjustmentRequest
     public int Quantity { get; set; }
     public string Reason { get; set; } = string.Empty;
     public string? Notes { get; set; }
+    public Guid? BatchId { get; set; }
+    public string? BatchNumber { get; set; }
+    public DateOnly? ProductionDate { get; set; }
+    public DateOnly? ExpiryDate { get; set; }
+    public bool AllowExpiredQuarantineOverride { get; set; }
+    public List<BatchSplitInputDto>? BatchSplits { get; set; }
 }
 
 public class StockTransferRequest
@@ -50,6 +56,7 @@ public class InventoryController : ControllerBase
     private readonly IAuditLogService _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
+    private readonly IInventoryBatchService _batchService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public InventoryController(
@@ -65,6 +72,7 @@ public class InventoryController : ControllerBase
         _auditLogService = auditLogService;
         _branchContext = branchContext;
         _sequenceGenerator = serviceProvider.GetRequiredService<ITenantSequenceGenerator>();
+        _batchService = serviceProvider.GetRequiredService<IInventoryBatchService>();
         _realtimePublisher = serviceProvider.GetService<IRealtimeEventPublisher>();
     }
 
@@ -250,18 +258,99 @@ public class InventoryController : ControllerBase
                 Notes = $"[{normalizedType}] {request.Reason} {(string.IsNullOrWhiteSpace(request.Notes) ? "" : " - " + request.Notes)}",
                 CreatedBy = userId,
                 MovementDate = DateTime.UtcNow,
-                Items = new List<StockMovementItem>
+                Items = new List<StockMovementItem>()
+            };
+
+            if (product.HasExpiryDate)
+            {
+                var adjTenant = tenantGuid ?? branchAccess.TenantId;
+                try
                 {
-                    new StockMovementItem
+                    if (normalizedType == "SURPLUS")
                     {
-                        Id = Guid.NewGuid(),
-                        TenantId = tenantGuid,
-                        ProductId = request.ProductId,
-                        Quantity = Math.Abs(quantityChange),
-                        UnitCost = product.CostPrice
+                        var splits = request.BatchSplits;
+                        if ((splits == null || splits.Count == 0) && request.ExpiryDate.HasValue)
+                        {
+                            splits = new List<BatchSplitInputDto>
+                            {
+                                new BatchSplitInputDto
+                                {
+                                    BatchNumber = request.BatchNumber,
+                                    ProductionDate = request.ProductionDate,
+                                    ExpiryDate = request.ExpiryDate,
+                                    Quantity = request.Quantity,
+                                    AllowExpiredQuarantineOverride = request.AllowExpiredQuarantineOverride
+                                }
+                            };
+                        }
+
+                        var receivedBatches = await _batchService.ReceiveBatchesInTransactionAsync(
+                            adjTenant,
+                            branchAccess.EffectiveBranchId.Value,
+                            request.WarehouseId,
+                            product,
+                            request.Quantity,
+                            product.CostPrice,
+                            splits,
+                            "STOCK_ADJUSTMENT",
+                            invTx.TransactionId,
+                            null,
+                            userId,
+                            ProductsController.HasApproveAdjustmentPermission(User));
+
+                        foreach (var (batch, batchQty) in receivedBatches)
+                        {
+                            stockMovement.Items.Add(new StockMovementItem
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantGuid,
+                                ProductId = request.ProductId,
+                                BatchId = batch.Id,
+                                Quantity = (int)Math.Round(batchQty, MidpointRounding.AwayFromZero),
+                                UnitCost = product.CostPrice
+                            });
+                        }
+                    }
+                    else
+                    {
+                        var deductedBatches = await _batchService.DeductBatchesForAdjustmentInTransactionAsync(
+                            adjTenant,
+                            request.WarehouseId,
+                            product,
+                            request.Quantity,
+                            request.BatchId);
+
+                        foreach (var (batch, batchQty) in deductedBatches)
+                        {
+                            stockMovement.Items.Add(new StockMovementItem
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = tenantGuid,
+                                ProductId = request.ProductId,
+                                BatchId = batch.Id,
+                                Quantity = (int)Math.Round(batchQty, MidpointRounding.AwayFromZero),
+                                UnitCost = batch.UnitCost
+                            });
+                        }
                     }
                 }
-            };
+                catch (BatchOperationException ex)
+                {
+                    await dbTransaction.RollbackAsync();
+                    return StatusCode(ex.StatusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata));
+                }
+            }
+            else
+            {
+                stockMovement.Items.Add(new StockMovementItem
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantGuid,
+                    ProductId = request.ProductId,
+                    Quantity = Math.Abs(quantityChange),
+                    UnitCost = product.CostPrice
+                });
+            }
             _context.StockMovements.Add(stockMovement);
 
             _auditLogService.QueueLog(

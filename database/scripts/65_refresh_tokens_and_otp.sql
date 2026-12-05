@@ -1,4 +1,4 @@
--- 64_refresh_tokens_and_otp.sql
+-- 65_refresh_tokens_and_otp.sql
 -- user_refresh_tokens, security stamps and otp_verifications.
 --
 -- Moved verbatim from the inline startup DDL in backend/Program.cs (always-run block).

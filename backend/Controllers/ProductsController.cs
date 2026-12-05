@@ -21,6 +21,7 @@ public class ProductsController : ControllerBase
     private readonly IAuditLogService _auditLogService;
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IBranchContextService _branchContext;
+    private readonly IInventoryBatchService _batchService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public ProductsController(
@@ -30,6 +31,7 @@ public class ProductsController : ControllerBase
         IAuditLogService auditLogService,
         ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService branchContext,
+        IInventoryBatchService batchService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -38,6 +40,7 @@ public class ProductsController : ControllerBase
         _auditLogService = auditLogService;
         _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
+        _batchService = batchService;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -162,6 +165,10 @@ public class ProductsController : ControllerBase
             p.RequiresSerialNumber,
             p.RequiresSerialTracking,
             p.WarrantyMonths,
+            p.HasExpiryDate,
+            p.DefaultShelfLifeDays,
+            p.ExpiryAlertDaysWarning,
+            p.ExpiryAlertDaysCritical,
             p.WarehouseStocks
         };
     }
@@ -350,6 +357,10 @@ public class ProductsController : ControllerBase
                 p.RequiresSerialNumber,
                 p.RequiresSerialTracking,
                 p.WarrantyMonths,
+                p.HasExpiryDate,
+                p.DefaultShelfLifeDays,
+                p.ExpiryAlertDaysWarning,
+                p.ExpiryAlertDaysCritical,
                 QuantityTiers = canViewPrices
                     ? p.QuantityTiers
                         .OrderBy(t => t.MinQty)
@@ -398,6 +409,14 @@ public class ProductsController : ControllerBase
         public string Unit { get; set; } = "Piece";
         public bool RequiresSerialNumber { get; set; }
         public int WarrantyMonths { get; set; }
+        public bool HasExpiryDate { get; set; }
+        public int? DefaultShelfLifeDays { get; set; }
+        public int? ExpiryAlertDaysWarning { get; set; }
+        public int? ExpiryAlertDaysCritical { get; set; }
+        public List<BatchSplitInputDto>? InitialBatchSplits { get; set; }
+        public string? InitialBatchNumber { get; set; }
+        public DateOnly? InitialProductionDate { get; set; }
+        public DateOnly? InitialExpiryDate { get; set; }
         public bool IsBundle { get; set; }
         public int? InitialStock { get; set; }
         public Guid? WarehouseId { get; set; }
@@ -506,6 +525,10 @@ public class ProductsController : ControllerBase
             UnitOfMeasure = string.IsNullOrWhiteSpace(dto.Unit) ? "Piece" : dto.Unit.Trim(),
             RequiresSerialNumber = dto.RequiresSerialNumber,
             WarrantyMonths = Math.Max(0, dto.WarrantyMonths),
+            HasExpiryDate = dto.HasExpiryDate,
+            DefaultShelfLifeDays = dto.DefaultShelfLifeDays.HasValue && dto.DefaultShelfLifeDays.Value > 0 ? dto.DefaultShelfLifeDays.Value : null,
+            ExpiryAlertDaysWarning = dto.ExpiryAlertDaysWarning.HasValue && dto.ExpiryAlertDaysWarning.Value >= 0 ? dto.ExpiryAlertDaysWarning.Value : null,
+            ExpiryAlertDaysCritical = dto.ExpiryAlertDaysCritical.HasValue && dto.ExpiryAlertDaysCritical.Value >= 0 ? dto.ExpiryAlertDaysCritical.Value : null,
             IsBundle = dto.IsBundle,
             IsActive = true,
             CreatedAt = now,
@@ -581,18 +604,72 @@ public class ProductsController : ControllerBase
                     Notes = $"رصيد افتتاحي عند تعريف الصنف ({product.Name})",
                     CreatedBy = actor,
                     MovementDate = now,
-                    Items = new List<StockMovementItem>
+                    Items = new List<StockMovementItem>()
+                };
+
+                if (product.HasExpiryDate)
+                {
+                    var splits = dto.InitialBatchSplits;
+                    if ((splits == null || splits.Count == 0) && dto.InitialExpiryDate.HasValue)
                     {
-                        new StockMovementItem
+                        splits = new List<BatchSplitInputDto>
                         {
-                            Id = Guid.NewGuid(),
-                            TenantId = product.TenantId,
-                            ProductId = product.Id,
-                            Quantity = openingQty,
-                            UnitCost = product.CostPrice
+                            new BatchSplitInputDto
+                            {
+                                BatchNumber = dto.InitialBatchNumber,
+                                ProductionDate = dto.InitialProductionDate,
+                                ExpiryDate = dto.InitialExpiryDate,
+                                Quantity = openingQty
+                            }
+                        };
+                    }
+
+                    try
+                    {
+                        var createdBatches = await _batchService.ReceiveBatchesInTransactionAsync(
+                            effectiveTenantId.Value,
+                            openBranchAccess.EffectiveBranchId.Value,
+                            targetWarehouseId,
+                            product,
+                            openingQty,
+                            product.CostPrice,
+                            splits,
+                            "PRODUCT_OPENING",
+                            product.Id,
+                            null,
+                            actor,
+                            HasApproveAdjustmentPermission(User));
+
+                        foreach (var (batch, batchQty) in createdBatches)
+                        {
+                            openMovement.Items.Add(new StockMovementItem
+                            {
+                                Id = Guid.NewGuid(),
+                                TenantId = product.TenantId,
+                                ProductId = product.Id,
+                                BatchId = batch.Id,
+                                Quantity = (int)Math.Round(batchQty, MidpointRounding.AwayFromZero),
+                                UnitCost = product.CostPrice
+                            });
                         }
                     }
-                };
+                    catch (BatchOperationException ex)
+                    {
+                        await transaction.RollbackAsync();
+                        return StatusCode(ex.StatusCode, ApiResponse<object>.Fail(ex.ErrorCode, ex.Domain, ex.Metadata));
+                    }
+                }
+                else
+                {
+                    openMovement.Items.Add(new StockMovementItem
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = product.TenantId,
+                        ProductId = product.Id,
+                        Quantity = openingQty,
+                        UnitCost = product.CostPrice
+                    });
+                }
                 _context.StockMovements.Add(openMovement);
 
                 _context.InventoryTransactions.Add(new InventoryTransaction
@@ -670,6 +747,10 @@ public class ProductsController : ControllerBase
         var oldMaxDiscount = product.MaxCashierDiscountPercent;
         var oldRequiresSerial = product.RequiresSerialNumber;
         var oldWarrantyMonths = product.WarrantyMonths;
+        var oldHasExpiry = product.HasExpiryDate;
+        var oldShelfLife = product.DefaultShelfLifeDays;
+        var oldWarnDays = product.ExpiryAlertDaysWarning;
+        var oldCritDays = product.ExpiryAlertDaysCritical;
         var oldIsActive = product.IsActive;
 
         var canEditCost = HasCostPricePermission(User);
@@ -693,6 +774,10 @@ public class ProductsController : ControllerBase
         product.MaxCashierDiscountPercent = updatedProduct.MaxCashierDiscountPercent;
         product.RequiresSerialNumber = updatedProduct.RequiresSerialNumber;
         product.WarrantyMonths = Math.Max(0, updatedProduct.WarrantyMonths);
+        product.HasExpiryDate = updatedProduct.HasExpiryDate;
+        product.DefaultShelfLifeDays = updatedProduct.DefaultShelfLifeDays.HasValue && updatedProduct.DefaultShelfLifeDays.Value > 0 ? updatedProduct.DefaultShelfLifeDays.Value : null;
+        product.ExpiryAlertDaysWarning = updatedProduct.ExpiryAlertDaysWarning.HasValue && updatedProduct.ExpiryAlertDaysWarning.Value >= 0 ? updatedProduct.ExpiryAlertDaysWarning.Value : null;
+        product.ExpiryAlertDaysCritical = updatedProduct.ExpiryAlertDaysCritical.HasValue && updatedProduct.ExpiryAlertDaysCritical.Value >= 0 ? updatedProduct.ExpiryAlertDaysCritical.Value : null;
         product.IsActive = updatedProduct.IsActive;
         product.UpdatedAt = DateTime.UtcNow;
 
@@ -732,6 +817,10 @@ public class ProductsController : ControllerBase
             oldMaxDiscount != product.MaxCashierDiscountPercent ||
             oldRequiresSerial != product.RequiresSerialNumber ||
             oldWarrantyMonths != product.WarrantyMonths ||
+            oldHasExpiry != product.HasExpiryDate ||
+            oldShelfLife != product.DefaultShelfLifeDays ||
+            oldWarnDays != product.ExpiryAlertDaysWarning ||
+            oldCritDays != product.ExpiryAlertDaysCritical ||
             oldIsActive != product.IsActive)
         {
             _auditLogService.QueueLog(
@@ -762,6 +851,10 @@ public class ProductsController : ControllerBase
                     maxCashierDiscountPercent = product.MaxCashierDiscountPercent,
                     requiresSerialNumber = product.RequiresSerialNumber,
                     warrantyMonths = product.WarrantyMonths,
+                    hasExpiryDate = product.HasExpiryDate,
+                    defaultShelfLifeDays = product.DefaultShelfLifeDays,
+                    expiryAlertDaysWarning = product.ExpiryAlertDaysWarning,
+                    expiryAlertDaysCritical = product.ExpiryAlertDaysCritical,
                     isActive = product.IsActive
                 },
                 tenantIdOverride: product.TenantId);

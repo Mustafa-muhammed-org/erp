@@ -55,6 +55,21 @@ public class CompanyFeatures
     [JsonPropertyName("enableExpiryDates")]
     public bool EnableExpiryDates { get; set; } = false;
 
+    [JsonPropertyName("expiryAlertDaysWarning")]
+    public int ExpiryAlertDaysWarning { get; set; } = 60;
+
+    [JsonPropertyName("expiryAlertDaysCritical")]
+    public int ExpiryAlertDaysCritical { get; set; } = 30;
+
+    [JsonPropertyName("posCriticalExpiryWarningDays")]
+    public int PosCriticalExpiryWarningDays { get; set; } = 15;
+
+    [JsonPropertyName("allowExpiredSaleOverride")]
+    public bool AllowExpiredSaleOverride { get; set; } = false;
+
+    [JsonPropertyName("autoQuarantineExpiredBatches")]
+    public bool AutoQuarantineExpiredBatches { get; set; } = true;
+
     [JsonPropertyName("enableQuotations")]
     public bool EnableQuotations { get; set; } = true;
 
@@ -94,6 +109,11 @@ public class CompanyFeatures
             EnableCreditLimits = this.EnableCreditLimits,
             EnableBarcodeScales = this.EnableBarcodeScales,
             EnableExpiryDates = this.EnableExpiryDates,
+            ExpiryAlertDaysWarning = this.ExpiryAlertDaysWarning,
+            ExpiryAlertDaysCritical = this.ExpiryAlertDaysCritical,
+            PosCriticalExpiryWarningDays = this.PosCriticalExpiryWarningDays,
+            AllowExpiredSaleOverride = this.AllowExpiredSaleOverride,
+            AutoQuarantineExpiredBatches = this.AutoQuarantineExpiredBatches,
             EnableQuotations = this.EnableQuotations,
             EnablePriceLists = this.EnablePriceLists,
             EnablePurchaseReturns = this.EnablePurchaseReturns,
@@ -124,6 +144,11 @@ public class UpdateFeaturesRequestDto
     public bool? EnableCreditLimits { get; set; }
     public bool? EnableBarcodeScales { get; set; }
     public bool? EnableExpiryDates { get; set; }
+    public int? ExpiryAlertDaysWarning { get; set; }
+    public int? ExpiryAlertDaysCritical { get; set; }
+    public int? PosCriticalExpiryWarningDays { get; set; }
+    public bool? AllowExpiredSaleOverride { get; set; }
+    public bool? AutoQuarantineExpiredBatches { get; set; }
     public bool? EnablePrepSlipPrint { get; set; }
     public string? PrepPrinterName { get; set; }
     public string? PrepSlipPaperWidth { get; set; }

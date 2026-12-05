@@ -21,7 +21,9 @@ public sealed record GoodsReceiptItemDto(
     bool RequiresSerialNumber,
     int WarrantyMonths,
     IReadOnlyList<string> SerialNumbers,
-    string? Notes);
+    string? Notes,
+    bool HasExpiryDate = false,
+    IReadOnlyList<BatchSplitInputDto>? BatchSplits = null);
 
 public sealed record GoodsReceiptOrderDto(
     Guid Id,
@@ -62,7 +64,8 @@ public sealed record ConfirmGoodsReceiptItemRequest(
     decimal ReceivedQuantity,
     string? ShelfLocation = null,
     List<string>? SerialNumbers = null,
-    string? Notes = null);
+    string? Notes = null,
+    List<BatchSplitInputDto>? BatchSplits = null);
 
 public sealed record ConfirmGoodsReceiptRequest(
     List<ConfirmGoodsReceiptItemRequest> Items,
@@ -102,6 +105,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IAuditLogService _auditLogService;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly IInventoryBatchService _batchService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
 
     public GoodsReceiptService(
@@ -110,6 +114,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         ITenantSequenceGenerator sequenceGenerator,
         IAuditLogService auditLogService,
         IHttpContextAccessor httpContextAccessor,
+        IInventoryBatchService batchService,
         IRealtimeEventPublisher? realtimePublisher = null)
     {
         _context = context;
@@ -117,6 +122,7 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         _sequenceGenerator = sequenceGenerator;
         _auditLogService = auditLogService;
         _httpContextAccessor = httpContextAccessor;
+        _batchService = batchService;
         _realtimePublisher = realtimePublisher;
     }
 
@@ -650,15 +656,74 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
                         stock.LastCountedAt = nowUtc;
                     }
 
-                    movement.Items.Add(new StockMovementItem
+                    if (orderItem.Product != null && orderItem.Product.HasExpiryDate)
                     {
-                        Id = Guid.NewGuid(),
-                        TenantId = tenantId,
-                        MovementId = movementId,
-                        ProductId = orderItem.ProductId,
-                        Quantity = wholeReceivedQty,
-                        UnitCost = orderItem.UnitCost
-                    });
+                        var splits = (reqItem.BatchSplits != null && reqItem.BatchSplits.Count > 0)
+                            ? reqItem.BatchSplits
+                            : DeserializeBatchSplits(orderItem.BatchSplitsJson);
+
+                        Guid? supplierIdForBatch = null;
+                        if (order.PurchaseBillId.HasValue && order.PurchaseBillId.Value != Guid.Empty)
+                        {
+                            supplierIdForBatch = await _context.PurchaseBills
+                                .AsNoTracking()
+                                .Where(pb => pb.Id == order.PurchaseBillId.Value && pb.TenantId == tenantId)
+                                .Select(pb => (Guid?)pb.SupplierId)
+                                .FirstOrDefaultAsync(ct);
+                        }
+
+                        var canOverrideExpired = ERP.Warehouse.Api.Controllers.ProductsController.HasApproveAdjustmentPermission(
+                            _httpContextAccessor.HttpContext?.User);
+
+                        try
+                        {
+                            var receivedBatches = await _batchService.ReceiveBatchesInTransactionAsync(
+                                tenantId,
+                                order.BranchId ?? order.Warehouse?.OwnerBranchId ?? order.Warehouse?.BranchId,
+                                order.WarehouseId,
+                                orderItem.Product,
+                                wholeReceivedQty,
+                                orderItem.UnitCost,
+                                splits,
+                                "GOODS_RECEIPT",
+                                order.Id,
+                                supplierIdForBatch,
+                                actorName,
+                                canOverrideExpired,
+                                ct);
+
+                            foreach (var (batch, batchQty) in receivedBatches)
+                            {
+                                movement.Items.Add(new StockMovementItem
+                                {
+                                    Id = Guid.NewGuid(),
+                                    TenantId = tenantId,
+                                    MovementId = movementId,
+                                    ProductId = orderItem.ProductId,
+                                    BatchId = batch.Id,
+                                    Quantity = (int)Math.Round(batchQty, MidpointRounding.AwayFromZero),
+                                    UnitCost = orderItem.UnitCost
+                                });
+                            }
+                        }
+                        catch (BatchOperationException ex)
+                        {
+                            await tx.RollbackAsync(ct);
+                            return Fail<GoodsReceiptOrderDto>(ex.StatusCode, ex.ErrorCode, ex.Domain, ex.Metadata);
+                        }
+                    }
+                    else
+                    {
+                        movement.Items.Add(new StockMovementItem
+                        {
+                            Id = Guid.NewGuid(),
+                            TenantId = tenantId,
+                            MovementId = movementId,
+                            ProductId = orderItem.ProductId,
+                            Quantity = wholeReceivedQty,
+                            UnitCost = orderItem.UnitCost
+                        });
+                    }
 
                     _context.InventoryTransactions.Add(new InventoryTransaction
                     {
@@ -835,7 +900,9 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
                 RequiresSerialNumber: i.RequiresSerialNumber,
                 WarrantyMonths: i.WarrantyMonths,
                 SerialNumbers: DeserializeSerialList(i.SerialNumbersJson),
-                Notes: i.Notes))
+                Notes: i.Notes,
+                HasExpiryDate: i.Product?.HasExpiryDate ?? false,
+                BatchSplits: DeserializeBatchSplits(i.BatchSplitsJson)))
             .ToList());
 
     private static List<string> NormalizeSerialList(IEnumerable<string>? raw)
@@ -858,6 +925,19 @@ public sealed class GoodsReceiptService : IGoodsReceiptService
         catch
         {
             return new List<string>();
+        }
+    }
+
+    private static List<BatchSplitInputDto> DeserializeBatchSplits(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new List<BatchSplitInputDto>();
+        try
+        {
+            return JsonSerializer.Deserialize<List<BatchSplitInputDto>>(json) ?? new List<BatchSplitInputDto>();
+        }
+        catch
+        {
+            return new List<BatchSplitInputDto>();
         }
     }
 

@@ -18,7 +18,7 @@ At startup `backend/Data/SchemaScriptRunner.cs` applies them. `Program.cs` conta
 - Then every script in `SchemaScriptRunner.OrderedScripts` that is not yet in the `schema_scripts_applied` journal runs **once**, in its own transaction together with its journal row (name, SHA-256 checksum, time, duration).
 - **Any failure stops the API from starting**: a script error, a script that is not embedded, a database that cannot be reached, or an applied script whose checksum changed.
 - Concurrent instances are serialized with `pg_advisory_xact_lock`.
-- Not applied on purpose: `17` (deletes expense categories; schema part in `67`), `23` (covered by `62`), `51` (moved stock without movements; schema part in `58`).
+- Not applied on purpose: `17` (deletes expense categories; schema part in `68`), `23` (covered by `63`), `51` (moved stock without movements; schema part in `58`).
 
 Consequences you must keep in mind:
 - A new numbered script runs on a database only if it is appended to `OrderedScripts`.

@@ -34,19 +34,22 @@ public sealed class StockCountsController : ControllerBase
     private readonly ITenantSequenceGenerator _sequenceGenerator;
     private readonly IAuditLogService _auditLogService;
     private readonly IRealtimeEventPublisher? _realtimePublisher;
+    private readonly IProfitabilityCacheInvalidator? _profitabilityCache;
 
     public StockCountsController(
         AppDbContext context,
         IBranchContextService branchContext,
         ITenantSequenceGenerator sequenceGenerator,
         IAuditLogService auditLogService,
-        IRealtimeEventPublisher? realtimePublisher = null)
+        IRealtimeEventPublisher? realtimePublisher = null,
+        IProfitabilityCacheInvalidator? profitabilityCache = null)
     {
         _context = context;
         _branchContext = branchContext;
         _sequenceGenerator = sequenceGenerator;
         _auditLogService = auditLogService;
         _realtimePublisher = realtimePublisher;
+        _profitabilityCache = profitabilityCache;
     }
 
     private string CurrentActorName =>
@@ -491,6 +494,11 @@ public sealed class StockCountsController : ControllerBase
 
         await _context.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+
+        if (_profitabilityCache != null)
+        {
+            await _profitabilityCache.InvalidateTenantCacheAsync(tenantId, ct);
+        }
 
         if (_realtimePublisher != null)
         {

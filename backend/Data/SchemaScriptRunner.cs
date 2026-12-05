@@ -52,13 +52,13 @@ public static class SchemaScriptRunner
 
     /// <summary>
     /// Applied once per database, in this order. Append new scripts at the end.
-    /// Not listed on purpose: 17 (deletes expense categories; its schema part is 67),
-    /// 23 (covered by 62), 51 (moved stock without stock movements; its schema part is 58).
+    /// Not listed on purpose: 17 (deletes expense categories; its schema part is 68),
+    /// 23 (covered by 63), 51 (moved stock without stock movements; its schema part is 58).
     /// </summary>
     public static readonly IReadOnlyList<string> OrderedScripts = new[]
     {
         "24_entity_model_alignment.sql",
-        "61_startup_existing_db_reconciliation.sql",
+        "62_startup_existing_db_reconciliation.sql",
         "13_profit_based_customer_loyalty.sql",
         "14_loyalty_rewards_store_and_digital_wallet.sql",
         "15_partners_and_profit_distribution.sql",
@@ -102,12 +102,16 @@ public static class SchemaScriptRunner
         "56_opening_balances.sql",
         "57_unified_delivery_system.sql",
         "59_branch_payment_accounts.sql",
-        "62_platform_billing_and_audit_logs.sql",
-        "63_reset_aware_immutability_triggers.sql",
-        "64_refresh_tokens_and_otp.sql",
-        "65_multi_branch_schema_and_backfill.sql",
-        "66_internal_store_and_branch_warehouse_links.sql",
-        "67_expense_category_schema.sql",
+        "58_warehouse_fulfillment_returns.sql",
+        "60_batch_and_expiry_tracking.sql",
+        // 68 before 61: 61 adds a CHECK on expense_categories.monthly_budget_cap, which 68 creates on a fresh database.
+        "68_expense_category_schema.sql",
+        "61_operating_expenses_profitability_engine.sql",
+        "63_platform_billing_and_audit_logs.sql",
+        "64_reset_aware_immutability_triggers.sql",
+        "65_refresh_tokens_and_otp.sql",
+        "66_multi_branch_schema_and_backfill.sql",
+        "67_internal_store_and_branch_warehouse_links.sql",
     };
 
     public static void Apply(string connectionString, ILogger logger)
