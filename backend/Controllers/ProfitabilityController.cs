@@ -14,10 +14,14 @@ namespace ERP.Warehouse.Api.Controllers;
 public class ProfitabilityController : ControllerBase
 {
     private readonly IProfitabilityEngineService _profitabilityService;
+    private readonly ILogger<ProfitabilityController> _logger;
 
-    public ProfitabilityController(IProfitabilityEngineService profitabilityService)
+    public ProfitabilityController(
+        IProfitabilityEngineService profitabilityService,
+        ILogger<ProfitabilityController> logger)
     {
         _profitabilityService = profitabilityService;
+        _logger = logger;
     }
 
     [HttpGet]
@@ -28,12 +32,20 @@ public class ProfitabilityController : ControllerBase
         [FromQuery] Guid? branchId = null,
         CancellationToken ct = default)
     {
-        var result = await _profitabilityService.GetProfitabilityReportAsync(fromDate, toDate, branchId, ct);
-        if (!result.Success)
+        try
         {
-            return StatusCode(MapErrorStatus(result.ErrorCode), result);
+            var result = await _profitabilityService.GetProfitabilityReportAsync(fromDate, toDate, branchId, ct);
+            if (!result.Success)
+            {
+                return StatusCode(MapErrorStatus(result.ErrorCode), result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load profitability report.");
+            return StatusCode(500, ApiResponse<ProfitabilityReportDto>.Fail("ERR_PROFITABILITY_FAILED", "EXPENSES"));
+        }
     }
 
     [HttpPost("simulate")]
@@ -42,12 +54,20 @@ public class ProfitabilityController : ControllerBase
         [FromBody] ProfitabilitySimulationRequest request,
         CancellationToken ct = default)
     {
-        var result = await _profitabilityService.SimulateWhatIfAsync(request, ct);
-        if (!result.Success)
+        try
         {
-            return StatusCode(MapErrorStatus(result.ErrorCode), result);
+            var result = await _profitabilityService.SimulateWhatIfAsync(request, ct);
+            if (!result.Success)
+            {
+                return StatusCode(MapErrorStatus(result.ErrorCode), result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to run profitability what-if simulation.");
+            return StatusCode(500, ApiResponse<ProfitabilitySimulationResultDto>.Fail("ERR_PROFITABILITY_FAILED", "EXPENSES"));
+        }
     }
 
     [HttpGet("insights")]
@@ -58,12 +78,20 @@ public class ProfitabilityController : ControllerBase
         [FromQuery] Guid? branchId = null,
         CancellationToken ct = default)
     {
-        var result = await _profitabilityService.GetInsightsAsync(fromDate, toDate, branchId, ct);
-        if (!result.Success)
+        try
         {
-            return StatusCode(MapErrorStatus(result.ErrorCode), result);
+            var result = await _profitabilityService.GetInsightsAsync(fromDate, toDate, branchId, ct);
+            if (!result.Success)
+            {
+                return StatusCode(MapErrorStatus(result.ErrorCode), result);
+            }
+            return Ok(result);
         }
-        return Ok(result);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load profitability insights.");
+            return StatusCode(500, ApiResponse<ProfitabilityInsightsResponseDto>.Fail("ERR_PROFITABILITY_FAILED", "EXPENSES"));
+        }
     }
 
     private static int MapErrorStatus(string? errorCode) => errorCode switch

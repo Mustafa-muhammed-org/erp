@@ -510,4 +510,23 @@ public class OperatingExpensesProfitabilityTests
             Permissions.Treasury.ExpensesCreate,
             confirmMethod.GetCustomAttribute<HasPermissionAttribute>()!.Permission);
     }
+
+    [Fact]
+    public void GetBaghdadMonthBoundsUtc_AlwaysReturnsUtcAndRespectsBaghdadMonthBoundary()
+    {
+        var unspecifiedRef = new DateTime(2026, 12, 5, 10, 0, 0, DateTimeKind.Unspecified);
+        var (startFromUnspecified, endFromUnspecified) = ProfitabilityEngineService.GetBaghdadMonthBoundsUtc(unspecifiedRef);
+        Assert.Equal(DateTimeKind.Utc, startFromUnspecified.Kind);
+        Assert.Equal(DateTimeKind.Utc, endFromUnspecified.Kind);
+        Assert.Equal(new DateTime(2026, 11, 30, 21, 0, 0, DateTimeKind.Utc), startFromUnspecified);
+        Assert.Equal(new DateTime(2026, 12, 31, 21, 0, 0, DateTimeKind.Utc), endFromUnspecified);
+
+        // 2026-11-30 22:00:00Z is already 2026-12-01 01:00:00 in Baghdad (UTC+3)
+        var utcRefAtBaghdadRollover = new DateTime(2026, 11, 30, 22, 0, 0, DateTimeKind.Utc);
+        var (startAtRollover, endAtRollover) = ProfitabilityEngineService.GetBaghdadMonthBoundsUtc(utcRefAtBaghdadRollover);
+        Assert.Equal(DateTimeKind.Utc, startAtRollover.Kind);
+        Assert.Equal(DateTimeKind.Utc, endAtRollover.Kind);
+        Assert.Equal(new DateTime(2026, 11, 30, 21, 0, 0, DateTimeKind.Utc), startAtRollover);
+        Assert.Equal(new DateTime(2026, 12, 31, 21, 0, 0, DateTimeKind.Utc), endAtRollover);
+    }
 }

@@ -861,6 +861,21 @@ public sealed class ProfitabilityEngineService : IProfitabilityEngineService, IP
 
         return list;
     }
+
+    public static (DateTime MonthStartUtc, DateTime MonthEndExclusiveUtc) GetBaghdadMonthBoundsUtc(DateTime referenceUtc)
+    {
+        var normalizedUtc = referenceUtc.Kind switch
+        {
+            DateTimeKind.Utc => referenceUtc,
+            DateTimeKind.Local => referenceUtc.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(referenceUtc, DateTimeKind.Utc)
+        };
+        var baghdadNow = normalizedUtc.AddHours(3);
+        var monthStartLocalUtcBase = new DateTime(baghdadNow.Year, baghdadNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        var monthStartUtc = monthStartLocalUtcBase.AddHours(-3);
+        var monthEndExclusiveUtc = monthStartLocalUtcBase.AddMonths(1).AddHours(-3);
+        return (monthStartUtc, monthEndExclusiveUtc);
+    }
 }
 
 internal sealed class ExpenseBudgetEvaluator
@@ -880,9 +895,7 @@ internal sealed class ExpenseBudgetEvaluator
         IReadOnlyDictionary<Guid, string> branchNames,
         CancellationToken ct = default)
     {
-        var monthStartLocal = new DateTime(referenceUtc.AddHours(3).Year, referenceUtc.AddHours(3).Month, 1, 0, 0, 0, DateTimeKind.Unspecified);
-        var monthStartUtc = monthStartLocal.AddHours(-3);
-        var monthEndExclusiveUtc = monthStartLocal.AddMonths(1).AddHours(-3);
+        var (monthStartUtc, monthEndExclusiveUtc) = ProfitabilityEngineService.GetBaghdadMonthBoundsUtc(referenceUtc);
 
         var budgets = await _context.ExpenseBudgets
             .Include(b => b.Category)

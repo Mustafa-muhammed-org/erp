@@ -507,13 +507,23 @@ public class ExpenseService : IExpenseService
 
         if (fromDate.HasValue)
         {
-            var f = fromDate.Value.ToUniversalTime();
+            var f = fromDate.Value.Kind switch
+            {
+                DateTimeKind.Utc => fromDate.Value,
+                DateTimeKind.Local => fromDate.Value.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(fromDate.Value, DateTimeKind.Utc)
+            };
             query = query.Where(v => v.VoucherDate >= f);
         }
 
         if (toDate.HasValue)
         {
-            var t = toDate.Value.ToUniversalTime();
+            var t = toDate.Value.Kind switch
+            {
+                DateTimeKind.Utc => toDate.Value,
+                DateTimeKind.Local => toDate.Value.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(toDate.Value, DateTimeKind.Utc)
+            };
             query = query.Where(v => v.VoucherDate <= t);
         }
 
