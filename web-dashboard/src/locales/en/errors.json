@@ -240,7 +240,12 @@
       "ERR_EXPENSE_INVALID_BUDGET_THRESHOLD": "Budget warning threshold percentage must be between 1% and 100%.",
       "ERR_CONCURRENCY_LOCK_TIMEOUT": "This treasury account is busy being processed; please retry shortly.",
       "ERR_PROFITABILITY_FAILED": "Failed to calculate profitability and break-even report.",
-      "ERR_VOUCHER_NOT_IN_DRAFT": "This voucher can no longer be edited because it is no longer a draft."
+      "ERR_VOUCHER_NOT_IN_DRAFT": "This voucher can no longer be edited because it is no longer a draft.",
+      "ERR_UNKNOWN": "An unexpected error occurred in the expenses module.",
+      "ERR_EXPENSES_SERVER_ERROR": "An internal error occurred in the expenses service on the server.",
+      "ERR_ENDPOINT_NOT_FOUND": "The requested expenses API endpoint is unavailable on the server yet; verify the latest deployment finished.",
+      "ERR_FORBIDDEN_PERMISSION_DENIED": "You do not have the required permission to access or modify expenses.",
+      "ERR_UNAUTHORIZED": "Your session expired or you are not signed in. Please sign in again."
     },
     "LEDGER": {
       "IMMUTABLE": "Financial ledger entries are strictly immutable and cannot be edited or deleted",

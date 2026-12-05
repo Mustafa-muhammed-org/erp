@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -38,6 +39,7 @@ public interface IExpenseService
 
 public class ExpenseService : IExpenseService
 {
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> TenantSeedLocks = new();
     private static readonly TimeSpan RedisLockExpiry = TimeSpan.FromSeconds(15);
 
     private readonly AppDbContext _context;
@@ -99,58 +101,81 @@ public class ExpenseService : IExpenseService
             return ApiResponse<List<ExpenseCategoryDto>>.Fail("ERR_TENANT_REQUIRED", "EXPENSES");
         }
 
-        var useEnglish = string.Equals((locale ?? "ar").Trim(), "en", StringComparison.OrdinalIgnoreCase);
-        var existingCodes = await _context.ExpenseCategories
-            .Where(c => c.TenantId == tenantId.Value)
-            .Select(c => c.Code.ToUpper())
-            .ToListAsync(ct);
-
-        var codeSet = existingCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var now = DateTime.UtcNow;
-        var addedCount = 0;
-
-        foreach (var seed in ExpenseDefaultCategoryCatalog.Items)
+        var sem = TenantSeedLocks.GetOrAdd(tenantId.Value, _ => new SemaphoreSlim(1, 1));
+        await sem.WaitAsync(ct);
+        try
         {
-            if (codeSet.Contains(seed.Code)) continue;
-            _context.ExpenseCategories.Add(new ExpenseCategory
+            var useEnglish = string.Equals((locale ?? "ar").Trim(), "en", StringComparison.OrdinalIgnoreCase);
+            var existingCodes = await _context.ExpenseCategories
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(c => c.TenantId == tenantId.Value)
+                .Select(c => c.Code.ToUpper())
+                .ToListAsync(ct);
+
+            var codeSet = existingCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var now = DateTime.UtcNow;
+            var addedCount = 0;
+
+            foreach (var seed in ExpenseDefaultCategoryCatalog.Items)
             {
-                Id = Guid.NewGuid(),
-                TenantId = tenantId.Value,
-                Code = seed.Code,
-                Name = useEnglish ? seed.NameEn : seed.NameAr,
-                GroupType = seed.GroupType,
-                IsDefault = true,
-                MonthlyBudgetCap = 0.0000m,
-                IsActive = true,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-            codeSet.Add(seed.Code);
-            addedCount++;
-        }
+                if (codeSet.Contains(seed.Code)) continue;
+                _context.ExpenseCategories.Add(new ExpenseCategory
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId.Value,
+                    Code = seed.Code,
+                    Name = useEnglish ? seed.NameEn : seed.NameAr,
+                    GroupType = seed.GroupType,
+                    IsDefault = true,
+                    MonthlyBudgetCap = 0.0000m,
+                    IsActive = true,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+                codeSet.Add(seed.Code);
+                addedCount++;
+            }
 
-        if (addedCount > 0)
+            if (addedCount > 0)
+            {
+                _auditLogService?.QueueLog(
+                    action: "EXPENSE_CATEGORIES_SEEDED",
+                    entityName: "expense_categories",
+                    entityId: tenantId.Value.ToString(),
+                    oldValues: null,
+                    newValues: new { AddedCount = addedCount },
+                    tenantIdOverride: tenantId.Value);
+
+                try
+                {
+                    await _context.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex)
+                {
+                    // Another replica may have inserted default categories concurrently; detach pending adds and re-read.
+                    _logger.LogWarning(ex, "Concurrent default expense category seed detected for tenant {TenantId}", tenantId.Value);
+                    foreach (var entry in _context.ChangeTracker.Entries<ExpenseCategory>().Where(e => e.State == EntityState.Added).ToList())
+                    {
+                        entry.State = EntityState.Detached;
+                    }
+                }
+            }
+
+            var all = await _context.ExpenseCategories
+                .AsNoTracking()
+                .Where(c => c.TenantId == tenantId.Value)
+                .OrderBy(c => c.GroupType)
+                .ThenBy(c => c.Code)
+                .ThenBy(c => c.Name)
+                .ToListAsync(ct);
+
+            return ApiResponse<List<ExpenseCategoryDto>>.Ok(all.Select(MapCategoryDto).ToList());
+        }
+        finally
         {
-            _auditLogService?.QueueLog(
-                action: "EXPENSE_CATEGORIES_SEEDED",
-                entityName: "expense_categories",
-                entityId: tenantId.Value.ToString(),
-                oldValues: null,
-                newValues: new { AddedCount = addedCount },
-                tenantIdOverride: tenantId.Value);
-
-            await _context.SaveChangesAsync(ct);
+            sem.Release();
         }
-
-        var all = await _context.ExpenseCategories
-            .AsNoTracking()
-            .Where(c => c.TenantId == tenantId.Value)
-            .OrderBy(c => c.GroupType)
-            .ThenBy(c => c.Code)
-            .ThenBy(c => c.Name)
-            .ToListAsync(ct);
-
-        return ApiResponse<List<ExpenseCategoryDto>>.Ok(all.Select(MapCategoryDto).ToList());
     }
 
     public async Task<ApiResponse<ExpenseCategoryDto>> CreateCategoryAsync(CreateExpenseCategoryRequest request)

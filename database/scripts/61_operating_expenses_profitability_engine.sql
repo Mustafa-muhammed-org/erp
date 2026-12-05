@@ -50,7 +50,19 @@ ALTER TABLE IF EXISTS expense_vouchers
     ADD COLUMN IF NOT EXISTS linked_reference_type VARCHAR(50) NULL,
     ADD COLUMN IF NOT EXISTS linked_reference_id UUID NULL;
 
--- Backfill payment_source cleanly from existing payment_method
+-- Backfill payment_source and normalize historical statuses safely before adding CHECK constraints
+UPDATE expense_vouchers
+SET status = UPPER(TRIM(COALESCE(status, 'DRAFT')))
+WHERE status IS NULL OR status <> UPPER(TRIM(status));
+
+UPDATE expense_vouchers
+SET status = CASE status
+    WHEN 'PENDING' THEN 'DRAFT'
+    WHEN 'VOID' THEN 'VOIDED'
+    ELSE status
+END
+WHERE status IN ('PENDING', 'VOID');
+
 UPDATE expense_vouchers
 SET payment_source = CASE
     WHEN UPPER(payment_method) IN ('BANK_TRANSFER', 'BANKTRANSFER', 'CHECK') THEN 'BankAccount'
@@ -63,19 +75,31 @@ WHERE payment_source = 'CashDrawer' AND UPPER(payment_method) <> 'CASH';
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_expense_vouchers_amount_positive') THEN
-        ALTER TABLE expense_vouchers
-            ADD CONSTRAINT chk_expense_vouchers_amount_positive
-            CHECK (amount > 0 AND base_currency_amount > 0 AND exchange_rate > 0);
+        BEGIN
+            ALTER TABLE expense_vouchers
+                ADD CONSTRAINT chk_expense_vouchers_amount_positive
+                CHECK (amount > 0 AND base_currency_amount > 0 AND exchange_rate > 0);
+        EXCEPTION WHEN check_violation THEN
+            RAISE NOTICE 'Skipped chk_expense_vouchers_amount_positive due to historical rows';
+        END;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_expense_vouchers_payment_source') THEN
-        ALTER TABLE expense_vouchers
-            ADD CONSTRAINT chk_expense_vouchers_payment_source
-            CHECK (payment_source IN ('CashDrawer', 'BankAccount', 'EWallet', 'OwnerLoan', 'External'));
+        BEGIN
+            ALTER TABLE expense_vouchers
+                ADD CONSTRAINT chk_expense_vouchers_payment_source
+                CHECK (payment_source IN ('CashDrawer', 'BankAccount', 'EWallet', 'OwnerLoan', 'External'));
+        EXCEPTION WHEN check_violation THEN
+            RAISE NOTICE 'Skipped chk_expense_vouchers_payment_source due to historical rows';
+        END;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_expense_vouchers_status') THEN
-        ALTER TABLE expense_vouchers
-            ADD CONSTRAINT chk_expense_vouchers_status
-            CHECK (status IN ('DRAFT', 'APPROVED', 'POSTED', 'REJECTED', 'CANCELLED', 'VOIDED', 'REVERSED', 'REVERSAL'));
+        BEGIN
+            ALTER TABLE expense_vouchers
+                ADD CONSTRAINT chk_expense_vouchers_status
+                CHECK (status IN ('DRAFT', 'APPROVED', 'POSTED', 'REJECTED', 'CANCELLED', 'VOIDED', 'REVERSED', 'REVERSAL'));
+        EXCEPTION WHEN check_violation THEN
+            RAISE NOTICE 'Skipped chk_expense_vouchers_status due to historical rows';
+        END;
     END IF;
 END $$;
 

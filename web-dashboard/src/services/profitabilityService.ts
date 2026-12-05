@@ -37,9 +37,21 @@ function buildStrictBearerHeaders(): Record<string, string> {
 async function parseApiEnvelope<T>(res: Response): Promise<T> {
   const body = await res.json().catch(() => null);
   if (!res.ok || body?.success === false) {
+    const fallbackCode =
+      res.status === 401
+        ? 'ERR_UNAUTHORIZED'
+        : res.status === 403
+          ? 'ERR_FORBIDDEN_PERMISSION_DENIED'
+          : res.status === 404
+            ? 'ERR_ENDPOINT_NOT_FOUND'
+            : res.status >= 500
+              ? 'ERR_EXPENSES_SERVER_ERROR'
+              : 'ERR_UNKNOWN';
+    const fallbackDomain = res.status === 401 || res.status === 403 ? 'SECURITY' : 'EXPENSES';
+
     throw new ExpenseApiError(
-      String(body?.errorCode || 'ERR_UNKNOWN'),
-      String(body?.domain || 'EXPENSES'),
+      String(body?.errorCode || fallbackCode),
+      String(body?.domain || fallbackDomain),
       res.status,
       typeof body?.message === 'string' ? body.message : undefined
     );
@@ -54,12 +66,14 @@ export function translateExpenseApiError(lang: 'ar' | 'en', err: unknown): strin
       `errors.ERR.EXPENSES.${err.errorCode}`,
       `errors.ERR.RECURRING.${err.errorCode}`,
       `errors.ERR.TREASURY.${err.errorCode}`,
+      `errors.ERR.SECURITY.${err.errorCode}`,
+      `errors.ERR.COMMON.${err.errorCode}`,
       `errors.EXPENSES.${err.errorCode}`,
       `errors.${err.errorCode}`,
     ];
     for (const key of candidates) {
       const val = getTranslation(lang, key, '');
-      if (val) return val;
+      if (val && val !== key) return val;
     }
     return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
   }
@@ -73,7 +87,7 @@ export function translateExpenseApiError(lang: 'ar' | 'en', err: unknown): strin
     const val =
       getTranslation(lang, `errors.ERR.EXPENSES.${rawCode}`, '') ||
       getTranslation(lang, `errors.ERR.COMMON.${rawCode}`, '');
-    if (val) return val;
+    if (val && !val.startsWith('errors.')) return val;
   }
 
   return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
