@@ -856,107 +856,158 @@ public class InvoicesController : ControllerBase
             // Financial reversal
             var refundableAmount = Math.Round(invoice.TotalAmount - invoice.ReturnedAmount, 4, MidpointRounding.AwayFromZero);
             var methodUpper = (invoice.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
+            bool isInstallment = methodUpper == "INSTALLMENT";
             bool isCreditOrInstallment = methodUpper is "CREDIT" or "INSTALLMENT" or "CUSTOMER_ACCOUNT_DEBIT" or "COD";
 
-            if (refundableAmount > 0m)
+            // What the customer still owes for this invoice comes off their balance; money already
+            // received is paid back in cash from a box.
+            decimal debtReversal = 0m;
+            decimal cashRefund = 0m;
+            InstallmentContract? contract = null;
+
+            if (isInstallment)
+            {
+                // The contract row is locked first, so no installment payment can land between the
+                // amounts read here and the cancellation.
+                var lockedContractIds = await _context.Database
+                    .SqlQuery<Guid>($@"SELECT id AS ""Value"" FROM installment_contracts WHERE invoice_id = {invoice.Id} FOR UPDATE")
+                    .ToListAsync();
+                if (lockedContractIds.Count != 1)
+                {
+                    await tx.RollbackAsync();
+                    return Conflict(new { errorCode = "ERR_INSTALLMENT_CONTRACT_NOT_FOUND", domain = "INSTALLMENT" });
+                }
+
+                var lockedContractId = lockedContractIds[0];
+                contract = await _context.InstallmentContracts
+                    .IgnoreQueryFilters()
+                    .Include(c => c.Schedules)
+                    .FirstAsync(c => c.Id == lockedContractId);
+
+                // Down payment plus every installment collected: the cash the customer has paid so far.
+                var paidSoFar = Math.Round(contract.DownPayment + contract.Schedules.Sum(s => s.PaidAmount), 4, MidpointRounding.AwayFromZero);
+                var stillOwed = Math.Round(contract.RemainingAmount, 4, MidpointRounding.AwayFromZero);
+                if (contract.Status == InstallmentContractStatus.Cancelled
+                    || stillOwed < 0m
+                    || Math.Round(paidSoFar + stillOwed, 4, MidpointRounding.AwayFromZero) != refundableAmount)
+                {
+                    await tx.RollbackAsync();
+                    return Conflict(new { errorCode = "ERR_INSTALLMENT_CONTRACT_MISMATCH", domain = "INSTALLMENT" });
+                }
+
+                debtReversal = stillOwed;
+                cashRefund = paidSoFar;
+            }
+            else if (refundableAmount > 0m)
             {
                 if (isCreditOrInstallment)
                 {
-                    if (invoice.CustomerId.HasValue && invoice.CustomerId.Value != Guid.Empty)
-                    {
-                        var cust = await _context.Customers
-                            .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {invoice.CustomerId.Value} FOR UPDATE")
-                            .FirstOrDefaultAsync();
-                        if (cust != null)
-                        {
-                            cust.CurrentBalance = Math.Round(cust.CurrentBalance - refundableAmount, 4, MidpointRounding.AwayFromZero);
-                            cust.UpdatedAt = now;
-                            _context.CustomerLedgers.Add(new CustomerLedger
-                            {
-                                TenantId = invoice.TenantId,
-                                CustomerId = cust.Id,
-                                TransactionType = CustomerLedgerTransactionTypes.CreditNote,
-                                ReferenceId = invoice.Id,
-                                ReferenceNumber = invoice.InvoiceNumber,
-                                Debit = 0m,
-                                Credit = refundableAmount,
-                                RunningBalance = cust.CurrentBalance,
-                                Notes = $"إلغاء فاتورة آجلة قبل التجهيز {invoice.InvoiceNumber}: {reason}",
-                                CreatedAt = now
-                            });
-                        }
-                    }
-
-                    var contract = await _context.InstallmentContracts
-                        .FirstOrDefaultAsync(c => c.InvoiceId == invoice.Id);
-                    if (contract != null)
-                    {
-                        contract.RemainingAmount = 0m;
-                        contract.Status = InstallmentContractStatus.Cancelled;
-                        contract.UpdatedAt = now;
-                    }
+                    debtReversal = refundableAmount;
                 }
                 else if (string.Equals(invoice.PaymentStatus, "PAID", StringComparison.OrdinalIgnoreCase))
                 {
-                    var targetCashBoxId = request?.RefundCashBoxId ?? invoice.TreasuryAccountId;
-                    // The box must belong to the invoice's tenant. The raw SQL carries the condition itself:
-                    // the global tenant filter is skipped for platform super admins.
-                    var invoiceTenantId = invoice.TenantId;
-                    CashBox? cashBox = null;
-                    if (targetCashBoxId.HasValue && targetCashBoxId.Value != Guid.Empty)
+                    cashRefund = refundableAmount;
+                }
+            }
+
+            if (debtReversal > 0m && invoice.CustomerId.HasValue && invoice.CustomerId.Value != Guid.Empty)
+            {
+                // The invoice query already loaded this customer, so the balance is read from the locked
+                // row rather than from the tracked entity (which keeps the values read before the lock).
+                var invoiceCustomerId = invoice.CustomerId.Value;
+                var cust = await _context.Customers
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(c => c.Id == invoiceCustomerId);
+                if (cust == null)
+                {
+                    await tx.RollbackAsync();
+                    return Conflict(new { errorCode = "ERR_CUSTOMER_NOT_FOUND", domain = "TREASURY" });
+                }
+
+                var lockedBalance = await _context.LockBalanceAsync(cust);
+                _context.WriteBalance(cust, Math.Round(lockedBalance - debtReversal, 4, MidpointRounding.AwayFromZero));
+                _context.CustomerLedgers.Add(new CustomerLedger
+                {
+                    TenantId = invoice.TenantId,
+                    CustomerId = cust.Id,
+                    TransactionType = CustomerLedgerTransactionTypes.CreditNote,
+                    ReferenceId = invoice.Id,
+                    ReferenceNumber = invoice.InvoiceNumber,
+                    Debit = 0m,
+                    Credit = debtReversal,
+                    RunningBalance = cust.CurrentBalance,
+                    Notes = $"إلغاء فاتورة آجلة قبل التجهيز {invoice.InvoiceNumber}: {reason}",
+                    CreatedAt = now
+                });
+            }
+
+            if (contract != null)
+            {
+                contract.RemainingAmount = 0m;
+                contract.Status = InstallmentContractStatus.Cancelled;
+                contract.UpdatedAt = now;
+            }
+
+            if (cashRefund > 0m)
+            {
+                var targetCashBoxId = request?.RefundCashBoxId ?? invoice.TreasuryAccountId;
+                // The box must belong to the invoice's tenant. The raw SQL carries the condition itself:
+                // the global tenant filter is skipped for platform super admins.
+                var invoiceTenantId = invoice.TenantId;
+                CashBox? cashBox = null;
+                if (targetCashBoxId.HasValue && targetCashBoxId.Value != Guid.Empty)
+                {
+                    cashBox = await _context.CashBoxes
+                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {targetCashBoxId.Value} AND tenant_id = {invoiceTenantId} AND is_active = true FOR UPDATE")
+                        .FirstOrDefaultAsync();
+                }
+                else
+                {
+                    var defaultBoxId = await _context.CashBoxes
+                        .Where(cb => cb.IsActive && cb.TenantId == invoiceTenantId)
+                        .OrderByDescending(cb => cb.IsDefaultPos)
+                        .ThenBy(cb => cb.Code)
+                        .Select(cb => (Guid?)cb.Id)
+                        .FirstOrDefaultAsync();
+                    if (defaultBoxId.HasValue)
                     {
                         cashBox = await _context.CashBoxes
-                            .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {targetCashBoxId.Value} AND tenant_id = {invoiceTenantId} AND is_active = true FOR UPDATE")
+                            .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} AND tenant_id = {invoiceTenantId} FOR UPDATE")
                             .FirstOrDefaultAsync();
                     }
-                    else
-                    {
-                        var defaultBoxId = await _context.CashBoxes
-                            .Where(cb => cb.IsActive && cb.TenantId == invoiceTenantId)
-                            .OrderByDescending(cb => cb.IsDefaultPos)
-                            .ThenBy(cb => cb.Code)
-                            .Select(cb => (Guid?)cb.Id)
-                            .FirstOrDefaultAsync();
-                        if (defaultBoxId.HasValue)
-                        {
-                            cashBox = await _context.CashBoxes
-                                .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {defaultBoxId.Value} AND tenant_id = {invoiceTenantId} FOR UPDATE")
-                                .FirstOrDefaultAsync();
-                        }
-                    }
-
-                    if (cashBox == null)
-                    {
-                        await tx.RollbackAsync();
-                        return BadRequest(new { errorCode = "ERR_CASHBOX_NOT_FOUND", domain = "TREASURY" });
-                    }
-
-                    if (cashBox.CurrentBalance < refundableAmount)
-                    {
-                        await tx.RollbackAsync();
-                        return Conflict(new { errorCode = "ERR_INSUFFICIENT_FUNDS", domain = "TREASURY" });
-                    }
-
-                    cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - refundableAmount, 4, MidpointRounding.AwayFromZero);
-                    cashBox.UpdatedAt = now;
-
-                    _context.TreasuryTransactions.Add(new TreasuryTransaction
-                    {
-                        TenantId = invoice.TenantId,
-                        BranchId = invoice.BranchId ?? cashBox.BranchId,
-                        CashBoxId = cashBox.Id,
-                        CustomerId = invoice.CustomerId,
-                        TransactionType = "REFUND",
-                        Amount = refundableAmount,
-                        BalanceAfter = cashBox.CurrentBalance,
-                        ReferenceNumber = invoice.InvoiceNumber,
-                        PartyName = invoice.CustomerName ?? invoice.Customer?.Name,
-                        Notes = $"استرداد إلغاء فاتورة {invoice.InvoiceNumber} قبل التجهيز: {reason}",
-                        CreatedBy = CurrentActorName,
-                        VoucherDate = nowOffset,
-                        CreatedAt = nowOffset
-                    });
                 }
+
+                if (cashBox == null)
+                {
+                    await tx.RollbackAsync();
+                    return BadRequest(new { errorCode = "ERR_CASHBOX_NOT_FOUND", domain = "TREASURY" });
+                }
+
+                if (cashBox.CurrentBalance < cashRefund)
+                {
+                    await tx.RollbackAsync();
+                    return Conflict(new { errorCode = "ERR_INSUFFICIENT_FUNDS", domain = "TREASURY" });
+                }
+
+                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - cashRefund, 4, MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = now;
+
+                _context.TreasuryTransactions.Add(new TreasuryTransaction
+                {
+                    TenantId = invoice.TenantId,
+                    BranchId = invoice.BranchId ?? cashBox.BranchId,
+                    CashBoxId = cashBox.Id,
+                    CustomerId = invoice.CustomerId,
+                    TransactionType = "REFUND",
+                    Amount = cashRefund,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = invoice.InvoiceNumber,
+                    PartyName = invoice.CustomerName ?? invoice.Customer?.Name,
+                    Notes = $"استرداد إلغاء فاتورة {invoice.InvoiceNumber} قبل التجهيز: {reason}",
+                    CreatedBy = CurrentActorName,
+                    VoucherDate = nowOffset,
+                    CreatedAt = nowOffset
+                });
             }
 
             // Reverse loyalty earned & redeemed points cleanly (without deleting history)
@@ -1053,6 +1104,8 @@ public class InvoicesController : ControllerBase
                     cancelledBy = CurrentActorName,
                     cancelledAt = now,
                     refundableAmount,
+                    debtReversal,
+                    cashRefund,
                     releasedReservation = isStagedDispatch,
                     movementNumber = cancelReversalMovement?.MovementNumber
                 }),

@@ -681,7 +681,8 @@ export default function CreateInvoiceView({
           }
         : undefined,
       installmentPlan,
-      status: paymentMethod === 'credit' ? 'credit' : (paymentMethod === 'cod' ? 'pending' : 'paid'),
+      // An installment sale is not settled until its contract is paid off: it shows as credit, as the server list does.
+      status: paymentMethod === 'credit' || paymentMethod === 'installment' ? 'credit' : (paymentMethod === 'cod' ? 'pending' : 'paid'),
       date: new Date().toISOString().split('T')[0],
       dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       operator: currentUser.fullName || (isAr ? 'أمين الصندوق' : 'Cashier'),

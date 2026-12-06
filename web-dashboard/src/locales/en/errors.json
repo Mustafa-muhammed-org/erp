@@ -260,6 +260,7 @@
       "ERR_CUSTOMER_REQUIRED_FOR_INSTALLMENT": "Please select a registered customer for Installment checkout.",
       "ERR_INVALID_INSTALLMENT_TERMS": "Invalid installment terms: months must be >= 1 and down payment must be less than final total.",
       "ERR_GUARANTOR_REQUIRED": "Enter the guarantor's name and phone number to sell on installments.",
+      "ERR_CUSTOMER_NOT_FOUND": "Selected customer was not found or is inactive.",
       "ERR_CREDIT_LIMIT_EXCEEDED": "This sale would take the customer over their credit limit. Lower the amount on account (or raise the down payment) or change the limit.",
       "ERR_INVALID_SHIFT_SCHEDULE": "Invalid shift schedule or opening balance policy (open and close times must differ).",
       "ERR_OUTSIDE_SHIFT_HOURS": "POS checkout or manual open is blocked outside scheduled shift hours.",
@@ -539,7 +540,9 @@
       "ERR_ALREADY_PAID": "This installment is already fully paid.",
       "ERR_EXCEEDS_REMAINING_ON_ITEM": "The amount is more than what is still owed on this installment.",
       "ERR_EXCEEDS_CONTRACT_REMAINING": "The amount is more than what is still owed on the contract.",
-      "ERR_CONTRACT_NOT_ACTIVE": "This contract is not active (completed or cancelled) and cannot take payments."
+      "ERR_CONTRACT_NOT_ACTIVE": "This contract is not active (completed or cancelled) and cannot take payments.",
+      "ERR_INSTALLMENT_CONTRACT_NOT_FOUND": "This installment invoice has no installment contract, so it cannot be cancelled.",
+      "ERR_INSTALLMENT_CONTRACT_MISMATCH": "The installment contract amounts do not match the invoice total, so the invoice cannot be cancelled. Review the contract first."
     },
     "REPAIRS": {
       "ERR_REPAIR_NOT_FOUND": "Repair ticket was not found.",

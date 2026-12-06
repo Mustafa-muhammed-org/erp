@@ -195,28 +195,36 @@ public sealed class PayInstallmentCommandHandler
 
                 if (item.Contract.CustomerId != Guid.Empty)
                 {
+                    // The loyalty unlock above may already have loaded this customer, so the balance is
+                    // read from the locked row rather than from the (possibly stale) tracked entity.
+                    // The contract's tenant was checked when the contract was loaded.
+                    var contractCustomerId = item.Contract.CustomerId;
                     lockedCustomer = await _context.Customers
-                        .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {item.Contract.CustomerId} FOR UPDATE")
-                        .FirstOrDefaultAsync(ct);
-                    if (lockedCustomer != null)
+                        .IgnoreQueryFilters()
+                        .FirstOrDefaultAsync(c => c.Id == contractCustomerId, ct);
+                    if (lockedCustomer == null)
                     {
-                        lockedCustomer.CurrentBalance = Math.Round(lockedCustomer.CurrentBalance - cmd.PaidAmount, 4, MidpointRounding.AwayFromZero);
-                        lockedCustomer.UpdatedAt = DateTime.UtcNow;
-
-                        _context.CustomerLedgers.Add(new CustomerLedger
+                        return Result<InstallmentScheduleItem>.Failure("ERR_CUSTOMER_NOT_FOUND", "TREASURY", new[]
                         {
-                            TenantId = item.Contract.TenantId ?? _context.CurrentTenantId,
-                            CustomerId = lockedCustomer.Id,
-                            TransactionType = CustomerLedgerTransactionTypes.ReceiptVoucher,
-                            ReferenceId = item.Id,
-                            ReferenceNumber = item.ReceiptVoucherNumber,
-                            Debit = 0m,
-                            Credit = cmd.PaidAmount,
-                            RunningBalance = lockedCustomer.CurrentBalance,
-                            Notes = $"تسديد قسط #{item.InstallmentNumber} — {item.ReceiptVoucherNumber}",
-                            CreatedAt = DateTime.UtcNow
+                            new ErrorDetail("CustomerId", "عميل عقد التقسيط غير موجود")
                         });
                     }
+                    var lockedBalance = await _context.LockBalanceAsync(lockedCustomer, ct);
+                    _context.WriteBalance(lockedCustomer, Math.Round(lockedBalance - cmd.PaidAmount, 4, MidpointRounding.AwayFromZero));
+
+                    _context.CustomerLedgers.Add(new CustomerLedger
+                    {
+                        TenantId = item.Contract.TenantId ?? _context.CurrentTenantId,
+                        CustomerId = lockedCustomer.Id,
+                        TransactionType = CustomerLedgerTransactionTypes.ReceiptVoucher,
+                        ReferenceId = item.Id,
+                        ReferenceNumber = item.ReceiptVoucherNumber,
+                        Debit = 0m,
+                        Credit = cmd.PaidAmount,
+                        RunningBalance = lockedCustomer.CurrentBalance,
+                        Notes = $"تسديد قسط #{item.InstallmentNumber} — {item.ReceiptVoucherNumber}",
+                        CreatedAt = DateTime.UtcNow
+                    });
                 }
             }
 

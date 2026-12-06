@@ -2394,28 +2394,27 @@ public class DiscountEngineService : IDiscountEngineService
                 throw new ApplicationException("ERR_CUSTOMER_REQUIRED_FOR_CREDIT");
             }
 
-            var lockedCustomer = await _context.Customers
-                .FromSqlInterpolated($@"SELECT * FROM customers WHERE id = {customer.Id} FOR UPDATE")
-                .FirstOrDefaultAsync() ?? customer;
+            // The balance is read from the locked row, so two credit sales to the same customer
+            // cannot both pass the credit limit on the same old balance.
+            var currentBalance = await _context.LockBalanceAsync(customer);
 
-            if (lockedCustomer.CreditLimit > 0m && lockedCustomer.CurrentBalance + finalTotal > lockedCustomer.CreditLimit)
+            if (customer.CreditLimit > 0m && currentBalance + finalTotal > customer.CreditLimit)
             {
                 throw new ApplicationException("ERR_CREDIT_LIMIT_EXCEEDED");
             }
 
-            lockedCustomer.CurrentBalance = Math.Round(lockedCustomer.CurrentBalance + finalTotal, 4, MidpointRounding.AwayFromZero);
-            lockedCustomer.UpdatedAt = DateTime.UtcNow;
+            _context.WriteBalance(customer, Math.Round(currentBalance + finalTotal, 4, MidpointRounding.AwayFromZero));
 
             _context.CustomerLedgers.Add(new CustomerLedger
             {
                 TenantId = tenantId,
-                CustomerId = lockedCustomer.Id,
+                CustomerId = customer.Id,
                 TransactionType = CustomerLedgerTransactionTypes.CreditSale,
                 ReferenceId = salesInvoice.Id,
                 ReferenceNumber = salesInvoice.InvoiceNumber,
                 Debit = finalTotal,
                 Credit = 0m,
-                RunningBalance = lockedCustomer.CurrentBalance,
+                RunningBalance = customer.CurrentBalance,
                 Notes = $"فاتورة مبيعات آجلة {salesInvoice.InvoiceNumber}",
                 CreatedAt = DateTime.UtcNow
             });
@@ -2449,32 +2448,17 @@ public class DiscountEngineService : IDiscountEngineService
 
             var remainingBalance = Math.Round(finalTotal - downPayment, 4, MidpointRounding.AwayFromZero);
 
-            // The balance is read and written under a row lock, so two sales to the same customer
-            // cannot both pass the credit limit on the same old balance. The customer entity is already
-            // tracked by this context, so the committed balance is read from the locked row itself
-            // (a tracked entity would keep its earlier, possibly stale, values).
-            // A customer created by this same sale is not visible to anyone else yet and starts at zero.
+            // The balance is read from the locked row, so two sales to the same customer
+            // cannot both pass the credit limit on the same old balance.
             var lockedCustomer = customer;
-            var currentBalance = customer.CurrentBalance;
-            if (_context.Entry(customer).State != EntityState.Added)
-            {
-                var lockedBalances = await _context.Database
-                    .SqlQuery<decimal>($@"SELECT current_balance AS ""Value"" FROM customers WHERE id = {customer.Id} FOR UPDATE")
-                    .ToListAsync();
-                if (lockedBalances.Count != 1)
-                {
-                    throw new ApplicationException("ERR_CUSTOMER_NOT_FOUND");
-                }
-                currentBalance = lockedBalances[0];
-            }
+            var currentBalance = await _context.LockBalanceAsync(customer);
 
             if (lockedCustomer.CreditLimit > 0m && currentBalance + remainingBalance > lockedCustomer.CreditLimit)
             {
                 throw new ApplicationException("ERR_CREDIT_LIMIT_EXCEEDED");
             }
 
-            lockedCustomer.CurrentBalance = Math.Round(currentBalance + remainingBalance, 4, MidpointRounding.AwayFromZero);
-            lockedCustomer.UpdatedAt = DateTime.UtcNow;
+            _context.WriteBalance(lockedCustomer, Math.Round(currentBalance + remainingBalance, 4, MidpointRounding.AwayFromZero));
 
             var contractNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.InstallmentContract);
 
