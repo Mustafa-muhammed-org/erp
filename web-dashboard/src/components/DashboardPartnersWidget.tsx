@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { PieChart, ArrowUpRight, ArrowLeft, Users } from '@/components/shared/icons';
+import { PieChart, ArrowUpRight, ArrowLeft, Users, AlertTriangle } from '@/components/shared/icons';
 import { UserProfile } from '../types/rbac';
 import { checkUserHasPermission } from '../config/navigationSchema';
 import { getTranslation } from '../lib/i18n';
 import { useSettings } from '../context/settings-context';
 import {
   PartnersSummaryResponse,
-  fetchDashboardPartnersSummary
+  fetchDashboardPartnersSummary,
+  formatPartnerErrorMessage
 } from '../services/partnersService';
 
 interface DashboardPartnersWidgetProps {
@@ -34,6 +35,7 @@ export default function DashboardPartnersWidget({
   const hasPartnerPermission = checkUserHasPermission(currentUser?.permissions ?? [], 'finance.partners.manage');
   const [summary, setSummary] = useState<PartnersSummaryResponse | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -51,12 +53,14 @@ export default function DashboardPartnersWidget({
       .then(data => {
         if (active) {
           setSummary(data);
+          setLoadError('');
           setLoaded(true);
         }
       })
-      .catch(() => {
+      .catch(err => {
         if (active) {
           setSummary(null);
+          setLoadError(formatPartnerErrorMessage(err, lang));
           setLoaded(true);
         }
       });
@@ -64,7 +68,19 @@ export default function DashboardPartnersWidget({
     return () => {
       active = false;
     };
-  }, [hasPartnerPermission, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo]);
+  }, [hasPartnerPermission, selectedDateRangeId, selectedWarehouseId, customDateFrom, customDateTo, lang]);
+
+  if (hasPartnerPermission && loadError) {
+    return (
+      <div
+        role="alert"
+        className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+      >
+        <AlertTriangle size={15} className="shrink-0" />
+        <span>{loadError}</span>
+      </div>
+    );
+  }
 
   if (!hasPartnerPermission || (loaded && summary === null)) {
     return null;

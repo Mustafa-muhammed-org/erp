@@ -54,6 +54,7 @@ import {
   fetchCurrentShiftStatus,
   fetchShiftHistoryFromServer,
   formatShiftClockTime12h,
+  fetchShiftSummaryFromServer,
   isShiftAuthError,
   resolveShiftErrorMessage
 } from '../../services/shiftService';
@@ -112,6 +113,34 @@ interface ShiftsViewProps {
   lang: 'en' | 'ar';
   currentUser?: UserProfile | null;
 }
+
+type ShiftServerSummary = {
+  cashSales: number;
+  cardSales: number;
+  zainCashSales: number;
+  qiCardSales: number;
+  pettyExpenses: number;
+  invoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    createdAt: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    dispenseMode: string;
+    totalAmount: number;
+    cashierName: string;
+    itemsCount: number;
+  }>;
+  expenses: Array<{
+    id: string;
+    createdAt: string;
+    categoryName: string;
+    amount: number;
+    currency: string;
+    notes?: string;
+    createdBy?: string;
+  }>;
+};
 
 export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const isAr = lang === 'ar';
@@ -193,33 +222,8 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const [breakdownTab, setBreakdownTab] = useState<'ALL' | 'INVOICES' | 'EXPENSES'>('ALL');
   const [selectedBreakdownInvoice, setSelectedBreakdownInvoice] = useState<SalesInvoice | null>(null);
   const [localRevision, setLocalRevision] = useState<number>(0);
-  const [backendBreakdown, setBackendBreakdown] = useState<{
-    cashSales: number;
-    cardSales: number;
-    zainCashSales: number;
-    qiCardSales: number;
-    pettyExpenses: number;
-    invoices: Array<{
-      id: string;
-      invoiceNumber: string;
-      createdAt: string;
-      paymentMethod: string;
-      paymentStatus: string;
-      dispenseMode: string;
-      totalAmount: number;
-      cashierName: string;
-      itemsCount: number;
-    }>;
-    expenses: Array<{
-      id: string;
-      createdAt: string;
-      categoryName: string;
-      amount: number;
-      currency: string;
-      notes?: string;
-      createdBy?: string;
-    }>;
-  } | null>(null);
+  const [backendBreakdown, setBackendBreakdown] = useState<ShiftServerSummary | null>(null);
+  const [breakdownError, setBreakdownError] = useState('');
 
   // Iraqi Denominations Banknote Counter State
   const [showDenomCalculator, setShowDenomCalculator] = useState<boolean>(false);
@@ -335,6 +339,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   useEffect(() => {
     if (!activeShift?.id || isAllBranchesMode) {
       setBackendBreakdown(null);
+      setBreakdownError('');
       return;
     }
 
@@ -343,28 +348,28 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     const headers = getTenantAuthHeaders();
     if (settings.tenantCountryCode) headers['X-Tenant-Country'] = settings.tenantCountryCode;
 
-    fetch(`/api/pos/shifts/${encodeURIComponent(activeShift.id)}/summary`, {
-      headers,
-      signal: controller.signal
-    })
-      .then(async res => {
-        if (!res.ok) return null;
-        return res.json();
-      })
+    fetchShiftSummaryFromServer<ShiftServerSummary>(activeShift.id, headers, controller.signal)
       .then(data => {
-        if (!isCancelled && data && typeof data === 'object' && Array.isArray(data.invoices)) {
-          setBackendBreakdown(data);
+        if (isCancelled) return;
+        if (!data || !Array.isArray(data.invoices) || !Array.isArray(data.expenses)) {
+          setBackendBreakdown(null);
+          setBreakdownError(getTranslation(lang, 'shifts.errors.summaryLoadFailed'));
+          return;
         }
+        setBackendBreakdown(data);
+        setBreakdownError('');
       })
-      .catch(() => {
-        // Offline / local-first fallback remains active without noise
+      .catch(err => {
+        if (isCancelled || controller.signal.aborted) return;
+        setBackendBreakdown(null);
+        setBreakdownError(resolveShiftErrorMessage(lang, err, 'shifts.errors.summaryLoadFailed'));
       });
 
     return () => {
       isCancelled = true;
       controller.abort();
     };
-  }, [activeShift?.id, localRevision, settings.tenantCountryCode]);
+  }, [activeShift?.id, localRevision, settings.tenantCountryCode, lang]);
 
   const shiftBreakdownData = useMemo(() => {
     if (!activeShift) {
@@ -386,7 +391,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
         cardSales: 0,
         zainCashSales: 0,
         qiCardSales: 0,
-        pettyExpenses: 0,
+        pettyExpenses: null as number | null,
         serverSynced: Boolean(backendBreakdown)
       };
     }
@@ -483,28 +488,13 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       }
     }
 
-    // 3. Petty Cash Expenses strictly belonging to activeShift.id
-    const seenExpenseIds = new Set<string>();
+    // 3. Petty cash expenses of activeShift.id. They are recorded only on the server,
+    // so the server summary is their only source.
     const expenseEntries: ShiftMovementRow[] = [];
 
-    for (const exp of localData.expenses) {
-      seenExpenseIds.add(exp.id);
-      expenseEntries.push({
-        key: `exp-${exp.id}`,
-        kind: 'EXPENSE',
-        reference: exp.id,
-        timestamp: exp.createdAt,
-        paymentMethodKey: 'typeExpense',
-        amount: Number(exp.amount) || 0,
-        cashierOrUser: activeShift.cashierName,
-        note: exp.notes ? `${exp.categoryName} — ${exp.notes}` : exp.categoryName
-      });
-    }
-
-    if (backendBreakdown?.expenses) {
+    if (backendBreakdown) {
       for (const bExp of backendBreakdown.expenses) {
         const expIdStr = String(bExp.id);
-        if (seenExpenseIds.has(expIdStr)) continue;
         expenseEntries.push({
           key: `bexp-${expIdStr}`,
           kind: 'EXPENSE',
@@ -534,7 +524,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     const rawCardSales = useBackendTotals ? Number(backendBreakdown!.cardSales) || 0 : localData.cardSales;
     const rawZainCashSales = useBackendTotals ? Number(backendBreakdown!.zainCashSales) || 0 : localData.zainCashSales;
     const rawQiCardSales = useBackendTotals ? Number(backendBreakdown!.qiCardSales) || 0 : localData.qiCardSales;
-    const rawPettyExpenses = useBackendTotals ? Number(backendBreakdown!.pettyExpenses) || 0 : localData.pettyExpenses;
+    const rawPettyExpenses = backendBreakdown ? Number(backendBreakdown.pettyExpenses) : null;
 
     return {
       movements,
@@ -575,7 +565,8 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
       cardSales: shiftBreakdownData.cardSales,
       zainCashSales: shiftBreakdownData.zainCashSales,
       qiCardSales: shiftBreakdownData.qiCardSales,
-      expenses: shiftBreakdownData.pettyExpenses
+      // Expenses are overwritten only from the server summary; without it the shift keeps its own total.
+      ...(shiftBreakdownData.pettyExpenses !== null ? { expenses: shiftBreakdownData.pettyExpenses } : {})
     };
     saveStoredActiveShift(reconciled);
     setActiveShift(reconciled);
@@ -1067,6 +1058,12 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                   <p className="text-xs text-muted-foreground mt-0.5 mb-0">
                     {tr('sectionSubtitle')}
                   </p>
+                  {breakdownError && (
+                    <p role="alert" className="mt-1.5 mb-0 flex items-center gap-1.5 text-xs font-semibold text-destructive">
+                      <AlertTriangle size={13} className="shrink-0" />
+                      <span>{breakdownError}</span>
+                    </p>
+                  )}
                 </div>
               </div>
 

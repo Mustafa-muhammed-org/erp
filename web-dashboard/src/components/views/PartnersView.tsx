@@ -57,6 +57,7 @@ export default function PartnersView({ lang }: PartnersViewProps) {
   });
   const [customTo, setCustomTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [summary, setSummary] = useState<PartnersSummaryResponse | null>(null);
+  const [summaryError, setSummaryError] = useState('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Add/Edit Partner Modal State
@@ -99,8 +100,12 @@ export default function PartnersView({ lang }: PartnersViewProps) {
         selectedPeriod === 'custom' ? { from: fromStr, to: toStr } : undefined
       );
       setSummary(data);
-    } catch (err: any) {
-      toast.error(formatPartnerErrorMessage(err, lang));
+      setSummaryError('');
+    } catch (err: unknown) {
+      const message = formatPartnerErrorMessage(err, lang);
+      setSummary(null);
+      setSummaryError(message);
+      toast.error(message);
     } finally {
       setIsLoading(false);
     }
@@ -408,6 +413,15 @@ export default function PartnersView({ lang }: PartnersViewProps) {
         </div>
       </div>
 
+      {summaryError && (
+        <div role="alert" className="flex items-center gap-3 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-sm">
+          <AlertTriangle size={18} className="shrink-0" />
+          <span>{summaryError}</span>
+        </div>
+      )}
+
+      {!summaryError && (
+      <>
       {/* Share Allocation Bar Card */}
       <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -668,6 +682,8 @@ export default function PartnersView({ lang }: PartnersViewProps) {
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* Add / Edit Partner Modal */}
       {isPartnerModalOpen && (
