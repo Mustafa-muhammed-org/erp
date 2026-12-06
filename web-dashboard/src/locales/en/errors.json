@@ -269,6 +269,9 @@
       "ERR_SHIFT_ALREADY_OPEN": "An active cashier shift is already open; close it before opening another.",
       "ERR_SHIFT_ALREADY_CLOSED": "This cashier shift has already been closed or reconciled.",
       "ERR_SHIFT_NOT_FOUND": "Requested cashier shift was not found.",
+      "ERR_SHIFT_NOT_ACTIVE": "This cashier shift is not open (it was closed or belongs to another branch). Reload the shift and try again.",
+      "ERR_INVALID_SHIFT_ID": "No cashier shift was given for this request.",
+      "ERR_SHIFT_STATUS_LOADING": "The cashier shift is still loading from the server. Wait a moment and try again.",
       "ERR_NO_ACTIVE_SHIFT": "No active cashier shift is open; please open a shift before completing checkout.",
       "ERR_SHIFT_SERVER_ERROR": "An internal error occurred in the shift service on the server.",
       "ERR_ENDPOINT_NOT_FOUND": "The shift management API endpoint is not available yet on the server; ensure the latest deployment finished.",
@@ -368,6 +371,7 @@
     },
     "AUTH": {
       "ERR_AUTH_IDENTIFIER_REQUIRED": "Please enter your username, email, or phone number.",
+      "ERR_USER_IDENTITY_REQUIRED": "Your session does not identify a user; please sign in again.",
       "ERR_AUTH_PASSWORD_REQUIRED": "Please enter your password.",
       "ERR_INVALID_CREDENTIALS": "Invalid username or password.",
       "ERR_ACCOUNT_INACTIVE": "This account has been deactivated by your company administrator.",

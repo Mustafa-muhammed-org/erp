@@ -1,30 +1,26 @@
 namespace ERP.Warehouse.Api.Models;
 
+/// <summary>
+/// Opens a shift. The cashier is the authenticated user and the time is the server's;
+/// neither is accepted from the client.
+/// </summary>
 public class OpenShiftApiRequest
 {
-    public string CashierName { get; set; } = string.Empty;
     public string TerminalId { get; set; } = string.Empty;
     public decimal OpeningFloat { get; set; }
     public string? CurrencyCode { get; set; }
-    public DateTime? OpenedAt { get; set; }
     public Guid? BranchId { get; set; }
 }
 
+/// <summary>
+/// Closes the given active shift. Every total, the Z-report number, the closing time and the
+/// closing user are computed by the server; the client sends only the cash it counted.
+/// </summary>
 public class CloseShiftApiRequest
 {
     public string ShiftId { get; set; } = string.Empty;
-    public string CashierName { get; set; } = string.Empty;
-    public string TerminalId { get; set; } = string.Empty;
-    public decimal OpeningFloat { get; set; }
-    public decimal CashSales { get; set; }
-    public decimal CardSales { get; set; }
-    public decimal? ZainCashSales { get; set; }
-    public decimal? QiCardSales { get; set; }
-    public decimal? PettyExpenses { get; set; }
     public decimal ActualCash { get; set; }
-    public string? ZReportNumber { get; set; }
-    public DateTime? OpenedAt { get; set; }
-    public DateTime? ClosedAt { get; set; }
+    public string? Notes { get; set; }
 }
 
 public sealed record ReconcileShiftRequest(
@@ -93,17 +89,54 @@ public class ShiftCashExpenseMovementDto
     public string? CreatedBy { get; set; }
 }
 
+public class ShiftRepairMovementDto
+{
+    public Guid Id { get; set; }
+    public string TicketNumber { get; set; } = string.Empty;
+    public DateTime? DeliveredAt { get; set; }
+    public string PaymentMethod { get; set; } = "CASH";
+    public decimal TotalAmount { get; set; }
+}
+
+public static class ShiftInstallmentReceiptKinds
+{
+    public const string DownPayment = "DOWN_PAYMENT";
+    public const string Collection = "COLLECTION";
+}
+
+/// <summary>Cash received into the drawer for an installment sale: a down payment or a later collection.</summary>
+public class ShiftInstallmentReceiptDto
+{
+    public string Kind { get; set; } = ShiftInstallmentReceiptKinds.Collection;
+    public string ReferenceNumber { get; set; } = string.Empty;
+    public string? PartyName { get; set; }
+    public decimal Amount { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+/// <summary>
+/// The shift's drawer figures, computed from its documents by the same code that closes the shift:
+/// ExpectedCash = OpeningFloat + CashSales + InstallmentDownPayments + InstallmentCollections - PettyExpenses.
+/// </summary>
 public class ShiftBreakdownSummaryDto
 {
     public string ShiftId { get; set; } = string.Empty;
+    public Guid ShiftEntityId { get; set; }
+    public string Status { get; set; } = CashierShiftStatuses.Active;
+    public decimal OpeningFloat { get; set; }
     public decimal CashSales { get; set; }
     public decimal CardSales { get; set; }
     public decimal ZainCashSales { get; set; }
     public decimal QiCardSales { get; set; }
+    public decimal InstallmentDownPayments { get; set; }
+    public decimal InstallmentCollections { get; set; }
     public decimal PettyExpenses { get; set; }
+    public decimal ExpectedCash { get; set; }
     public int InvoicesCount { get; set; }
     public int ExpensesCount { get; set; }
     public List<ShiftInvoiceMovementDto> Invoices { get; set; } = new();
+    public List<ShiftRepairMovementDto> Repairs { get; set; } = new();
+    public List<ShiftInstallmentReceiptDto> InstallmentReceipts { get; set; } = new();
     public List<ShiftCashExpenseMovementDto> Expenses { get; set; } = new();
 }
 

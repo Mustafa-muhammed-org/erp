@@ -445,26 +445,26 @@ public class DiscountEngineService : IDiscountEngineService
             await _paymentAccountResolver.EnsureConfiguredAsync(saleTenantId, resolvedBranchId.Value, SalePaymentMethods.Cash);
         }
 
-        if (isPosSource && _shiftAutomationService != null && warehouse.TenantId.HasValue && warehouse.TenantId.Value != Guid.Empty)
-        {
-            var shiftRes = await _shiftAutomationService.EnsureActiveShiftForPosCheckoutAsync(
-                warehouse.TenantId.Value,
-                branchId: resolvedBranchId,
-                requestedShiftId: request.ShiftId,
-                actorId: request.CashierId,
-                actorName: request.CashierName);
-
-            if (!shiftRes.Success || shiftRes.Data == null)
-            {
-                throw new ApplicationException(shiftRes.ErrorCode ?? "ERR_NO_ACTIVE_SHIFT");
-            }
-
-            request.ShiftId = shiftRes.Data.ShiftCode;
-        }
-        else if (string.IsNullOrWhiteSpace(request.ShiftId))
+        // Every sale (POS and standard invoice alike) belongs to the shift the server has open for the
+        // branch. A shift id sent by the client is never used: it is replaced by the server's shift.
+        if (_shiftAutomationService == null || !warehouse.TenantId.HasValue || warehouse.TenantId.Value == Guid.Empty)
         {
             throw new ApplicationException("ERR_NO_ACTIVE_SHIFT");
         }
+
+        var shiftRes = await _shiftAutomationService.EnsureActiveShiftForPosCheckoutAsync(
+            warehouse.TenantId.Value,
+            branchId: resolvedBranchId,
+            actorId: request.CashierId,
+            actorName: request.CashierName);
+
+        if (!shiftRes.Success || shiftRes.Data == null)
+        {
+            throw new ApplicationException(shiftRes.ErrorCode ?? "ERR_NO_ACTIVE_SHIFT");
+        }
+
+        var saleShiftId = shiftRes.Data.Id;
+        request.ShiftId = shiftRes.Data.ShiftCode;
 
         var methodNormUpper = request.PaymentMethod;
         bool isCreditSale = methodNormUpper is SalePaymentMethods.Credit or SalePaymentMethods.Installment;
@@ -619,6 +619,12 @@ public class DiscountEngineService : IDiscountEngineService
         using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
+            // The shift stays open until this sale commits; a shift closed meanwhile rejects the sale.
+            if (!await _context.LockActiveShiftForShareAsync(saleTenantId, saleShiftId))
+            {
+                throw new ApplicationException("ERR_NO_ACTIVE_SHIFT");
+            }
+
             // 1. Pre-flight Strict Stock Verification with Row-Level Lock (FOR UPDATE, sorted by ProductId to avoid deadlocks)
             foreach (var kvp in aggregatedPhysicalDemand.OrderBy(k => k.Key))
             {

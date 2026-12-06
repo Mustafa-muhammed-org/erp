@@ -5,7 +5,9 @@ import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { useSettings } from '../../context/settings-context';
 import { formatShiftDateTime } from '../../utils/dateFormatter';
 import { getTranslation } from '../../lib/i18n';
-import { getTenantAuthHeaders } from '../../lib/api-client';
+import { isShiftAuthError, openShiftOnServer, resolveShiftErrorMessage } from '../../services/shiftService';
+import { refreshActiveShift } from '../../services/activeShiftStore';
+import type { ServerShiftRecordDto } from '../../types/shifts';
 import {
   getAvailablePosTerminals,
   getStoredLastPosTerminal,
@@ -15,14 +17,8 @@ import {
 export interface OpenShiftModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onConfirm: (shiftData: {
-    id?: string;
-    cashierName: string;
-    terminalId: string;
-    openingFloat: number;
-    openedAt?: string;
-    formattedStartTime?: string;
-  }) => void;
+  /** Called with the shift the server opened. Nothing is opened locally. */
+  onConfirm: (shift: ServerShiftRecordDto) => void;
   currentUser?: UserProfile | null;
   lang?: 'en' | 'ar';
 }
@@ -277,94 +273,36 @@ export default function OpenShiftModal({
     setRequiresRelogin(false);
     setIsSubmitting(true);
 
-    const now = new Date();
-    const openedAtIso = now.toISOString();
-    const localFormattedTime = formatShiftDateTime(now, isAr);
-    let resolvedShiftId = `SH-${Date.now().toString().slice(-4)}`;
-    let resolvedStartTime = localFormattedTime;
-    let resolvedOpenedAt = openedAtIso;
-
+    // The shift exists only once the server has opened it. Any failure (offline included) is
+    // shown and nothing is opened.
+    let opened: ServerShiftRecordDto;
     try {
-      const headers = getTenantAuthHeaders();
-
-      const response = await fetch('/api/pos/shifts/open', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          cashierName: effectiveCashierName,
-          terminalId: resolvedTerminal,
-          openingFloat,
-          currencyCode: baseCurrency.code,
-          openedAt: openedAtIso
-        })
+      opened = await openShiftOnServer({
+        terminalId: resolvedTerminal,
+        openingFloat,
+        currencyCode: baseCurrency.code
       });
-
-      if (response.ok) {
-        const raw = await response.json().catch(() => null);
-        const shiftData = raw && typeof raw === 'object' && 'data' in raw ? raw.data : raw;
-        if (shiftData?.id) resolvedShiftId = shiftData.id;
-        if (shiftData?.openedAt) resolvedOpenedAt = shiftData.openedAt;
-        if (shiftData?.openedAt) {
-          resolvedStartTime = formatShiftDateTime(new Date(shiftData.openedAt), isAr);
-        }
-      } else {
-        const errBody = await response.json().catch(() => null);
-        const code = errBody?.errorCode;
-        if (response.status === 401 || code === 'ERR_UNAUTHORIZED' || code === 'ERR_TENANT_REQUIRED') {
-          setRequiresRelogin(true);
-          setDenominationError(getTranslation(lang, 'errors.ERR.SECURITY.ERR_UNAUTHORIZED'));
-          setIsSubmitting(false);
-          return;
-        }
-        if (response.status === 403 || code === 'ERR_FORBIDDEN_PERMISSION_DENIED') {
-          setDenominationError(getTranslation(lang, 'errors.ERR.POS.ERR_FORBIDDEN_PERMISSION_DENIED'));
-          setIsSubmitting(false);
-          return;
-        }
-        if (code) {
-          const domain = errBody?.domain || 'POS';
-          const domainMsg = getTranslation(lang, `errors.ERR.${domain}.${code}`, '');
-          const posMsg = getTranslation(lang, `errors.ERR.POS.${code}`, '');
-          const msg = (domainMsg && domainMsg !== `errors.ERR.${domain}.${code}`)
-            ? domainMsg
-            : (posMsg && posMsg !== `errors.ERR.POS.${code}`)
-            ? posMsg
-            : getTranslation(lang, 'shifts.errors.openFailed');
-          setDenominationError(msg);
-          setIsSubmitting(false);
-          return;
-        }
-        if (headers && 'Authorization' in headers) {
-          setDenominationError(
-            `${getTranslation(lang, 'shifts.errors.openFailed')} (HTTP ${response.status})`
-          );
-          setIsSubmitting(false);
-          return;
-        }
-      }
-    } catch {
-      const headers = getTenantAuthHeaders();
-      if (headers && 'Authorization' in headers) {
-        setDenominationError(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
-        setIsSubmitting(false);
-        return;
-      }
+    } catch (err) {
+      setRequiresRelogin(isShiftAuthError(err));
+      setDenominationError(resolveShiftErrorMessage(lang, err, 'shifts.errors.openFailed'));
+      setIsSubmitting(false);
+      return;
     }
 
-    // Persist last used terminal per browser to prevent typos in future shifts
+    // Remember the terminal name typed on this browser (a display preference, not business data).
     saveStoredLastPosTerminal(resolvedTerminal);
+    void refreshActiveShift();
 
     const summary: ConfirmedShiftSummary = {
-      id: resolvedShiftId,
-      cashierName: effectiveCashierName,
-      terminalId: resolvedTerminal,
-      openingFloat,
-      openedAt: resolvedOpenedAt,
-      formattedStartTime: resolvedStartTime
+      id: opened.id,
+      cashierName: opened.cashierName,
+      terminalId: opened.terminalId,
+      openingFloat: opened.openingFloat,
+      openedAt: opened.openedAt,
+      formattedStartTime: formatShiftDateTime(new Date(opened.openedAt), isAr)
     };
 
-    // Immediately update underlying POS / Shifts state without closing or redirecting
-    onConfirm(summary);
+    onConfirm(opened);
     setConfirmedShift(summary);
     setIsSubmitting(false);
   };

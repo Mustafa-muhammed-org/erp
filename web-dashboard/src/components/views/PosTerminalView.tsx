@@ -44,8 +44,8 @@ import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { toLatinDigits, formatLatinNumber, formatLatinDateTime } from '../../lib/formatters';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../../lib/api-client';
-import { fetchCurrentShiftStatus, formatShiftClockTime12h } from '../../services/shiftService';
-import { ShiftConfigurationDto, ShiftTriggerType } from '../../types/shifts';
+import { formatShiftClockTime12h, resolveShiftErrorMessage } from '../../services/shiftService';
+import { useActiveShift, refreshActiveShift, resetActiveShift } from '../../services/activeShiftStore';
 import { resolveLatinDigitFromKeyboardEvent } from '../../utils/arabicNumeralConverter';
 import { usePermissions } from '../../hooks/usePermissions';
 import { Product, DiscountAuditLog, Warehouse, SalesInvoice } from '../../types/warehouse';
@@ -65,10 +65,6 @@ import {
   syncCustomersToBackend
 } from '../../services/loyaltyRewardsService';
 import {
-  ActiveShift,
-  getStoredActiveShift,
-  saveStoredActiveShift,
-  recordShiftSale,
   executePosSaleTransaction,
   getStoredWarehouses,
   getStoredProducts,
@@ -98,7 +94,7 @@ import LoyaltyCheckoutWidget from '../LoyaltyCheckoutWidget';
 import SmartCustomerCombobox from '../SmartCustomerCombobox';
 import { getTranslation } from '../../lib/i18n';
 import type { ServerInstallmentContractSummary } from '../../services/installmentsService';
-import { formatMovementDate, formatShiftDateTime } from '../../utils/dateFormatter';
+import { formatMovementDate } from '../../utils/dateFormatter';
 import PosCategoryFilter from '../PosCategoryFilter';
 import { useCategories } from '../../hooks/useCategories';
 import { ModalBackdropPortal } from '../ui/dialog';
@@ -312,7 +308,7 @@ export default function PosTerminalView({
       setCart([]);
       setSearchQuery('');
       setStockError(null);
-      setActiveShift(null);
+      void resetActiveShift();
       const nextWh = preferredInternalWarehouseId || '';
       setSelectedWarehouseId(nextWh);
       if (nextWh) saveStoredSelectedWarehouseId(nextWh);
@@ -413,14 +409,15 @@ export default function PosTerminalView({
     return isAr ? 'المدير العام' : 'General Manager';
   }, [currentUser, isAr]);
 
-  // Shift & Cash Drawer Enforcement State
-  const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
-  const [shiftConfig, setShiftConfig] = useState<ShiftConfigurationDto | null>(null);
-  const [shiftTrigger, setShiftTrigger] = useState<ShiftTriggerType | null>(null);
-  const [shiftBlockReason, setShiftBlockReason] = useState<string | null>(null);
+  // Shift & Cash Drawer Enforcement State: the shift, its schedule and the block reason come only
+  // from the server. While it is loading, or when it cannot be reached, there is no shift and
+  // checkout is blocked.
+  const shiftState = useActiveShift();
+  const activeShift = isAllBranchesMode ? null : shiftState.activeShift;
+  const shiftConfig = shiftState.status === 'ready' ? shiftState.data.configuration : null;
+  const shiftTrigger = activeShift?.openTrigger ?? null;
+  const shiftBlockReason = shiftState.status === 'ready' ? (shiftState.data.blockReasonCode ?? null) : null;
   const [isOpenShiftModalOpen, setIsOpenShiftModalOpen] = useState(false);
-  const [shiftTerminalId, setShiftTerminalId] = useState(isAr ? 'كاشير 1' : 'POS-01');
-  const [shiftOpeningFloat, setShiftOpeningFloat] = useState<number>(0);
 
   // Permission & Role Check
   const hasShiftPermission = currentUser ? (
@@ -457,99 +454,15 @@ export default function PosTerminalView({
     }
   }, [isScaleEnabled, selectedCategory]);
 
-  // Listen for active shift updates across components & tabs and sync live schedule status from server
-  React.useEffect(() => {
-    const handleShiftSync = () => {
-      setActiveShift(getStoredActiveShift());
-    };
-    window.addEventListener('erp_active_shift_updated', handleShiftSync);
-    window.addEventListener('storage', handleShiftSync);
-    return () => {
-      window.removeEventListener('erp_active_shift_updated', handleShiftSync);
-      window.removeEventListener('storage', handleShiftSync);
-    };
-  }, []);
-
+  // Reload the server shift for the branch, and every minute so a scheduled open or close shows up.
   useEffect(() => {
-    const token = getStoredJwtToken();
-    if (!token || isAllBranchesMode) {
-      if (isAllBranchesMode) setActiveShift(null);
-      return;
-    }
-
-    let cancelled = false;
-    const syncServerShiftStatus = async () => {
-      try {
-        const status = await fetchCurrentShiftStatus();
-        if (cancelled) return;
-        setShiftConfig(status.configuration);
-        setShiftBlockReason(status.blockReasonCode ?? null);
-
-        if (status.activeShift) {
-          setShiftTrigger(status.activeShift.openTrigger);
-          const mappedShift: ActiveShift = {
-            id: status.activeShift.id,
-            cashierName: status.activeShift.cashierName,
-            terminalId: status.activeShift.terminalId,
-            startTime: status.activeShift.startTime,
-            openedAt: status.activeShift.openedAt,
-            openingFloat: Number(status.activeShift.openingFloat) || 0,
-            cashSales: Number(status.activeShift.cashSales) || 0,
-            cardSales: Number(status.activeShift.cardSales) || 0,
-            zainCashSales: Number(status.activeShift.zainCashSales) || 0,
-            qiCardSales: Number(status.activeShift.qiCardSales) || 0,
-            expenses: Number(status.activeShift.pettyExpenses) || 0,
-            refunds: 0,
-            status: 'ACTIVE'
-          };
-          saveStoredActiveShift(mappedShift);
-          setActiveShift(mappedShift);
-        } else {
-          setShiftTrigger(null);
-          const existingLocal = getStoredActiveShift();
-          const isServerManaged = Boolean(existingLocal?.id && /^SH-\d{8}-/i.test(existingLocal.id));
-          if (status.configuration.shiftMode === 'Automatic' || isServerManaged) {
-            saveStoredActiveShift(null);
-            setActiveShift(null);
-          }
-        }
-      } catch {
-        // Keep current state when offline or transient fetch issue occurs
-      }
-    };
-
-    void syncServerShiftStatus();
-    const intervalId = window.setInterval(syncServerShiftStatus, 60000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
-    };
+    if (isAllBranchesMode || !getStoredJwtToken()) return;
+    void refreshActiveShift();
+    const intervalId = window.setInterval(() => {
+      void refreshActiveShift();
+    }, 60000);
+    return () => window.clearInterval(intervalId);
   }, [activeBranchId, isAllBranchesMode]);
-
-  const handleOpenShift = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!hasShiftPermission) return;
-    const now = new Date();
-    const newShift: ActiveShift = {
-      id: `SH-${Date.now().toString().slice(-4)}`,
-      cashierName: effectiveCashierName,
-      terminalId: shiftTerminalId.trim() || (isAr ? 'كاشير 1' : 'POS-01'),
-      startTime: formatShiftDateTime(now, isAr),
-      openedAt: now.toISOString(),
-      openingFloat: Number(shiftOpeningFloat) || 0,
-      cashSales: 0,
-      cardSales: 0,
-      zainCashSales: 0,
-      qiCardSales: 0,
-      refunds: 0,
-      status: 'ACTIVE'
-    };
-    saveStoredActiveShift(newShift);
-    setActiveShift(newShift);
-    setIsOpenShiftModalOpen(false);
-    setPaymentToast(isAr ? 'تم فتح وردية الكاشير بنجاح وتفعيل نقاط البيع' : 'Shift opened successfully! POS sales unlocked.');
-    setTimeout(() => setPaymentToast(''), 3500);
-  };
 
   // Active editing discount item
   const [editingDiscountItemId, setEditingDiscountItemId] = useState<string | null>(null);
@@ -1402,6 +1315,12 @@ export default function PosTerminalView({
   ) => {
     if (cart.length === 0 || grandTotal <= 0) return;
 
+    if (shiftState.status === 'error') {
+      showPaymentToast(resolveShiftErrorMessage(lang, shiftState.error), 5000);
+      void refreshActiveShift();
+      return;
+    }
+
     if (!activeShift) {
       if (shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS' && !shiftConfig.allowManualOverride) {
         showPaymentToast(
@@ -1580,8 +1499,8 @@ export default function PosTerminalView({
           const resolution = validateAndResolveActiveWarehouse(availableWarehouses);
           setSelectedWarehouseId(resolution.activeWarehouseId);
           saveStoredSelectedWarehouseId(resolution.activeWarehouseId);
-        } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS') {
-          setShiftBlockReason('ERR_OUTSIDE_SHIFT_HOURS');
+        } else if (data.errorCode === 'ERR_OUTSIDE_SHIFT_HOURS' || data.errorCode === 'ERR_NO_ACTIVE_SHIFT') {
+          void refreshActiveShift();
         }
         const domainKey = data.errorCode && data.domain ? `errors.ERR.${data.domain}.${data.errorCode}` : '';
         const domainTranslated = domainKey ? getTranslation(lang, domainKey, '') : '';
@@ -1733,7 +1652,7 @@ export default function PosTerminalView({
         setAuditLogs(prev => [...newLogs, ...prev]);
       }
 
-      setActiveShift(getStoredActiveShift());
+      void refreshActiveShift();
 
       const checkoutCustomerLabel = resolvedInputCustomerName || selectedCustomerObj?.nameAr || t('posMessages.defaultCustomer', isAr ? 'عميل نقدي (POS)' : 'Walk-in Customer');
       cart.forEach(it => {
@@ -2074,7 +1993,7 @@ export default function PosTerminalView({
                 </button>
               )}
             </div>
-          ) : (
+          ) : shiftState.status === 'ready' ? (
             <div className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-[11px] font-bold ${
               shiftConfig?.shiftMode === 'Automatic' && shiftBlockReason === 'ERR_OUTSIDE_SHIFT_HOURS'
                 ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
@@ -2098,7 +2017,7 @@ export default function PosTerminalView({
                 </button>
               )}
             </div>
-          )}
+          ) : null}
 
           {/* Security & Masking Indicator Badge */}
           <div className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
@@ -3366,8 +3285,25 @@ export default function PosTerminalView({
 
               return (
                 <>
+                  {/* The shift could not be loaded: say so instead of claiming it is closed */}
+                  {shiftState.status === 'error' && (
+                    <div role="alert" className="mb-2.5 flex flex-col gap-2 rounded-[10px] border border-destructive/30 bg-destructive/10 p-3 text-xs font-semibold text-destructive">
+                      <div className="flex items-center gap-2">
+                        <Lock size={16} className="shrink-0" />
+                        <span>{resolveShiftErrorMessage(lang, shiftState.error, 'shifts.errors.loadFailed')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void shiftState.refresh()}
+                        className="self-start cursor-pointer rounded-md border border-destructive/30 bg-background px-3 py-1 text-xs font-bold text-destructive"
+                      >
+                        {getTranslation(lang, 'common.actions.retry')}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Shift Locked Warning Banner */}
-                  {!isShiftActive && (
+                  {!isShiftActive && shiftState.status === 'ready' && (
                     <div style={{
                       background: 'var(--badge-red-bg)',
                       border: '1.5px solid var(--badge-red-border)',
@@ -4220,24 +4156,7 @@ export default function PosTerminalView({
         onClose={() => setIsOpenShiftModalOpen(false)}
         currentUser={currentUser}
         lang={lang}
-        onConfirm={({ id, cashierName, terminalId, openingFloat, openedAt, formattedStartTime }) => {
-          const now = new Date();
-          const newShift: ActiveShift = {
-            id: id || `SH-${Date.now().toString().slice(-4)}`,
-            cashierName,
-            terminalId,
-            startTime: formattedStartTime || formatShiftDateTime(now, isAr),
-            openedAt: openedAt || now.toISOString(),
-            openingFloat,
-            cashSales: 0,
-            cardSales: 0,
-            zainCashSales: 0,
-            qiCardSales: 0,
-            refunds: 0,
-            status: 'ACTIVE'
-          };
-          saveStoredActiveShift(newShift);
-          setActiveShift(newShift);
+        onConfirm={() => {
           setPaymentToast(isAr ? 'تم فتح الوردية وتفعيل نقطة البيع بنجاح' : 'Shift opened successfully');
           setTimeout(() => setPaymentToast(''), 3500);
         }}

@@ -10,6 +10,7 @@ using ERP.Warehouse.Api.Services;
 
 namespace Erp.Application.Sales.Commands;
 
+/// <param name="CashierShiftId">The shift the server has open for the collecting branch, or null when none is open.</param>
 public sealed record PayInstallmentCommand(
     Guid ScheduleItemId,
     decimal PaidAmount,
@@ -78,6 +79,14 @@ public sealed class PayInstallmentCommandHandler
         using var transaction = await _context.Database.BeginTransactionAsync(ct);
         try
         {
+            // The shift stays open until this payment commits. If it was closed after it was looked up,
+            // the payment is refused rather than written to a drawer that has already been counted.
+            if (cmd.CashierShiftId.HasValue
+                && !await _context.LockActiveShiftForShareAsync(tenantId.Value, cmd.CashierShiftId.Value, ct))
+            {
+                return Result<InstallmentScheduleItem>.Failure("ERR_SHIFT_NOT_ACTIVE", "POS");
+            }
+
             // Every payment on a contract takes the contract row lock first, so two payments on the same
             // contract (on the same installment or on different ones) are applied one after the other and
             // each one sees the remaining amount and the schedule the previous one left behind.
@@ -246,6 +255,8 @@ public sealed class PayInstallmentCommandHandler
                 PartyName = lockedCustomer?.Name ?? item.Contract?.CustomerName,
                 VoucherDate = DateTimeOffset.UtcNow,
                 Notes = $"تسديد قسط ({methodNorm}) — {item.ReceiptVoucherNumber}",
+                // Only cash enters the drawer; this is what the shift's expected cash adds up.
+                CashierShiftId = methodNorm == SalePaymentMethods.Cash ? cmd.CashierShiftId : null,
                 CreatedBy = "InstallmentPayment",
                 CreatedAt = DateTimeOffset.UtcNow
             });

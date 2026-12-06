@@ -22,7 +22,7 @@ import { toast } from 'sonner';
 import { getTranslation } from '../../lib/i18n';
 import { formatLatinDateTime, formatLatinNumber } from '../../lib/formatters';
 import { useSettings } from '../../context/settings-context';
-import { getStoredActiveShift } from '../../services/storageService';
+import { useActiveShift } from '../../services/activeShiftStore';
 import {
   PartnerPeriod,
   PartnerTransactionType,
@@ -48,7 +48,7 @@ interface PartnersViewProps {
 export default function PartnersView({ lang }: PartnersViewProps) {
   const isAr = lang === 'ar';
   const { formatMoney } = useSettings();
-  const activeShift = useMemo(() => getStoredActiveShift(), []);
+  const { activeShift } = useActiveShift();
 
   const [period, setPeriod] = useState<PartnerPeriod>('month');
   const [customFrom, setCustomFrom] = useState<string>(() => {

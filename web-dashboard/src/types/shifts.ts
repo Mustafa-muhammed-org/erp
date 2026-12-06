@@ -74,3 +74,65 @@ export interface ReconcileShiftPayload {
   actualCountedCash: number;
   notes?: string;
 }
+
+export interface ShiftInvoiceMovementDto {
+  id: string;
+  invoiceNumber: string;
+  createdAt: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  dispenseMode: string;
+  totalAmount: number;
+  cashierName: string;
+  itemsCount: number;
+}
+
+export interface ShiftRepairMovementDto {
+  id: string;
+  ticketNumber: string;
+  deliveredAt?: string | null;
+  paymentMethod: string;
+  totalAmount: number;
+}
+
+export type ShiftInstallmentReceiptKind = 'DOWN_PAYMENT' | 'COLLECTION';
+
+export interface ShiftInstallmentReceiptDto {
+  kind: ShiftInstallmentReceiptKind;
+  referenceNumber: string;
+  partyName?: string | null;
+  amount: number;
+  createdAt: string;
+}
+
+export interface ShiftCashExpenseMovementDto {
+  id: string;
+  createdAt: string;
+  categoryName: string;
+  amount: number;
+  currency: string;
+  notes?: string | null;
+  createdBy?: string | null;
+}
+
+/** expectedCash = openingFloat + cashSales + installmentDownPayments + installmentCollections - pettyExpenses */
+export interface ShiftBreakdownSummaryDto {
+  shiftId: string;
+  shiftEntityId: string;
+  status: CashierShiftStatus;
+  openingFloat: number;
+  cashSales: number;
+  cardSales: number;
+  zainCashSales: number;
+  qiCardSales: number;
+  installmentDownPayments: number;
+  installmentCollections: number;
+  pettyExpenses: number;
+  expectedCash: number;
+  invoicesCount: number;
+  expensesCount: number;
+  invoices: ShiftInvoiceMovementDto[];
+  repairs: ShiftRepairMovementDto[];
+  installmentReceipts: ShiftInstallmentReceiptDto[];
+  expenses: ShiftCashExpenseMovementDto[];
+}

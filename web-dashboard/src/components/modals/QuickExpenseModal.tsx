@@ -17,11 +17,8 @@ import { getTranslation } from '../../lib/i18n';
 import { formatLatinNumber } from '../../lib/formatters';
 import { getAuthToken } from '../../services/purchasesService';
 import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../../services/treasuryService';
-import { fetchCurrentShiftStatus } from '../../services/shiftService';
-import {
-  getStoredActiveShift,
-  recordShiftExpense
-} from '../../services/storageService';
+import { resolveShiftErrorMessage } from '../../services/shiftService';
+import { useActiveShift } from '../../services/activeShiftStore';
 import { useSettings } from '../../context/settings-context';
 import {
   CurrencyConfig,
@@ -44,7 +41,7 @@ interface QuickExpenseResponseBody {
 
 function quickExpenseErrorText(lang: string, code: string | undefined): string {
   if (code) {
-    for (const group of ['EXPENSES', 'TREASURY', 'COMMON']) {
+    for (const group of ['EXPENSES', 'TREASURY', 'POS', 'COMMON']) {
       const text = getTranslation(lang, `errors.ERR.${group}.${code}`, '');
       if (text) return text;
     }
@@ -81,10 +78,12 @@ export default function QuickExpenseModal({
   const [selectedCashBoxId, setSelectedCashBoxId] = useState<string>('');
   const [isLoadingAccounts, setIsLoadingAccounts] = useState<boolean>(false);
   const [accountsLoadFailed, setAccountsLoadFailed] = useState(false);
-  const [liveShift, setLiveShift] = useState<{ id: string; cashierName: string } | null>(null);
-
-  const localActiveShift = getStoredActiveShift();
-  const effectiveShift = liveShift ?? (localActiveShift ? { id: localActiveShift.id, cashierName: localActiveShift.cashierName } : null);
+  // The drawer this expense comes out of is the shift the server has open. Until the server has
+  // answered (or when it cannot be reached) the expense is not sent, so a drawer expense is never
+  // recorded as a direct cash-box expense by mistake.
+  const shiftState = useActiveShift();
+  const effectiveShift = shiftState.activeShift;
+  const refreshShift = shiftState.refresh;
 
   // Determine active currency dynamically from company settings
   const activeCurrency = useMemo<CurrencyConfig>(() => {
@@ -169,20 +168,7 @@ export default function QuickExpenseModal({
       }
 
       if (getAuthToken()) {
-        try {
-          const status = await fetchCurrentShiftStatus();
-          if (!cancelled) {
-            setLiveShift(
-              status.activeShift
-                ? { id: status.activeShift.id, cashierName: status.activeShift.cashierName }
-                : null
-            );
-          }
-        } catch {
-          if (!cancelled) setLiveShift(null);
-        }
-      } else {
-        setLiveShift(null);
+        void refreshShift();
       }
     };
 
@@ -195,7 +181,7 @@ export default function QuickExpenseModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, lang, financialSettings.baseCurrency.code, financialSettings.isMultiCurrencyEnabled, financialSettings.secondaryCurrency]);
+  }, [isOpen, lang, financialSettings.baseCurrency.code, financialSettings.isMultiCurrencyEnabled, financialSettings.secondaryCurrency, refreshShift]);
 
   const selectedAccount = useMemo(
     () => treasuryAccounts.find(a => a.id === selectedCashBoxId),
@@ -249,6 +235,15 @@ export default function QuickExpenseModal({
       return;
     }
 
+    if (shiftState.status === 'error') {
+      setErrorMsg(resolveShiftErrorMessage(lang, shiftState.error));
+      return;
+    }
+    if (shiftState.status === 'loading') {
+      setErrorMsg(getTranslation(lang, 'errors.ERR.POS.ERR_SHIFT_STATUS_LOADING'));
+      return;
+    }
+
     if (treasuryAccounts.length > 0 && !selectedCashBoxId) {
       setErrorMsg(quickExpenseErrorText(lang, 'ERR_EXPENSE_CASHBOX_REQUIRED'));
       return;
@@ -293,10 +288,8 @@ export default function QuickExpenseModal({
         return;
       }
 
-      // The local shift total stays until shifts move to the server (PR-5): closing a
-      // local shift computes expected cash from it.
-      if (effectiveShift && localActiveShift && localActiveShift.id === effectiveShift.id) {
-        recordShiftExpense(parsedAmount);
+      if (effectiveShift) {
+        void refreshShift();
       }
 
       if (typeof window !== 'undefined') {

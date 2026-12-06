@@ -23,9 +23,9 @@ import {
 } from '@/components/shared/icons';
 import type { Product, Warehouse, SalesInvoice, InvoiceLineItem, WarehouseDispatchOrder } from '../../types/warehouse';
 import { useSettings } from '../../context/settings-context';
+import { useActiveShift, refreshActiveShift } from '../../services/activeShiftStore';
+import { resolveShiftErrorMessage } from '../../services/shiftService';
 import {
-  ActiveShift,
-  getStoredActiveShift,
   getStoredWarehouses,
   getStoredAuthSession,
   getStoredDispatchOrders,
@@ -82,7 +82,9 @@ export default function CreateInvoiceModal({
   const { activeBranchId } = useBranch();
   const currentSession = getStoredAuthSession();
   const isMultiWarehouse = currentSession?.features?.multiWarehouse !== false;
-  const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
+  // The shift comes only from the server; the server binds the invoice to it again when saving.
+  const shiftState = useActiveShift();
+  const activeShift = shiftState.activeShift;
   const isShiftActive = Boolean(activeShift && activeShift.status === 'ACTIVE');
 
   const formatCurrency = (amount: number) => formatMoney(amount);
@@ -178,19 +180,6 @@ export default function CreateInvoiceModal({
       activeWarehouses.some((w) => w.id === prev) ? prev : defaultDispatchId
     );
   }, [activeWarehouses, defaultInStoreId, defaultDispatchId, isAr]);
-
-  useEffect(() => {
-    const syncShift = () => setActiveShift(getStoredActiveShift());
-    syncShift();
-    window.addEventListener('storage', syncShift);
-    window.addEventListener('focus', syncShift);
-    const interval = setInterval(syncShift, 2000);
-    return () => {
-      window.removeEventListener('storage', syncShift);
-      window.removeEventListener('focus', syncShift);
-      clearInterval(interval);
-    };
-  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -359,8 +348,12 @@ export default function CreateInvoiceModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const liveShift = getStoredActiveShift();
-    setActiveShift(liveShift);
+    const latestShift = await refreshActiveShift();
+    if (latestShift.status === 'error') {
+      setErrorMsg(resolveShiftErrorMessage(lang, latestShift.error));
+      return;
+    }
+    const liveShift = latestShift.status === 'ready' ? latestShift.data.activeShift : null;
     if (!liveShift || liveShift.status !== 'ACTIVE') {
       setErrorMsg(getTranslation(lang, 'ui.invoiceShiftGate.shiftClosedWhileEditing'));
       return;
@@ -474,7 +467,6 @@ export default function CreateInvoiceModal({
     }
 
     const chosenTreasury = treasuryAccounts.find(a => a.id === selectedTreasuryAccountId);
-    const liveShiftForStamp = getStoredActiveShift();
     const newInvoice: SalesInvoice = {
       id: invoiceId,
       invoiceNo: nextInvoiceNumber,
@@ -486,7 +478,7 @@ export default function CreateInvoiceModal({
       warehouseId: effectiveWarehouseId,
       targetWarehouseId: isWarehouseDispatch ? effectiveWarehouseId : undefined,
       warehouseName: resolvedWarehouseName,
-      shiftId: liveShiftForStamp?.id || activeShift?.id || null,
+      shiftId: liveShift.id,
       sourceModule: 'STANDARD_INVOICE',
       treasuryAccountId: paymentMethod !== 'credit' ? selectedTreasuryAccountId : undefined,
       treasuryAccountName: paymentMethod !== 'credit' ? chosenTreasury?.name : undefined,
@@ -560,11 +552,15 @@ export default function CreateInvoiceModal({
         </div>
 
         <form onSubmit={handleSubmit} className="invoice-modal-form">
-          {!isShiftActive && (
+          {!isShiftActive && shiftState.status !== 'loading' && (
             <div className="invoice-alert-banner fade-in" style={{ background: 'rgba(239,68,68,0.08)', borderColor: 'rgba(239,68,68,0.35)', flexWrap: 'wrap', gap: '0.75rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: 1 }}>
                 <Lock size={15} />
-                <span style={{ fontWeight: 600 }}>{getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftMessage')}</span>
+                <span style={{ fontWeight: 600 }}>
+                  {shiftState.status === 'error'
+                    ? resolveShiftErrorMessage(lang, shiftState.error)
+                    : getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftMessage')}
+                </span>
               </div>
               {onNavigateToShifts && (
                 <button

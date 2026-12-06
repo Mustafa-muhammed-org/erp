@@ -495,6 +495,7 @@ public class PosTerminalController : ControllerBase
                 {
                     "ERR_SHIFT_ALREADY_OPEN" => Conflict(res),
                     "ERR_OUTSIDE_SHIFT_HOURS" => UnprocessableEntity(res),
+                    "ERR_USER_IDENTITY_REQUIRED" => Unauthorized(res),
                     _ => BadRequest(res)
                 };
             }
@@ -527,16 +528,13 @@ public class PosTerminalController : ControllerBase
             return BadRequest(ApiResponse<ShiftBreakdownSummaryDto>.Fail("ERR_INVALID_SHIFT_ID", "POS"));
         }
 
-        var normalizedShiftId = shiftId.Trim();
-        Guid.TryParse(normalizedShiftId, out var parsedShiftGuid);
-        var shiftEntity = await _context.CashierShifts
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(s =>
-                s.TenantId == tenantId.Value &&
-                (s.ShiftCode == normalizedShiftId || (parsedShiftGuid != Guid.Empty && s.Id == parsedShiftGuid)), ct);
+        var shiftEntity = await _shiftAutomation.FindShiftAsync(tenantId.Value, shiftId, ct);
+        if (shiftEntity == null)
+        {
+            return NotFound(ApiResponse<ShiftBreakdownSummaryDto>.Fail("ERR_SHIFT_NOT_FOUND", "POS"));
+        }
 
-        if (shiftEntity?.BranchId != null)
+        if (shiftEntity.BranchId != null)
         {
             var branchAccess = await _branchContext.ResolveBranchContextAsync(shiftEntity.BranchId, requireSingleBranch: false, ct: ct);
             if (!branchAccess.Success)
@@ -545,89 +543,8 @@ public class PosTerminalController : ControllerBase
             }
         }
 
-        var shiftCodeMatch = shiftEntity?.ShiftCode ?? normalizedShiftId;
-        var shiftIdMatch = shiftEntity?.Id.ToString() ?? normalizedShiftId;
-
-        var shiftInvoices = await _context.SalesInvoices
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Include(i => i.Items)
-            .Where(i => i.TenantId == tenantId.Value
-                     && (i.ShiftId == shiftCodeMatch || i.ShiftId == shiftIdMatch)
-                     && i.PaymentStatus == "PAID")
-            .OrderByDescending(i => i.CreatedAt)
-            .ToListAsync(ct);
-
-        var shiftExpenses = await _context.CashExpenses
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(e => e.TenantId == tenantId.Value
-                     && (e.ShiftId == shiftCodeMatch || e.ShiftId == shiftIdMatch))
-            .OrderByDescending(e => e.CreatedAt)
-            .ToListAsync(ct);
-
-        decimal cashSales = 0m;
-        decimal cardSales = 0m;
-        decimal zainCashSales = 0m;
-        decimal qiCardSales = 0m;
-
-        foreach (var inv in shiftInvoices)
-        {
-            var method = (inv.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-            switch (method)
-            {
-                case "CASH":
-                    cashSales += inv.TotalAmount;
-                    break;
-                case "CARD":
-                case "CREDIT_CARD":
-                    cardSales += inv.TotalAmount;
-                    break;
-                case "ZAIN_CASH":
-                    zainCashSales += inv.TotalAmount;
-                    break;
-                case "QI_CARD":
-                    qiCardSales += inv.TotalAmount;
-                    break;
-            }
-        }
-
-        var pettyExpenses = shiftExpenses.Sum(e => e.Amount);
-
-        var summary = new ShiftBreakdownSummaryDto
-        {
-            ShiftId = normalizedShiftId,
-            CashSales = cashSales,
-            CardSales = cardSales,
-            ZainCashSales = zainCashSales,
-            QiCardSales = qiCardSales,
-            PettyExpenses = pettyExpenses,
-            InvoicesCount = shiftInvoices.Count,
-            ExpensesCount = shiftExpenses.Count,
-            Invoices = shiftInvoices.Select(i => new ShiftInvoiceMovementDto
-            {
-                Id = i.Id,
-                InvoiceNumber = i.InvoiceNumber,
-                CreatedAt = i.CreatedAt,
-                PaymentMethod = i.PaymentMethod,
-                PaymentStatus = i.PaymentStatus,
-                DispenseMode = i.DispenseMode,
-                TotalAmount = i.TotalAmount,
-                CashierName = i.CashierName ?? i.CashierId,
-                ItemsCount = i.Items.Sum(it => it.Quantity)
-            }).ToList(),
-            Expenses = shiftExpenses.Select(e => new ShiftCashExpenseMovementDto
-            {
-                Id = e.Id,
-                CreatedAt = e.CreatedAt,
-                CategoryName = e.CategoryName,
-                Amount = e.Amount,
-                Currency = e.Currency,
-                Notes = e.Notes,
-                CreatedBy = e.CreatedBy
-            }).ToList()
-        };
-
+        // Same computation as the close, so the screen shows exactly what the close will record.
+        var summary = await _shiftAutomation.GetShiftSummaryAsync(tenantId.Value, shiftEntity, ct);
         return Ok(summary);
     }
 
@@ -647,16 +564,37 @@ public class PosTerminalController : ControllerBase
             return Unauthorized(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_TENANT_REQUIRED", "AUTH"));
         }
 
+        if (request == null || string.IsNullOrWhiteSpace(request.ShiftId))
+        {
+            return BadRequest(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_INVALID_SHIFT_ID", "POS"));
+        }
+
         try
         {
+            var shiftEntity = await _shiftAutomation.FindShiftAsync(tenantId.Value, request.ShiftId, ct);
+            if (shiftEntity == null)
+            {
+                return NotFound(ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_NOT_FOUND", "POS"));
+            }
+
+            if (shiftEntity.BranchId != null)
+            {
+                var branchAccess = await _branchContext.ResolveBranchContextAsync(shiftEntity.BranchId, requireSingleBranch: false, ct: ct);
+                if (!branchAccess.Success)
+                {
+                    return StatusCode(branchAccess.HttpStatusCode, ApiResponse<ShiftAuditRecordDto>.Fail(branchAccess.ErrorCode ?? "ERR_BRANCH_ACCESS_DENIED", branchAccess.Domain ?? "BRANCH"));
+                }
+            }
+
             var (_, actorName) = ResolveAuthenticatedActor();
             var res = await _shiftAutomation.CloseShiftManuallyAsync(tenantId.Value, request, actorName, ct);
             if (!res.Success)
             {
                 return res.ErrorCode switch
                 {
-                    "ERR_NO_ACTIVE_SHIFT" => NotFound(res),
+                    "ERR_SHIFT_NOT_FOUND" => NotFound(res),
                     "ERR_SHIFT_ALREADY_CLOSED" => Conflict(res),
+                    "ERR_USER_IDENTITY_REQUIRED" => Unauthorized(res),
                     _ => BadRequest(res)
                 };
             }
