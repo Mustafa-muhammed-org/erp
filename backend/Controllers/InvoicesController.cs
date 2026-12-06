@@ -1225,7 +1225,6 @@ public class ReturnableInvoiceItemDto
 
 public class CreateInvoiceReturnRequestDto
 {
-    public string? RmaNumber { get; set; }
     /// <summary>The invoice line returned. Required when the product is on more than one line.</summary>
     public Guid? InvoiceItemId { get; set; }
     public Guid ProductId { get; set; }
@@ -1236,9 +1235,8 @@ public class CreateInvoiceReturnRequestDto
     public int ReturnQuantity { get; set; } = 1;
     public Guid? WarehouseId { get; set; }
     public string? ReturnReason { get; set; }
-    public string? WarrantyStatus { get; set; }
+    /// <summary>PENDING_INSPECTION (default) or SENT_TO_MAINTENANCE. The number, warranty status and currency are set by the server.</summary>
     public string? Decision { get; set; }
-    public string? Currency { get; set; }
 }
 
 public class ApproveSalesReturnRequestDto
@@ -1296,6 +1294,8 @@ public class StructuredInvoiceReturnItemDto
     public Guid? InvoiceItemId { get; set; }
     public Guid ProductId { get; set; }
     public int Quantity { get; set; }
+    /// <summary>Required for a serialized product: one sold serial per returned unit.</summary>
+    public List<string>? SerialNumbers { get; set; }
 }
 
 public class StructuredInvoiceReturnRequestDto

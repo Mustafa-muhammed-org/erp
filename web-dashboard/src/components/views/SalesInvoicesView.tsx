@@ -49,6 +49,8 @@ interface ReturnableInvoiceItem {
   alreadyReturnedQty: number;
   remainingReturnableQty: number;
   unitPrice: number;
+  requiresSerialNumber: boolean;
+  soldSerialNumbers: string[];
 }
 
 export interface SalesInvoicesViewProps {
@@ -119,6 +121,8 @@ export default function SalesInvoicesView({
   const [returnModalInvoice, setReturnModalInvoice] = useState<SalesInvoice | null>(null);
   const [returnableItems, setReturnableItems] = useState<ReturnableInvoiceItem[]>([]);
   const [returnQuantities, setReturnQuantities] = useState<Record<string, number>>({});
+  // Serialized lines are returned by serial: the quantity is the number of serials picked.
+  const [returnSerials, setReturnSerials] = useState<Record<string, string[]>>({});
   const [returnNotes, setReturnNotes] = useState('');
   const [isLoadingReturnItems, setIsLoadingReturnItems] = useState(false);
   const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
@@ -169,6 +173,7 @@ export default function SalesInvoicesView({
     setReturnNotes('');
     setReturnableItems([]);
     setReturnQuantities({});
+    setReturnSerials({});
     setIsLoadingReturnItems(true);
     try {
       const res = await fetch(`/api/invoices/${encodeURIComponent(inv.id)}/returnable-items`, {
@@ -197,16 +202,39 @@ export default function SalesInvoicesView({
 
   const handleReturnAll = () => {
     const next: Record<string, number> = {};
+    const nextSerials: Record<string, string[]> = {};
     returnableItems.forEach((it) => {
-      next[it.itemId] = Math.max(0, it.remainingReturnableQty);
+      if (it.requiresSerialNumber) {
+        nextSerials[it.itemId] = (it.soldSerialNumbers || []).slice(0, it.remainingReturnableQty);
+      } else {
+        next[it.itemId] = it.remainingReturnableQty > 0 ? it.remainingReturnableQty : 0;
+      }
     });
     setReturnQuantities(next);
+    setReturnSerials(nextSerials);
+  };
+
+  const toggleReturnSerial = (item: ReturnableInvoiceItem, serial: string) => {
+    setReturnSerials((prev) => {
+      const current = prev[item.itemId] || [];
+      if (current.includes(serial)) {
+        return { ...prev, [item.itemId]: current.filter((s) => s !== serial) };
+      }
+      if (current.length >= item.remainingReturnableQty) return prev;
+      return { ...prev, [item.itemId]: [...current, serial] };
+    });
   };
 
   const handleSubmitReturn = async () => {
     if (!returnModalInvoice) return;
     const itemsPayload = returnableItems
-      .map((it) => ({ invoiceItemId: it.itemId, productId: it.productId, quantity: Number(returnQuantities[it.itemId] || 0) }))
+      .map((it) => {
+        if (it.requiresSerialNumber) {
+          const serials = returnSerials[it.itemId] || [];
+          return { invoiceItemId: it.itemId, productId: it.productId, quantity: serials.length, serialNumbers: serials };
+        }
+        return { invoiceItemId: it.itemId, productId: it.productId, quantity: Number(returnQuantities[it.itemId] || 0) };
+      })
       .filter((x) => x.quantity > 0);
     if (itemsPayload.length === 0) {
       toast.error(getTranslation(lang, 'invoices.returnNoItemsSelected'));
@@ -828,6 +856,51 @@ export default function SalesInvoicesView({
               <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
                 <div className="divide-y divide-border rounded-xl border border-border">
                   {returnableItems.map((item) => {
+                    if (item.requiresSerialNumber) {
+                      const picked = returnSerials[item.itemId] || [];
+                      const soldSerials = item.soldSerialNumbers || [];
+                      return (
+                        <div key={item.itemId} className="p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold m-0 truncate">{item.productName}</p>
+                              <p className="text-xs text-muted-foreground m-0 mt-0.5 tabular-nums">
+                                {getTranslation(lang, 'invoices.soldQtyLabel')}: {item.soldQty} • {getTranslation(lang, 'invoices.returnedQtyLabel')}: {item.alreadyReturnedQty} • {getTranslation(lang, 'invoices.remainingQtyLabel')}: {item.remainingReturnableQty}
+                              </p>
+                            </div>
+                            <span className="w-8 text-center text-sm font-bold tabular-nums shrink-0">{picked.length}</span>
+                          </div>
+                          {item.remainingReturnableQty > 0 && soldSerials.length === 0 ? (
+                            <p className="text-xs text-destructive m-0">{getTranslation(lang, 'invoices.returnSerialsUnavailable')}</p>
+                          ) : item.remainingReturnableQty > 0 ? (
+                            <div className="space-y-1">
+                              <p className="text-xs text-muted-foreground m-0">{getTranslation(lang, 'invoices.returnPickSerials')}</p>
+                              <div className="flex flex-wrap gap-1.5" dir="ltr">
+                                {soldSerials.map((sn) => {
+                                  const isPicked = picked.includes(sn);
+                                  return (
+                                    <button
+                                      key={sn}
+                                      type="button"
+                                      aria-pressed={isPicked}
+                                      onClick={() => toggleReturnSerial(item, sn)}
+                                      disabled={!isPicked && picked.length >= item.remainingReturnableQty}
+                                      className={`px-2 py-0.5 rounded-md text-xs font-mono font-semibold border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                        isPicked
+                                          ? 'bg-primary text-primary-foreground border-primary'
+                                          : 'bg-muted/50 text-foreground border-border hover:bg-muted'
+                                      }`}
+                                    >
+                                      {sn}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    }
                     const qty = returnQuantities[item.itemId] || 0;
                     return (
                       <div key={item.itemId} className="flex items-center justify-between gap-3 p-3">
