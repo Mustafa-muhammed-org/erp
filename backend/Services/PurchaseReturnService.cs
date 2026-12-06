@@ -15,20 +15,28 @@ public interface IPurchaseReturnService
 
 public class PurchaseReturnService : IPurchaseReturnService
 {
+    private const string RefundMethodSupplierCredit = "SUPPLIER_CREDIT";
+    private const string RefundMethodCashRefund = "CASH_REFUND";
+    private const string RefundMethodBankRefund = "BANK_REFUND";
+    private const string ReturnCurrency = "IQD";
+
     private readonly AppDbContext _context;
     private readonly ILogger<PurchaseReturnService> _logger;
     private readonly IBranchContextService? _branchContext;
     private readonly IInventoryCostService _costService;
+    private readonly ITenantSequenceGenerator _sequenceGenerator;
 
     public PurchaseReturnService(
         AppDbContext context,
         ILogger<PurchaseReturnService> logger,
         IInventoryCostService costService,
+        ITenantSequenceGenerator sequenceGenerator,
         IBranchContextService? branchContext = null)
     {
         _context = context;
         _logger = logger;
         _costService = costService;
+        _sequenceGenerator = sequenceGenerator;
         _branchContext = branchContext;
     }
 
@@ -147,6 +155,50 @@ public class PurchaseReturnService : IPurchaseReturnService
             return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_EMPTY_ITEMS", "PURCHASES");
         }
 
+        var refundMethod = (request.RefundMethod ?? string.Empty).Trim().ToUpperInvariant();
+        if (refundMethod == RefundMethodBankRefund)
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_REFUND_METHOD_NOT_SUPPORTED", "PURCHASES",
+                new Dictionary<string, object> { ["refundMethod"] = refundMethod });
+        }
+        if (refundMethod != RefundMethodSupplierCredit && refundMethod != RefundMethodCashRefund)
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_INVALID_REFUND_METHOD", "PURCHASES");
+        }
+
+        // Purchase bills carry no currency of their own: they are recorded in the system currency,
+        // so a return against one is too. A client asking for another currency is refused, not ignored.
+        var requestedCurrency = string.IsNullOrWhiteSpace(request.Currency)
+            ? ReturnCurrency
+            : request.Currency.Trim().ToUpperInvariant();
+        if (requestedCurrency != ReturnCurrency)
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_CURRENCY_MISMATCH", "PURCHASES",
+                new Dictionary<string, object> { ["expected"] = ReturnCurrency, ["actual"] = requestedCurrency });
+        }
+
+        if (refundMethod == RefundMethodCashRefund && (!request.CashBoxId.HasValue || request.CashBoxId.Value == Guid.Empty))
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_CASHBOX_REQUIRED", "PURCHASES");
+        }
+
+        var requestedQtyByBillItem = new Dictionary<Guid, decimal>();
+        foreach (var reqItem in request.Items)
+        {
+            if (reqItem.ReturnQuantity <= 0)
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_INVALID_RETURN_QTY", "PURCHASES");
+            }
+            // Warehouse stock and bill lines are whole units; a fractional return cannot be booked.
+            if (decimal.Truncate(reqItem.ReturnQuantity) != reqItem.ReturnQuantity)
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_QTY_MUST_BE_WHOLE", "PURCHASES",
+                    new Dictionary<string, object> { ["requestedReturnQty"] = reqItem.ReturnQuantity });
+            }
+            requestedQtyByBillItem[reqItem.PurchaseBillItemId] =
+                requestedQtyByBillItem.GetValueOrDefault(reqItem.PurchaseBillItemId) + reqItem.ReturnQuantity;
+        }
+
         var bill = await _context.PurchaseBills
             .Include(b => b.Items)
             .Include(b => b.Supplier)
@@ -155,6 +207,25 @@ public class PurchaseReturnService : IPurchaseReturnService
         if (bill == null)
         {
             return ApiResponse<PurchaseReturnDto>.Fail("ERR_PURCHASE_BILL_NOT_FOUND", "PURCHASES");
+        }
+
+        if (bill.BillStatus != "POSTED")
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_BILL_NOT_POSTED", "PURCHASES",
+                new Dictionary<string, object> { ["billStatus"] = bill.BillStatus });
+        }
+
+        if (bill.ReceivingStatus != PurchaseReceivingStatuses.Received
+            && bill.ReceivingStatus != PurchaseReceivingStatuses.ReceivedWithDiscrepancy)
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_BILL_NOT_RECEIVED", "PURCHASES",
+                new Dictionary<string, object> { ["receivingStatus"] = bill.ReceivingStatus });
+        }
+
+        var tenantId = bill.TenantId ?? _context.CurrentTenantId;
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+        {
+            return ApiResponse<PurchaseReturnDto>.Fail("ERR_TENANT_REQUIRED", "SECURITY");
         }
 
         if (_branchContext != null)
@@ -178,36 +249,60 @@ public class PurchaseReturnService : IPurchaseReturnService
             return ApiResponse<PurchaseReturnDto>.Fail("ERR_WAREHOUSE_NOT_FOUND", "INVENTORY");
         }
 
+        if (refundMethod == RefundMethodCashRefund)
+        {
+            var cashBox = await _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.Id == request.CashBoxId!.Value && cb.IsActive)
+                .Select(cb => new { cb.Currency })
+                .FirstOrDefaultAsync();
+            if (cashBox == null)
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_CASHBOX_NOT_FOUND", "TREASURY");
+            }
+            if (!string.Equals(cashBox.Currency, ReturnCurrency, StringComparison.OrdinalIgnoreCase))
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_CURRENCY_MISMATCH", "PURCHASES",
+                    new Dictionary<string, object> { ["expected"] = ReturnCurrency, ["actual"] = cashBox.Currency });
+            }
+        }
+
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+
+        // Serialise returns against the same bill: draft returns reserve their quantity, so two
+        // concurrent requests must not both read the same "available to return" figure.
+        await _context.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM purchase_bills WHERE id = {bill.Id} AND tenant_id = {tenantId.Value} FOR UPDATE");
+
         var returnableItems = (await GetReturnableItemsAsync(bill.Id)).ToDictionary(i => i.PurchaseBillItemId);
 
-        decimal subtotal = 0;
-        var returnItems = new List<PurchaseReturnItem>();
-
-        foreach (var reqItem in request.Items)
+        foreach (var (billItemId, totalRequested) in requestedQtyByBillItem)
         {
-            if (!returnableItems.TryGetValue(reqItem.PurchaseBillItemId, out var eligibleItem))
+            if (!returnableItems.TryGetValue(billItemId, out var eligibleItem))
             {
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_BILL_ITEM_NOT_FOUND", "PURCHASES",
-                    new Dictionary<string, object> { ["purchaseBillItemId"] = reqItem.PurchaseBillItemId });
+                    new Dictionary<string, object> { ["purchaseBillItemId"] = billItemId });
             }
 
-            if (reqItem.ReturnQuantity <= 0)
-            {
-                return ApiResponse<PurchaseReturnDto>.Fail("ERR_INVALID_RETURN_QTY", "PURCHASES");
-            }
-
-            if (reqItem.ReturnQuantity > eligibleItem.AvailableToReturnQuantity)
+            if (totalRequested > eligibleItem.AvailableToReturnQuantity)
             {
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_QTY_EXCEEDS_PURCHASED", "PURCHASES",
                     new Dictionary<string, object>
                     {
                         ["sku"] = eligibleItem.ProductSku,
                         ["productName"] = eligibleItem.ProductName,
-                        ["requestedReturnQty"] = reqItem.ReturnQuantity,
+                        ["requestedReturnQty"] = totalRequested,
                         ["availableToReturn"] = eligibleItem.AvailableToReturnQuantity
                     });
             }
+        }
 
+        decimal subtotal = 0;
+        var returnItems = new List<PurchaseReturnItem>();
+
+        foreach (var reqItem in request.Items)
+        {
+            var eligibleItem = returnableItems[reqItem.PurchaseBillItemId];
             var lineTotal = reqItem.ReturnQuantity * eligibleItem.UnitCost;
             subtotal += lineTotal;
 
@@ -228,11 +323,11 @@ public class PurchaseReturnService : IPurchaseReturnService
             });
         }
 
-        var returnNumber = $"PRTN-{DateTime.UtcNow:yyyyMMdd}-{new Random().Next(1000, 9999)}";
-        var exchangeRate = request.ExchangeRate > 0 ? request.ExchangeRate : 1.0000m;
+        var returnNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.PurchaseReturn);
 
         var purchaseReturn = new PurchaseReturn
         {
+            TenantId = tenantId.Value,
             ReturnNumber = returnNumber,
             OriginalBillId = bill.Id,
             OriginalBillNumber = bill.BillNumber,
@@ -243,10 +338,10 @@ public class PurchaseReturnService : IPurchaseReturnService
             Subtotal = subtotal,
             TaxAmount = 0.0000m,
             TotalAmount = subtotal,
-            Currency = string.IsNullOrWhiteSpace(request.Currency) ? "IQD" : request.Currency.Trim().ToUpper(),
-            ExchangeRate = exchangeRate,
-            RefundMethod = request.RefundMethod?.ToUpper() ?? "SUPPLIER_CREDIT",
-            CashBoxId = request.CashBoxId,
+            Currency = ReturnCurrency,
+            ExchangeRate = 1.0000m,
+            RefundMethod = refundMethod,
+            CashBoxId = refundMethod == RefundMethodCashRefund ? request.CashBoxId : null,
             ReturnReason = request.ReturnReason?.Trim(),
             Notes = request.Notes?.Trim(),
             CreatedBy = createdBy ?? "System",
@@ -257,6 +352,7 @@ public class PurchaseReturnService : IPurchaseReturnService
 
         _context.PurchaseReturns.Add(purchaseReturn);
         await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         var created = await GetReturnByIdAsync(purchaseReturn.Id);
         return ApiResponse<PurchaseReturnDto>.Ok(created!);
@@ -278,12 +374,22 @@ public class PurchaseReturnService : IPurchaseReturnService
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_PURCHASE_RETURN_NOT_FOUND", "PURCHASES");
             }
 
-            if (pReturn.Status == "APPROVED" || pReturn.Status == "COMPLETED")
+            // Lock the return row and re-read its status under the lock, so two concurrent approvals
+            // of the same return cannot both move stock and money.
+            var lockedStatus = await _context.Database
+                .SqlQuery<string>($@"SELECT status AS ""Value"" FROM purchase_returns WHERE id = {pReturn.Id} FOR UPDATE")
+                .FirstOrDefaultAsync();
+            if (lockedStatus == null)
+            {
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_PURCHASE_RETURN_NOT_FOUND", "PURCHASES");
+            }
+
+            if (lockedStatus == "APPROVED" || lockedStatus == "COMPLETED")
             {
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_ALREADY_APPROVED", "PURCHASES");
             }
 
-            if (pReturn.Status != "DRAFT")
+            if (lockedStatus != "DRAFT")
             {
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_NOT_IN_DRAFT", "PURCHASES");
             }
@@ -293,6 +399,13 @@ public class PurchaseReturnService : IPurchaseReturnService
             {
                 await transaction.RollbackAsync();
                 return ApiResponse<PurchaseReturnDto>.Fail("ERR_TENANT_REQUIRED", "SECURITY");
+            }
+
+            if (pReturn.RefundMethod != RefundMethodSupplierCredit && pReturn.RefundMethod != RefundMethodCashRefund)
+            {
+                await transaction.RollbackAsync();
+                return ApiResponse<PurchaseReturnDto>.Fail("ERR_REFUND_METHOD_NOT_SUPPORTED", "PURCHASES",
+                    new Dictionary<string, object> { ["refundMethod"] = pReturn.RefundMethod });
             }
 
             // The goods go back at the landed cost they were received at (weighted-average costing);
@@ -311,10 +424,19 @@ public class PurchaseReturnService : IPurchaseReturnService
             // 1. Warehouse Stock Verification & Deduction
             foreach (var item in pReturn.Items)
             {
-                var stock = await _context.WarehouseStocks
-                    .FirstOrDefaultAsync(ws => ws.WarehouseId == pReturn.WarehouseId && ws.ProductId == item.ProductId);
+                if (item.ReturnQuantity <= 0 || decimal.Truncate(item.ReturnQuantity) != item.ReturnQuantity)
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_QTY_MUST_BE_WHOLE", "PURCHASES",
+                        new Dictionary<string, object> { ["sku"] = item.ProductSku, ["requestedReturnQty"] = item.ReturnQuantity });
+                }
+                var requiredQty = (int)item.ReturnQuantity;
 
-                var requiredQty = (int)Math.Ceiling(item.ReturnQuantity);
+                // Stock row first, product row second (inside the cost service): the lock order every stock path uses.
+                var stock = await _context.WarehouseStocks
+                    .FromSqlInterpolated($@"SELECT * FROM warehouse_stock WHERE warehouse_id = {pReturn.WarehouseId} AND product_id = {item.ProductId} FOR UPDATE")
+                    .FirstOrDefaultAsync();
+
                 if (stock == null || stock.AvailableToPromise < requiredQty)
                 {
                     await transaction.RollbackAsync();
@@ -373,78 +495,75 @@ public class PurchaseReturnService : IPurchaseReturnService
             var supplierName = pReturn.Supplier?.CompanyName
                 ?? await _context.Suppliers.AsNoTracking().Where(s => s.Id == pReturn.SupplierId).Select(s => s.CompanyName).FirstOrDefaultAsync();
 
-            if (pReturn.RefundMethod == "CASH_REFUND")
+            if (pReturn.RefundMethod == RefundMethodCashRefund)
             {
-                CashBox? cashBox = null;
-                if (pReturn.CashBoxId.HasValue)
+                if (!pReturn.CashBoxId.HasValue)
                 {
-                    cashBox = await _context.CashBoxes
-                        .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {pReturn.CashBoxId.Value} AND is_active = true FOR UPDATE")
-                        .FirstOrDefaultAsync();
-                }
-                else
-                {
-                    var boxId = await _context.CashBoxes
-                        .Where(cb => cb.IsActive)
-                        .OrderByDescending(cb => cb.IsDefaultPos)
-                        .ThenBy(cb => cb.Code)
-                        .Select(cb => (Guid?)cb.Id)
-                        .FirstOrDefaultAsync();
-                    if (boxId.HasValue)
-                    {
-                        cashBox = await _context.CashBoxes
-                            .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {boxId.Value} FOR UPDATE")
-                            .FirstOrDefaultAsync();
-                    }
+                    await transaction.RollbackAsync();
+                    return ApiResponse<PurchaseReturnDto>.Fail("ERR_RETURN_CASHBOX_REQUIRED", "PURCHASES");
                 }
 
-                if (cashBox != null)
+                var cashBox = await _context.CashBoxes
+                    .FromSqlInterpolated($@"SELECT * FROM cash_boxes WHERE id = {pReturn.CashBoxId.Value} AND tenant_id = {costTenantId.Value} AND is_active = true FOR UPDATE")
+                    .FirstOrDefaultAsync();
+                if (cashBox == null)
                 {
-                    cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + pReturn.TotalAmount, 4, MidpointRounding.AwayFromZero);
-                    cashBox.UpdatedAt = DateTime.UtcNow;
-                    pReturn.CashBoxId = cashBox.Id;
-
-                    _context.TreasuryTransactions.Add(new TreasuryTransaction
-                    {
-                        TenantId = _context.CurrentTenantId,
-                        CashBoxId = cashBox.Id,
-                        SupplierId = pReturn.SupplierId,
-                        TransactionType = "RECEIPT",
-                        Amount = pReturn.TotalAmount,
-                        BalanceAfter = cashBox.CurrentBalance,
-                        ReferenceNumber = pReturn.ReturnNumber,
-                        PartyName = supplierName,
-                        VoucherDate = DateTimeOffset.UtcNow,
-                        Notes = $"استرداد نقدي لمردودات مشتريات {pReturn.OriginalBillNumber} ({pReturn.ReturnNumber})",
-                        CreatedBy = approvedBy ?? "Manager",
-                        CreatedAt = DateTimeOffset.UtcNow
-                    });
+                    await transaction.RollbackAsync();
+                    return ApiResponse<PurchaseReturnDto>.Fail("ERR_CASHBOX_NOT_FOUND", "TREASURY");
                 }
+                if (!string.Equals(cashBox.Currency, pReturn.Currency, StringComparison.OrdinalIgnoreCase))
+                {
+                    await transaction.RollbackAsync();
+                    return ApiResponse<PurchaseReturnDto>.Fail("ERR_CURRENCY_MISMATCH", "PURCHASES",
+                        new Dictionary<string, object> { ["expected"] = pReturn.Currency, ["actual"] = cashBox.Currency });
+                }
+
+                cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance + pReturn.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                cashBox.UpdatedAt = DateTime.UtcNow;
+
+                _context.TreasuryTransactions.Add(new TreasuryTransaction
+                {
+                    TenantId = costTenantId.Value,
+                    CashBoxId = cashBox.Id,
+                    SupplierId = pReturn.SupplierId,
+                    TransactionType = "RECEIPT",
+                    Amount = pReturn.TotalAmount,
+                    BalanceAfter = cashBox.CurrentBalance,
+                    ReferenceNumber = pReturn.ReturnNumber,
+                    PartyName = supplierName,
+                    VoucherDate = DateTimeOffset.UtcNow,
+                    Notes = $"استرداد نقدي لمردودات مشتريات {pReturn.OriginalBillNumber} ({pReturn.ReturnNumber})",
+                    CreatedBy = approvedBy ?? "Manager",
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
             }
             else
             {
                 var supplier = await _context.Suppliers
-                    .FromSqlInterpolated($@"SELECT * FROM suppliers WHERE id = {pReturn.SupplierId} FOR UPDATE")
+                    .FromSqlInterpolated($@"SELECT * FROM suppliers WHERE id = {pReturn.SupplierId} AND tenant_id = {costTenantId.Value} FOR UPDATE")
                     .FirstOrDefaultAsync();
-                if (supplier != null)
+                if (supplier == null)
                 {
-                    supplier.CurrentBalance = Math.Round(supplier.CurrentBalance - pReturn.TotalAmount, 4, MidpointRounding.AwayFromZero);
-                    supplier.UpdatedAt = DateTime.UtcNow;
-
-                    _context.SupplierLedgers.Add(new SupplierLedger
-                    {
-                        TenantId = _context.CurrentTenantId,
-                        SupplierId = supplier.Id,
-                        TransactionType = "PURCHASE_RETURN",
-                        ReferenceId = pReturn.Id,
-                        ReferenceNumber = pReturn.ReturnNumber,
-                        Debit = pReturn.TotalAmount, // المدين يقلل من رصيد المورد الدائن
-                        Credit = 0.00m,
-                        RunningBalance = supplier.CurrentBalance,
-                        Notes = $"مردودات مشتريات عن الفاتورة {pReturn.OriginalBillNumber}",
-                        CreatedAt = DateTime.UtcNow
-                    });
+                    await transaction.RollbackAsync();
+                    return ApiResponse<PurchaseReturnDto>.Fail("ERR_SUPPLIER_NOT_FOUND", "PURCHASES");
                 }
+
+                supplier.CurrentBalance = Math.Round(supplier.CurrentBalance - pReturn.TotalAmount, 4, MidpointRounding.AwayFromZero);
+                supplier.UpdatedAt = DateTime.UtcNow;
+
+                _context.SupplierLedgers.Add(new SupplierLedger
+                {
+                    TenantId = costTenantId.Value,
+                    SupplierId = supplier.Id,
+                    TransactionType = "PURCHASE_RETURN",
+                    ReferenceId = pReturn.Id,
+                    ReferenceNumber = pReturn.ReturnNumber,
+                    Debit = pReturn.TotalAmount, // المدين يقلل من رصيد المورد الدائن
+                    Credit = 0.00m,
+                    RunningBalance = supplier.CurrentBalance,
+                    Notes = $"مردودات مشتريات عن الفاتورة {pReturn.OriginalBillNumber}",
+                    CreatedAt = DateTime.UtcNow
+                });
             }
 
             // 4. Update Return Status

@@ -377,49 +377,6 @@ export interface ProductBundleRecord {
   }>;
 }
 
-export type PurchaseReturnStatus = 'Draft' | 'Approved' | 'Rejected';
-export type RefundMethod = 'SupplierCredit' | 'CashRefund';
-
-export interface PurchaseReturnItem {
-  id: string;
-  returnId: string;
-  productId: string;
-  productName: string;
-  productSku: string;
-  returnedQty: number;
-  purchasedQty: number;
-  previouslyReturnedQty: number;
-  unitCost: number;
-  totalCost: number;
-  reason?: string;
-  batchNumber?: string;
-}
-
-export interface PurchaseReturn {
-  id: string;
-  tenantId: string;
-  returnNo: string;
-  originalBillId: string;
-  originalBillNo: string;
-  supplierId: string;
-  supplierName: string;
-  warehouseId: string;
-  warehouseName?: string;
-  treasuryAccountId?: string;
-  treasuryAccountName?: string;
-  totalAmount: number;
-  currency: string;
-  exchangeRate: number;
-  refundMethod: RefundMethod;
-  notes?: string;
-  status: PurchaseReturnStatus;
-  approvedBy?: string;
-  approvedAt?: string;
-  createdAt: string;
-  createdBy?: string;
-  items: PurchaseReturnItem[];
-}
-
 export type ProductSerialStatus = 'InStock' | 'Sold' | 'Returned' | 'Defective' | 'Transferred';
 export type SerialWarrantyStatus = 'NotStarted' | 'NoWarranty' | 'Active' | 'Expired';
 

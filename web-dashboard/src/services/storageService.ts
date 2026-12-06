@@ -13,7 +13,6 @@ import {
   PriceList, 
   ProductBundleItem,
   ProductQuantityTier,
-  PurchaseReturn, 
   ProductSerial 
 } from '../types/businessModules';
 
@@ -4811,17 +4810,6 @@ export function resolveQuantityUnitPrice(
   }
 
   return { unitPrice: basePrice, basePrice, isTierApplied: false };
-}
-
-// ----------------------------------------------------
-// Purchase Returns
-// ----------------------------------------------------
-export function getStoredPurchaseReturns(): PurchaseReturn[] {
-  return safeGet<PurchaseReturn[]>(KEYS.PURCHASE_RETURNS, []);
-}
-
-export function saveStoredPurchaseReturns(returns: PurchaseReturn[]): void {
-  safeSet(KEYS.PURCHASE_RETURNS, returns);
 }
 
 // ----------------------------------------------------
