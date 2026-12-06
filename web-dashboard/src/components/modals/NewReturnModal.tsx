@@ -9,7 +9,6 @@ import {
   AlertTriangle, 
   User, 
   Phone,
-  Hash, 
   Package,
   Clock,
   Barcode,
@@ -18,46 +17,46 @@ import {
   Check,
   Lock,
   Info,
+  Wrench,
   Warehouse as WarehouseIcon
 } from '@/components/shared/icons';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
-import { 
-  getStoredInvoices, 
-  getStoredWarehouses,
-  getInvoiceReturnableItems, 
-  ReturnableInvoiceItem,
-  validateRmaReturn
-} from '../../services/storageService';
+import { getStoredWarehouses, ReturnableInvoiceItem } from '../../services/storageService';
+import { getTenantAuthHeaders } from '../../lib/api-client';
 import { useSettings } from '../../context/settings-context';
 import { getCurrencySymbol } from '../../lib/currencyUtils';
 import { getTranslation } from '../../lib/i18n';
 import { localizeWarehouse } from '../../lib/localeHelpers';
-import { SalesInvoice, Warehouse } from '../../types/warehouse';
+import { Warehouse } from '../../types/warehouse';
 
+/**
+ * A return request as the user filled it in. It only records a request: the server sets the
+ * number, the warranty status and the refund, and moves stock and money when it is approved.
+ */
 export interface ReturnRequestData {
-  id: string;
-  backendRmaId?: string;
-  rmaNumber: string;
-  originalInvoiceNo: string;
-  customerName: string;
-  customerPhone: string;
-  productId?: string;
-  productName: string;
-  sku: string;
+  invoiceId: string;
+  invoiceItemId: string;
+  productId: string;
   serialNumber: string;
   warehouseId?: string;
-  warehouseName?: string;
   returnReason: string;
-  warrantyStatus: 'VALID_UNDER_WARRANTY' | 'EXPIRED' | 'VOID_PHYSICAL_DAMAGE';
-  decision: 'PENDING_INSPECTION' | 'APPROVED_RESTOCKED' | 'SENT_TO_MAINTENANCE' | 'REJECTED';
-  isRestocked?: boolean;
+  decision: 'PENDING_INSPECTION' | 'SENT_TO_MAINTENANCE';
   returnQuantity: number;
-  refundAmount: number;
-  currency: string;
-  date: string;
+}
+
+/** One row of GET /api/invoices (InvoiceSummaryDto), the fields this modal shows. */
+interface InvoiceOption {
+  id: string;
+  invoiceNumber: string;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  warehouseName: string;
+  totalAmount: number;
+  itemsCount: number;
+  createdAt: string;
 }
 
 interface NewReturnModalProps {
@@ -75,26 +74,24 @@ export default function NewReturnModal({
   warehouses: propWarehouses,
   onSubmit
 }: NewReturnModalProps) {
-  if (!isOpen) return null;
   const isAr = lang === 'ar';
   const tr = (key: string, fallback?: string) => getTranslation(lang, `ui.rma.${key}`, fallback);
   const { financialSettings, formatMoney } = useSettings();
   const defaultCurrencySymbol = financialSettings.baseCurrency.symbol;
 
-  const invoices = getStoredInvoices();
   const availableWarehouses = useMemo(() => {
     const list = propWarehouses && propWarehouses.length > 0 ? propWarehouses : getStoredWarehouses();
     return list.filter(w => (w as any).isActive !== false && w.status !== 'maintenance');
   }, [propWarehouses]);
 
-  // RMA Identification
-  const [rmaNumber, setRmaNumber] = useState(() => `RMA-${Math.floor(10000 + Math.random() * 90000)}`);
-  
-  // Invoice Selection & Combobox State
+  // Invoice Selection & Combobox State (invoices come from the server)
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [isInvoiceComboboxOpen, setIsInvoiceComboboxOpen] = useState(false);
-  const [selectedInvoice, setSelectedInvoice] = useState<SalesInvoice | null>(null);
+  const [invoiceOptions, setInvoiceOptions] = useState<InvoiceOption[]>([]);
+  const [invoiceSearchStatus, setInvoiceSearchStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [selectedInvoice, setSelectedInvoice] = useState<InvoiceOption | null>(null);
   const [selectedInvoiceNo, setSelectedInvoiceNo] = useState('');
+  const [returnablesStatus, setReturnablesStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
 
   // Target Warehouse Selection (Pre-filled from Invoice)
   const [targetWarehouseId, setTargetWarehouseId] = useState<string>(() => availableWarehouses[0]?.id || '');
@@ -111,9 +108,8 @@ export default function NewReturnModal({
   const [returnQuantity, setReturnQuantity] = useState<number>(1);
   const [refundAmount, setRefundAmount] = useState<number>(0);
 
-  // Warranty & Operational Decision
-  const [warrantyStatus, setWarrantyStatus] = useState<'VALID_UNDER_WARRANTY' | 'EXPIRED' | 'VOID_PHYSICAL_DAMAGE'>('VALID_UNDER_WARRANTY');
-  const [decision, setDecision] = useState<'PENDING_INSPECTION' | 'APPROVED_RESTOCKED' | 'SENT_TO_MAINTENANCE' | 'REJECTED'>('APPROVED_RESTOCKED');
+  // Operational Decision: a request is inspected (then approved and refunded) or sent to maintenance
+  const [decision, setDecision] = useState<'PENDING_INSPECTION' | 'SENT_TO_MAINTENANCE'>('PENDING_INSPECTION');
   const [returnReason, setReturnReason] = useState('');
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -131,30 +127,48 @@ export default function NewReturnModal({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  // Filtered invoices for the Combobox search
-  const filteredInvoices = useMemo(() => {
-    if (!invoiceSearchQuery.trim()) {
-      return invoices.slice(0, 10);
-    }
-    const q = invoiceSearchQuery.toLowerCase().trim();
-    return invoices.filter(inv => 
-      inv.invoiceNo.toLowerCase().includes(q) ||
-      (inv.customerName && inv.customerName.toLowerCase().includes(q)) ||
-      (inv.customerPhone && inv.customerPhone.toLowerCase().includes(q))
-    ).slice(0, 15);
-  }, [invoices, invoiceSearchQuery]);
+  // Search invoices on the server while the combobox is open
+  useEffect(() => {
+    if (!isInvoiceComboboxOpen) return;
+    const controller = new AbortController();
+    const query = invoiceSearchQuery.trim();
+    const timer = window.setTimeout(() => {
+      setInvoiceSearchStatus('loading');
+      const params = new URLSearchParams({ limit: '15' });
+      if (query) params.set('search', query);
+      fetch(`/api/invoices?${params.toString()}`, { headers: getTenantAuthHeaders(), signal: controller.signal })
+        .then(async (res) => {
+          const body: unknown = await res.json().catch(() => null);
+          if (!res.ok || !Array.isArray(body)) {
+            setInvoiceSearchStatus('error');
+            return;
+          }
+          setInvoiceOptions(body as InvoiceOption[]);
+          setInvoiceSearchStatus('ready');
+        })
+        .catch((err: unknown) => {
+          // A newer search replaced this one; its own request reports the result.
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setInvoiceSearchStatus('error');
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [invoiceSearchQuery, isInvoiceComboboxOpen]);
 
   // Choose invoice from Combobox
-  const handleSelectInvoice = (inv: SalesInvoice) => {
+  const handleSelectInvoice = async (inv: InvoiceOption) => {
     setSelectedInvoice(inv);
-    setSelectedInvoiceNo(inv.invoiceNo);
-    setInvoiceSearchQuery(`${inv.invoiceNo} — ${inv.customerName || tr('cashCustomerFallback')}`);
+    setSelectedInvoiceNo(inv.invoiceNumber);
+    setInvoiceSearchQuery(`${inv.invoiceNumber} — ${inv.customerName || tr('cashCustomerFallback')}`);
     setIsInvoiceComboboxOpen(false);
     setFormError('');
 
     // Auto-fill customer details as Read-Only
     setCustomerName(inv.customerName || tr('cashCustomerFallback'));
-    setCustomerPhone(inv.customerPhone && inv.customerPhone !== '—' ? inv.customerPhone : '0770xxxxxxx');
+    setCustomerPhone(inv.customerPhone && inv.customerPhone !== '—' ? inv.customerPhone : '');
 
     // Auto-fill target restock warehouse from original Sales Invoice
     const matchedWh = availableWarehouses.find(
@@ -170,9 +184,28 @@ export default function NewReturnModal({
       setTargetWarehouseId(availableWarehouses[0].id);
     }
 
-    // Load returnables strictly from this invoice
-    const items = getInvoiceReturnableItems(inv.invoiceNo);
+    // Load returnables strictly from this invoice, as the server counts them
+    setReturnableItems([]);
+    setSelectedItemSku('');
+    setSelectedItem(null);
+    setReturnablesStatus('loading');
+    let items: ReturnableInvoiceItem[];
+    try {
+      const res = await fetch(`/api/invoices/${encodeURIComponent(inv.id)}/returnable-items`, {
+        headers: getTenantAuthHeaders()
+      });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(body)) {
+        setReturnablesStatus('error');
+        return;
+      }
+      items = body as ReturnableInvoiceItem[];
+    } catch {
+      setReturnablesStatus('error');
+      return;
+    }
     setReturnableItems(items);
+    setReturnablesStatus('ready');
 
     // If only one returnable item with available quota exists, auto-select it
     const availableItems = items.filter(it => it.remainingReturnableQty > 0);
@@ -199,13 +232,11 @@ export default function NewReturnModal({
       setTargetWarehouseId(item.warehouseId);
     }
     
-    // Auto-calculate statutory warranty status based on invoice purchase date
-    setWarrantyStatus(item.isUnderWarranty ? 'VALID_UNDER_WARRANTY' : 'EXPIRED');
     setFormError('');
   };
 
-  const handleProductChange = (sku: string) => {
-    if (!sku) {
+  const handleProductChange = (itemId: string) => {
+    if (!itemId) {
       setSelectedItemSku('');
       setSelectedItem(null);
       setSerialNumber('');
@@ -214,7 +245,7 @@ export default function NewReturnModal({
       return;
     }
 
-    const matched = returnableItems.find(it => it.sku === sku);
+    const matched = returnableItems.find(it => it.itemId === itemId);
     if (matched) {
       applySelectedItem(matched);
     }
@@ -298,35 +329,20 @@ export default function NewReturnModal({
       }
     }
 
-    // Call storage validation rule
-    const val = validateRmaReturn(selectedInvoiceNo, selectedItemSku, returnQuantity);
-    if (!val.isValid) {
-      setFormError(val.message || tr('errNoItem'));
+    if (!selectedInvoice) {
+      setFormError(tr('errNoInvoice'));
       return;
     }
 
     const payload: ReturnRequestData = {
-      id: `RMA-${Date.now()}`,
-      rmaNumber: rmaNumber.trim(),
-      originalInvoiceNo: selectedInvoiceNo,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim() || '—',
+      invoiceId: selectedInvoice.id,
+      invoiceItemId: selectedItem.itemId,
       productId: selectedItem.productId,
-      productName: selectedItem.productName,
-      sku: selectedItem.sku,
-      serialNumber: serialNumber.trim() || 'N/A',
+      serialNumber: serialNumber.trim(),
       warehouseId: resolvedTargetWarehouse?.id,
-      warehouseName: resolvedTargetWarehouse
-        ? localizeWarehouse(resolvedTargetWarehouse.nameAr, lang)
-        : (selectedInvoice?.warehouseName || tr('unassignedWarehouse')),
       returnReason: returnReason.trim() || tr('defaultReturnReason'),
-      warrantyStatus,
       decision,
-      isRestocked: decision === 'APPROVED_RESTOCKED',
-      returnQuantity,
-      refundAmount: Number(refundAmount) || 0,
-      currency: selectedItem.currency || 'IQD',
-      date: new Date().toISOString().split('T')[0]
+      returnQuantity
     };
 
     try {
@@ -336,6 +352,8 @@ export default function NewReturnModal({
       setIsSubmitting(false);
     }
   };
+
+  if (!isOpen) return null;
 
   return (
     <DialogPortal>
@@ -365,12 +383,6 @@ export default function NewReturnModal({
                 <h3 className="text-base sm:text-lg font-bold text-foreground m-0 leading-tight">
                   {tr('modalTitle')}
                 </h3>
-                <span 
-                  className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-mono font-bold bg-primary/10 text-primary border border-primary/20 tracking-wider"
-                  dir="ltr"
-                >
-                  {rmaNumber}
-                </span>
               </div>
               <p className="text-xs text-muted-foreground m-0 mt-1 leading-normal">
                 {tr('modalSubtitle')}
@@ -447,19 +459,27 @@ export default function NewReturnModal({
                     <div 
                       className="absolute z-50 top-full mt-1.5 w-full bg-card border border-border shadow-xl rounded-xl max-h-56 overflow-y-auto p-1.5 divide-y divide-border/40"
                     >
-                      {filteredInvoices.length > 0 ? (
-                        filteredInvoices.map((inv) => (
+                      {invoiceSearchStatus === 'loading' ? (
+                        <div className="p-3 text-center text-xs text-muted-foreground">
+                          {tr('invoicesLoading')}
+                        </div>
+                      ) : invoiceSearchStatus === 'error' ? (
+                        <div role="alert" className="p-3 text-center text-xs text-destructive">
+                          {tr('invoicesLoadError')}
+                        </div>
+                      ) : invoiceOptions.length > 0 ? (
+                        invoiceOptions.map((inv) => (
                           <div
                             key={inv.id}
-                            onClick={() => handleSelectInvoice(inv)}
+                            onClick={() => void handleSelectInvoice(inv)}
                             className={`p-2.5 rounded-lg cursor-pointer transition-colors flex items-center justify-between hover:bg-muted/60 ${
-                              selectedInvoiceNo === inv.invoiceNo ? 'bg-primary/10 text-primary font-bold' : ''
+                              selectedInvoiceNo === inv.invoiceNumber ? 'bg-primary/10 text-primary font-bold' : ''
                             }`}
                           >
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
-                                <span className="font-mono text-xs font-bold text-foreground" dir="ltr">{inv.invoiceNo}</span>
-                                <span className="text-[10px] text-muted-foreground">{inv.date}</span>
+                                <span className="font-mono text-xs font-bold text-foreground" dir="ltr">{inv.invoiceNumber}</span>
+                                <span className="text-[10px] text-muted-foreground" dir="ltr">{inv.createdAt ? inv.createdAt.split('T')[0] : ''}</span>
                               </div>
                               <div className="text-xs text-muted-foreground truncate mt-0.5">
                                 <span>{inv.customerName || tr('cashCustomerFallback')}</span>
@@ -468,10 +488,10 @@ export default function NewReturnModal({
                             </div>
                             <div className="text-end shrink-0 ps-2">
                               <span className="text-xs font-bold text-foreground font-mono">
-                                {formatMoney(inv.total)}
+                                {formatMoney(inv.totalAmount)}
                               </span>
                               <span className="block text-[10px] text-muted-foreground">
-                                {inv.items ? `${inv.items.length} ${tr('itemsWord')}` : tr('saleWord')}
+                                {`${inv.itemsCount} ${tr('itemsWord')}`}
                               </span>
                             </div>
                           </div>
@@ -483,27 +503,6 @@ export default function NewReturnModal({
                       )}
                     </div>
                   )}
-                </div>
-
-                {/* 2. RMA Number (Auto-Generated Unique Identifier) */}
-                <div className="space-y-1.5">
-                  <Label htmlFor="rma-code" className="text-xs font-semibold text-foreground/90 flex items-center justify-between">
-                    <span>{tr('rmaNumberLabel')} *</span>
-                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
-                      {tr('authorizedToken')}
-                    </span>
-                  </Label>
-                  <div className="relative">
-                    <Input
-                      id="rma-code"
-                      value={rmaNumber}
-                      onChange={(e) => setRmaNumber(e.target.value)}
-                      required
-                      dir="ltr"
-                      className="font-mono font-bold tracking-wider h-10.5 bg-muted/30 border-border/80 text-foreground px-3.5 pe-10 text-xs sm:text-sm"
-                    />
-                    <Hash className="w-4 h-4 absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-                  </div>
                 </div>
 
                 {/* 3. Customer Name (Strictly Read-Only) */}
@@ -595,7 +594,7 @@ export default function NewReturnModal({
                   </Label>
                   <select
                     id="rma-product-select"
-                    value={selectedItemSku}
+                    value={selectedItem?.itemId ?? ''}
                     disabled={!selectedInvoiceNo || returnableItems.length === 0}
                     onChange={(e) => handleProductChange(e.target.value)}
                     className="flex h-10.5 w-full rounded-lg border border-border/80 bg-background px-3.5 py-2 text-xs sm:text-sm font-medium text-foreground shadow-xs focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
@@ -610,7 +609,7 @@ export default function NewReturnModal({
                     {returnableItems.map((it) => (
                       <option 
                         key={it.itemId} 
-                        value={it.sku}
+                        value={it.itemId}
                         disabled={it.remainingReturnableQty <= 0}
                       >
                         {it.productName} — [{it.sku}] 
@@ -620,6 +619,12 @@ export default function NewReturnModal({
                       </option>
                     ))}
                   </select>
+                  {returnablesStatus === 'loading' && (
+                    <p className="text-[11px] text-muted-foreground m-0">{tr('returnablesLoading')}</p>
+                  )}
+                  {returnablesStatus === 'error' && (
+                    <p role="alert" className="text-[11px] text-destructive m-0">{tr('returnablesLoadError')}</p>
+                  )}
                 </div>
 
                 {/* 2. Return Quantity with Quota Validation */}
@@ -725,27 +730,17 @@ export default function NewReturnModal({
                 {/* 5. Automated Warranty Validity Status */}
                 <div className="space-y-1.5">
                   <Label htmlFor="rma-warranty" className="text-xs font-semibold text-foreground/90 flex items-center justify-between">
-                    <span>{tr('warrantyLabel')} *</span>
+                    <span>{tr('warrantyLabel')}</span>
                     <span className="text-[10px] text-muted-foreground">
                       {tr('warrantyAutoNote')}
                     </span>
                   </Label>
-                  <select
+                  <div
                     id="rma-warranty"
-                    value={warrantyStatus}
-                    onChange={(e) => setWarrantyStatus(e.target.value as any)}
-                    className="flex h-10.5 w-full rounded-lg border border-border/80 bg-background px-3.5 py-2 text-xs sm:text-sm font-semibold text-foreground shadow-xs focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
+                    className="flex h-10.5 w-full items-center rounded-lg border border-border/80 bg-muted/40 px-3.5 text-xs sm:text-sm font-semibold text-foreground"
                   >
-                    <option value="VALID_UNDER_WARRANTY">
-                      {tr('warrantyOptValid')}
-                    </option>
-                    <option value="EXPIRED">
-                      {tr('warrantyOptExpired')}
-                    </option>
-                    <option value="VOID_PHYSICAL_DAMAGE">
-                      {tr('warrantyOptVoid')}
-                    </option>
-                  </select>
+                    {!selectedItem ? '—' : selectedItem.isUnderWarranty ? tr('warrantyOptValid') : tr('warrantyOptExpired')}
+                  </div>
                 </div>
               </div>
             </div>
@@ -812,33 +807,33 @@ export default function NewReturnModal({
                     </div>
                   </div>
 
-                  {/* Option 2: Immediate Restock & Credit */}
+                  {/* Option 2: Warranty repair (no refund) */}
                   <div
-                    onClick={() => setDecision('APPROVED_RESTOCKED')}
+                    onClick={() => setDecision('SENT_TO_MAINTENANCE')}
                     className={`p-3 rounded-lg border-2 transition-all cursor-pointer flex items-center gap-3 select-none ${
-                      decision === 'APPROVED_RESTOCKED'
-                        ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-500/10 text-foreground ring-1 ring-emerald-500/20 shadow-xs'
+                      decision === 'SENT_TO_MAINTENANCE'
+                        ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/20 shadow-xs'
                         : 'border-border/80 hover:border-border hover:bg-muted/30 text-muted-foreground'
                     }`}
                   >
                     <div
                       className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
-                        decision === 'APPROVED_RESTOCKED'
-                          ? 'border-emerald-600 bg-emerald-600 dark:border-emerald-500 dark:bg-emerald-500'
+                        decision === 'SENT_TO_MAINTENANCE'
+                          ? 'border-primary bg-primary'
                           : 'border-muted-foreground/40'
                       }`}
                     >
-                      {decision === 'APPROVED_RESTOCKED' && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
+                      {decision === 'SENT_TO_MAINTENANCE' && <div className="w-1.5 h-1.5 rounded-full bg-primary-foreground" />}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <Wrench className="w-4 h-4 text-primary shrink-0" />
                         <span className="text-xs sm:text-sm font-bold text-foreground truncate">
-                          {tr('decisionRestockTitle')}
+                          {tr('decisionMaintenanceTitle')}
                         </span>
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-0.5 leading-tight">
-                        {tr('decisionRestockDesc')}
+                        {tr('decisionMaintenanceDesc')}
                       </p>
                     </div>
                   </div>

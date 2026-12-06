@@ -163,8 +163,10 @@ public class SalesReturnService : ISalesReturnService
     }
 
     /// <summary>
-    /// RMA path (returns and warranty screen): one product line per request. A return created as
-    /// PENDING_INSPECTION reserves its quantity and amount; stock and money move on approval.
+    /// RMA path (returns and warranty screen): records a request for one product line. It moves
+    /// no stock and no money. A PENDING_INSPECTION request reserves its quantity and amount until
+    /// it is approved (ApproveAndRestockReturnAsync); a SENT_TO_MAINTENANCE request is a warranty
+    /// repair and is never refunded. A return that is refunded at once uses CreateStructuredReturnAsync.
     /// </summary>
     public async Task<SalesReturnOperationResult> CreateInvoiceReturnAsync(
         string invoiceId,
@@ -174,6 +176,12 @@ public class SalesReturnService : ISalesReturnService
         if (request.ReturnQuantity <= 0)
         {
             return RmaFailure(400, "ERR_INVALID_RETURN_QUANTITY", "يجب تحديد كمية إرجاع صحيحة (أكبر من صفر).");
+        }
+
+        var normalizedDecision = NormalizeReturnRequestDecision(request.Decision);
+        if (normalizedDecision == null)
+        {
+            return RmaFailure(400, "ERR_INVALID_RETURN_DECISION", "طلب الإرجاع يكون للفحص أو للصيانة فقط.");
         }
 
         var invoiceRef = await FindInvoiceRefAsync(invoiceId);
@@ -188,16 +196,11 @@ public class SalesReturnService : ISalesReturnService
             return RmaFailure(denied.Value.Status, denied.Value.Code, "غير مصرح لك بالوصول إلى عمليات هذا الفرع.", denied.Value.Domain);
         }
 
-        var normalizedDecision = string.IsNullOrWhiteSpace(request.Decision)
-            ? "PENDING_INSPECTION"
-            : request.Decision.Trim().ToUpperInvariant();
-        bool shouldRestockNow = normalizedDecision == "APPROVED_RESTOCKED";
-
-        List<(string Key, string Token)>? acquiredLocks = null;
         try
         {
             await using var transaction = await _context.Database.BeginTransactionAsync();
 
+            // The invoice lock serializes this request with every other return on the invoice.
             var invoice = await LockAndLoadInvoiceAsync(invoiceRef.Value.Id)
                 ?? throw new SalesReturnException("ERR_INVOICE_NOT_FOUND", StatusCodes.Status404NotFound);
             EnsureInvoiceReturnable(invoice);
@@ -206,9 +209,6 @@ public class SalesReturnService : ISalesReturnService
             var invoiceItem = ResolveLine(lines, request.InvoiceItemId, request.ProductId, request.Sku);
 
             var returnedProduct = await LoadProductWithBundleAsync(invoiceItem.ProductId);
-            var physicalRestockPlan = BuildPhysicalRestockPlan(returnedProduct, request.ReturnQuantity);
-            acquiredLocks = await AcquireItemLocksAsync(physicalRestockPlan.Select(p => p.Product.Id))
-                ?? throw new SalesReturnException("ERR_LOCK_CONFLICT", StatusCodes.Status409Conflict);
 
             var targetWarehouse = await ResolveTargetWarehouseAsync(request.WarehouseId, invoiceItem.SourceWarehouseId ?? invoice.WarehouseId)
                 ?? throw new SalesReturnException("ERR_WAREHOUSE_NOT_FOUND", StatusCodes.Status400BadRequest);
@@ -267,9 +267,7 @@ public class SalesReturnService : ISalesReturnService
                 : "EXPIRED";
             var effectiveActor = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : (invoice.CashierName ?? "System");
 
-            var rmaNumber = string.IsNullOrWhiteSpace(request.RmaNumber)
-                ? await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.SalesReturn)
-                : request.RmaNumber.Trim();
+            var rmaNumber = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.SalesReturn);
 
             var rmaRecord = new RmaReturnRequest
             {
@@ -289,7 +287,7 @@ public class SalesReturnService : ISalesReturnService
                 ReturnQuantity = request.ReturnQuantity,
                 RefundAmount = refund,
                 Currency = await BaseCurrencyAsync(tenantId),
-                WarrantyStatus = string.IsNullOrWhiteSpace(request.WarrantyStatus) ? calculatedWarrantyStatus : request.WarrantyStatus.Trim(),
+                WarrantyStatus = calculatedWarrantyStatus,
                 Decision = normalizedDecision,
                 WarehouseId = targetWarehouse.Id,
                 ReturnReason = request.ReturnReason?.Trim() ?? string.Empty,
@@ -298,21 +296,7 @@ public class SalesReturnService : ISalesReturnService
 
             _context.RmaReturnRequests.Add(rmaRecord);
 
-            decimal reversedPoints = 0m;
-            SalesReturnRefundOutcome refundOutcome = SalesReturnRefundOutcome.Nothing;
-            if (shouldRestockNow)
-            {
-                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalRestockPlan, invoiceItem.UnitCostPrice, effectiveActor);
-                refundOutcome = await ApplyRefundAsync(invoice, refund, rmaRecord.RmaNumber, rmaRecord.Id, rmaRecord.CustomerName, effectiveActor);
-                UpdateReturnStatus(invoice, existingReturns, request.ReturnQuantity);
-                if (_loyaltyService != null)
-                {
-                    var returnedUnitCost = CalculateReturnedUnitCost(returnedProduct, invoiceItem);
-                    reversedPoints = await _loyaltyService.ReversePointsForReturnInTransactionAsync(
-                        invoice, invoiceItem, rmaRecord, returnedUnitCost, effectiveActor);
-                }
-            }
-            else if (matchedSoldSerial != null)
+            if (matchedSoldSerial != null)
             {
                 matchedSoldSerial.Status = normalizedDecision == "SENT_TO_MAINTENANCE" ? "Defective" : "Returned";
                 matchedSoldSerial.WarehouseId = targetWarehouse.Id;
@@ -362,8 +346,6 @@ public class SalesReturnService : ISalesReturnService
                     sku = rmaRecord.Sku,
                     quantity = rmaRecord.ReturnQuantity,
                     refundAmount = rmaRecord.RefundAmount,
-                    refundTarget = refundOutcome.Target,
-                    refundAccountId = refundOutcome.AccountId,
                     currency = rmaRecord.Currency,
                     customerName = rmaRecord.CustomerName,
                     warehouseName = targetWarehouse.Name,
@@ -378,23 +360,10 @@ public class SalesReturnService : ISalesReturnService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            if (shouldRestockNow)
-            {
-                await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalRestockPlan.Select(x => x.Product).Append(returnedProduct));
-            }
-
-            if (_profitabilityCache != null)
-            {
-                await _profitabilityCache.InvalidateTenantCacheAsync(tenantId);
-            }
             if (_realtimePublisher != null)
             {
                 var rmaIdStr = rmaRecord.Id.ToString();
-                if (shouldRestockNow)
-                {
-                    await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InventoryUpdated, rmaIdStr);
-                }
-                else if (string.Equals(rmaRecord.Decision, "PENDING_INSPECTION", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(rmaRecord.Decision, "PENDING_INSPECTION", StringComparison.OrdinalIgnoreCase))
                 {
                     await _realtimePublisher.PublishWarehouseAlertAsync(
                         tenantId,
@@ -406,18 +375,13 @@ public class SalesReturnService : ISalesReturnService
                         rmaRecord.ReturnReason);
                 }
                 await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.InvoiceOrTreasuryUpdated, rmaIdStr);
-                if (reversedPoints > 0m && invoice.CustomerId.HasValue)
-                {
-                    await _realtimePublisher.PublishTenantEventAsync(tenantId, RealtimeEventTypes.LoyaltyUpdated, invoice.CustomerId.Value.ToString());
-                    await _realtimePublisher.PublishLoyaltyCustomerEventAsync(tenantId, invoice.CustomerId.Value, rmaIdStr);
-                }
             }
 
             return new SalesReturnOperationResult
             {
                 Success = true,
                 StatusCode = 200,
-                Data = MapToDto(rmaRecord, remainingReturnable - request.ReturnQuantity, targetWarehouse.Name, reversedPoints)
+                Data = MapToDto(rmaRecord, remainingReturnable - request.ReturnQuantity, targetWarehouse.Name)
             };
         }
         catch (SalesReturnException ex)
@@ -430,12 +394,8 @@ public class SalesReturnService : ISalesReturnService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to process sales return for invoice {InvoiceId}", invoiceId);
-            return RmaFailure(500, "ERR_CREATE_RMA_FAILED", "حدث خطأ أثناء تسجيل طلب الإرجاع وتحديث المخزون.");
-        }
-        finally
-        {
-            await ReleaseItemLocksAsync(acquiredLocks);
+            _logger.LogError(ex, "Failed to record sales return request for invoice {InvoiceId}", invoiceId);
+            return RmaFailure(500, "ERR_CREATE_RMA_FAILED", "حدث خطأ أثناء تسجيل طلب الإرجاع.");
         }
     }
 
@@ -576,109 +536,15 @@ public class SalesReturnService : ISalesReturnService
             rmaRecord.InspectedBy = effectiveActor;
             rmaRecord.WarehouseId = targetWarehouse.Id;
 
-            if (sellableQty > 0 && physicalSellablePlan.Count > 0)
-            {
-                await ApplyAtomicRestockAsync(rmaRecord, targetWarehouse, physicalSellablePlan, invoiceItem.UnitCostPrice, effectiveActor);
-            }
-
-            if (damagedQty > 0)
-            {
-                var unitCostLoss = CalculateReturnedUnitCost(returnedProduct, invoiceItem);
-                var totalDamagedLoss = Math.Round(unitCostLoss * damagedQty, 4, MidpointRounding.AwayFromZero);
-
-                var damagedTenantId = rmaRecord.TenantId ?? _context.CurrentTenantId;
-                Guid? damagedBatchId = rmaRecord.BatchId;
-                if (!damagedBatchId.HasValue && returnedProduct.HasExpiryDate && damagedTenantId.HasValue)
-                {
-                    damagedBatchId = await _context.InventoryBatchAllocations
-                        .Where(a => a.TenantId == damagedTenantId.Value
-                                    && a.DocumentId == rmaRecord.InvoiceId
-                                    && a.ProductId == rmaRecord.ProductId)
-                        .OrderByDescending(a => a.CreatedAt)
-                        .Select(a => (Guid?)a.BatchId)
-                        .FirstOrDefaultAsync();
-                }
-
-                if (_batchService != null && returnedProduct.HasExpiryDate && damagedTenantId.HasValue && sellableQty == 0)
-                {
-                    await _batchService.HandleSalesReturnBatchInTransactionAsync(
-                        damagedTenantId.Value,
-                        targetWarehouse.Id,
-                        rmaRecord.InvoiceId,
-                        returnedProduct,
-                        0,
-                        damagedQty,
-                        damagedBatchId,
-                        rmaRecord.Id,
-                        rmaRecord.RmaNumber,
-                        rmaRecord.ReturnReason,
-                        effectiveActor);
-                }
-
-                _context.DefectiveItems.Add(new DefectiveItem
-                {
-                    Id = Guid.NewGuid(),
-                    TenantId = damagedTenantId,
-                    ProductId = rmaRecord.ProductId,
-                    WarehouseId = targetWarehouse.Id,
-                    BatchId = damagedBatchId,
-                    RmaReturnId = rmaRecord.Id,
-                    Sku = rmaRecord.Sku,
-                    ProductName = rmaRecord.ProductName,
-                    SerialNumber = string.IsNullOrWhiteSpace(rmaRecord.SerialNumber) ? null : rmaRecord.SerialNumber,
-                    SourceType = DefectiveItemSourceTypes.ReturnWarranty,
-                    Quantity = damagedQty,
-                    Reason = string.IsNullOrWhiteSpace(inspectionNotes)
-                        ? (string.IsNullOrWhiteSpace(rmaRecord.ReturnReason) ? rmaRecord.RmaNumber : rmaRecord.ReturnReason)
-                        : inspectionNotes,
-                    Status = DefectiveItemStatuses.Defective,
-                    Notes = $"مرتجع تالف من الفاتورة {rmaRecord.InvoiceNumber} ({rmaRecord.RmaNumber}) | كلفة تقديرية: {totalDamagedLoss}",
-                    CreatedBy = effectiveActor,
-                    CreatedAt = nowOffset,
-                    UpdatedAt = nowOffset
-                });
-
-                _context.InventoryTransactions.Add(new InventoryTransaction
-                {
-                    ProductId = rmaRecord.ProductId,
-                    WarehouseId = targetWarehouse.Id,
-                    QuantityChange = 0,
-                    TransactionType = "RETURN_DAMAGED_QUARANTINE",
-                    Reason = $"عزل مرتجع تالف بالمستودع ({damagedQty} قطعة) — {rmaRecord.RmaNumber}",
-                    ReferenceUserId = effectiveActor,
-                    Notes = inspectionNotes ?? rmaRecord.ReturnReason,
-                    CreatedAt = now
-                });
-
-                if (sellableQty == 0 && !string.IsNullOrWhiteSpace(rmaRecord.SerialNumber))
-                {
-                    var normalizedSerial = rmaRecord.SerialNumber.Trim().ToLowerInvariant();
-                    var serialRecord = await _context.ProductSerials.FirstOrDefaultAsync(ps =>
-                        ps.SerialNumber.ToLower() == normalizedSerial && ps.ProductId == rmaRecord.ProductId);
-                    if (serialRecord != null)
-                    {
-                        serialRecord.Status = "Defective";
-                        serialRecord.WarehouseId = targetWarehouse.Id;
-                        serialRecord.WarrantyStartDate = null;
-                        serialRecord.WarrantyEndDate = null;
-                        serialRecord.UpdatedAt = now;
-                        serialRecord.Notes = string.IsNullOrWhiteSpace(serialRecord.Notes)
-                            ? $"RMA Damaged {rmaRecord.RmaNumber}"
-                            : $"{serialRecord.Notes} | RMA Damaged {rmaRecord.RmaNumber}";
-                    }
-                }
-            }
-
-            var refundOutcome = await ApplyRefundAsync(invoice, rmaRecord.RefundAmount, rmaRecord.RmaNumber, rmaRecord.Id, rmaRecord.CustomerName, effectiveActor);
-            UpdateReturnStatus(invoice, otherReturns, rmaRecord.ReturnQuantity);
-
-            decimal reversedPoints = 0m;
-            if (_loyaltyService != null)
-            {
-                var returnedUnitCost = CalculateReturnedUnitCost(returnedProduct, invoiceItem);
-                reversedPoints = await _loyaltyService.ReversePointsForReturnInTransactionAsync(
-                    invoice, invoiceItem, rmaRecord, returnedUnitCost, effectiveActor);
-            }
+            var outcome = await ApplyReturnAsync(
+                invoice,
+                otherReturns,
+                new[] { new AppliedReturnLine(rmaRecord, invoiceItem, returnedProduct, targetWarehouse, sellableQty, damagedQty, inspectionNotes) },
+                rmaRecord.RmaNumber,
+                rmaRecord.CustomerName,
+                effectiveActor);
+            var refundOutcome = outcome.Refund;
+            var reversedPoints = outcome.ReversedPoints;
 
             _auditLogService?.QueueLog(
                 action: "RMA_RETURN_APPROVED",
@@ -712,9 +578,9 @@ public class SalesReturnService : ISalesReturnService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            if (sellableQty > 0)
+            foreach (var (warehouseId, products) in outcome.TouchedStock)
             {
-                await InvalidateRedisStockCacheAsync(targetWarehouse.Id, physicalSellablePlan.Select(x => x.Product).Append(returnedProduct));
+                await InvalidateRedisStockCacheAsync(warehouseId, products);
             }
 
             if (invoice.TenantId.HasValue)
@@ -762,8 +628,9 @@ public class SalesReturnService : ISalesReturnService
     }
 
     /// <summary>
-    /// Structured path (sales invoices screen): several lines at once, stock and money applied
-    /// immediately. Where the money goes is decided here from the invoice, never by the client.
+    /// Structured path (sales invoices screen): the one return that is refunded at once. Several
+    /// lines in one document; serialized products name the serials returned. Stock and money are
+    /// applied through ApplyReturnAsync; where the money goes is decided from the invoice, never by the client.
     /// </summary>
     public async Task<StructuredReturnOperationResult> CreateStructuredReturnAsync(
         Guid invoiceId,
@@ -793,7 +660,6 @@ public class SalesReturnService : ISalesReturnService
         }
 
         List<(string Key, string Token)>? acquiredLocks = null;
-        var touched = new List<(Guid WarehouseId, List<Product> Products)>();
         try
         {
             await using var transaction = await _context.Database.BeginTransactionAsync();
@@ -806,14 +672,14 @@ public class SalesReturnService : ISalesReturnService
 
             var lines = OrderedLines(invoice);
             var requested = request.Items
-                .Select(i => (Line: ResolveLine(lines, i.InvoiceItemId, i.ProductId, null), i.Quantity))
+                .Select(i => (Line: ResolveLine(lines, i.InvoiceItemId, i.ProductId, null), i.Quantity, Serials: NormalizeSerials(i.SerialNumbers)))
                 .GroupBy(x => x.Line.Id)
-                .Select(g => (Line: g.First().Line, Quantity: g.Sum(x => x.Quantity)))
+                .Select(g => (Line: g.First().Line, Quantity: g.Sum(x => x.Quantity), Serials: g.SelectMany(x => x.Serials).ToList()))
                 .ToList();
 
             var existingReturns = await LoadExistingReturnsAsync(invoice, excludeRmaId: null);
             var allocation = AllocateReturnedQuantities(lines, existingReturns);
-            foreach (var (line, qty) in requested)
+            foreach (var (line, qty, _) in requested)
             {
                 if (qty > line.Quantity - allocation.GetValueOrDefault(line.Id).Quantity)
                 {
@@ -821,16 +687,47 @@ public class SalesReturnService : ISalesReturnService
                 }
             }
 
-            var plans = new List<(SalesInvoiceItem Line, int Quantity, Product Product, List<(Product Product, int Quantity, bool FromBundle)> Plan, Models.Warehouse Warehouse)>();
-            foreach (var (line, qty) in requested)
+            // A serialized product is returned unit by unit: each serial must be one sold on this
+            // invoice and still marked sold, and it gets its own return row so its status is restored.
+            var plans = new List<(SalesInvoiceItem Line, Product Product, Models.Warehouse Warehouse, List<(int Quantity, string Serial)> Units)>();
+            foreach (var (line, qty, serials) in requested)
             {
                 var product = await LoadProductWithBundleAsync(line.ProductId);
                 var warehouse = await ResolveTargetWarehouseAsync(null, line.SourceWarehouseId ?? invoice.WarehouseId)
                     ?? throw new SalesReturnException("ERR_WAREHOUSE_NOT_FOUND", StatusCodes.Status400BadRequest);
-                plans.Add((line, qty, product, BuildPhysicalRestockPlan(product, qty), warehouse));
+
+                List<(int Quantity, string Serial)> units;
+                var serialError = CheckReturnSerials(product.RequiresSerialNumber, qty, serials);
+                if (serialError != null)
+                {
+                    throw new SalesReturnException(serialError, StatusCodes.Status400BadRequest);
+                }
+                if (product.RequiresSerialNumber)
+                {
+                    foreach (var serial in serials)
+                    {
+                        var lowerSerial = serial.ToLowerInvariant();
+                        var soldOnInvoice = await _context.ProductSerials.AnyAsync(ps =>
+                            ps.SerialNumber.ToLower() == lowerSerial &&
+                            ps.ProductId == product.Id &&
+                            ps.SalesInvoiceId == invoice.Id &&
+                            ps.Status == "Sold");
+                        if (!soldOnInvoice)
+                        {
+                            throw new SalesReturnException("ERR_SERIAL_NOT_FOUND_FOR_RETURN", StatusCodes.Status400BadRequest);
+                        }
+                    }
+                    units = serials.Select(serial => (1, serial)).ToList();
+                }
+                else
+                {
+                    units = new List<(int Quantity, string Serial)> { (qty, string.Empty) };
+                }
+                plans.Add((line, product, warehouse, units));
             }
 
-            acquiredLocks = await AcquireItemLocksAsync(plans.SelectMany(p => p.Plan.Select(x => x.Product.Id)))
+            acquiredLocks = await AcquireItemLocksAsync(plans.SelectMany(p =>
+                    BuildPhysicalRestockPlan(p.Product, p.Units.Sum(u => u.Quantity)).Select(x => x.Product.Id)))
                 ?? throw new SalesReturnException("ERR_LOCK_CONFLICT", StatusCodes.Status409Conflict);
 
             var rmaNumber = await _sequenceGenerator.NextCodeAsync(tenantId, SequenceEntityType.SalesReturn);
@@ -840,50 +737,44 @@ public class SalesReturnService : ISalesReturnService
             var reason = string.IsNullOrWhiteSpace(request.Notes) ? string.Empty : request.Notes.Trim();
             var now = DateTime.UtcNow;
 
-            decimal totalRefund = 0m;
-            decimal loyaltyClawedBack = 0m;
-            Guid? firstRmaId = null;
-            foreach (var (line, qty, product, plan, warehouse) in plans)
+            var appliedLines = new List<AppliedReturnLine>();
+            foreach (var (line, product, warehouse, units) in plans)
             {
-                var refund = ComputeLineRefund(lineNets[line.Id], line.Quantity, allocation.GetValueOrDefault(line.Id), qty);
-                var rmaRecord = new RmaReturnRequest
+                var already = allocation[line.Id];
+                foreach (var (unitQuantity, serial) in units)
                 {
-                    RmaNumber = rmaNumber,
-                    BranchId = invoice.BranchId ?? warehouse.BranchId,
-                    InvoiceId = invoice.Id,
-                    InvoiceNumber = invoice.InvoiceNumber,
-                    InvoiceItemId = line.Id,
-                    ProductId = line.ProductId,
-                    Sku = product.Sku,
-                    ProductName = product.Name,
-                    SerialNumber = string.Empty,
-                    CustomerName = customerName,
-                    CustomerPhone = invoice.Customer?.Phone ?? string.Empty,
-                    ReturnQuantity = qty,
-                    RefundAmount = refund,
-                    Currency = currency,
-                    Decision = "APPROVED_RESTOCKED",
-                    WarehouseId = warehouse.Id,
-                    ReturnReason = reason,
-                    CreatedAt = now
-                };
-                _context.RmaReturnRequests.Add(rmaRecord);
-                firstRmaId ??= rmaRecord.Id;
-
-                await ApplyAtomicRestockAsync(rmaRecord, warehouse, plan, line.UnitCostPrice, actorName);
-                touched.Add((warehouse.Id, plan.Select(x => x.Product).Append(product).ToList()));
-
-                if (_loyaltyService != null)
-                {
-                    loyaltyClawedBack += await _loyaltyService.ReversePointsForReturnInTransactionAsync(
-                        invoice, line, rmaRecord, CalculateReturnedUnitCost(product, line), actorName);
+                    var refund = ComputeLineRefund(lineNets[line.Id], line.Quantity, already, unitQuantity);
+                    already = (already.Quantity + unitQuantity, already.Refund + refund, already.AllLinked);
+                    var rmaRecord = new RmaReturnRequest
+                    {
+                        RmaNumber = rmaNumber,
+                        BranchId = invoice.BranchId ?? warehouse.BranchId,
+                        InvoiceId = invoice.Id,
+                        InvoiceNumber = invoice.InvoiceNumber,
+                        InvoiceItemId = line.Id,
+                        ProductId = line.ProductId,
+                        Sku = product.Sku,
+                        ProductName = product.Name,
+                        SerialNumber = serial,
+                        CustomerName = customerName,
+                        CustomerPhone = invoice.Customer?.Phone ?? string.Empty,
+                        ReturnQuantity = unitQuantity,
+                        RefundAmount = refund,
+                        Currency = currency,
+                        Decision = "APPROVED_RESTOCKED",
+                        WarehouseId = warehouse.Id,
+                        ReturnReason = reason,
+                        CreatedAt = now
+                    };
+                    _context.RmaReturnRequests.Add(rmaRecord);
+                    appliedLines.Add(new AppliedReturnLine(rmaRecord, line, product, warehouse, unitQuantity, 0, null));
                 }
-
-                totalRefund += refund;
             }
 
-            var refundOutcome = await ApplyRefundAsync(invoice, totalRefund, rmaNumber, firstRmaId!.Value, customerName, actorName);
-            UpdateReturnStatus(invoice, existingReturns, requested.Sum(r => r.Quantity));
+            var outcome = await ApplyReturnAsync(invoice, existingReturns, appliedLines, rmaNumber, customerName, actorName);
+            var refundOutcome = outcome.Refund;
+            var totalRefund = outcome.TotalRefund;
+            var loyaltyClawedBack = outcome.ReversedPoints;
 
             _auditLogService?.QueueLog(
                 action: "INVOICE_RETURNED",
@@ -898,7 +789,7 @@ public class SalesReturnService : ISalesReturnService
                     refundAccountId = refundOutcome.AccountId,
                     returnStatus = invoice.ReturnStatus,
                     loyaltyClawedBack,
-                    items = requested.Select(r => new { invoiceItemId = r.Line.Id, r.Line.ProductId, r.Quantity })
+                    items = requested.Select(r => new { invoiceItemId = r.Line.Id, r.Line.ProductId, r.Quantity, serialNumbers = r.Serials })
                 },
                 tenantIdOverride: tenantId,
                 userIdOverride: actorUserId,
@@ -907,7 +798,7 @@ public class SalesReturnService : ISalesReturnService
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            foreach (var (warehouseId, products) in touched)
+            foreach (var (warehouseId, products) in outcome.TouchedStock)
             {
                 await InvalidateRedisStockCacheAsync(warehouseId, products);
             }
@@ -957,6 +848,198 @@ public class SalesReturnService : ISalesReturnService
             await ReleaseItemLocksAsync(acquiredLocks);
         }
     }
+
+    // ------------------------------------------------------------------ applying a return
+
+    /// <summary>One invoice line of a return whose stock and money effect is applied now.</summary>
+    private sealed record AppliedReturnLine(
+        RmaReturnRequest Rma,
+        SalesInvoiceItem InvoiceItem,
+        Product Product,
+        Models.Warehouse Warehouse,
+        int SellableQuantity,
+        int DamagedQuantity,
+        string? InspectionNotes);
+
+    private sealed record AppliedReturnOutcome(
+        decimal TotalRefund,
+        SalesReturnRefundOutcome Refund,
+        decimal ReversedPoints,
+        List<(Guid WarehouseId, List<Product> Products)> TouchedStock);
+
+    /// <summary>
+    /// The one place a sales return changes stock and money. It runs inside the caller's
+    /// transaction, after the caller has locked the invoice, checked the quantities against the
+    /// other returns and set each row's refund amount. Sellable units go back to stock, damaged
+    /// units go to quarantine, loyalty points are reversed, the money of the whole document is
+    /// refunded once, and the invoice's return status is updated.
+    /// </summary>
+    private async Task<AppliedReturnOutcome> ApplyReturnAsync(
+        SalesInvoice invoice,
+        IReadOnlyCollection<RmaReturnRequest> earlierReturns,
+        IReadOnlyList<AppliedReturnLine> lines,
+        string rmaNumber,
+        string partyName,
+        string actorName)
+    {
+        if (lines.Count == 0)
+        {
+            throw new SalesReturnException("ERR_INVALID_RETURN_ITEMS", StatusCodes.Status400BadRequest);
+        }
+
+        decimal totalRefund = 0m;
+        decimal reversedPoints = 0m;
+        var touched = new List<(Guid WarehouseId, List<Product> Products)>();
+        foreach (var line in lines)
+        {
+            if (line.SellableQuantity > 0)
+            {
+                var plan = BuildPhysicalRestockPlan(line.Product, line.SellableQuantity);
+                await ApplyAtomicRestockAsync(line.Rma, line.Warehouse, plan, line.InvoiceItem.UnitCostPrice, actorName);
+                touched.Add((line.Warehouse.Id, plan.Select(x => x.Product).Append(line.Product).ToList()));
+            }
+
+            if (line.DamagedQuantity > 0)
+            {
+                await QuarantineDamagedReturnAsync(line, actorName);
+            }
+
+            if (_loyaltyService != null)
+            {
+                reversedPoints += await _loyaltyService.ReversePointsForReturnInTransactionAsync(
+                    invoice, line.InvoiceItem, line.Rma, CalculateReturnedUnitCost(line.Product, line.InvoiceItem), actorName);
+            }
+
+            totalRefund += line.Rma.RefundAmount;
+        }
+
+        var refund = await ApplyRefundAsync(invoice, totalRefund, rmaNumber, lines[0].Rma.Id, partyName, actorName);
+        UpdateReturnStatus(invoice, earlierReturns, lines.Sum(l => l.Rma.ReturnQuantity));
+        return new AppliedReturnOutcome(totalRefund, refund, reversedPoints, touched);
+    }
+
+    /// <summary>Puts the damaged units of an inspected return in quarantine. They do not go back to stock.</summary>
+    private async Task QuarantineDamagedReturnAsync(AppliedReturnLine line, string actorName)
+    {
+        var rma = line.Rma;
+        var now = DateTime.UtcNow;
+        var nowOffset = DateTimeOffset.UtcNow;
+        var unitCostLoss = CalculateReturnedUnitCost(line.Product, line.InvoiceItem);
+        var totalDamagedLoss = Math.Round(unitCostLoss * line.DamagedQuantity, 4, MidpointRounding.AwayFromZero);
+
+        var damagedTenantId = rma.TenantId ?? _context.CurrentTenantId;
+        Guid? damagedBatchId = rma.BatchId;
+        if (!damagedBatchId.HasValue && line.Product.HasExpiryDate && damagedTenantId.HasValue)
+        {
+            damagedBatchId = await _context.InventoryBatchAllocations
+                .Where(a => a.TenantId == damagedTenantId.Value
+                            && a.DocumentId == rma.InvoiceId
+                            && a.ProductId == rma.ProductId)
+                .OrderByDescending(a => a.CreatedAt)
+                .Select(a => (Guid?)a.BatchId)
+                .FirstOrDefaultAsync();
+        }
+
+        if (_batchService != null && line.Product.HasExpiryDate && damagedTenantId.HasValue && line.SellableQuantity == 0)
+        {
+            await _batchService.HandleSalesReturnBatchInTransactionAsync(
+                damagedTenantId.Value,
+                line.Warehouse.Id,
+                rma.InvoiceId,
+                line.Product,
+                0,
+                line.DamagedQuantity,
+                damagedBatchId,
+                rma.Id,
+                rma.RmaNumber,
+                rma.ReturnReason,
+                actorName);
+        }
+
+        _context.DefectiveItems.Add(new DefectiveItem
+        {
+            Id = Guid.NewGuid(),
+            TenantId = damagedTenantId,
+            ProductId = rma.ProductId,
+            WarehouseId = line.Warehouse.Id,
+            BatchId = damagedBatchId,
+            RmaReturnId = rma.Id,
+            Sku = rma.Sku,
+            ProductName = rma.ProductName,
+            SerialNumber = string.IsNullOrWhiteSpace(rma.SerialNumber) ? null : rma.SerialNumber,
+            SourceType = DefectiveItemSourceTypes.ReturnWarranty,
+            Quantity = line.DamagedQuantity,
+            Reason = string.IsNullOrWhiteSpace(line.InspectionNotes)
+                ? (string.IsNullOrWhiteSpace(rma.ReturnReason) ? rma.RmaNumber : rma.ReturnReason)
+                : line.InspectionNotes,
+            Status = DefectiveItemStatuses.Defective,
+            Notes = $"مرتجع تالف من الفاتورة {rma.InvoiceNumber} ({rma.RmaNumber}) | كلفة تقديرية: {totalDamagedLoss}",
+            CreatedBy = actorName,
+            CreatedAt = nowOffset,
+            UpdatedAt = nowOffset
+        });
+
+        _context.InventoryTransactions.Add(new InventoryTransaction
+        {
+            ProductId = rma.ProductId,
+            WarehouseId = line.Warehouse.Id,
+            QuantityChange = 0,
+            TransactionType = "RETURN_DAMAGED_QUARANTINE",
+            Reason = $"عزل مرتجع تالف بالمستودع ({line.DamagedQuantity} قطعة) — {rma.RmaNumber}",
+            ReferenceUserId = actorName,
+            Notes = line.InspectionNotes ?? rma.ReturnReason,
+            CreatedAt = now
+        });
+
+        if (line.SellableQuantity == 0 && !string.IsNullOrWhiteSpace(rma.SerialNumber))
+        {
+            var normalizedSerial = rma.SerialNumber.Trim().ToLowerInvariant();
+            var serialRecord = await _context.ProductSerials.FirstOrDefaultAsync(ps =>
+                ps.SerialNumber.ToLower() == normalizedSerial && ps.ProductId == rma.ProductId);
+            if (serialRecord != null)
+            {
+                serialRecord.Status = "Defective";
+                serialRecord.WarehouseId = line.Warehouse.Id;
+                serialRecord.WarrantyStartDate = null;
+                serialRecord.WarrantyEndDate = null;
+                serialRecord.UpdatedAt = now;
+                serialRecord.Notes = string.IsNullOrWhiteSpace(serialRecord.Notes)
+                    ? $"RMA Damaged {rma.RmaNumber}"
+                    : $"{serialRecord.Notes} | RMA Damaged {rma.RmaNumber}";
+            }
+        }
+    }
+
+    /// <summary>
+    /// A return request (RMA) only records the item for inspection or maintenance; stock and money
+    /// move later, when it is approved. Returns the normalized decision, or null when it is not allowed.
+    /// </summary>
+    public static string? NormalizeReturnRequestDecision(string? decision)
+    {
+        var normalized = string.IsNullOrWhiteSpace(decision) ? "PENDING_INSPECTION" : decision.Trim().ToUpperInvariant();
+        return normalized is "PENDING_INSPECTION" or "SENT_TO_MAINTENANCE" ? normalized : null;
+    }
+
+    /// <summary>
+    /// A serialized line is returned by serial: exactly one distinct serial per returned unit.
+    /// A line without serial tracking must not carry serials. Returns an error code, or null when valid.
+    /// </summary>
+    public static string? CheckReturnSerials(bool requiresSerialNumber, int quantity, IReadOnlyCollection<string> serials)
+    {
+        if (requiresSerialNumber)
+        {
+            return serials.Count == quantity && serials.Distinct(StringComparer.OrdinalIgnoreCase).Count() == quantity
+                ? null
+                : "ERR_RETURN_SERIALS_REQUIRED";
+        }
+        return serials.Count > 0 ? "ERR_INVALID_RETURN_ITEMS" : null;
+    }
+
+    public static List<string> NormalizeSerials(IEnumerable<string>? serials) =>
+        (serials ?? Enumerable.Empty<string>())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .ToList();
 
     // ------------------------------------------------------------------ shared core
 

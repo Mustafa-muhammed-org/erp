@@ -615,6 +615,8 @@
   "ERR_APPROVE_RMA_FAILED": "Something went wrong while approving the return.",
   "ERR_TENANT_REQUIRED": "The company for this operation could not be determined. Sign in again.",
   "ERR_SERIAL_NOT_FOUND_FOR_RETURN": "This serial number is not recorded as sold on this invoice.",
+  "ERR_INVALID_RETURN_DECISION": "A return request can only be sent for inspection or to maintenance.",
+  "ERR_RETURN_SERIALS_REQUIRED": "This item has serial numbers: pick one serial for each unit you return.",
   "ERR_COST_CHANGE_REQUIRES_REVALUATION": "The cost can't be changed by hand while this item is in stock. The system keeps it as the weighted average of what was received.",
   "ERR_RETURN_COST_EXCEEDS_STOCK_VALUE": "This return is worth more than the stock on hand for this item, so it can't be posted at its purchase cost."
 }

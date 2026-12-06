@@ -1,14 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import {
-  getStoredRMA,
-  saveStoredRMA,
-  getStoredProducts,
-  getStoredWarehouses,
-  executeSalesReturnRestock,
-  updateLocalSerialStatus
-} from '../../services/storageService';
+import { getStoredProducts, getStoredWarehouses } from '../../services/storageService';
 import NewReturnModal, { ReturnRequestData } from '../modals/NewReturnModal';
 import AddDefectiveItemModal, { DefectiveItemRecord } from '../modals/AddDefectiveItemModal';
 import { useSettings } from '../../context/settings-context';
@@ -63,6 +56,33 @@ interface ReturnRequest {
   date: string;
 }
 
+/** One row of GET /api/invoices/returns (RmaReturnResponseDto). */
+interface ServerReturnRow {
+  rmaId: string;
+  rmaNumber: string;
+  invoiceNumber: string;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  productId: string;
+  productName: string;
+  sku: string;
+  serialNumber?: string | null;
+  warehouseId?: string | null;
+  warehouseName?: string | null;
+  returnReason?: string | null;
+  warrantyStatus?: ReturnRequest['warrantyStatus'] | null;
+  decision?: ReturnRequest['decision'] | null;
+  isRestocked?: boolean;
+  returnQuantity: number;
+  conditionGrade?: string | null;
+  sellableQuantity?: number | null;
+  damagedQuantity?: number | null;
+  inspectionNotes?: string | null;
+  refundAmount: number;
+  currency?: string | null;
+  createdAt?: string | null;
+}
+
 interface ReturnsWarrantyViewProps {
   lang: 'en' | 'ar';
   products?: Product[];
@@ -76,18 +96,17 @@ export default function ReturnsWarrantyView({
   lang,
   products: propProducts,
   warehouses: propWarehouses,
-  setProducts,
-  setTransactions,
-  currentUser
+  setProducts
 }: ReturnsWarrantyViewProps) {
   const tr = (key: string, fallback?: string) => getTranslation(lang, `ui.rma.${key}`, fallback);
   const dt = (key: string, fallback?: string) => getTranslation(lang, `dispatchQueue.${key}`, fallback);
   const { formatMoney, settings } = useSettings();
   const { activeBranchId, isAllBranchesMode } = useBranch();
   const [activeTab, setActiveTab] = useState<'returns' | 'defective'>('returns');
-  const [returnsList, setReturnsList] = useState<ReturnRequest[]>(() => {
-    return getStoredRMA();
-  });
+  // Returns are read from the server only. 'error' keeps the list empty and says so.
+  const [returnsList, setReturnsList] = useState<ReturnRequest[]>([]);
+  const [returnsStatus, setReturnsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [returnsRevision, setReturnsRevision] = useState(0);
   const [defectiveItems, setDefectiveItems] = useState<DefectiveItemRecord[]>([]);
   const [defectiveLoading, setDefectiveLoading] = useState(false);
   const [defectiveSearch, setDefectiveSearch] = useState('');
@@ -120,8 +139,6 @@ export default function ReturnsWarrantyView({
     return () => window.removeEventListener('keydown', onEscape);
   }, [gradingTarget, processingRmaId]);
 
-  const actorName = currentUser?.fullName || currentUser?.username || currentUser?.name || 'System';
-
   const getAuthHeaders = useCallback(() => {
     const headers = getTenantAuthHeaders();
     if (settings.tenantCountryCode) headers['X-Tenant-Country'] = settings.tenantCountryCode;
@@ -132,15 +149,21 @@ export default function ReturnsWarrantyView({
   useEffect(() => {
     setReturnsList([]);
     if (isAllBranchesMode || !getStoredJwtToken()) {
+      setReturnsStatus('ready');
       return;
     }
 
     let cancelled = false;
+    setReturnsStatus('loading');
     fetch('/api/invoices/returns', { headers: getAuthHeaders() })
-      .then(res => (res.ok ? res.json() : null))
-      .then((remoteItems: any[] | null) => {
-        if (cancelled || !Array.isArray(remoteItems)) return;
-        const mapped: ReturnRequest[] = remoteItems.map((r: any) => ({
+      .then(async res => {
+        const remoteItems: unknown = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (!res.ok || !Array.isArray(remoteItems)) {
+          setReturnsStatus('error');
+          return;
+        }
+        const mapped: ReturnRequest[] = (remoteItems as ServerReturnRow[]).map((r) => ({
           id: String(r.rmaId),
           backendRmaId: String(r.rmaId),
           rmaNumber: r.rmaNumber,
@@ -151,11 +174,11 @@ export default function ReturnsWarrantyView({
           productName: r.productName,
           sku: r.sku,
           serialNumber: r.serialNumber || '',
-          warehouseId: r.warehouseId,
-          warehouseName: r.warehouseName,
+          warehouseId: r.warehouseId ?? undefined,
+          warehouseName: r.warehouseName ?? undefined,
           returnReason: r.returnReason || '',
-          warrantyStatus: (r.warrantyStatus as any) || 'VALID_UNDER_WARRANTY',
-          decision: (r.decision as any) || 'PENDING_INSPECTION',
+          warrantyStatus: r.warrantyStatus || 'VALID_UNDER_WARRANTY',
+          decision: r.decision || 'PENDING_INSPECTION',
           isRestocked: Boolean(r.isRestocked || r.decision === 'APPROVED_RESTOCKED'),
           returnQuantity: Number(r.returnQuantity) || 1,
           conditionGrade: r.conditionGrade ? String(r.conditionGrade) : undefined,
@@ -166,17 +189,17 @@ export default function ReturnsWarrantyView({
           currency: r.currency || 'IQD',
           date: r.createdAt ? String(r.createdAt).split('T')[0] : ''
         }));
-        saveStoredRMA(mapped);
         setReturnsList(mapped);
+        setReturnsStatus('ready');
       })
       .catch(() => {
-        if (!cancelled) setReturnsList([]);
+        if (!cancelled) setReturnsStatus('error');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeBranchId, isAllBranchesMode, getAuthHeaders]);
+  }, [activeBranchId, isAllBranchesMode, getAuthHeaders, returnsRevision]);
 
   const fetchDefectiveItems = useCallback(async () => {
     setDefectiveItems([]);
@@ -262,34 +285,6 @@ export default function ReturnsWarrantyView({
     setToastMsg('');
     setErrorToastMsg(msg);
     setTimeout(() => setErrorToastMsg(''), 4500);
-  };
-
-  const applyLocalRestock = (rma: ReturnRequestData | ReturnRequest) => {
-    const restockResult = executeSalesReturnRestock({
-      rmaId: rma.id,
-      rmaNumber: rma.rmaNumber,
-      invoiceNo: rma.originalInvoiceNo,
-      productId: rma.productId,
-      sku: rma.sku,
-      productName: rma.productName,
-      returnQuantity: Number(rma.returnQuantity) || 1,
-      warehouseId: rma.warehouseId,
-      warehouseName: rma.warehouseName,
-      customerName: rma.customerName,
-      serialNumber: rma.serialNumber,
-      operator: actorName
-    });
-
-    if (setProducts) {
-      setProducts(restockResult.updatedProducts);
-    }
-    if (setTransactions && restockResult.createdTransactions.length > 0) {
-      setTransactions(prev => [...restockResult.createdTransactions, ...prev]);
-    }
-    return {
-      restockedWarehouseName: restockResult.restockedWarehouseName,
-      reversedLoyaltyPoints: restockResult.reversedLoyaltyPoints
-    };
   };
 
   // Server error bodies are { errorCode, domain }: look up the domain key first, then the flat one.
@@ -382,24 +377,8 @@ export default function ReturnsWarrantyView({
         return;
       }
 
-      // The server sets the decision: restocked when any unit is sellable, otherwise quarantined.
-      const nextDecision = String(body?.decision || (sellableQty > 0 ? 'APPROVED_RESTOCKED' : 'SENT_TO_MAINTENANCE'));
-      const updated = returnsList.map(r =>
-        r.id === target.id
-          ? {
-              ...r,
-              decision: nextDecision as ReturnRequest['decision'],
-              isRestocked: sellableQty > 0,
-              conditionGrade,
-              sellableQuantity: sellableQty,
-              damagedQuantity: damagedQty,
-              inspectionNotes: inspectionNotes.trim() || undefined,
-              warehouseName: body?.warehouseName || r.warehouseName
-            }
-          : r
-      );
-      setReturnsList(updated);
-      saveStoredRMA(updated);
+      // The server set the decision, stock and refund: show its list again.
+      setReturnsRevision(n => n + 1);
       setGradingTarget(null);
       void fetchDefectiveItems();
       window.dispatchEvent(new CustomEvent('zilox_realtime_inventory'));
@@ -409,77 +388,45 @@ export default function ReturnsWarrantyView({
     }
   };
 
+  // Records a return request on the server. Nothing is moved locally: the request is inspected
+  // and approved (stock and refund) on the server, or sent to maintenance.
   const handleCreateReturn = async (newReturn: ReturnRequestData) => {
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-    let backendRmaId: string | undefined;
-
+    let res: Response;
     try {
-      const res = await fetch(`/api/invoices/${encodeURIComponent(newReturn.originalInvoiceNo)}/returns`, {
+      res = await fetch(`/api/invoices/${encodeURIComponent(newReturn.invoiceId)}/returns`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({
-          rmaNumber: newReturn.rmaNumber,
-          productId: uuidRegex.test(newReturn.productId || '') ? newReturn.productId : '00000000-0000-0000-0000-000000000000',
-          sku: newReturn.sku,
-          serialNumber: newReturn.serialNumber,
-          customerName: newReturn.customerName,
-          customerPhone: newReturn.customerPhone,
+          invoiceItemId: newReturn.invoiceItemId,
+          productId: newReturn.productId,
+          serialNumber: newReturn.serialNumber || undefined,
           returnQuantity: newReturn.returnQuantity,
-          warehouseId: uuidRegex.test(newReturn.warehouseId || '') ? newReturn.warehouseId : null,
+          warehouseId: newReturn.warehouseId || null,
           returnReason: newReturn.returnReason,
-          warrantyStatus: newReturn.warrantyStatus,
-          decision: newReturn.decision,
-          currency: newReturn.currency
+          decision: newReturn.decision
         })
       });
-
-      if (!res.ok) {
-        showErrorToast(translateServerError(await res.json().catch(() => null)));
-        return;
-      }
-      const created = await res.json().catch(() => null);
-      if (created?.rmaId) {
-        backendRmaId = String(created.rmaId);
-      }
     } catch {
       showErrorToast(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
       return;
     }
 
-    const shouldRestockNow = newReturn.decision === 'APPROVED_RESTOCKED';
-    let resolvedWhName = newReturn.warehouseName;
-    let reversedLoyaltyPoints = 0;
-    if (shouldRestockNow) {
-      const resInfo = applyLocalRestock(newReturn);
-      resolvedWhName = resInfo.restockedWarehouseName;
-      reversedLoyaltyPoints = resInfo.reversedLoyaltyPoints;
-    } else if (newReturn.serialNumber && newReturn.serialNumber !== 'N/A') {
-      updateLocalSerialStatus(
-        newReturn.serialNumber,
-        newReturn.decision === 'SENT_TO_MAINTENANCE' ? 'Defective' : 'Returned'
-      );
+    const created = await res.json().catch(() => null);
+    if (!res.ok || !created?.rmaNumber) {
+      showErrorToast(translateServerError(created));
+      return;
     }
 
-    const savedRecord: ReturnRequest = {
-      ...newReturn,
-      backendRmaId,
-      warehouseName: resolvedWhName,
-      isRestocked: shouldRestockNow
-    };
-
-    const next = [savedRecord, ...returnsList];
-    setReturnsList(next);
-    saveStoredRMA(next);
     setIsReturnModalOpen(false);
+    setReturnsRevision(n => n + 1);
     if (newReturn.decision === 'SENT_TO_MAINTENANCE') {
       void fetchDefectiveItems();
     }
-
-    const baseToast = (shouldRestockNow ? tr('createdAndRestockedToast') : tr('createdPendingToast')).replace('{rma}', newReturn.rmaNumber);
+    const rmaNumber = String(created.rmaNumber);
     showToast(
-      reversedLoyaltyPoints > 0
-        ? `${baseToast} — ${getTranslation(lang, 'ui.loyalty.reversedOnReturnToast').replace('{points}', reversedLoyaltyPoints.toLocaleString('en-US'))}`
-        : baseToast
+      newReturn.decision === 'SENT_TO_MAINTENANCE'
+        ? tr('createdMaintenanceToast').replace('{rma}', rmaNumber)
+        : tr('createdPendingToast').replace('{rma}', rmaNumber)
     );
   };
 
@@ -688,7 +635,24 @@ export default function ReturnsWarrantyView({
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0 ? (
+              {returnsStatus === 'loading' ? (
+                <tr>
+                  <td colSpan={8} className="text-center text-muted-foreground py-10 px-5">
+                    {tr('listLoading')}
+                  </td>
+                </tr>
+              ) : returnsStatus === 'error' ? (
+                <tr>
+                  <td colSpan={8} className="text-center py-10 px-5">
+                    <div role="alert" className="flex flex-col items-center gap-3 text-destructive">
+                      <span>{tr('listLoadError')}</span>
+                      <Button type="button" variant="outline" size="sm" onClick={() => setReturnsRevision(n => n + 1)}>
+                        {tr('retryBtn')}
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ) : filtered.length === 0 ? (
                 <tr>
                   <td colSpan={8} style={{ textAlign: 'center', padding: '40px 20px', color: '#64748b' }}>
                     {tr('emptyRegistry')}
@@ -1010,13 +974,15 @@ export default function ReturnsWarrantyView({
       )}
 
       {/* New Return Request Modal */}
-      <NewReturnModal
-        isOpen={isReturnModalOpen}
-        onClose={() => setIsReturnModalOpen(false)}
-        lang={lang}
-        warehouses={warehouses}
-        onSubmit={handleCreateReturn}
-      />
+      {isReturnModalOpen && (
+        <NewReturnModal
+          isOpen
+          onClose={() => setIsReturnModalOpen(false)}
+          lang={lang}
+          warehouses={warehouses}
+          onSubmit={handleCreateReturn}
+        />
+      )}
 
       {/* Add Defective / Damaged Item Modal */}
       <AddDefectiveItemModal
