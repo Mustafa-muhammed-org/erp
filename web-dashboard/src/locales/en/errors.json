@@ -463,6 +463,8 @@
       "ERR_RESET_SELECTION_EMPTY": "Please select at least one data module to reset.",
       "ERR_INVALID_PASSWORD": "Incorrect owner password; reset request rejected.",
       "ERR_FORBIDDEN_ACTION": "Access denied: selective reset is restricted to the Store Owner (SuperAdmin).",
+      "ERR_RESET_DEPENDENCY_CONFLICT": "Selective reset was blocked by linked child records; no data was deleted.",
+      "ERR_RESET_IMMUTABILITY_BLOCKED": "Selective reset was blocked by an immutable ledger protection rule; no data was deleted.",
       "ERR_TENANT_RESET_FAILED": "Selective data reset failed on the server and was safely rolled back."
     },
     "COMMON": {
