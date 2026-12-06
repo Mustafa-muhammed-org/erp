@@ -2,11 +2,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../l10n/batch_strings.dart';
 import '../l10n/expense_strings.dart';
+import '../l10n/repair_strings.dart';
 import '../services/api_client.dart';
 import 'desktop_pos_screen.dart';
 import 'desktop_settings_screen.dart';
 import 'expiry_radar_screen.dart';
 import 'operating_expenses_screen.dart';
+import 'repair_workshop_screen.dart';
 
 class DesktopShellScreen extends StatefulWidget {
   const DesktopShellScreen({super.key});
@@ -58,6 +60,8 @@ class _DesktopShellScreenState extends State<DesktopShellScreen> {
       case 6:
         return const OperatingExpensesScreen();
       case 7:
+        return const RepairWorkshopScreen();
+      case 8:
         return const DesktopSettingsScreen();
       default:
         return const DesktopPosScreen();
@@ -248,6 +252,11 @@ class _DesktopShellScreenState extends State<DesktopShellScreen> {
                         icon: const Icon(Icons.receipt_outlined),
                         selectedIcon: const Icon(Icons.receipt),
                         label: Text(ExpenseStrings.of(context).expensesNav),
+                      ),
+                      NavigationRailDestination(
+                        icon: const Icon(Icons.build_circle_outlined),
+                        selectedIcon: const Icon(Icons.build_circle),
+                        label: Text(RepairStrings.of(context).repairNav),
                       ),
                       const NavigationRailDestination(
                         icon: Icon(Icons.settings_outlined),

@@ -339,6 +339,35 @@ export default function ProfitabilityBreakEvenWidget({
                 </div>
               ))}
             </div>
+
+            {((report.repairRevenue ?? 0) > 0 || (report.repairPartsCost ?? 0) > 0) && (
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/70">
+                <div className="rounded-lg bg-muted/40 p-2.5">
+                  <div className="text-[11px] font-semibold text-muted-foreground truncate">
+                    {getTranslation(lang, 'repairs.kpiRepairRevenue')}
+                  </div>
+                  <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums" dir="ltr">
+                    {formatMoney(report.repairRevenue ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-muted/40 p-2.5">
+                  <div className="text-[11px] font-semibold text-muted-foreground truncate">
+                    {getTranslation(lang, 'repairs.laborFeeLabel')}
+                  </div>
+                  <div className="text-xs font-bold text-foreground mt-1 tabular-nums" dir="ltr">
+                    {formatMoney(report.repairLaborRevenue ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-muted/40 p-2.5">
+                  <div className="text-[11px] font-semibold text-muted-foreground truncate">
+                    {getTranslation(lang, 'repairs.kpiPartsCost')}
+                  </div>
+                  <div className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums" dir="ltr">
+                    {formatMoney(report.repairPartsCost ?? 0)}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Smart Burn & Anomaly Insights */}

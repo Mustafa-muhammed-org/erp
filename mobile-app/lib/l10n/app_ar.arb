@@ -39,5 +39,18 @@
   "tabRecurring": "الدورية والثابتة",
   "nextDueLabel": "الاستحقاق القادم",
   "lastRunLabel": "آخر تنفيذ",
-  "executeNowBtn": "تنفيذ الآن"
+  "executeNowBtn": "تنفيذ الآن",
+  "repairWorkshopNav": "الصيانة",
+  "repairWorkshopTitle": "ورشة الصيانة والإصلاح",
+  "repairNewTicket": "تذكرة صيانة جديدة",
+  "repairDeliverAndPay": "تسليم وتحصيل",
+  "repairCancelTicket": "إلغاء التذكرة",
+  "repairReversePart": "عكس القطعة",
+  "repairStatusReceived": "مستلم",
+  "repairStatusInProgress": "قيد الصيانة",
+  "repairStatusAwaitingApproval": "بانتظار الموافقة",
+  "repairStatusReadyForPickup": "جاهز للاستلام",
+  "repairStatusDelivered": "تم التسليم",
+  "repairStatusCancelled": "ملغي",
+  "errRepairDrawerClosed": "يجب فتح وردية كاشير فعالة قبل التحصيل النقدي"
 }

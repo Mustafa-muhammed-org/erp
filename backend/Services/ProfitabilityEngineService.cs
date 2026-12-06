@@ -304,6 +304,56 @@ public sealed class ProfitabilityEngineService : IProfitabilityEngineService, IP
         var netSalesExclTax = Math.Round(grossSales - totalTax - totalReturnsDeducted, 4, MidpointRounding.AwayFromZero);
         totalCogs = Math.Round(totalCogs, 4, MidpointRounding.AwayFromZero);
 
+        // Include Delivered Repair Tickets (parts charge + labor - discount, parts COGS without double counting)
+        var repairQuery = _context.RepairTickets
+            .AsNoTracking()
+            .Where(t => t.TenantId == tenantId
+                        && t.Status == RepairTicketStatuses.Delivered
+                        && t.DeliveredAtUtc.HasValue
+                        && t.DeliveredAtUtc.Value >= periodStartUtc
+                        && t.DeliveredAtUtc.Value < periodEndExclusiveUtc);
+
+        if (effectiveBranchId.HasValue)
+        {
+            repairQuery = repairQuery.Where(t => t.BranchId == effectiveBranchId.Value);
+        }
+        else if (allowedBranchIds != null)
+        {
+            repairQuery = repairQuery.Where(t => allowedBranchIds.Contains(t.BranchId));
+        }
+
+        var deliveredRepairs = await repairQuery
+            .Select(t => new { t.TotalAmount, t.PartsTotalCost, t.LaborFee, t.PaymentStatus })
+            .ToListAsync(ct);
+
+        decimal repairRevenue = 0m;
+        decimal repairPartsCost = 0m;
+        decimal repairLaborRevenue = 0m;
+        foreach (var rep in deliveredRepairs)
+        {
+            repairRevenue += rep.TotalAmount;
+            repairPartsCost += rep.PartsTotalCost;
+            repairLaborRevenue += rep.LaborFee;
+
+            grossSales += rep.TotalAmount;
+            netSalesExclTax += rep.TotalAmount;
+            totalCogs += rep.PartsTotalCost;
+            if (string.Equals(rep.PaymentStatus, RepairPaymentStatuses.Paid, StringComparison.OrdinalIgnoreCase))
+            {
+                collectedSales += rep.TotalAmount;
+            }
+            else
+            {
+                creditAndInstallmentSales += rep.TotalAmount;
+            }
+        }
+
+        repairRevenue = Math.Round(repairRevenue, 4, MidpointRounding.AwayFromZero);
+        repairPartsCost = Math.Round(repairPartsCost, 4, MidpointRounding.AwayFromZero);
+        repairLaborRevenue = Math.Round(repairLaborRevenue, 4, MidpointRounding.AwayFromZero);
+        netSalesExclTax = Math.Round(netSalesExclTax, 4, MidpointRounding.AwayFromZero);
+        totalCogs = Math.Round(totalCogs, 4, MidpointRounding.AwayFromZero);
+
         // Load branches for readable breakdown
         var branchNames = await _context.Branches
             .AsNoTracking()
@@ -484,7 +534,10 @@ public sealed class ProfitabilityEngineService : IProfitabilityEngineService, IP
             Math.Round(unlinkedDamageLoss, 4, MidpointRounding.AwayFromZero),
             Math.Round(totalTreasuryLiquidity, 4, MidpointRounding.AwayFromZero),
             branchNames,
-            budgetStatuses);
+            budgetStatuses,
+            repairRevenue,
+            repairPartsCost,
+            repairLaborRevenue);
     }
 
     public record ExpenseSliceInput(
@@ -515,7 +568,10 @@ public sealed class ProfitabilityEngineService : IProfitabilityEngineService, IP
         decimal unlinkedDamageLoss,
         decimal totalTreasuryLiquidity,
         IReadOnlyDictionary<Guid, string> branchNames,
-        List<ExpenseBudgetStatusDto> budgetStatuses)
+        List<ExpenseBudgetStatusDto> budgetStatuses,
+        decimal repairRevenue = 0m,
+        decimal repairPartsCost = 0m,
+        decimal repairLaborRevenue = 0m)
     {
         var grossProfit = Math.Round(netSalesExclTax - totalCogs, 4, MidpointRounding.AwayFromZero);
         var grossMarginPercent = netSalesExclTax > 0m
@@ -704,7 +760,10 @@ public sealed class ProfitabilityEngineService : IProfitabilityEngineService, IP
             groupBreakdown,
             topCategories,
             branchBreakdown,
-            budgetStatuses);
+            budgetStatuses,
+            Math.Round(repairRevenue, 4, MidpointRounding.AwayFromZero),
+            Math.Round(repairPartsCost, 4, MidpointRounding.AwayFromZero),
+            Math.Round(repairLaborRevenue, 4, MidpointRounding.AwayFromZero));
     }
 
     public static ProfitabilitySimulationResultDto ComputeWhatIf(

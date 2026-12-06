@@ -127,6 +127,18 @@ public static class Permissions
     }
 
     // =========================================================================
+    // 5b. Repair & Maintenance Workshop
+    // =========================================================================
+    public static class Repairs
+    {
+        public const string View = "repairs.tickets.view";
+        public const string Create = "repairs.tickets.create";
+        public const string Manage = "repairs.tickets.manage";
+        public const string Deliver = "repairs.tickets.deliver";
+        public const string Cancel = "repairs.tickets.cancel";
+    }
+
+    // =========================================================================
     // 6. Reports & Analytics
     // =========================================================================
     public static class Reports
@@ -252,6 +264,12 @@ public static class Permissions
             Treasury.ExpensesApprove,
             Treasury.PartnersManage,
 
+            Repairs.View,
+            Repairs.Create,
+            Repairs.Manage,
+            Repairs.Deliver,
+            Repairs.Cancel,
+
             Reports.ExecutiveView,
             Reports.SalesReports,
             Reports.InventoryReports,
@@ -298,7 +316,10 @@ public static class Permissions
         Inventory.PricesView,
         Inventory.BatchesView,
         Delivery.OrdersViewAll,
-        Delivery.OrdersAssign
+        Delivery.OrdersAssign,
+        Repairs.View,
+        Repairs.Create,
+        Repairs.Deliver
     };
 
     public static IReadOnlyList<string> GetStorekeeperDefaults() => new List<string>
@@ -314,7 +335,9 @@ public static class Permissions
         Inventory.BatchesView,
         Inventory.BatchesManage,
         Delivery.OrdersViewAll,
-        Delivery.StockReturn
+        Delivery.StockReturn,
+        Repairs.View,
+        Repairs.Manage
     };
 
     public static IReadOnlyList<string> GetAccountantDefaults() => new List<string>
@@ -346,6 +369,7 @@ public static class Permissions
         Treasury.ExpensesEdit,
         Treasury.ExpensesApprove,
         Treasury.PartnersManage,
+        Repairs.View,
         Delivery.OrdersViewAll,
         Delivery.CodSettle,
         Reports.ExecutiveView,
@@ -413,6 +437,11 @@ public static class Permissions
         Treasury.ExpensesCreate,
         Treasury.ExpensesEdit,
         Treasury.ExpensesApprove,
+        Repairs.View,
+        Repairs.Create,
+        Repairs.Manage,
+        Repairs.Deliver,
+        Repairs.Cancel,
         Reports.ExecutiveView,
         Reports.SalesReports,
         Reports.InventoryReports,

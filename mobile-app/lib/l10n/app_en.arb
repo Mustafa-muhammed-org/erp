@@ -30,5 +30,18 @@
   "tabRecurring": "Recurring",
   "nextDueLabel": "Next Due",
   "lastRunLabel": "Last Executed",
-  "executeNowBtn": "Pay Now"
+  "executeNowBtn": "Pay Now",
+  "repairWorkshopNav": "Repairs",
+  "repairWorkshopTitle": "Repair & Maintenance Workshop",
+  "repairNewTicket": "New Repair Ticket",
+  "repairDeliverAndPay": "Deliver & Collect",
+  "repairCancelTicket": "Cancel Ticket",
+  "repairReversePart": "Reverse Part",
+  "repairStatusReceived": "Received",
+  "repairStatusInProgress": "In Progress",
+  "repairStatusAwaitingApproval": "Awaiting Approval",
+  "repairStatusReadyForPickup": "Ready for Pickup",
+  "repairStatusDelivered": "Delivered",
+  "repairStatusCancelled": "Cancelled",
+  "errRepairDrawerClosed": "An open cashier shift is required for Cash payment"
 }

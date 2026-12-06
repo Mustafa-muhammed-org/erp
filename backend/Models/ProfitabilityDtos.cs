@@ -60,7 +60,10 @@ public record ProfitabilityReportDto(
     List<ProfitabilityGroupBreakdownDto> GroupBreakdown,
     List<ProfitabilityTopCategoryDto> TopExpenseCategories,
     List<ProfitabilityBranchBreakdownDto> BranchBreakdown,
-    List<ExpenseBudgetStatusDto> BudgetStatuses
+    List<ExpenseBudgetStatusDto> BudgetStatuses,
+    decimal RepairRevenue = 0m,
+    decimal RepairPartsCost = 0m,
+    decimal RepairLaborRevenue = 0m
 );
 
 public record ProfitabilitySimulationRequest(

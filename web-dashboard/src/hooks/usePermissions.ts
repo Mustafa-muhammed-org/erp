@@ -394,6 +394,26 @@ function checkAliases(target: string, perms: Set<string>): boolean {
     case 'delivery.orders.view_all':
       return perms.has('delivery.orders.view_all') || perms.has('logistics.dispatch');
 
+    case 'repairs.tickets.view':
+      return (
+        perms.has('repairs.tickets.view') ||
+        perms.has('repairs.tickets.create') ||
+        perms.has('repairs.tickets.manage') ||
+        perms.has('repairs.tickets.deliver')
+      );
+
+    case 'repairs.tickets.create':
+      return perms.has('repairs.tickets.create') || perms.has('repairs.tickets.manage');
+
+    case 'repairs.tickets.manage':
+      return perms.has('repairs.tickets.manage');
+
+    case 'repairs.tickets.deliver':
+      return perms.has('repairs.tickets.deliver') || perms.has('repairs.tickets.manage');
+
+    case 'repairs.tickets.cancel':
+      return perms.has('repairs.tickets.cancel');
+
     default:
       return false;
   }

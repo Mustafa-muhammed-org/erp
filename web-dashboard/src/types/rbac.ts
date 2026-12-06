@@ -58,7 +58,12 @@ export type PermissionKey =
   | 'purchases.returns'
   | 'serials.manage'
   | 'expenses.manage'
-  | 'finance.partners.manage';
+  | 'finance.partners.manage'
+  | 'repairs.tickets.view'
+  | 'repairs.tickets.create'
+  | 'repairs.tickets.manage'
+  | 'repairs.tickets.deliver'
+  | 'repairs.tickets.cancel';
 
 export type BusinessPreset = 
   | 'Custom' 

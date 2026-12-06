@@ -27,7 +27,8 @@ public enum SequenceEntityType
     DeliveryShipment = 13,
     DriverSettlement = 14,
     BatchLot = 15,
-    PurchaseBill = 16
+    PurchaseBill = 16,
+    RepairTicket = 17
 }
 
 public interface ITenantSequenceGenerator
@@ -65,7 +66,8 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
             [SequenceEntityType.DeliveryShipment] = new("DeliveryShipment", "DLV-", 1000, 4),
             [SequenceEntityType.DriverSettlement] = new("DriverSettlement", "STL-", 1000, 4),
             [SequenceEntityType.BatchLot] = new("BatchLot", "LOT-", 1000, 4),
-            [SequenceEntityType.PurchaseBill] = new("PurchaseBill", "PUR-", 1000, 4)
+            [SequenceEntityType.PurchaseBill] = new("PurchaseBill", "PUR-", 1000, 4),
+            [SequenceEntityType.RepairTicket] = new("RepairTicket", "REP-", 1000, 4)
         };
 
     private readonly AppDbContext _context;
@@ -417,6 +419,11 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
                 .IgnoreQueryFilters().AsNoTracking()
                 .Where(pb => pb.TenantId == tenantId && pb.BillNumber.StartsWith(prefix))
                 .Select(pb => pb.BillNumber)
+                .ToListAsync(ct),
+            SequenceEntityType.RepairTicket => await _context.RepairTickets
+                .IgnoreQueryFilters().AsNoTracking()
+                .Where(rt => rt.TenantId == tenantId && rt.TicketNumber.StartsWith(prefix))
+                .Select(rt => rt.TicketNumber)
                 .ToListAsync(ct),
             _ => new List<string>()
         };

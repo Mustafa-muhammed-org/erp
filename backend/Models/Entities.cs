@@ -5525,3 +5525,262 @@ public class InventoryBatchAllocation : ITenantEntity
     [Column("updated_at")]
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
+
+public static class RepairTicketStatuses
+{
+    public const string Received = "Received";
+    public const string InProgress = "InProgress";
+    public const string AwaitingApproval = "AwaitingApproval";
+    public const string ReadyForPickup = "ReadyForPickup";
+    public const string Delivered = "Delivered";
+    public const string Cancelled = "Cancelled";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Received, InProgress, AwaitingApproval, ReadyForPickup, Delivered, Cancelled
+    };
+
+    public static string? Normalize(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim().ToUpperInvariant() switch
+        {
+            "RECEIVED" => Received,
+            "INPROGRESS" or "IN_PROGRESS" => InProgress,
+            "AWAITINGAPPROVAL" or "AWAITING_APPROVAL" => AwaitingApproval,
+            "READYFORPICKUP" or "READY_FOR_PICKUP" => ReadyForPickup,
+            "DELIVERED" => Delivered,
+            "CANCELLED" or "CANCELED" => Cancelled,
+            _ => null
+        };
+    }
+}
+
+public static class RepairPartStatuses
+{
+    public const string Posted = "POSTED";
+    public const string Reversed = "REVERSED";
+    public const string Reversal = "REVERSAL";
+}
+
+public static class RepairPaymentStatuses
+{
+    public const string Unpaid = "UNPAID";
+    public const string Paid = "PAID";
+    public const string Void = "VOID";
+}
+
+[Table("repair_tickets")]
+public class RepairTicket : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("branch_id")]
+    public Guid BranchId { get; set; }
+    public Branch? Branch { get; set; }
+
+    [Required]
+    [MaxLength(50)]
+    [Column("ticket_number")]
+    public string TicketNumber { get; set; } = string.Empty;
+
+    [Column("customer_id")]
+    public Guid? CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+
+    [Required]
+    [MaxLength(200)]
+    [Column("customer_name")]
+    public string CustomerName { get; set; } = string.Empty;
+
+    [MaxLength(50)]
+    [Column("customer_phone")]
+    public string? CustomerPhone { get; set; }
+
+    [Required]
+    [MaxLength(200)]
+    [Column("device_name")]
+    public string DeviceName { get; set; } = string.Empty;
+
+    [MaxLength(150)]
+    [Column("device_model")]
+    public string? DeviceModel { get; set; }
+
+    [MaxLength(150)]
+    [Column("serial_number")]
+    public string? SerialNumber { get; set; }
+
+    [Required]
+    [MaxLength(1500)]
+    [Column("issue_description")]
+    public string IssueDescription { get; set; } = string.Empty;
+
+    [MaxLength(1500)]
+    [Column("diagnosis_notes")]
+    public string? DiagnosisNotes { get; set; }
+
+    [MaxLength(150)]
+    [Column("technician_name")]
+    public string? TechnicianName { get; set; }
+
+    [Required]
+    [MaxLength(30)]
+    [Column("status")]
+    public string Status { get; set; } = RepairTicketStatuses.Received;
+
+    [Required]
+    [MaxLength(10)]
+    [Column("currency")]
+    public string Currency { get; set; } = "IQD";
+
+    [Column("estimated_cost", TypeName = "numeric(18, 4)")]
+    public decimal EstimatedCost { get; set; }
+
+    [Column("labor_fee", TypeName = "numeric(18, 4)")]
+    public decimal LaborFee { get; set; }
+
+    [Column("parts_total_charge", TypeName = "numeric(18, 4)")]
+    public decimal PartsTotalCharge { get; set; }
+
+    [Column("parts_total_cost", TypeName = "numeric(18, 4)")]
+    public decimal PartsTotalCost { get; set; }
+
+    [Column("discount_amount", TypeName = "numeric(18, 4)")]
+    public decimal DiscountAmount { get; set; }
+
+    [Column("total_amount", TypeName = "numeric(18, 4)")]
+    public decimal TotalAmount { get; set; }
+
+    [Required]
+    [MaxLength(20)]
+    [Column("payment_status")]
+    public string PaymentStatus { get; set; } = RepairPaymentStatuses.Unpaid;
+
+    [MaxLength(40)]
+    [Column("payment_method")]
+    public string? PaymentMethod { get; set; }
+
+    [Column("cash_box_id")]
+    public Guid? CashBoxId { get; set; }
+    public CashBox? CashBox { get; set; }
+
+    [MaxLength(100)]
+    [Column("shift_id")]
+    public string? ShiftId { get; set; }
+
+    [Column("treasury_transaction_id")]
+    public Guid? TreasuryTransactionId { get; set; }
+    public TreasuryTransaction? TreasuryTransaction { get; set; }
+
+    [Column("received_at_utc")]
+    public DateTime ReceivedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("ready_at_utc")]
+    public DateTime? ReadyAtUtc { get; set; }
+
+    [Column("delivered_at_utc")]
+    public DateTime? DeliveredAtUtc { get; set; }
+
+    [Column("cancelled_at_utc")]
+    public DateTime? CancelledAtUtc { get; set; }
+
+    [MaxLength(500)]
+    [Column("cancel_reason")]
+    public string? CancelReason { get; set; }
+
+    [MaxLength(1000)]
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("created_by")]
+    public string CreatedBy { get; set; } = "System";
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [Column("updated_at_utc")]
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ICollection<RepairTicketPart> Parts { get; set; } = new List<RepairTicketPart>();
+}
+
+[Table("repair_ticket_parts")]
+public class RepairTicketPart : ITenantEntity
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("tenant_id")]
+    public Guid? TenantId { get; set; }
+
+    [Column("ticket_id")]
+    public Guid TicketId { get; set; }
+    public RepairTicket? Ticket { get; set; }
+
+    [Column("warehouse_id")]
+    public Guid WarehouseId { get; set; }
+    public Warehouse? Warehouse { get; set; }
+
+    [Column("product_id")]
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+
+    [Column("quantity", TypeName = "numeric(18, 4)")]
+    public decimal Quantity { get; set; }
+
+    [Column("unit_cost", TypeName = "numeric(18, 4)")]
+    public decimal UnitCost { get; set; }
+
+    [Column("unit_price", TypeName = "numeric(18, 4)")]
+    public decimal UnitPrice { get; set; }
+
+    [Column("line_cost_total", TypeName = "numeric(18, 4)")]
+    public decimal LineCostTotal { get; set; }
+
+    [Column("line_price_total", TypeName = "numeric(18, 4)")]
+    public decimal LinePriceTotal { get; set; }
+
+    [Column("stock_movement_id")]
+    public Guid? StockMovementId { get; set; }
+    public StockMovement? StockMovement { get; set; }
+
+    [Required]
+    [MaxLength(20)]
+    [Column("status")]
+    public string Status { get; set; } = RepairPartStatuses.Posted;
+
+    [Column("reversal_of_part_id")]
+    public Guid? ReversalOfPartId { get; set; }
+    public RepairTicketPart? ReversalOfPart { get; set; }
+
+    [MaxLength(150)]
+    [Column("reversed_by")]
+    public string? ReversedBy { get; set; }
+
+    [Column("reversed_at_utc")]
+    public DateTime? ReversedAtUtc { get; set; }
+
+    [MaxLength(500)]
+    [Column("reversal_reason")]
+    public string? ReversalReason { get; set; }
+
+    [MaxLength(500)]
+    [Column("notes")]
+    public string? Notes { get; set; }
+
+    [Required]
+    [MaxLength(150)]
+    [Column("created_by")]
+    public string CreatedBy { get; set; } = "System";
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}

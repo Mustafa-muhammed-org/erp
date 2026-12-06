@@ -138,6 +138,9 @@ export interface ProfitabilityReport {
   topExpenseCategories: ProfitabilityTopCategory[];
   branchBreakdown: ProfitabilityBranchBreakdown[];
   budgetStatuses: ExpenseBudgetStatus[];
+  repairRevenue?: number;
+  repairPartsCost?: number;
+  repairLaborRevenue?: number;
 }
 
 export interface ProfitabilitySimulationRequest {

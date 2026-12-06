@@ -61,4 +61,15 @@ public class SchemaScriptRunnerTests
         Assert.Contains("'CASH'", script71);
         Assert.Contains("'DIGITAL_WALLET'", script71);
     }
+
+    [Fact]
+    public void StartupSchema_IncludesRepairWorkshopWithImmutabilityTriggers()
+    {
+        Assert.Contains("72_repair_maintenance_module.sql", SchemaScriptRunner.OrderedScripts);
+        var script72 = ReadEmbeddedScript("scripts/72_repair_maintenance_module.sql");
+        Assert.Contains("CREATE TABLE IF NOT EXISTS repair_tickets", script72);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS repair_ticket_parts", script72);
+        Assert.Contains("fn_prevent_repair_part_mutation", script72);
+        Assert.Contains("fn_prevent_delivered_repair_ticket_mutation", script72);
+    }
 }

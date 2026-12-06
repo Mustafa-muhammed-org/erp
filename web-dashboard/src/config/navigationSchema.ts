@@ -124,6 +124,15 @@ export const NAVIGATION_GROUPS: NavGroupDef[] = [
         requiredPermission: 'returns.manage'
       },
       {
+        id: 'Repairs Workshop',
+        titleAr: 'ورشة الصيانة',
+        titleEn: 'Repair Workshop',
+        path: '/repairs',
+        requiredPermission: 'repairs.tickets.view',
+        planFeature: 'MaintenanceWorkshop',
+        requiredPlan: 'Pro'
+      },
+      {
         id: 'Customers & Loyalty',
         titleAr: 'العملاء',
         titleEn: 'Customers',

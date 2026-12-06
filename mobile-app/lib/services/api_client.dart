@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/pos_models.dart';
 import '../models/expense_profit_models.dart';
+import '../models/repair_models.dart';
 
 class BatchApiException implements Exception {
   final String errorCode;
@@ -400,6 +401,119 @@ class ApiClient {
       final envelope = response.data as Map<String, dynamic>;
       final data = Map<String, dynamic>.from(envelope['data'] as Map);
       return RecurringExpenseModel.fromJson(Map<String, dynamic>.from(data['rule'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<List<RepairTicketModel>> getRepairTickets({
+    String? status,
+    String? branchId,
+    String? search,
+  }) async {
+    try {
+      final response = await dio.get('/api/repairs/tickets', queryParameters: {
+        if (status != null && status.isNotEmpty && status != 'ALL') 'status': status,
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'page': 1,
+        'pageSize': 50,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      final data = Map<String, dynamic>.from(envelope['data'] as Map);
+      final list = data['items'] as List? ?? const [];
+      return list
+          .map((e) => RepairTicketModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RepairWorkshopSummaryModel> getRepairSummary({String? branchId}) async {
+    try {
+      final response = await dio.get('/api/repairs/summary', queryParameters: {
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return RepairWorkshopSummaryModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RepairTicketModel> createRepairTicket({
+    required String customerName,
+    String? customerPhone,
+    required String deviceName,
+    String? deviceModel,
+    String? serialNumber,
+    required String issueDescription,
+    String? technicianName,
+    required Decimal estimatedCost,
+    required Decimal laborFee,
+  }) async {
+    try {
+      final response = await dio.post('/api/repairs/tickets', data: {
+        'customerName': customerName.trim(),
+        if (customerPhone != null && customerPhone.trim().isNotEmpty) 'customerPhone': customerPhone.trim(),
+        'deviceName': deviceName.trim(),
+        if (deviceModel != null && deviceModel.trim().isNotEmpty) 'deviceModel': deviceModel.trim(),
+        if (serialNumber != null && serialNumber.trim().isNotEmpty) 'serialNumber': serialNumber.trim(),
+        'issueDescription': issueDescription.trim(),
+        if (technicianName != null && technicianName.trim().isNotEmpty) 'technicianName': technicianName.trim(),
+        'estimatedCost': num.parse(estimatedCost.toString()),
+        'laborFee': num.parse(laborFee.toString()),
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return RepairTicketModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RepairTicketModel> updateRepairStatus(String id, String status) async {
+    try {
+      final response = await dio.post('/api/repairs/tickets/$id/status', data: {'status': status});
+      final envelope = response.data as Map<String, dynamic>;
+      return RepairTicketModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RepairTicketModel> reverseRepairPart(String ticketId, String partId, String reason) async {
+    try {
+      final response = await dio.post('/api/repairs/tickets/$ticketId/parts/$partId/reverse', data: {'reason': reason});
+      final envelope = response.data as Map<String, dynamic>;
+      return RepairTicketModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RepairTicketModel> deliverRepairTicket(
+    String id, {
+    required String paymentMethod,
+    String? shiftId,
+  }) async {
+    try {
+      final response = await dio.post('/api/repairs/tickets/$id/deliver', data: {
+        'paymentMethod': paymentMethod,
+        if (shiftId != null && shiftId.trim().isNotEmpty) 'shiftId': shiftId.trim(),
+      });
+      final envelope = response.data as Map<String, dynamic>;
+      return RepairTicketModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
+    } on DioException catch (e) {
+      throw _extractBatchException(e);
+    }
+  }
+
+  Future<RepairTicketModel> cancelRepairTicket(String id, String reason) async {
+    try {
+      final response = await dio.post('/api/repairs/tickets/$id/cancel', data: {'reason': reason});
+      final envelope = response.data as Map<String, dynamic>;
+      return RepairTicketModel.fromJson(Map<String, dynamic>.from(envelope['data'] as Map));
     } on DioException catch (e) {
       throw _extractBatchException(e);
     }

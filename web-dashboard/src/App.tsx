@@ -136,6 +136,7 @@ import { MarginRing, SplitBar } from './components/dashboard/KpiVisuals';
 import PosTerminalView from './components/views/PosTerminalView';
 import ShiftsView from './components/views/ShiftsView';
 import ReturnsWarrantyView from './components/views/ReturnsWarrantyView';
+import RepairsWorkshopView from './components/views/RepairsWorkshopView';
 import DeliveryLogisticsView from './components/views/DeliveryLogisticsView';
 import IncomingPurchasesView from './components/views/IncomingPurchasesView';
 import PurchaseOrdersView from './components/views/PurchaseOrdersView';
@@ -3028,6 +3029,11 @@ function DashboardApp() {
         {/* View: Serial & Warranty Tracking */}
         {activeNav === 'Serial & Warranty Tracking' && (
           <SerialTrackingView lang={lang} initialSerialLookup={serialLookupQuery} />
+        )}
+
+        {/* View: Repair & Maintenance Workshop */}
+        {activeNav === 'Repairs Workshop' && (
+          <RepairsWorkshopView lang={lang} />
         )}
 
         {/* View: Expiry Radar & Batches */}

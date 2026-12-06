@@ -106,6 +106,8 @@ public class AppDbContext : DbContext
     public DbSet<DeliverySyncOutbox> DeliverySyncOutboxes => Set<DeliverySyncOutbox>();
     public DbSet<InventoryBatch> InventoryBatches => Set<InventoryBatch>();
     public DbSet<InventoryBatchAllocation> InventoryBatchAllocations => Set<InventoryBatchAllocation>();
+    public DbSet<RepairTicket> RepairTickets => Set<RepairTicket>();
+    public DbSet<RepairTicketPart> RepairTicketParts => Set<RepairTicketPart>();
 
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -1323,6 +1325,79 @@ public class AppDbContext : DbContext
             entity.HasOne(a => a.Warehouse)
                 .WithMany()
                 .HasForeignKey(a => a.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RepairTicket>(entity =>
+        {
+            entity.ToTable("repair_tickets");
+            entity.HasKey(t => t.Id);
+            entity.HasIndex(t => new { t.TenantId, t.TicketNumber }).IsUnique();
+            entity.HasIndex(t => new { t.TenantId, t.Status, t.CreatedAtUtc });
+            entity.HasIndex(t => new { t.TenantId, t.BranchId, t.Status, t.CreatedAtUtc });
+            entity.Property(t => t.EstimatedCost).HasColumnType("numeric(18, 4)");
+            entity.Property(t => t.LaborFee).HasColumnType("numeric(18, 4)");
+            entity.Property(t => t.PartsTotalCharge).HasColumnType("numeric(18, 4)");
+            entity.Property(t => t.PartsTotalCost).HasColumnType("numeric(18, 4)");
+            entity.Property(t => t.DiscountAmount).HasColumnType("numeric(18, 4)");
+            entity.Property(t => t.TotalAmount).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(t => t.Branch)
+                .WithMany()
+                .HasForeignKey(t => t.BranchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(t => t.Customer)
+                .WithMany()
+                .HasForeignKey(t => t.CustomerId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(t => t.CashBox)
+                .WithMany()
+                .HasForeignKey(t => t.CashBoxId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(t => t.TreasuryTransaction)
+                .WithMany()
+                .HasForeignKey(t => t.TreasuryTransactionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RepairTicketPart>(entity =>
+        {
+            entity.ToTable("repair_ticket_parts");
+            entity.HasKey(p => p.Id);
+            entity.HasIndex(p => new { p.TenantId, p.TicketId, p.CreatedAtUtc });
+            entity.HasIndex(p => new { p.TenantId, p.ProductId });
+            entity.Property(p => p.Quantity).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.UnitCost).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.UnitPrice).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.LineCostTotal).HasColumnType("numeric(18, 4)");
+            entity.Property(p => p.LinePriceTotal).HasColumnType("numeric(18, 4)");
+
+            entity.HasOne(p => p.Ticket)
+                .WithMany(t => t.Parts)
+                .HasForeignKey(p => p.TicketId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(p => p.Warehouse)
+                .WithMany()
+                .HasForeignKey(p => p.WarehouseId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(p => p.Product)
+                .WithMany()
+                .HasForeignKey(p => p.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(p => p.StockMovement)
+                .WithMany()
+                .HasForeignKey(p => p.StockMovementId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(p => p.ReversalOfPart)
+                .WithMany()
+                .HasForeignKey(p => p.ReversalOfPartId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

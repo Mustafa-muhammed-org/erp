@@ -1095,6 +1095,37 @@ public class ShiftAutomationService : IShiftAutomationService
             }
         }
 
+        var paidRepairs = await _context.RepairTickets
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(t => t.TenantId == tenantId
+                        && t.Status == RepairTicketStatuses.Delivered
+                        && t.PaymentStatus == RepairPaymentStatuses.Paid
+                        && (t.ShiftId == shiftCode || t.ShiftId == shiftGuidStr))
+            .Select(t => new { t.PaymentMethod, t.TotalAmount })
+            .ToListAsync(ct);
+
+        foreach (var rep in paidRepairs)
+        {
+            var method = (rep.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
+            switch (method)
+            {
+                case "CASH":
+                    cashSales += rep.TotalAmount;
+                    break;
+                case "CARD":
+                case "CREDIT_CARD":
+                    cardSales += rep.TotalAmount;
+                    break;
+                case "ZAIN_CASH":
+                    zainCashSales += rep.TotalAmount;
+                    break;
+                case "QI_CARD":
+                    qiCardSales += rep.TotalAmount;
+                    break;
+            }
+        }
+
         var pettyExpenses = await _context.CashExpenses
             .IgnoreQueryFilters()
             .AsNoTracking()

@@ -94,6 +94,7 @@ builder.Services.AddScoped<IProfitabilityEngineService, ProfitabilityEngineServi
 builder.Services.AddScoped<IProfitabilityCacheInvalidator>(sp =>
     (ProfitabilityEngineService)sp.GetRequiredService<IProfitabilityEngineService>());
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
+builder.Services.AddScoped<IRepairService, RepairService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<IPriceListService, PriceListService>();
 builder.Services.AddScoped<IPurchaseReturnService, PurchaseReturnService>();

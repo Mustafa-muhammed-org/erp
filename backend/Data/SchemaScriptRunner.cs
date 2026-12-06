@@ -116,6 +116,7 @@ public static class SchemaScriptRunner
         "67_internal_store_and_branch_warehouse_links.sql",
         "60_rma_invoice_item_link.sql",
         "69_purchase_bills_tenant_bill_number.sql",
+        "72_repair_maintenance_module.sql",
     };
 
     public static void Apply(string connectionString, ILogger logger)
