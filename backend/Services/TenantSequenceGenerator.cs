@@ -29,6 +29,7 @@ public enum SequenceEntityType
     BatchLot = 15,
     PurchaseBill = 16,
     RepairTicket = 17,
+    PurchaseReturn = 18,
     InstallmentContract = 19
 }
 
@@ -69,6 +70,7 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
             [SequenceEntityType.BatchLot] = new("BatchLot", "LOT-", 1000, 4),
             [SequenceEntityType.PurchaseBill] = new("PurchaseBill", "PUR-", 1000, 4),
             [SequenceEntityType.RepairTicket] = new("RepairTicket", "REP-", 1000, 4),
+            [SequenceEntityType.PurchaseReturn] = new("PurchaseReturn", "PRT-", 1000, 4),
             [SequenceEntityType.InstallmentContract] = new("InstallmentContract", "INS-", 1000, 4)
         };
 
@@ -426,6 +428,11 @@ public sealed class TenantSequenceGenerator : ITenantSequenceGenerator
                 .IgnoreQueryFilters().AsNoTracking()
                 .Where(rt => rt.TenantId == tenantId && rt.TicketNumber.StartsWith(prefix))
                 .Select(rt => rt.TicketNumber)
+                .ToListAsync(ct),
+            SequenceEntityType.PurchaseReturn => await _context.PurchaseReturns
+                .IgnoreQueryFilters().AsNoTracking()
+                .Where(pr => pr.TenantId == tenantId && pr.ReturnNumber.StartsWith(prefix))
+                .Select(pr => pr.ReturnNumber)
                 .ToListAsync(ct),
             SequenceEntityType.InstallmentContract => await _context.InstallmentContracts
                 .IgnoreQueryFilters().AsNoTracking()

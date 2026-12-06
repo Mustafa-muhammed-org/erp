@@ -7,13 +7,10 @@ import { disposeZiloxRealtimeConnection } from '../context/ZiloxRealtimeContext'
 import { UserAccount, DEFAULT_USER_ACCOUNTS, UserProfile, UserRole } from '../types/rbac';
 import { PurchaseInvoice, PurchaseInvoiceItem, PurchaseJournalEntry } from '../types/purchases';
 import { 
-  ExpenseCategory, 
-  ExpenseVoucher, 
   SalesQuotation, 
   PriceList, 
   ProductBundleItem,
   ProductQuantityTier,
-  PurchaseReturn, 
   ProductSerial 
 } from '../types/businessModules';
 
@@ -2255,32 +2252,11 @@ export interface ActiveShift {
   status: 'ACTIVE' | 'CLOSED';
 }
 
-export interface QuickExpenseRecord {
-  id: string;
-  amount: number;
-  currency: 'IQD' | 'USD' | string;
-  currencyCode?: string;
-  expenseCategoryId: string;
-  categoryName: string;
-  shiftId?: string;
-  notes?: string;
-  createdAt: string;
-}
-
 export function recordShiftExpense(amount: number): void {
   const current = getStoredActiveShift();
   if (!current) return;
   current.expenses = (current.expenses || 0) + amount;
   saveStoredActiveShift(current);
-}
-
-export function getStoredQuickExpenses(): QuickExpenseRecord[] {
-  return safeGet<QuickExpenseRecord[]>('zilox_quick_expenses', []);
-}
-
-export function saveStoredQuickExpense(record: QuickExpenseRecord): void {
-  const existing = getStoredQuickExpenses();
-  safeSet('zilox_quick_expenses', [record, ...existing]);
 }
 
 export function getStoredActiveShift(): ActiveShift | null {
@@ -2382,24 +2358,20 @@ export function recordShiftSale(method: string, amount: number, targetShiftId?: 
 
 export interface LocalShiftBreakdown {
   invoices: SalesInvoice[];
-  expenses: QuickExpenseRecord[];
   cashSales: number;
   cardSales: number;
   zainCashSales: number;
   qiCardSales: number;
-  pettyExpenses: number;
 }
 
 export function getLocalShiftBreakdown(shiftId: string): LocalShiftBreakdown {
   if (!shiftId) {
     return {
       invoices: [],
-      expenses: [],
       cashSales: 0,
       cardSales: 0,
       zainCashSales: 0,
-      qiCardSales: 0,
-      pettyExpenses: 0
+      qiCardSales: 0
     };
   }
 
@@ -2410,9 +2382,6 @@ export function getLocalShiftBreakdown(shiftId: string): LocalShiftBreakdown {
       inv.shiftId === shiftId &&
       (inv.status === 'paid' || (inv.status as string) === 'PAID')
   );
-
-  const allExpenses = getStoredQuickExpenses();
-  const shiftExpenses = allExpenses.filter(exp => exp && exp.shiftId === shiftId);
 
   let cashSales = 0;
   let cardSales = 0;
@@ -2433,16 +2402,12 @@ export function getLocalShiftBreakdown(shiftId: string): LocalShiftBreakdown {
     }
   }
 
-  const pettyExpenses = shiftExpenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
-
   return {
     invoices: shiftInvoices,
-    expenses: shiftExpenses,
     cashSales,
     cardSales,
     zainCashSales,
-    qiCardSales,
-    pettyExpenses
+    qiCardSales
   };
 }
 
@@ -3868,42 +3833,6 @@ export function calculateEmployeeStatement(
 }
 
 // ----------------------------------------------------
-// Operational Expenses (Clean Tenant Start — Zero Pre-Seeded Categories)
-// ----------------------------------------------------
-const LEGACY_SEEDED_CATEGORY_CODES = new Set([
-  'RENT', 'UTILITIES', 'SALARIES', 'LOGISTICS', 'MAINTENANCE',
-  'EXP-RENT', 'EXP-UTIL', 'EXP-SAL', 'EXP-MAINT', 'EXP-LOG'
-]);
-
-export function getStoredExpenseCategories(): ExpenseCategory[] {
-  const stored = safeGet<ExpenseCategory[]>(KEYS.EXPENSE_CATEGORIES, []);
-  if (!Array.isArray(stored) || stored.length === 0) return [];
-  // Filter out legacy seeded defaults if untouched so existing browsers start clean
-  const cleaned = stored.filter(
-    c => !(LEGACY_SEEDED_CATEGORY_CODES.has((c.code || '').toUpperCase()) && c.createdAt === '2026-01-01T00:00:00Z')
-  );
-  if (cleaned.length !== stored.length) {
-    safeSet(KEYS.EXPENSE_CATEGORIES, cleaned);
-  }
-  return cleaned;
-}
-
-export function saveStoredExpenseCategories(categories: ExpenseCategory[]): void {
-  safeSet(KEYS.EXPENSE_CATEGORIES, categories);
-}
-
-export function getStoredExpenseVouchers(): ExpenseVoucher[] {
-  return safeGet<ExpenseVoucher[]>(KEYS.EXPENSE_VOUCHERS, []);
-}
-
-export function saveStoredExpenseVouchers(vouchers: ExpenseVoucher[]): void {
-  safeSet(KEYS.EXPENSE_VOUCHERS, vouchers);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('erp_expenses_updated', { detail: vouchers }));
-  }
-}
-
-// ----------------------------------------------------
 // Sales Quotations
 // ----------------------------------------------------
 export function getStoredSalesQuotations(): SalesQuotation[] {
@@ -4562,17 +4491,6 @@ export function resolveQuantityUnitPrice(
   }
 
   return { unitPrice: basePrice, basePrice, isTierApplied: false };
-}
-
-// ----------------------------------------------------
-// Purchase Returns
-// ----------------------------------------------------
-export function getStoredPurchaseReturns(): PurchaseReturn[] {
-  return safeGet<PurchaseReturn[]>(KEYS.PURCHASE_RETURNS, []);
-}
-
-export function saveStoredPurchaseReturns(returns: PurchaseReturn[]): void {
-  safeSet(KEYS.PURCHASE_RETURNS, returns);
 }
 
 // ----------------------------------------------------

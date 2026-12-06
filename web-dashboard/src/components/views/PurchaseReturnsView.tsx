@@ -1,43 +1,36 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   RotateCcw, 
   Plus, 
   Search, 
   CheckCircle2, 
   Clock, 
-  ArrowDownLeft, 
   Eye, 
-  Trash2, 
   AlertCircle, 
   X, 
   FileText, 
-  Building2, 
-  Wallet,
-  AlertTriangle,
-  PackageX
+  Building2
 } from '@/components/shared/icons';
 import { useSettings } from '../../context/settings-context';
 import { getTranslation } from '../../lib/i18n';
-import { apiClient } from '../../lib/api-client';
-import { 
-  getStoredPurchaseReturns, 
-  saveStoredPurchaseReturns,
-  getStoredPurchaseOrders,
-  getStoredWarehouses
-} from '../../services/storageService';
 import {
   fetchTreasuryAccountsList,
   formatTreasuryErrorMessage,
   TreasuryAccountRecord
 } from '../../services/treasuryService';
-import { 
-  PurchaseReturn, 
-  PurchaseReturnItem, 
-  PurchaseReturnStatus, 
-  RefundMethod 
-} from '../../types/businessModules';
-import { Warehouse } from '../../types/warehouse';
-import { PurchaseOrder } from '../../types/purchases';
+import {
+  approvePurchaseReturn,
+  createPurchaseReturn,
+  fetchPurchaseReturns,
+  fetchReturnableBills,
+  fetchReturnableItems,
+  fetchReturnWarehouses,
+  formatPurchaseReturnError,
+  PurchaseReturnRecord,
+  PurchaseReturnRefundMethod,
+  ReturnableBillOption,
+  ReturnWarehouseOption
+} from '../../services/purchaseReturnsService';
 import { StatusBadge } from '../ui/StatusBadge';
 import { EmptyState } from '../ui/EmptyState';
 import { ModalBackdropPortal } from '../ui/dialog';
@@ -46,14 +39,31 @@ interface PurchaseReturnsViewProps {
   lang: 'en' | 'ar';
 }
 
+type StatusFilter = 'ALL' | 'DRAFT' | 'COMPLETED';
+
+interface ReturnFormItem {
+  purchaseBillItemId: string;
+  productId: string;
+  productName: string;
+  productSku: string;
+  purchasedQty: number;
+  previouslyReturnedQty: number;
+  availableQty: number;
+  returnQty: number;
+  unitCost: number;
+  reason: string;
+}
+
 export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) {
   const isAr = lang === 'ar';
   const { formatMoney } = useSettings();
-  const getWhName = (w?: Warehouse) => w ? ((isAr ? w.nameAr : w.nameEn) || w.nameAr || w.nameEn) : '';
+  const errorText = (code: string) => getTranslation(lang, `errors.ERR.PURCHASES.${code}`);
 
-  const [returns, setReturns] = useState<PurchaseReturn[]>(() => getStoredPurchaseReturns());
-  const [purchaseOrders] = useState<PurchaseOrder[]>(() => getStoredPurchaseOrders());
-  const [warehouses] = useState<Warehouse[]>(() => getStoredWarehouses());
+  const [returns, setReturns] = useState<PurchaseReturnRecord[]>([]);
+  const [returnsLoading, setReturnsLoading] = useState(true);
+  const [returnsError, setReturnsError] = useState('');
+  const [bills, setBills] = useState<ReturnableBillOption[]>([]);
+  const [warehouses, setWarehouses] = useState<ReturnWarehouseOption[]>([]);
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
   const [accountsError, setAccountsError] = useState('');
 
@@ -75,8 +85,26 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
     };
   }, [lang]);
 
+  const loadReturns = useCallback(async () => {
+    setReturnsLoading(true);
+    try {
+      const rows = await fetchPurchaseReturns();
+      setReturns(rows);
+      setReturnsError('');
+    } catch (err) {
+      setReturns([]);
+      setReturnsError(formatPurchaseReturnError(err, lang));
+    } finally {
+      setReturnsLoading(false);
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    void loadReturns();
+  }, [loadReturns]);
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | PurchaseReturnStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
   const [toastMsg, setToastMsg] = useState('');
   const showToast = (msg: string) => {
@@ -86,231 +114,169 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
 
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [selectedReturn, setSelectedReturn] = useState<PurchaseReturn | null>(null);
-  const [returnToApprove, setReturnToApprove] = useState<PurchaseReturn | null>(null);
+  const [selectedReturn, setSelectedReturn] = useState<PurchaseReturnRecord | null>(null);
+  const [returnToApprove, setReturnToApprove] = useState<PurchaseReturnRecord | null>(null);
 
   // Form State
   const [selectedBillId, setSelectedBillId] = useState('');
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
   const [selectedAccountId, setSelectedAccountId] = useState('');
-  const [refundMethod, setRefundMethod] = useState<RefundMethod>('SupplierCredit');
+  const [refundMethod, setRefundMethod] = useState<PurchaseReturnRefundMethod>('SUPPLIER_CREDIT');
   const [notes, setNotes] = useState('');
-  const [returnItems, setReturnItems] = useState<Array<{
-    productId: string;
-    productName: string;
-    productSku: string;
-    purchasedQty: number;
-    previouslyReturnedQty: number;
-    returnQty: number;
-    unitCost: number;
-    reason: string;
-  }>>([]);
+  const [returnItems, setReturnItems] = useState<ReturnFormItem[]>([]);
+  const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [approveError, setApproveError] = useState('');
+  const [approving, setApproving] = useState(false);
 
-  // Fetch API with fallback
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const res = await apiClient.get('/api/purchase-returns');
-        if (res && res.success && Array.isArray(res.data)) {
-          setReturns(res.data);
-          saveStoredPurchaseReturns(res.data);
-        }
-      } catch {
-        // fallback
-      }
-    };
-    fetchData();
-  }, []);
-
-  // Update return items when a purchase bill is selected
-  const handleBillSelect = (billId: string) => {
+  // Load the returnable lines (with the server's cost) when a purchase bill is selected
+  const handleBillSelect = useCallback(async (billId: string, billOptions: ReturnableBillOption[]) => {
     setSelectedBillId(billId);
-    const bill = purchaseOrders.find(po => po.id === billId || po.poNumber === billId);
-    if (!bill) {
-      setReturnItems([]);
-      return;
-    }
-
+    setReturnItems([]);
+    setFormError('');
+    const bill = billOptions.find(b => b.id === billId);
+    if (!bill) return;
     if (bill.targetWarehouseId) {
       setSelectedWarehouseId(bill.targetWarehouseId);
     }
+    try {
+      const rows = await fetchReturnableItems(bill.id);
+      setReturnItems(rows
+        .filter(it => it.availableToReturnQuantity > 0)
+        .map(it => ({
+          purchaseBillItemId: it.purchaseBillItemId,
+          productId: it.productId,
+          productName: it.productName,
+          productSku: it.productSku,
+          purchasedQty: it.purchasedQuantity,
+          previouslyReturnedQty: it.previouslyReturnedQuantity,
+          availableQty: it.availableToReturnQuantity,
+          returnQty: 0,
+          unitCost: it.unitCost,
+          reason: 'Damaged'
+        })));
+    } catch (err) {
+      setFormError(formatPurchaseReturnError(err, lang));
+    }
+  }, [lang]);
 
-    // Map items from bill
-    const items = (bill.items || []).map(it => {
-      const purchased = it.quantity || 0;
-      return {
-        productId: it.productId || it.sku,
-        productName: (isAr ? it.nameAr : it.nameEn) || it.nameAr || it.nameEn || it.sku,
-        productSku: it.sku || '',
-        purchasedQty: purchased,
-        previouslyReturnedQty: 0,
-        returnQty: 1,
-        unitCost: it.estimatedUnitCost || 0,
-        reason: 'Damaged'
-      };
-    });
-
-    setReturnItems(items);
+  const openCreateModal = async () => {
+    setIsCreateModalOpen(true);
+    setFormError('');
+    setNotes('');
+    setRefundMethod('SUPPLIER_CREDIT');
+    setSelectedBillId('');
+    setReturnItems([]);
+    setSelectedAccountId(treasuryAccounts[0]?.id ?? '');
+    try {
+      const [billRows, warehouseRows] = await Promise.all([fetchReturnableBills(), fetchReturnWarehouses()]);
+      setBills(billRows);
+      setWarehouses(warehouseRows);
+      setSelectedWarehouseId(warehouseRows[0]?.id ?? '');
+      if (billRows.length > 0) {
+        await handleBillSelect(billRows[0].id, billRows);
+      }
+    } catch (err) {
+      setBills([]);
+      setWarehouses([]);
+      setFormError(formatPurchaseReturnError(err, lang));
+    }
   };
 
-  useEffect(() => {
-    if (isCreateModalOpen) {
-      if (purchaseOrders.length > 0 && !selectedBillId) {
-        handleBillSelect(purchaseOrders[0].id || purchaseOrders[0].poNumber);
-      }
-      if (warehouses.length > 0 && !selectedWarehouseId) {
-        setSelectedWarehouseId(warehouses[0].id);
-      }
-      if (treasuryAccounts.length > 0 && !selectedAccountId) {
-        setSelectedAccountId(treasuryAccounts[0].id);
-      }
-    }
-  }, [isCreateModalOpen, purchaseOrders, warehouses, treasuryAccounts, selectedBillId, selectedWarehouseId, selectedAccountId]);
-
-  // KPIs
+  // KPIs (server records only)
   const totalReturnsCount = returns.length;
-  const approvedReturns = returns.filter(r => r.status === 'Approved');
-  const totalApprovedAmount = approvedReturns.reduce((sum, r) => sum + (r.totalAmount || 0), 0);
-  const pendingCount = returns.filter(r => r.status === 'Draft').length;
-  const supplierCredits = approvedReturns.filter(r => r.refundMethod === 'SupplierCredit').reduce((sum, r) => sum + (r.totalAmount || 0), 0);
+  const completedReturns = returns.filter(r => r.status === 'COMPLETED');
+  const totalApprovedAmount = completedReturns.reduce((sum, r) => sum + r.totalAmount, 0);
+  const pendingCount = returns.filter(r => r.status === 'DRAFT').length;
+  const supplierCredits = completedReturns.filter(r => r.refundMethod === 'SUPPLIER_CREDIT').reduce((sum, r) => sum + r.totalAmount, 0);
 
   // Filtered
   const filteredReturns = returns.filter(r => {
     const term = searchQuery.toLowerCase().trim();
     const matchesSearch = !term ||
-      r.returnNo.toLowerCase().includes(term) ||
+      r.returnNumber.toLowerCase().includes(term) ||
       r.supplierName.toLowerCase().includes(term) ||
-      r.originalBillNo.toLowerCase().includes(term);
+      r.originalBillNumber.toLowerCase().includes(term);
 
-    let matchesStatus = true;
-    if (statusFilter !== 'ALL') {
-      matchesStatus = r.status === statusFilter;
-    }
+    const matchesStatus = statusFilter === 'ALL' || r.status === statusFilter;
 
     return matchesSearch && matchesStatus;
   });
 
+  // Preview only: the server recomputes every line from the bill's cost.
   const formTotalAmount = returnItems.reduce((sum, it) => sum + (it.returnQty * it.unitCost), 0);
 
   // Create Return
   const handleCreateReturn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBillId || returnItems.length === 0) return;
+    if (submitting) return;
+    setFormError('');
 
-    const bill = purchaseOrders.find(po => po.id === selectedBillId || po.poNumber === selectedBillId);
-    const validItems = returnItems.filter(it => it.returnQty > 0);
-    if (validItems.length === 0) return;
-
-    // Validate returnedQty <= purchasedQty - previouslyReturnedQty
+    if (!selectedBillId) {
+      setFormError(errorText('ERR_PURCHASE_BILL_NOT_FOUND'));
+      return;
+    }
+    const validItems = returnItems.filter(it => it.returnQty !== 0);
+    if (validItems.length === 0) {
+      setFormError(errorText('ERR_RETURN_EMPTY_ITEMS'));
+      return;
+    }
     for (const it of validItems) {
-      const maxReturnable = it.purchasedQty - it.previouslyReturnedQty;
-      if (it.returnQty > maxReturnable) {
-        showToast(getTranslation(lang, 'purchaseReturns.availableToReturn'));
+      if (!Number.isInteger(it.returnQty) || it.returnQty < 0) {
+        setFormError(errorText('ERR_RETURN_QTY_MUST_BE_WHOLE'));
+        return;
+      }
+      if (it.returnQty > it.availableQty) {
+        setFormError(errorText('ERR_RETURN_QTY_EXCEEDS_PURCHASED'));
         return;
       }
     }
-
-    const payload = {
-      originalBillId: bill?.id || selectedBillId,
-      originalBillNo: bill?.poNumber || selectedBillId,
-      supplierId: bill?.supplierId || 'SUPP-DEFAULT',
-      supplierName: bill?.supplierName || 'Supplier',
-      warehouseId: selectedWarehouseId,
-      refundMethod,
-      treasuryAccountId: refundMethod === 'CashRefund' ? selectedAccountId : undefined,
-      notes: notes.trim() || undefined,
-      items: validItems.map(it => ({
-        productId: it.productId,
-        returnedQty: it.returnQty,
-        purchasedQty: it.purchasedQty,
-        previouslyReturnedQty: it.previouslyReturnedQty,
-        unitCost: it.unitCost,
-        reason: it.reason
-      }))
-    };
-
-    let newReturn: PurchaseReturn = {
-      id: `PR-${Date.now()}`,
-      tenantId: 'default',
-      returnNo: `PR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      originalBillId: payload.originalBillId,
-      originalBillNo: payload.originalBillNo,
-      supplierId: payload.supplierId,
-      supplierName: payload.supplierName,
-      warehouseId: payload.warehouseId,
-      warehouseName: getWhName(warehouses.find(w => w.id === payload.warehouseId)) || payload.warehouseId,
-      refundMethod: payload.refundMethod,
-      treasuryAccountId: payload.treasuryAccountId,
-      treasuryAccountName: treasuryAccounts.find(a => a.id === payload.treasuryAccountId)?.name,
-      totalAmount: formTotalAmount,
-      currency: 'USD',
-      exchangeRate: 1,
-      notes: payload.notes,
-      status: 'Draft',
-      createdAt: new Date().toISOString(),
-      items: validItems.map((it, idx) => ({
-        id: `PRI-${Date.now()}-${idx}`,
-        returnId: '',
-        productId: it.productId,
-        productName: it.productName,
-        productSku: it.productSku,
-        returnedQty: it.returnQty,
-        purchasedQty: it.purchasedQty,
-        previouslyReturnedQty: it.previouslyReturnedQty,
-        unitCost: it.unitCost,
-        totalCost: it.returnQty * it.unitCost,
-        reason: it.reason
-      }))
-    };
-
-    try {
-      const res = await apiClient.post('/api/purchase-returns', payload);
-      if (res && res.success && res.data) {
-        newReturn = {
-          ...newReturn,
-          id: res.data.id || newReturn.id,
-          returnNo: res.data.returnNo || newReturn.returnNo
-        };
-      }
-    } catch {
-      // fallback
+    if (refundMethod === 'CASH_REFUND' && !selectedAccountId) {
+      setFormError(errorText('ERR_RETURN_CASHBOX_REQUIRED'));
+      return;
     }
 
-    const next = [newReturn, ...returns];
-    setReturns(next);
-    saveStoredPurchaseReturns(next);
-
-    setIsCreateModalOpen(false);
-    setNotes('');
-    showToast(getTranslation(lang, 'purchaseReturns.createSuccess'));
+    setSubmitting(true);
+    try {
+      await createPurchaseReturn({
+        originalBillId: selectedBillId,
+        warehouseId: selectedWarehouseId,
+        refundMethod,
+        cashBoxId: refundMethod === 'CASH_REFUND' ? selectedAccountId : undefined,
+        notes: notes.trim() || undefined,
+        items: validItems.map(it => ({
+          purchaseBillItemId: it.purchaseBillItemId,
+          productId: it.productId,
+          returnQuantity: it.returnQty,
+          reason: it.reason
+        }))
+      });
+      setIsCreateModalOpen(false);
+      setNotes('');
+      showToast(getTranslation(lang, 'purchaseReturns.createSuccess'));
+      await loadReturns();
+    } catch (err) {
+      setFormError(formatPurchaseReturnError(err, lang));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   // Approve Return
   const handleConfirmApprove = async () => {
-    if (!returnToApprove) return;
-
+    if (!returnToApprove || approving) return;
+    setApproving(true);
+    setApproveError('');
     try {
-      await apiClient.post(`/api/purchase-returns/${returnToApprove.id}/approve`, {});
-    } catch {
-      // fallback
+      await approvePurchaseReturn(returnToApprove.id);
+      setReturnToApprove(null);
+      showToast(getTranslation(lang, 'purchaseReturns.approveSuccess'));
+      await loadReturns();
+    } catch (err) {
+      setApproveError(formatPurchaseReturnError(err, lang));
+    } finally {
+      setApproving(false);
     }
-
-    const updated = returns.map(r => {
-      if (r.id === returnToApprove.id) {
-        return {
-          ...r,
-          status: 'Approved' as PurchaseReturnStatus,
-          approvedAt: new Date().toISOString(),
-          approvedBy: 'Admin'
-        };
-      }
-      return r;
-    });
-
-    setReturns(updated);
-    saveStoredPurchaseReturns(updated);
-    setReturnToApprove(null);
-    showToast(getTranslation(lang, 'purchaseReturns.approveSuccess'));
   };
 
   return (
@@ -335,7 +301,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
           <button 
             type="button" 
             className="btn-clean-primary"
-            onClick={() => setIsCreateModalOpen(true)}
+            onClick={() => { void openCreateModal(); }}
           >
             <Plus size={15} />
             <span>{getTranslation(lang, 'purchaseReturns.newReturn')}</span>
@@ -407,22 +373,29 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
         </div>
 
         <div className="module-filter-pills">
-          {[
+          {([
             { id: 'ALL', label: getTranslation(lang, 'purchaseReturns.filterAll') },
-            { id: 'Draft', label: getTranslation(lang, 'purchaseReturns.filterDraft') },
-            { id: 'Approved', label: getTranslation(lang, 'purchaseReturns.filterApproved') }
-          ].map(pill => (
+            { id: 'DRAFT', label: getTranslation(lang, 'purchaseReturns.filterDraft') },
+            { id: 'COMPLETED', label: getTranslation(lang, 'purchaseReturns.filterApproved') }
+          ] satisfies Array<{ id: StatusFilter; label: string }>).map(pill => (
             <button
               key={pill.id}
               type="button"
               className={`module-filter-pill ${statusFilter === pill.id ? 'active' : ''}`}
-              onClick={() => setStatusFilter(pill.id as any)}
+              onClick={() => setStatusFilter(pill.id)}
             >
               {pill.label}
             </button>
           ))}
         </div>
       </div>
+
+      {returnsError && (
+        <p role="alert" className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-destructive">
+          <AlertCircle size={15} className="shrink-0" />
+          <span>{returnsError}</span>
+        </p>
+      )}
 
       {/* Table */}
       <div className="panel-clean">
@@ -441,7 +414,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
               </tr>
             </thead>
             <tbody>
-              {filteredReturns.length === 0 ? (
+              {returnsLoading || returnsError ? null : filteredReturns.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-0">
                     <EmptyState
@@ -455,10 +428,10 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                 filteredReturns.map(r => (
                   <tr key={r.id}>
                     <td className="font-mono font-bold text-primary" dir="ltr">
-                      {r.returnNo}
+                      {r.returnNumber}
                     </td>
                     <td className="font-mono text-xs text-muted-foreground" dir="ltr">
-                      {r.originalBillNo}
+                      {r.originalBillNumber}
                     </td>
                     <td>
                       <span className="font-semibold text-foreground" dir="auto">{r.supplierName}</span>
@@ -471,9 +444,9 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                     </td>
                     <td>
                       <StatusBadge
-                        tone={r.refundMethod === 'SupplierCredit' ? 'emerald' : 'indigo'}
+                        tone={r.refundMethod === 'SUPPLIER_CREDIT' ? 'emerald' : 'indigo'}
                         label={
-                          r.refundMethod === 'SupplierCredit'
+                          r.refundMethod === 'SUPPLIER_CREDIT'
                             ? getTranslation(lang, 'purchaseReturns.supplierCredit')
                             : getTranslation(lang, 'purchaseReturns.cashRefund')
                         }
@@ -481,9 +454,9 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                     </td>
                     <td>
                       <StatusBadge
-                        tone={r.status === 'Approved' ? 'emerald' : 'amber'}
+                        tone={r.status === 'COMPLETED' ? 'emerald' : 'amber'}
                         dot
-                        label={r.status === 'Approved' ? getTranslation(lang, 'purchaseReturns.completed') : getTranslation(lang, 'purchaseReturns.draft')}
+                        label={r.status === 'COMPLETED' ? getTranslation(lang, 'purchaseReturns.completed') : getTranslation(lang, 'purchaseReturns.draft')}
                       />
                     </td>
                     <td className="text-center">
@@ -495,11 +468,11 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                         >
                           <Eye size={13} />
                         </button>
-                        {r.status === 'Draft' && (
+                        {r.status === 'DRAFT' && (
                           <button
                             type="button"
                             className="btn-clean-success py-1 px-2.5 text-[11px]"
-                            onClick={() => setReturnToApprove(r)}
+                            onClick={() => { setApproveError(''); setReturnToApprove(r); }}
                           >
                             <CheckCircle2 size={12} />
                             <span>{getTranslation(lang, 'purchaseReturns.approve')}</span>
@@ -545,16 +518,16 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                   <select 
                     className="select-clean"
                     value={selectedBillId}
-                    onChange={e => handleBillSelect(e.target.value)}
+                    onChange={e => { void handleBillSelect(e.target.value, bills); }}
                     required
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '8px' }}
                   >
-                    {purchaseOrders.length === 0 ? (
+                    {bills.length === 0 ? (
                       <option value="">{getTranslation(lang, 'purchaseReturns.selectBill')}</option>
                     ) : (
-                      purchaseOrders.map(po => (
-                        <option key={po.id} value={po.id}>
-                          {po.poNumber} — {po.supplierName}
+                      bills.map(bill => (
+                        <option key={bill.id} value={bill.id}>
+                          {bill.billNumber} — {bill.supplierName}
                         </option>
                       ))
                     )}
@@ -573,7 +546,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '8px' }}
                   >
                     {warehouses.map(w => (
-                      <option key={w.id} value={w.id}>{getWhName(w)}</option>
+                      <option key={w.id} value={w.id}>{w.name}</option>
                     ))}
                   </select>
                 </div>
@@ -585,16 +558,16 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                   <select 
                     className="select-clean"
                     value={refundMethod}
-                    onChange={e => setRefundMethod(e.target.value as any)}
+                    onChange={e => setRefundMethod(e.target.value === 'CASH_REFUND' ? 'CASH_REFUND' : 'SUPPLIER_CREDIT')}
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '8px' }}
                   >
-                    <option value="SupplierCredit">{getTranslation(lang, 'purchaseReturns.supplierCredit')}</option>
-                    <option value="CashRefund">{getTranslation(lang, 'purchaseReturns.cashRefund')}</option>
+                    <option value="SUPPLIER_CREDIT">{getTranslation(lang, 'purchaseReturns.supplierCredit')}</option>
+                    <option value="CASH_REFUND">{getTranslation(lang, 'purchaseReturns.cashRefund')}</option>
                   </select>
                 </div>
               </div>
 
-              {refundMethod === 'CashRefund' && (
+              {refundMethod === 'CASH_REFUND' && (
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
                     {getTranslation(lang, 'expenses.cashBox')}
@@ -605,8 +578,9 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                     onChange={e => setSelectedAccountId(e.target.value)}
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '8px' }}
                   >
+                    <option value="">{getTranslation(lang, 'expenses.cashBox')}</option>
                     {treasuryAccounts.map(a => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
+                      <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>
                     ))}
                   </select>
                   {accountsError && (
@@ -630,6 +604,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                       <tr>
                         <th>{getTranslation(lang, 'purchaseReturns.product')}</th>
                         <th>{getTranslation(lang, 'purchaseReturns.purchasedQty')}</th>
+                        <th>{getTranslation(lang, 'purchaseReturns.availableToReturn')}</th>
                         <th>{getTranslation(lang, 'purchaseReturns.returnQty')}</th>
                         <th>{getTranslation(lang, 'quotations.unitPrice')}</th>
                         <th>{getTranslation(lang, 'purchaseReturns.reason')}</th>
@@ -638,7 +613,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                     </thead>
                     <tbody>
                       {returnItems.map((it, idx) => (
-                        <tr key={idx}>
+                        <tr key={it.purchaseBillItemId}>
                           <td>
                             <span style={{ fontWeight: 600 }}>{it.productName}</span>
                             {it.productSku && (
@@ -648,16 +623,19 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                           <td style={{ fontFamily: 'monospace', fontWeight: 700 }}>
                             {it.purchasedQty}
                           </td>
+                          <td className="font-mono tabular-nums" dir="ltr">
+                            {it.availableQty}
+                          </td>
                           <td>
                             <input 
                               type="number"
                               min="0"
-                              max={it.purchasedQty - it.previouslyReturnedQty}
+                              step="1"
+                              max={it.availableQty}
                               value={it.returnQty}
                               onChange={e => {
-                                const next = [...returnItems];
-                                next[idx].returnQty = Math.max(0, Number(e.target.value));
-                                setReturnItems(next);
+                                const value = Number(e.target.value);
+                                setReturnItems(prev => prev.map((row, i) => (i === idx ? { ...row, returnQty: value } : row)));
                               }}
                               className="input-clean"
                               style={{ width: '70px', padding: '4px 6px', textAlign: 'center', borderRadius: '6px' }}
@@ -671,9 +649,8 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                               className="select-clean"
                               value={it.reason}
                               onChange={e => {
-                                const next = [...returnItems];
-                                next[idx].reason = e.target.value;
-                                setReturnItems(next);
+                                const value = e.target.value;
+                                setReturnItems(prev => prev.map((row, i) => (i === idx ? { ...row, reason: value } : row)));
                               }}
                               style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '6px' }}
                             >
@@ -713,6 +690,13 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                 />
               </div>
 
+              {formError && (
+                <p role="alert" className="m-0 flex items-center gap-1.5 text-xs font-semibold text-destructive">
+                  <AlertCircle size={13} className="shrink-0" />
+                  <span>{formError}</span>
+                </p>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
                 <button 
                   type="button" 
@@ -724,6 +708,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                 <button 
                   type="submit" 
                   className="btn-clean-primary"
+                  disabled={submitting || bills.length === 0}
                 >
                   {getTranslation(lang, 'purchaseReturns.save')}
                 </button>
@@ -748,7 +733,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                   <RotateCcw size={20} />
                 </div>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 700 }}>{selectedReturn.returnNo}</h3>
+                  <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 700 }}>{selectedReturn.returnNumber}</h3>
                   <span className="text-xs text-muted-foreground" dir="auto">{selectedReturn.supplierName}</span>
                 </div>
               </div>
@@ -760,12 +745,12 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
             <div className="grid grid-cols-2 gap-2.5 bg-muted/50 border border-border/70 p-3 rounded-xl mb-4">
               <div>
                 <span className="block text-[11px] text-muted-foreground">{getTranslation(lang, 'purchaseReturns.originalBill')}</span>
-                <span className="text-xs font-semibold font-mono text-foreground" dir="ltr">{selectedReturn.originalBillNo}</span>
+                <span className="text-xs font-semibold font-mono text-foreground" dir="ltr">{selectedReturn.originalBillNumber}</span>
               </div>
               <div>
                 <span className="block text-[11px] text-muted-foreground">{getTranslation(lang, 'purchaseReturns.refundMethod')}</span>
                 <span className="text-xs font-semibold text-foreground">
-                  {selectedReturn.refundMethod === 'SupplierCredit'
+                  {selectedReturn.refundMethod === 'SUPPLIER_CREDIT'
                     ? getTranslation(lang, 'purchaseReturns.supplierCredit')
                     : getTranslation(lang, 'purchaseReturns.cashRefund')}
                 </span>
@@ -784,12 +769,12 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                   </tr>
                 </thead>
                 <tbody>
-                  {(selectedReturn.items || []).map((it, idx) => (
-                    <tr key={idx}>
+                  {selectedReturn.items.map(it => (
+                    <tr key={it.id}>
                       <td dir="auto">{it.productName} ({it.productSku})</td>
-                      <td className="font-bold font-mono tabular-nums" dir="ltr">{it.returnedQty}</td>
+                      <td className="font-bold font-mono tabular-nums" dir="ltr">{it.returnQuantity}</td>
                       <td className="font-mono tabular-nums" dir="ltr">{formatMoney(it.unitCost)}</td>
-                      <td className="font-bold font-mono tabular-nums text-destructive" dir="ltr">{formatMoney(it.totalCost)}</td>
+                      <td className="font-bold font-mono tabular-nums text-destructive" dir="ltr">{formatMoney(it.lineTotal)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -830,7 +815,7 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
               </div>
               <div>
                 <h3 className="m-0 text-base font-bold text-foreground">{getTranslation(lang, 'purchaseReturns.confirmApprove')}</h3>
-                <span className="text-xs font-mono text-muted-foreground" dir="ltr">{returnToApprove.returnNo}</span>
+                <span className="text-xs font-mono text-muted-foreground" dir="ltr">{returnToApprove.returnNumber}</span>
               </div>
             </div>
 
@@ -851,6 +836,13 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
               </div>
             </div>
 
+            {approveError && (
+              <p role="alert" className="m-0 mb-3 flex items-center gap-1.5 text-xs font-semibold text-destructive">
+                <AlertCircle size={13} className="shrink-0" />
+                <span>{approveError}</span>
+              </p>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button 
                 type="button" 
@@ -863,7 +855,8 @@ export default function PurchaseReturnsView({ lang }: PurchaseReturnsViewProps) 
                 type="button" 
                 className="btn-clean-primary"
                 style={{ background: '#16a34a', borderColor: '#16a34a' }}
-                onClick={handleConfirmApprove}
+                onClick={() => { void handleConfirmApprove(); }}
+                disabled={approving}
               >
                 {getTranslation(lang, 'purchaseReturns.approve')}
               </button>
