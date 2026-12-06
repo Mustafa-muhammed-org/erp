@@ -29,7 +29,7 @@ Login was broken, so the "fix" made the password `123` always work. The error di
 | `mobile-app/` | Flutter prototype (~3.5k lines, Windows desktop POS). Uses `flutter_riverpod` and `dio` (`provider` and `http` are declared but unused). Checkout is **simulated** (waits 600 ms and returns success), the product list falls back to hardcoded demo products, and it calls `/api/v1/...` routes the server doesn't have. `flutter pub get` currently fails (`intl` version conflict). |
 | `desktop-host/` | WPF + WebView2 shell around the dashboard. Exposes `posPrinterBridge` to JavaScript for ESC/POS printing and the cash drawer. RSA licensing. |
 | `desktop-electron/` | 47-line prototype that loads an old build over `file://`. |
-| Tests / CI | **None.** No test project in any part, no CI pipeline. |
+| Tests / CI | `backend.Tests` (unit tests, no database) and `backend.IntegrationTests` (the real API against a fresh PostgreSQL database). GitHub Actions CI runs both, plus the build, lint and guardrail checks in §5. No tests for the dashboard, Flutter or the WPF host. |
 
 The full audit with file locations is in `docs/SYSTEM_AUDIT_AND_ROADMAP.md`. Findings are referred to by ID (S1–S7 security, B1–B8 business logic). **Read the relevant rows before touching an area.** Do not "rediscover" them, and do not build on top of them as if they were correct behavior.
 
@@ -87,6 +87,7 @@ The codebase does not pass all checks today. **Your change must not make any num
 
 **CI enforces this on every pull request** (`.github/workflows/ci.yml`):
 - **Backend:** must build, with warnings no higher than the baseline.
+- **Backend tests:** unit tests and PostgreSQL integration tests must pass.
 - **Dashboard:** must build, with lint errors and warnings no higher than the baseline.
 - **Guardrails:** `scripts/ci/forbidden-patterns.mjs` rejects added lines that hide failures, suppress checks, compare passwords or PINs with fixed values, send identity headers, or contain secrets. It also flags hex colors, `isAr` text ternaries, `any`, `localStorage` writes, `[AllowAnonymous]` and `Random` document numbers for review.
 
@@ -94,6 +95,8 @@ The baselines live in `scripts/ci/baselines.json`. When your change lowers a num
 - `bash scripts/ci/backend-build.sh`
 - `node scripts/ci/lint-baseline.mjs` (after `npm --prefix web-dashboard ci`)
 - `node scripts/ci/forbidden-patterns.mjs origin/main HEAD`
+- `dotnet test backend.Tests/ERP.Warehouse.Tests.csproj`
+- `ERP_TEST_POSTGRES="Host=localhost;Username=postgres" dotnet test backend.IntegrationTests/ERP.Warehouse.IntegrationTests.csproj` (needs a PostgreSQL role that can create databases; each run creates its own database and drops it afterwards)
 
 Flutter and the WPF host are not covered by CI yet.
 

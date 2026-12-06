@@ -668,3 +668,6 @@ static string ParsePostgreSqlConnectionString(string connectionString)
     }
     return connectionString;
 }
+
+// Lets the integration tests (backend.IntegrationTests) start this API in-process with WebApplicationFactory.
+public partial class Program { }
