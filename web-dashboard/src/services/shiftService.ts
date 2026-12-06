@@ -94,6 +94,15 @@ export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey
   return getTranslation(lang, fallbackKey, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN'));
 }
 
+export async function fetchShiftSummaryFromServer<T>(
+  shiftId: string,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<T> {
+  const res = await fetch(`/api/pos/shifts/${encodeURIComponent(shiftId)}/summary`, { headers, signal });
+  return parseApiResponse<T>(res);
+}
+
 export async function fetchShiftConfiguration(): Promise<ShiftConfigurationDto> {
   const res = await fetch('/api/pos/shifts/config', {
     headers: buildAuthHeaders()

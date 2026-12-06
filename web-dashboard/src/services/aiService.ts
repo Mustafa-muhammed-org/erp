@@ -17,7 +17,6 @@ import {
  getStoredPastShifts,
  getStoredActiveShift,
  getStoredCategories,
- getStoredQuickExpenses,
  getStoredUsers
 } from './storageService';
 import { Product, SalesInvoice, Warehouse } from '../types/warehouse';
@@ -775,7 +774,6 @@ export async function askExecutiveCopilot(
  const realPastShifts = getStoredPastShifts() || [];
  const realActiveShift = getStoredActiveShift() || null;
  const realCategories = getStoredCategories() || [];
- const realExpenses = getStoredQuickExpenses() || [];
 
  // ── 4. Build Live Mathematical Aggregates ──────────────────────────────────
  let totalSales = 0;

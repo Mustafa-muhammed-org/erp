@@ -31,7 +31,7 @@ import { fetchTreasuryAccountsList, formatTreasuryErrorMessage, TreasuryAccountR
 import { getStoredAuthSession } from '../../services/storageService';
 import { toast } from 'sonner';
 import { checkUserHasPermission } from '../../config/navigationSchema';
-import { fetchRecurringExpenses } from '../../services/recurringExpensesService';
+import { fetchRecurringExpenses, formatRecurringErrorMessage } from '../../services/recurringExpensesService';
 import {
   fetchExpenseCategoriesApi,
   seedDefaultExpenseCategoriesApi,
@@ -216,6 +216,7 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [accountsError, setAccountsError] = useState('');
+  const [recurringError, setRecurringError] = useState('');
   const [isSeedingDefaults, setIsSeedingDefaults] = useState(false);
 
   // Filters
@@ -273,12 +274,15 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
 
   const loadDueRecurring = useCallback(() => {
     fetchRecurringExpenses()
-      .then(all => setDueRecurringRules(all.filter(r => r.isActive && r.isDue)))
+      .then(all => {
+        setDueRecurringRules(all.filter(r => r.isActive && r.isDue));
+        setRecurringError('');
+      })
       .catch(err => {
-        console.error('[ExpensesView] Failed to load due recurring rules:', err);
         setDueRecurringRules([]);
+        setRecurringError(formatRecurringErrorMessage(err, lang));
       });
-  }, []);
+  }, [lang]);
 
   const loadTreasuryAccounts = useCallback(() => {
     fetchTreasuryAccountsList(false)
@@ -368,11 +372,14 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
 
     fetchRecurringExpenses()
       .then(all => {
-        if (!cancelled) setDueRecurringRules(all.filter(r => r.isActive && r.isDue));
+        if (cancelled) return;
+        setDueRecurringRules(all.filter(r => r.isActive && r.isDue));
+        setRecurringError('');
       })
       .catch(err => {
-        console.error('[ExpensesView] Failed to load due recurring rules:', err);
-        if (!cancelled) setDueRecurringRules([]);
+        if (cancelled) return;
+        setDueRecurringRules([]);
+        setRecurringError(formatRecurringErrorMessage(err, lang));
       });
 
     fetchTreasuryAccountsList(false)
@@ -938,6 +945,13 @@ export default function ExpensesView({ lang, initialTab = 'VOUCHERS' }: Expenses
         <div role="alert" className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
           <AlertTriangle size={15} className="shrink-0" />
           <span>{accountsError}</span>
+        </div>
+      )}
+
+      {recurringError && (
+        <div role="alert" className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+          <AlertTriangle size={15} className="shrink-0" />
+          <span>{recurringError}</span>
         </div>
       )}
 

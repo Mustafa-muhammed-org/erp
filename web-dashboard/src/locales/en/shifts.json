@@ -72,6 +72,7 @@
   },
   "errors": {
     "loadFailed": "Failed to load shift records from server.",
+    "summaryLoadFailed": "Shift movements could not be loaded from the server.",
     "reconcileFailed": "Failed to save shift reconciliation on server.",
     "openFailed": "Failed to open cashier shift on server.",
     "closeFailed": "Failed to close cashier shift on server.",

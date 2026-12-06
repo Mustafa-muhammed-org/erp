@@ -1,18 +1,9 @@
 import {
   KEYS,
-  getStoredInvoices,
-  getStoredProducts,
-  getStoredProductBundles,
-  getStoredExpenseVouchers,
-  getStoredQuickExpenses,
-  getStoredAuthSession,
-  resolveProductUnitCost,
   safeGet,
   safeSet
 } from './storageService';
 import { getTranslation } from '../lib/i18n';
-import { parseDateSafely } from '../utils/dateFormatter';
-import { checkUserHasPermission } from '../config/navigationSchema';
 
 export type PartnerPeriod = 'today' | 'week' | 'month' | 'last_month' | 'year' | 'custom';
 export type PartnerTransactionType = 'Withdrawal' | 'ProfitPayout' | 'CapitalInjection';
@@ -133,209 +124,31 @@ export function formatPartnerErrorMessage(err: any, lang: string): string {
   return code;
 }
 
-function resolvePeriodBounds(
-  period: PartnerPeriod,
-  customRange?: { from?: string; to?: string }
-): { from: Date; toExclusive: Date } {
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const tomorrowStart = new Date(todayStart.getTime() + 86400000);
-  let from: Date;
-  let toExclusive = tomorrowStart;
-
-  switch (period) {
-    case 'today':
-      from = todayStart;
-      break;
-    case 'week':
-      from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
-      break;
-    case 'last_month': {
-      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      from = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
-      toExclusive = thisMonthStart;
-      break;
-    }
-    case 'year':
-      from = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-      break;
-    case 'custom': {
-      const parsedFrom = customRange?.from ? parseDateSafely(customRange.from) : null;
-      const parsedTo = customRange?.to ? parseDateSafely(customRange.to) : null;
-      const baseFrom = parsedFrom && !isNaN(parsedFrom.getTime())
-        ? new Date(parsedFrom.getFullYear(), parsedFrom.getMonth(), parsedFrom.getDate(), 0, 0, 0, 0)
-        : new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const baseTo = parsedTo && !isNaN(parsedTo.getTime())
-        ? new Date(parsedTo.getFullYear(), parsedTo.getMonth(), parsedTo.getDate(), 0, 0, 0, 0)
-        : todayStart;
-      if (baseFrom <= baseTo) {
-        from = baseFrom;
-        toExclusive = new Date(baseTo.getTime() + 86400000);
-      } else {
-        from = baseTo;
-        toExclusive = new Date(baseFrom.getTime() + 86400000);
-      }
-      break;
-    }
-    case 'month':
-    default:
-      from = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      break;
-  }
-  return { from, toExclusive };
-}
-
-function normalizePeriod(period?: string): PartnerPeriod {
-  if (
-    period === 'today' ||
-    period === 'week' ||
-    period === 'month' ||
-    period === 'last_month' ||
-    period === 'year' ||
-    period === 'custom'
-  ) {
-    return period;
-  }
-  return 'month';
-}
-
-function computeLocalPartnersSummary(
-  rawPeriod: string,
-  customRange?: { from?: string; to?: string }
-): PartnersSummaryResponse {
-  const period = normalizePeriod(rawPeriod);
-  const { from, toExclusive } = resolvePeriodBounds(period, customRange);
-  const fromMs = from.getTime();
-  const toMs = toExclusive.getTime();
-
-  const partners = safeGet<LocalPartnerRecord[]>(KEYS.PARTNERS, []);
-  const transactions = safeGet<PartnerTransactionItem[]>(KEYS.PARTNER_TRANSACTIONS, []);
-  const invoices = getStoredInvoices();
-  const products = getStoredProducts();
-  const bundles = getStoredProductBundles();
-  const expenseVouchers = getStoredExpenseVouchers();
-  const quickExpenses = getStoredQuickExpenses();
-
-  let totalRevenue = 0;
-  let totalCogs = 0;
-
-  for (const inv of invoices) {
-    if (!inv || String(inv.status || '').toLowerCase() !== 'paid') continue;
-    const invDate = parseDateSafely(inv.createdAt || inv.date)?.getTime();
-    if (!invDate || invDate < fromMs || invDate >= toMs) continue;
-
-    const invTotal = Number(inv.total) || 0;
-    totalRevenue += invTotal;
-
-    if (Array.isArray(inv.items) && inv.items.length > 0) {
-      for (const item of inv.items) {
-        const prod = products.find(p => p.id === item.productId || (item.sku && p.sku === item.sku));
-        const unitCost = resolveProductUnitCost(prod, products, bundles);
-        totalCogs += unitCost * (Number(item.quantity) || 0);
-      }
-    } else if (typeof inv.realizedProfit === 'number') {
-      totalCogs += Math.max(0, invTotal - inv.realizedProfit);
-    }
-  }
-
-  let totalExpenses = 0;
-  for (const v of expenseVouchers) {
-    if (!v || String(v.status || '') !== 'Approved') continue;
-    const dt = parseDateSafely(v.approvedAt || v.createdAt)?.getTime();
-    if (!dt || dt < fromMs || dt >= toMs) continue;
-    totalExpenses += Number(v.amount) || 0;
-  }
-  for (const qe of quickExpenses) {
-    if (!qe) continue;
-    const dt = parseDateSafely(qe.createdAt)?.getTime();
-    if (!dt || dt < fromMs || dt >= toMs) continue;
-    totalExpenses += Number(qe.amount) || 0;
-  }
-
-  const totalNetProfit = round4(totalRevenue - totalCogs - totalExpenses);
-  const distributableProfit = totalNetProfit > 0 ? totalNetProfit : 0;
-
-  const periodWithdrawalsByPartner = new Map<string, number>();
-  for (const tx of transactions) {
-    if (!tx) continue;
-    if (tx.transactionType !== 'Withdrawal' && tx.transactionType !== 'ProfitPayout') continue;
-    const txMs = parseDateSafely(tx.createdAt)?.getTime();
-    if (!txMs || txMs < fromMs || txMs >= toMs) continue;
-    periodWithdrawalsByPartner.set(
-      tx.partnerId,
-      (periodWithdrawalsByPartner.get(tx.partnerId) || 0) + (Number(tx.amount) || 0)
-    );
-  }
-
-  const allocatedShare = round2(
-    partners.filter(p => p.isActive).reduce((sum, p) => sum + (Number(p.profitSharePercent) || 0), 0)
-  );
-  const unallocatedShare = Math.max(0, round2(100 - allocatedShare));
-
-  const items: PartnerItemSummary[] = [...partners]
-    .sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || b.profitSharePercent - a.profitSharePercent || a.name.localeCompare(b.name))
-    .map(p => {
-      const earnedProfit = p.isActive ? round4(distributableProfit * (p.profitSharePercent / 100)) : 0;
-      const totalWithdrawals = round4(periodWithdrawalsByPartner.get(p.id) || 0);
-      return {
-        id: p.id,
-        name: p.name,
-        phone: p.phone ?? null,
-        capitalAmount: round4(p.capitalAmount),
-        profitSharePercent: round2(p.profitSharePercent),
-        isActive: p.isActive,
-        notes: p.notes ?? null,
-        earnedProfit,
-        totalWithdrawals,
-        netPayableBalance: round4(earnedProfit - totalWithdrawals),
-        createdAt: p.createdAt
-      };
-    });
-
-  return {
-    period,
-    fromDate: from.toISOString(),
-    toDate: toExclusive.toISOString(),
-    totalRevenue: round4(totalRevenue),
-    totalCogs: round4(totalCogs),
-    totalExpenses: round4(totalExpenses),
-    totalNetProfit,
-    allocatedSharePercent: allocatedShare,
-    unallocatedSharePercent: unallocatedShare,
-    partners: items
-  };
-}
-
 export async function fetchPartnersSummary(
   period: PartnerPeriod = 'month',
   customRange?: { from?: string; to?: string }
 ): Promise<PartnersSummaryResponse> {
-  const token = getAuthToken();
-  if (token) {
-    try {
-      const params = new URLSearchParams({ period });
-      if (period === 'custom') {
-        if (customRange?.from) params.set('fromDate', customRange.from);
-        if (customRange?.to) params.set('toDate', customRange.to);
-      }
-      const res = await fetch(`/api/partners/summary?${params.toString()}`, {
-        headers: authHeaders()
-      });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        if (json?.success && json.data) {
-          return json.data;
-        }
-      }
-      if (res.status === 401 || res.status === 403) {
-        throw createApiError('ERR_UNAUTHORIZED');
-      }
-    } catch (err: any) {
-      if (err?.message === 'ERR_UNAUTHORIZED') throw err;
-    }
+  if (!getAuthToken()) throw createApiError('ERR_UNAUTHORIZED');
+
+  const params = new URLSearchParams({ period });
+  if (period === 'custom') {
+    if (customRange?.from) params.set('fromDate', customRange.from);
+    if (customRange?.to) params.set('toDate', customRange.to);
   }
 
-  return computeLocalPartnersSummary(period, customRange);
+  let res: Response;
+  try {
+    res = await fetch(`/api/partners/summary?${params.toString()}`, { headers: authHeaders() });
+  } catch {
+    throw createApiError('ERR_NETWORK');
+  }
+  const json = (await res.json().catch(() => null)) as
+    | { success?: boolean; data?: PartnersSummaryResponse; errorCode?: string }
+    | null;
+  if (!res.ok || !json?.success || !json.data) {
+    throw createApiError(json?.errorCode || 'ERR_PARTNERS_SUMMARY_FAILED');
+  }
+  return json.data;
 }
 
 export async function createPartner(payload: UpsertPartnerPayload): Promise<PartnerItemSummary> {
@@ -643,37 +456,29 @@ export async function fetchDashboardPartnersSummary(
   warehouseId?: string,
   customRange?: { from?: string; to?: string }
 ): Promise<PartnersSummaryResponse | null> {
+  if (!getAuthToken()) throw createApiError('ERR_UNAUTHORIZED');
+
   const mappedPeriod = mapDashboardPeriod(dateRangeId);
-
-  const token = getAuthToken();
-  if (token) {
-    try {
-      const params = new URLSearchParams({ period: mappedPeriod });
-      if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
-        params.set('warehouseId', warehouseId);
-      }
-      if (mappedPeriod === 'custom') {
-        if (customRange?.from) params.set('fromDate', customRange.from);
-        if (customRange?.to) params.set('toDate', customRange.to);
-      }
-      const res = await fetch(`/api/dashboard/summary?${params.toString()}`, {
-        headers: authHeaders()
-      });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        if (json?.success && json.data) {
-          return json.data.partnersSummary ?? null;
-        }
-      }
-    } catch {
-      // Fallback below
-    }
+  const params = new URLSearchParams({ period: mappedPeriod });
+  if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
+    params.set('warehouseId', warehouseId);
+  }
+  if (mappedPeriod === 'custom') {
+    if (customRange?.from) params.set('fromDate', customRange.from);
+    if (customRange?.to) params.set('toDate', customRange.to);
   }
 
-  const session = getStoredAuthSession();
-  if (!session || !checkUserHasPermission(session.permissions ?? [], 'finance.partners.manage')) {
-    return null;
+  let res: Response;
+  try {
+    res = await fetch(`/api/dashboard/summary?${params.toString()}`, { headers: authHeaders() });
+  } catch {
+    throw createApiError('ERR_NETWORK');
   }
-
-  return computeLocalPartnersSummary(mappedPeriod, customRange);
+  const json = (await res.json().catch(() => null)) as
+    | { success?: boolean; data?: { partnersSummary?: PartnersSummaryResponse | null }; errorCode?: string }
+    | null;
+  if (!res.ok || !json?.success || !json.data) {
+    throw createApiError(json?.errorCode || 'ERR_PARTNERS_SUMMARY_FAILED');
+  }
+  return json.data.partnersSummary ?? null;
 }
