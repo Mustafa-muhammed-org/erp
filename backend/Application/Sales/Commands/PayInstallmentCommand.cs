@@ -78,17 +78,48 @@ public sealed class PayInstallmentCommandHandler
         using var transaction = await _context.Database.BeginTransactionAsync(ct);
         try
         {
-            var item = await _context.InstallmentScheduleItems
-                .FromSqlInterpolated($@"SELECT * FROM installment_schedule_items WHERE id = {cmd.ScheduleItemId} FOR UPDATE")
-                .Include(s => s.Contract)
-                .ThenInclude(c => c!.Schedules)
+            // Every payment on a contract takes the contract row lock first, so two payments on the same
+            // contract (on the same installment or on different ones) are applied one after the other and
+            // each one sees the remaining amount and the schedule the previous one left behind.
+            var contractId = await _context.InstallmentScheduleItems
+                .AsNoTracking()
+                .Where(s => s.Id == cmd.ScheduleItemId)
+                .Select(s => (Guid?)s.ContractId)
                 .FirstOrDefaultAsync(ct);
 
-            if (item == null)
+            if (contractId == null)
             {
                 return Result<InstallmentScheduleItem>.Failure("ERR_SCHEDULE_ITEM_NOT_FOUND", "INSTALLMENT", new[]
                 {
                     new ErrorDetail("ScheduleItemId", "قسط الاستحقاق المطلوب غير موجود في النظام")
+                });
+            }
+
+            var lockedContractIds = await _context.Database
+                .SqlQuery<Guid>($@"SELECT id AS ""Value"" FROM installment_contracts WHERE id = {contractId.Value} FOR UPDATE")
+                .ToListAsync(ct);
+
+            // Read after the lock: the values are the ones committed by any payment that held it before.
+            var contract = lockedContractIds.Count == 1
+                ? await _context.InstallmentContracts
+                    .Include(c => c.Schedules)
+                    .FirstOrDefaultAsync(c => c.Id == contractId.Value, ct)
+                : null;
+            var item = contract?.Schedules.FirstOrDefault(s => s.Id == cmd.ScheduleItemId);
+
+            if (contract == null || item == null)
+            {
+                return Result<InstallmentScheduleItem>.Failure("ERR_SCHEDULE_ITEM_NOT_FOUND", "INSTALLMENT", new[]
+                {
+                    new ErrorDetail("ScheduleItemId", "قسط الاستحقاق المطلوب غير موجود في النظام")
+                });
+            }
+
+            if (contract.Status != InstallmentContractStatus.Active)
+            {
+                return Result<InstallmentScheduleItem>.Failure("ERR_CONTRACT_NOT_ACTIVE", "INSTALLMENT", new[]
+                {
+                    new ErrorDetail("Status", "عقد التقسيط غير نشط ولا يقبل التسديد")
                 });
             }
 
@@ -106,6 +137,14 @@ public sealed class PayInstallmentCommandHandler
                 return Result<InstallmentScheduleItem>.Failure("ERR_EXCEEDS_REMAINING_ON_ITEM", "INSTALLMENT", new[]
                 {
                     new ErrorDetail("PaidAmount", $"المبلغ المدفوع ({cmd.PaidAmount}) يتجاوز المتبقي على هذا القسط ({outstandingOnItem})")
+                });
+            }
+
+            if (cmd.PaidAmount > contract.RemainingAmount)
+            {
+                return Result<InstallmentScheduleItem>.Failure("ERR_EXCEEDS_CONTRACT_REMAINING", "INSTALLMENT", new[]
+                {
+                    new ErrorDetail("PaidAmount", $"المبلغ المدفوع ({cmd.PaidAmount}) يتجاوز المتبقي على العقد ({contract.RemainingAmount})")
                 });
             }
 
@@ -132,7 +171,7 @@ public sealed class PayInstallmentCommandHandler
             Customer? lockedCustomer = null;
             if (item.Contract != null)
             {
-                item.Contract.RemainingAmount = Math.Max(0, item.Contract.RemainingAmount - cmd.PaidAmount);
+                item.Contract.RemainingAmount = Math.Round(item.Contract.RemainingAmount - cmd.PaidAmount, 4, MidpointRounding.AwayFromZero);
                 item.Contract.UpdatedAt = DateTime.UtcNow;
 
                 bool allPaid = item.Contract.Schedules.All(s => s.Status == InstallmentScheduleStatus.Paid);
@@ -232,14 +271,6 @@ public sealed class PayInstallmentCommandHandler
         {
             await transaction.RollbackAsync(ct);
             return Result<InstallmentScheduleItem>.Failure(ex.ErrorCode, "PAYMENT");
-        }
-        catch (Exception ex)
-        {
-            await transaction.RollbackAsync(ct);
-            return Result<InstallmentScheduleItem>.Failure("ERR_PAY_INSTALLMENT_FAILED", "INSTALLMENT", new[]
-            {
-                new ErrorDetail("Execution", ex.Message)
-            });
         }
     }
 }

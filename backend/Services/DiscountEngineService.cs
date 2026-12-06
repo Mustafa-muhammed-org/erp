@@ -1159,7 +1159,7 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.Items = invoiceItems;
 
             // 3. Enforce Credit Limit, Debit Receivable Balance, & Route Treasury / Installments atomically
-            await RoutePosPaymentInTransactionAsync(request, salesInvoice, resolvedCustomer, saleTenantId);
+            var installmentContract = await RoutePosPaymentInTransactionAsync(request, salesInvoice, resolvedCustomer, saleTenantId);
 
             _context.SalesInvoices.Add(salesInvoice);
 
@@ -1398,6 +1398,18 @@ public class DiscountEngineService : IDiscountEngineService
                 DailyPrepNumber = salesInvoice.DailyPrepNumber,
                 DailyPrepNumberFormatted = salesInvoice.DailyPrepNumber.HasValue ? $"#{salesInvoice.DailyPrepNumber.Value:00}" : null,
                 PrepNotes = salesInvoice.PrepNotes,
+                InstallmentContract = installmentContract == null
+                    ? null
+                    : new PosInstallmentContractSummary(
+                        installmentContract.Id,
+                        installmentContract.ContractNumber,
+                        installmentContract.DownPayment,
+                        installmentContract.RemainingAmount,
+                        installmentContract.InstallmentCount,
+                        installmentContract.MonthlyAmount,
+                        installmentContract.StartDate,
+                        installmentContract.GuarantorName,
+                        installmentContract.GuarantorPhone),
                 Items = invoiceItems.Select((i, idx) => new PosInvoiceItemResponse
                 {
                     ProductId = i.ProductId,
@@ -2327,7 +2339,8 @@ public class DiscountEngineService : IDiscountEngineService
         return await _paymentAccountResolver.ResolveAndLockAsync(tenantId.Value, salesInvoice.BranchId.Value, canonicalMethod);
     }
 
-    private async Task RoutePosPaymentInTransactionAsync(
+    /// <returns>The installment contract created for an installment sale; null for every other method.</returns>
+    private async Task<InstallmentContract?> RoutePosPaymentInTransactionAsync(
         CreatePosInvoiceRequest request,
         SalesInvoice salesInvoice,
         Customer customer,
@@ -2371,7 +2384,7 @@ public class DiscountEngineService : IDiscountEngineService
                     CreatedAt = DateTimeOffset.UtcNow
                 });
             }
-            return;
+            return null;
         }
 
         if (methodNorm == SalePaymentMethods.Credit)
@@ -2406,7 +2419,7 @@ public class DiscountEngineService : IDiscountEngineService
                 Notes = $"فاتورة مبيعات آجلة {salesInvoice.InvoiceNumber}",
                 CreatedAt = DateTime.UtcNow
             });
-            return;
+            return null;
         }
 
         if (methodNorm == SalePaymentMethods.Installment)
@@ -2416,7 +2429,16 @@ public class DiscountEngineService : IDiscountEngineService
                 throw new ApplicationException("ERR_CUSTOMER_REQUIRED_FOR_INSTALLMENT");
             }
 
-            var plan = request.InstallmentPlan ?? new PosInstallmentPlanRequest();
+            // The terms come only from the request: a sale on installments without its plan is rejected,
+            // never completed with made-up terms.
+            var plan = request.InstallmentPlan ?? throw new ApplicationException("ERR_INVALID_INSTALLMENT_TERMS");
+            var guarantorName = plan.GuarantorName?.Trim() ?? string.Empty;
+            var guarantorPhone = plan.GuarantorPhone?.Trim() ?? string.Empty;
+            if (guarantorName.Length == 0 || guarantorPhone.Length == 0)
+            {
+                throw new ApplicationException("ERR_GUARANTOR_REQUIRED");
+            }
+
             var months = plan.Months;
             var downPayment = Math.Round(plan.DownPayment, 4, MidpointRounding.AwayFromZero);
 
@@ -2426,13 +2448,50 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             var remainingBalance = Math.Round(finalTotal - downPayment, 4, MidpointRounding.AwayFromZero);
-            if (customer.CreditLimit > 0m && customer.CurrentBalance + remainingBalance > customer.CreditLimit)
+
+            // The balance is read and written under a row lock, so two sales to the same customer
+            // cannot both pass the credit limit on the same old balance. The customer entity is already
+            // tracked by this context, so the committed balance is read from the locked row itself
+            // (a tracked entity would keep its earlier, possibly stale, values).
+            // A customer created by this same sale is not visible to anyone else yet and starts at zero.
+            var lockedCustomer = customer;
+            var currentBalance = customer.CurrentBalance;
+            if (_context.Entry(customer).State != EntityState.Added)
+            {
+                var lockedBalances = await _context.Database
+                    .SqlQuery<decimal>($@"SELECT current_balance AS ""Value"" FROM customers WHERE id = {customer.Id} FOR UPDATE")
+                    .ToListAsync();
+                if (lockedBalances.Count != 1)
+                {
+                    throw new ApplicationException("ERR_CUSTOMER_NOT_FOUND");
+                }
+                currentBalance = lockedBalances[0];
+            }
+
+            if (lockedCustomer.CreditLimit > 0m && currentBalance + remainingBalance > lockedCustomer.CreditLimit)
             {
                 throw new ApplicationException("ERR_CREDIT_LIMIT_EXCEEDED");
             }
 
-            customer.CurrentBalance = Math.Round(customer.CurrentBalance + remainingBalance, 4, MidpointRounding.AwayFromZero);
-            customer.UpdatedAt = DateTime.UtcNow;
+            lockedCustomer.CurrentBalance = Math.Round(currentBalance + remainingBalance, 4, MidpointRounding.AwayFromZero);
+            lockedCustomer.UpdatedAt = DateTime.UtcNow;
+
+            var contractNumber = await _sequenceGenerator.NextCodeAsync(tenantId.Value, SequenceEntityType.InstallmentContract);
+
+            // The amount still owed after the down payment is the customer's debt, shown in the statement.
+            _context.CustomerLedgers.Add(new CustomerLedger
+            {
+                TenantId = tenantId,
+                CustomerId = lockedCustomer.Id,
+                TransactionType = CustomerLedgerTransactionTypes.CreditSale,
+                ReferenceId = salesInvoice.Id,
+                ReferenceNumber = salesInvoice.InvoiceNumber,
+                Debit = remainingBalance,
+                Credit = 0m,
+                RunningBalance = lockedCustomer.CurrentBalance,
+                Notes = $"فاتورة مبيعات بالتقسيط {salesInvoice.InvoiceNumber} — عقد {contractNumber}",
+                CreatedAt = DateTime.UtcNow
+            });
 
             if (downPayment > 0m)
             {
@@ -2459,23 +2518,24 @@ public class DiscountEngineService : IDiscountEngineService
                 });
             }
 
+            // Due dates are calendar dates (midnight UTC); without one the first installment is due a month after the sale.
             var firstDue = plan.FirstDueDate.HasValue
-                ? DateTime.SpecifyKind(plan.FirstDueDate.Value, DateTimeKind.Utc)
-                : DateTime.UtcNow.AddMonths(1);
+                ? DateTime.SpecifyKind(plan.FirstDueDate.Value.Date, DateTimeKind.Utc)
+                : DateTime.UtcNow.Date.AddMonths(1);
             var monthlyAmount = Math.Round(remainingBalance / months, 4, MidpointRounding.AwayFromZero);
 
             var contract = new InstallmentContract
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantId,
-                ContractNumber = $"INS-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}",
+                ContractNumber = contractNumber,
                 InvoiceId = salesInvoice.Id,
                 InvoiceNumber = salesInvoice.InvoiceNumber,
                 CustomerId = customer.Id,
                 CustomerName = customer.Name,
                 CustomerPhone = customer.Phone ?? string.Empty,
-                GuarantorName = string.IsNullOrWhiteSpace(plan.GuarantorName) ? customer.Name : plan.GuarantorName.Trim(),
-                GuarantorPhone = string.IsNullOrWhiteSpace(plan.GuarantorPhone) ? (customer.Phone ?? string.Empty) : plan.GuarantorPhone.Trim(),
+                GuarantorName = guarantorName,
+                GuarantorPhone = guarantorPhone,
                 TotalCashPrice = finalTotal,
                 TotalInstallmentPrice = finalTotal,
                 DownPayment = downPayment,
@@ -2507,13 +2567,13 @@ public class DiscountEngineService : IDiscountEngineService
             }
 
             _context.InstallmentContracts.Add(contract);
-            return;
+            return contract;
         }
 
         // COD is collected later by the driver or delivery company (DeliveryService settlement).
         if (methodNorm == SalePaymentMethods.Cod)
         {
-            return;
+            return null;
         }
 
         // Any other method would leave a PAID invoice with no money behind it.

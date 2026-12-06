@@ -205,8 +205,21 @@ public class PosInvoiceResponse
     public int? DailyPrepNumber { get; set; }
     public string? DailyPrepNumberFormatted { get; set; }
     public string? PrepNotes { get; set; }
+    /// <summary>The installment contract the server created for this sale; null for other payment methods.</summary>
+    public PosInstallmentContractSummary? InstallmentContract { get; set; }
     public List<PosInvoiceItemResponse> Items { get; set; } = new();
 }
+
+public sealed record PosInstallmentContractSummary(
+    Guid ContractId,
+    string ContractNumber,
+    decimal DownPayment,
+    decimal RemainingAmount,
+    int InstallmentCount,
+    decimal MonthlyAmount,
+    DateTime FirstDueDate,
+    string GuarantorName,
+    string GuarantorPhone);
 
 public class PosInvoiceItemResponse
 {

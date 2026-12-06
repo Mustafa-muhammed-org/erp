@@ -1455,6 +1455,7 @@ function DashboardApp() {
     let serverInvoiceNo: string | null = null;
     let serverWarehouseName: string | null = null;
     let serverFulfillmentStatus: SalesInvoice['fulfillmentStatus'] | null = null;
+    let serverInstallmentContractId: string | null = null;
 
     if (token && requestWarehouseId) {
       const apiPayload = {
@@ -1476,6 +1477,7 @@ function DashboardApp() {
         redeemPoints: Number(newInvoice.loyaltyPointsRedeemed) || 0,
         prepNotes: newInvoice.notes || null,
         delivery: newInvoice.delivery || null,
+        installmentPlan: newInvoice.installmentPlan,
         items: (newInvoice.items || [])
           .filter(it => uuidRegex.test(it.productId))
           .map(it => ({
@@ -1504,11 +1506,14 @@ function DashboardApp() {
           const directErr = getTranslation(lang, `errors.${code}`, '');
           const authErr = getTranslation(lang, `auth.errors.${code}`, '');
           const branchErr = getTranslation(lang, `errors.ERR.BRANCH.${code}`, '');
+          // Checkout rules shared with the POS (credit, installments) are translated under POS.
+          const posErr = getTranslation(lang, `errors.ERR.POS.${code}`, '');
           const errMsg =
             (domainErr && domainErr !== domainKey ? domainErr : '') ||
             (directErr && directErr !== `errors.${code}` ? directErr : '') ||
             (authErr && authErr !== `auth.errors.${code}` ? authErr : '') ||
             (branchErr && branchErr !== `errors.ERR.BRANCH.${code}` ? branchErr : '') ||
+            posErr ||
             body?.message ||
             getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN');
           toast.error(errMsg);
@@ -1518,6 +1523,7 @@ function DashboardApp() {
         serverInvoiceNo = body?.invoiceNumber ? String(body.invoiceNumber) : null;
         serverWarehouseName = body?.warehouseName ? String(body.warehouseName) : null;
         serverFulfillmentStatus = body?.fulfillmentStatus === 'PENDING_DISPATCH' ? 'PENDING_DISPATCH' : 'FULFILLED';
+        serverInstallmentContractId = body?.installmentContract?.contractId ? String(body.installmentContract.contractId) : null;
       } catch {
         toast.error(getTranslation(lang, 'errors.ERR.COMMON.ERR_NETWORK'));
         return false;
@@ -1563,6 +1569,7 @@ function DashboardApp() {
       invoiceNo: serverInvoiceNo || newInvoice.invoiceNo,
       warehouseName: serverWarehouseName || newInvoice.warehouseName,
       fulfillmentStatus: serverFulfillmentStatus || newInvoice.fulfillmentStatus,
+      installmentContractId: serverInstallmentContractId ?? undefined,
       shiftId: newInvoice.shiftId || liveShift.id,
       sourceModule: 'STANDARD_INVOICE',
       loyaltyPointsEarned: loyaltyOutcome.pointsEarned,

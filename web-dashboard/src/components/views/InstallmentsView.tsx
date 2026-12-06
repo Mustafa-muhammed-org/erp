@@ -34,16 +34,20 @@ import { formatLatinDate, formatLatinDateTime } from '../../lib/formatters';
 import { 
   InstallmentContract, 
   InstallmentScheduleItem, 
-  InstallmentStatus 
+  InstallmentStats 
 } from '../../types/warehouse';
-import { 
-  getStoredInstallmentContracts, 
-  payInstallmentScheduleItem, 
-  getInstallmentStats, 
-  getStoredActiveShift,
-  getStoredAuthSession
-} from '../../services/storageService';
-import { getTenantAuthHeaders } from '../../lib/api-client';
+import { getStoredAuthSession } from '../../services/storageService';
+import {
+  DueReminderRow,
+  InstallmentPaymentMethod,
+  LOAD_FAILED,
+  PAY_FAILED,
+  fetchDueReminders,
+  fetchInstallmentContracts,
+  fetchInstallmentStats,
+  formatInstallmentError,
+  payInstallment
+} from '../../services/installmentsService';
 import {
   formatInstallmentReminderWhatsAppMessage,
   formatReceiptVoucherWhatsAppMessage,
@@ -58,30 +62,18 @@ interface InstallmentsViewProps {
   lang: 'ar' | 'en';
 }
 
-interface DueReminderRow {
-  scheduleItemId: string;
-  contractId: string;
-  contractNumber: string;
-  invoiceNumber: string;
-  customerName: string;
-  customerPhone: string;
-  installmentNumber: number;
-  dueDate: string;
-  remainingInstallmentAmount: number;
-  contractRemainingAmount: number;
-  isOverdue: boolean;
-  daysOverdue: number;
-}
-
 export default function InstallmentsView({ lang }: InstallmentsViewProps) {
   const isAr = lang === 'ar';
   const { settings, formatMoney } = useSettings();
   const { canAccess, openUpgradeModal } = useTenantPlan();
   const isProRemindersAllowed = canAccess('Installments');
 
-  const [contracts, setContracts] = useState<InstallmentContract[]>(() => getStoredInstallmentContracts());
+  const [contracts, setContracts] = useState<InstallmentContract[]>([]);
+  const [stats, setStats] = useState<InstallmentStats | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'ACTIVE' | 'OVERDUE' | 'DUE_REMINDERS' | 'COMPLETED'>('ALL');
-  const [remoteDueReminders, setRemoteDueReminders] = useState<DueReminderRow[] | null>(null);
+  const [dueAndOverdueReminders, setDueAndOverdueReminders] = useState<DueReminderRow[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedContractId, setExpandedContractId] = useState<string | null>(null);
   
@@ -89,9 +81,10 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
   const [selectedContract, setSelectedContract] = useState<InstallmentContract | null>(null);
   const [payingScheduleItem, setPayingScheduleItem] = useState<{ contract: InstallmentContract; item: InstallmentScheduleItem } | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'ELECTRONIC'>('CASH');
+  const [paymentMethod, setPaymentMethod] = useState<InstallmentPaymentMethod>('CASH');
   const [paymentNotes, setPaymentNotes] = useState<string>('');
   const [paymentError, setPaymentError] = useState<string>('');
+  const [isPaying, setIsPaying] = useState(false);
   const [issuedReceiptVoucher, setIssuedReceiptVoucher] = useState<{
     receiptNumber: string;
     contractNumber: string;
@@ -104,76 +97,43 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
     paymentMethod: string;
   } | null>(null);
 
-  const refreshData = () => {
-    const list = getStoredInstallmentContracts();
-    setContracts(list);
-    if (selectedContract) {
-      const updated = list.find(c => c.id === selectedContract.id);
-      if (updated) setSelectedContract(updated);
-    }
-
-    if (isProRemindersAllowed) {
-      fetch('/api/installments/due-reminders?daysAhead=7', { headers: getTenantAuthHeaders() })
-        .then(res => (res.ok ? res.json() : null))
-        .then(json => {
-          const rows = json?.data;
-          if (Array.isArray(rows) && rows.length > 0) {
-            setRemoteDueReminders(rows);
-          }
-        })
-        .catch(() => {});
+  // Contracts, KPIs and reminders all come from the server. A failed load shows its error;
+  // the screen never falls back to contracts kept in the browser.
+  const refreshData = async () => {
+    setIsLoading(true);
+    try {
+      const [list, kpis, reminders] = await Promise.all([
+        fetchInstallmentContracts(),
+        fetchInstallmentStats(),
+        isProRemindersAllowed ? fetchDueReminders(7) : Promise.resolve<DueReminderRow[]>([])
+      ]);
+      setContracts(list);
+      setStats(kpis);
+      setDueAndOverdueReminders(reminders);
+      setSelectedContract(prev => (prev ? list.find(c => c.id === prev.id) ?? null : null));
+      setLoadError(null);
+    } catch (err) {
+      // Figures the server did not just confirm are not left on screen.
+      setContracts([]);
+      setStats(null);
+      setDueAndOverdueReminders([]);
+      setSelectedContract(null);
+      setLoadError(formatInstallmentError(err, lang, LOAD_FAILED));
+    } finally {
+      setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    refreshData();
+    void refreshData();
     const handleRealtimeFinance = () => {
-      refreshData();
+      void refreshData();
     };
     window.addEventListener('zilox_realtime_finance', handleRealtimeFinance);
     return () => {
       window.removeEventListener('zilox_realtime_finance', handleRealtimeFinance);
     };
   }, [isProRemindersAllowed]);
-
-  const dueAndOverdueReminders = useMemo<DueReminderRow[]>(() => {
-    if (remoteDueReminders && remoteDueReminders.length > 0) {
-      return remoteDueReminders;
-    }
-
-    const now = new Date();
-    const horizon = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    const rows: DueReminderRow[] = [];
-
-    for (const c of contracts) {
-      if (c.status !== 'ACTIVE') continue;
-      for (const s of c.schedules) {
-        if (s.status === 'PAID') continue;
-        const due = new Date(s.dueDate);
-        if (Number.isNaN(due.getTime())) continue;
-        if (due <= horizon || s.status === 'OVERDUE') {
-          const isOverdue = due < now || s.status === 'OVERDUE';
-          const daysOverdue = isOverdue ? Math.max(0, Math.floor((now.getTime() - due.getTime()) / (24 * 60 * 60 * 1000))) : 0;
-          rows.push({
-            scheduleItemId: s.id,
-            contractId: c.id,
-            contractNumber: c.contractNumber,
-            invoiceNumber: c.invoiceNumber,
-            customerName: c.customerName,
-            customerPhone: c.customerPhone,
-            installmentNumber: s.installmentNumber,
-            dueDate: s.dueDate,
-            remainingInstallmentAmount: Math.max(0, s.amount - s.paidAmount),
-            contractRemainingAmount: c.remainingAmount,
-            isOverdue,
-            daysOverdue
-          });
-        }
-      }
-    }
-
-    return rows.sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
-  }, [contracts, remoteDueReminders]);
 
   const handleSendInstallmentWhatsApp = (params: {
     customerName: string;
@@ -201,10 +161,6 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
     openWhatsAppShare(params.customerPhone, msg);
     toast.success(getTranslation(lang, 'whatsapp.openedToast'));
   };
-
-  const stats = useMemo(() => {
-    return getInstallmentStats();
-  }, [contracts]);
 
   const filteredContracts = useMemo(() => {
     return contracts.filter(c => {
@@ -237,37 +193,35 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
     setPaymentError('');
   };
 
-  // Submit Payment
-  const handleConfirmPayment = () => {
-    if (!payingScheduleItem) return;
+  // Submit Payment: the receipt is shown only after the server recorded the payment.
+  const handleConfirmPayment = async () => {
+    if (!payingScheduleItem || isPaying) return;
     setPaymentError('');
 
     const { contract, item } = payingScheduleItem;
     const remainingOnItem = item.amount - item.paidAmount;
 
-    if (paymentAmount <= 0) {
-      setPaymentError(isAr ? 'يجب إدخال مبلغ سداد أكبر من الصفر' : 'Payment amount must be greater than zero');
+    if (!(paymentAmount > 0)) {
+      setPaymentError(getTranslation(lang, 'errors.ERR.INSTALLMENT.ERR_INVALID_PAYMENT_AMOUNT'));
       return;
     }
 
     if (paymentAmount > remainingOnItem) {
-      setPaymentError(isAr ? `المبلغ لا يمكن أن يتجاوز المتبقي على هذا القسط (${formatMoney(remainingOnItem)})` : 'Amount exceeds item remaining balance');
+      setPaymentError(getTranslation(lang, 'errors.ERR.INSTALLMENT.ERR_EXCEEDS_REMAINING_ON_ITEM'));
       return;
     }
 
+    setIsPaying(true);
     try {
-      const activeShift = getStoredActiveShift();
-      const result = payInstallmentScheduleItem(
-        item.id,
-        paymentAmount,
-        activeShift?.id,
+      const result = await payInstallment({
+        scheduleItemId: item.id,
+        paidAmount: paymentAmount,
         paymentMethod,
-        paymentNotes
-      );
+        notes: paymentNotes.trim()
+      });
 
-      // Record Issued Receipt
       setIssuedReceiptVoucher({
-        receiptNumber: result.receiptNumber,
+        receiptNumber: result.receiptVoucherNumber,
         contractNumber: contract.contractNumber,
         customerName: contract.customerName,
         customerPhone: contract.customerPhone,
@@ -279,9 +233,11 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
       });
 
       setPayingScheduleItem(null);
-      refreshData();
-    } catch (err: any) {
-      setPaymentError(err.message || 'فشلت معالجة السداد');
+      void refreshData();
+    } catch (err) {
+      setPaymentError(formatInstallmentError(err, lang, PAY_FAILED));
+    } finally {
+      setIsPaying(false);
     }
   };
 
@@ -364,7 +320,7 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
               <label className="text-xs font-semibold text-foreground">
                 {isAr ? 'طريقة السداد' : 'Payment Method'}
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('CASH')}
@@ -386,17 +342,6 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
                   }`}
                 >
                   {isAr ? 'بطاقة' : 'Card'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('ELECTRONIC')}
-                  className={`py-1.5 px-2 text-xs font-bold rounded-lg border transition-all cursor-pointer ${
-                    paymentMethod === 'ELECTRONIC'
-                      ? 'bg-primary text-primary-foreground border-primary shadow-xs'
-                      : 'bg-background text-muted-foreground border-border/80 hover:text-foreground'
-                  }`}
-                >
-                  {isAr ? 'إلكتروني' : 'E-Wallet'}
                 </button>
               </div>
             </div>
@@ -427,7 +372,8 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
             </Button>
             <Button
               type="button"
-              onClick={handleConfirmPayment}
+              onClick={() => void handleConfirmPayment()}
+              disabled={isPaying}
               className="w-1/2 h-9 text-xs font-bold bg-primary text-primary-foreground rounded-lg shadow-xs hover:bg-primary/90 cursor-pointer"
             >
               <CheckCircle2 size={15} />
@@ -862,14 +808,22 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
             type="button"
             variant="outline"
             size="sm"
-            onClick={refreshData}
+            onClick={() => void refreshData()}
+            disabled={isLoading}
             className="h-9 px-3 gap-1.5 text-xs font-semibold rounded-lg border-border/80"
           >
-            <RefreshCw size={14} />
+            <RefreshCw size={14} className={isLoading ? 'animate-spin' : undefined} />
             <span>{isAr ? 'تحديث البيانات' : 'Refresh'}</span>
           </Button>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="flex items-start gap-2 p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold">
+          <AlertCircle size={15} className="shrink-0 mt-0.5" />
+          <span>{loadError}</span>
+        </div>
+      )}
 
       {/* KPI Statistic Cards (Top Row) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -882,11 +836,11 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
             </div>
           </div>
           <div className="text-2xl font-black font-mono tracking-tight text-foreground">
-            {formatMoney(stats.dueThisMonthAmount)}
+            {stats ? formatMoney(stats.dueThisMonthAmount) : '—'}
           </div>
           <div className="text-[11px] text-muted-foreground flex items-center justify-between">
             <span>{isAr ? 'عدد الأقساط المستحقة:' : 'Installments Count:'}</span>
-            <span className="font-bold text-foreground font-mono">{stats.dueThisMonthCount}</span>
+            <span className="font-bold text-foreground font-mono">{stats ? stats.dueThisMonthCount : '—'}</span>
           </div>
         </div>
 
@@ -899,11 +853,11 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
             </div>
           </div>
           <div className="text-2xl font-black font-mono tracking-tight text-rose-600 dark:text-rose-400">
-            {formatMoney(stats.overdueAmount)}
+            {stats ? formatMoney(stats.overdueAmount) : '—'}
           </div>
           <div className="text-[11px] text-muted-foreground flex items-center justify-between">
             <span>{isAr ? 'أقساط متأخرة الدفع:' : 'Overdue Installments:'}</span>
-            <span className="font-bold text-rose-600 dark:text-rose-400 font-mono">{stats.overdueCount}</span>
+            <span className="font-bold text-rose-600 dark:text-rose-400 font-mono">{stats ? stats.overdueCount : '—'}</span>
           </div>
         </div>
 
@@ -916,11 +870,11 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
             </div>
           </div>
           <div className="text-2xl font-black font-mono tracking-tight text-foreground">
-            {stats.activeContractsCount}
+            {stats ? stats.activeContractsCount : '—'}
           </div>
           <div className="text-[11px] text-muted-foreground flex items-center justify-between">
             <span>{isAr ? 'إجمالي المتبقي قيد التحصيل:' : 'Remaining Balance:'}</span>
-            <span className="font-bold text-foreground font-mono">{formatMoney(stats.totalRemainingAmount)}</span>
+            <span className="font-bold text-foreground font-mono">{stats ? formatMoney(stats.totalRemainingAmount) : '—'}</span>
           </div>
         </div>
 
@@ -933,7 +887,7 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
             </div>
           </div>
           <div className="text-2xl font-black font-mono tracking-tight text-primary">
-            {formatMoney(stats.totalCollectedAmount)}
+            {stats ? formatMoney(stats.totalCollectedAmount) : '—'}
           </div>
           <div className="text-[11px] text-muted-foreground flex items-center justify-between">
             <span>{isAr ? 'يشمل المقدمات والأقساط' : 'Includes Down Payments'}</span>
@@ -1093,7 +1047,7 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
                         || r.customerPhone.includes(q)
                         || r.contractNumber.toLowerCase().includes(q)
                         || r.invoiceNumber.toLowerCase().includes(q);
-                    }).length === 0 ? (
+                    }).length === 0 && !loadError && !isLoading ? (
                       <tr>
                         <td colSpan={7} className="py-10 text-center text-muted-foreground">
                           <CheckCircle2 className="w-6 h-6 mx-auto mb-2 text-emerald-500 opacity-70" />
@@ -1197,7 +1151,7 @@ export default function InstallmentsView({ lang }: InstallmentsViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50">
-              {filteredContracts.length === 0 ? (
+              {filteredContracts.length === 0 && !loadError && !isLoading ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-muted-foreground">
                     <FileText className="w-6 h-6 mx-auto mb-2 opacity-40" />

@@ -2494,6 +2494,7 @@
     "chooseCustomerOption": "-- Select Registered Customer --",
     "downPaymentLabel": "Down Payment:",
     "installmentMonthsLabel": "Installment Months:",
+    "installmentContractNumberLabel": "Contract No:",
     "firstDueDateLabel": "First Due Date:",
     "methodCash": "Cash",
     "methodCredit": "Credit",

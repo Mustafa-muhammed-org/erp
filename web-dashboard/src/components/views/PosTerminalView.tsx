@@ -70,7 +70,6 @@ import {
   saveStoredActiveShift,
   recordShiftSale,
   executePosSaleTransaction,
-  createInstallmentContract,
   getStoredWarehouses,
   getStoredProducts,
   getStoredTransactions,
@@ -98,6 +97,7 @@ import {
 import LoyaltyCheckoutWidget from '../LoyaltyCheckoutWidget';
 import SmartCustomerCombobox from '../SmartCustomerCombobox';
 import { getTranslation } from '../../lib/i18n';
+import type { ServerInstallmentContractSummary } from '../../services/installmentsService';
 import { formatMovementDate, formatShiftDateTime } from '../../utils/dateFormatter';
 import PosCategoryFilter from '../PosCategoryFilter';
 import { useCategories } from '../../hooks/useCategories';
@@ -582,6 +582,7 @@ export default function PosTerminalView({
     loyaltyDiscountAmount?: number;
     customerInfo?: DigitalLoyaltyCustomerInfo | null;
     installmentDetails?: {
+      contractNumber: string;
       downPayment: number;
       remainingAmount: number;
       count: number;
@@ -1524,6 +1525,16 @@ export default function PosTerminalView({
             applyPointsPolicy,
             customerLoyaltyPin: customerLoyaltyPin || undefined,
             prepNotes: prepNotes.trim() || undefined,
+            // The server creates the installment contract inside the same transaction as the invoice.
+            installmentPlan: method === 'INSTALLMENT' && installmentData
+              ? {
+                months: installmentData.installmentCount,
+                downPayment: installmentData.downPayment,
+                firstDueDate: installmentData.firstDueDate || undefined,
+                guarantorName: installmentData.guarantorName.trim(),
+                guarantorPhone: installmentData.guarantorPhone.trim()
+              }
+              : undefined,
             items: resolvedCartItems.map(it => {
               const resolved = resolveCartItemPricing(it);
               const manualDiff = resolved.pricingSource === 'manual_override' && it.customPrice !== undefined
@@ -1738,42 +1749,20 @@ export default function PosTerminalView({
         }
       });
 
-      let createdInstallmentDetails: CompletedOrderReceipt['installmentDetails'] = undefined;
-      if (method === 'INSTALLMENT' && installmentData) {
-        const rem = Math.max(0, grandTotal - installmentData.downPayment);
-        const monthly = installmentData.installmentCount > 0 ? Math.round(rem / installmentData.installmentCount) : 0;
-        const firstDueDate =
-          installmentData.firstDueDate ||
-          new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-
-        createInstallmentContract({
-          invoiceId: result.invoice.id,
-          customerName:
-            selectedCustomerObj?.name ||
-            installmentData.customerName ||
-            t('posMessages.defaultCustomer', isAr ? 'عميل كاشير مباشر (POS Retail)' : 'Retail Walk-in Customer'),
-          guarantorName: installmentData.guarantorName.trim(),
-          guarantorPhone: installmentData.guarantorPhone.trim(),
-          totalCashPrice: subtotal,
-          totalInstallmentPrice: grandTotal,
-          downPayment: installmentData.downPayment,
-          remainingAmount: rem,
-          installmentCount: installmentData.installmentCount,
-          monthlyAmount: monthly,
-          startDate: new Date(firstDueDate).toISOString(),
-          notes: `عقد بيع بالتقسيط صادر من الكاشير لفاتورة #${confirmedInvoiceNumber}`
-        });
-
-        createdInstallmentDetails = {
-          downPayment: installmentData.downPayment,
-          remainingAmount: rem,
-          count: installmentData.installmentCount,
-          monthlyAmount: monthly,
-          guarantorName: installmentData.guarantorName,
-          guarantorPhone: installmentData.guarantorPhone,
-          firstDueDate
-        };
-      }
+      // The receipt shows the contract exactly as the server created it.
+      const serverContract: ServerInstallmentContractSummary | null | undefined = serverInvoiceData?.installmentContract;
+      const createdInstallmentDetails: CompletedOrderReceipt['installmentDetails'] = serverContract
+        ? {
+          contractNumber: serverContract.contractNumber,
+          downPayment: serverContract.downPayment,
+          remainingAmount: serverContract.remainingAmount,
+          count: serverContract.installmentCount,
+          monthlyAmount: serverContract.monthlyAmount,
+          guarantorName: serverContract.guarantorName,
+          guarantorPhone: serverContract.guarantorPhone,
+          firstDueDate: serverContract.firstDueDate.split('T')[0]
+        }
+        : undefined;
 
       const latestCustomers = getStoredCustomers();
       const matchedCustomer = latestCustomers.find(
@@ -3672,6 +3661,10 @@ export default function PosTerminalView({
                 }}>
                   <div style={{ fontWeight: 800, color: 'var(--badge-blue-fg)', marginBottom: '6px', textAlign: 'center', borderBottom: '1px solid var(--badge-blue-border)', paddingBottom: '4px' }}>
                     {isAr ? 'عقد بيع بالتقسيط المعتمد' : 'Installment Contract Schedule'}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--foreground)', marginBottom: '2px' }}>
+                    <span>{getTranslation(lang, 'posCheckout.installmentContractNumberLabel')}</span>
+                    <span style={{ fontWeight: 700, fontFamily: 'monospace' }}>{lastCompletedOrder.installmentDetails.contractNumber}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--foreground)', marginBottom: '2px' }}>
                     <span>{isAr ? 'الدفعة الأولى (المقدمة):' : 'Down Payment:'}</span>
