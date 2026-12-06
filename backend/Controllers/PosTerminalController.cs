@@ -135,7 +135,8 @@ public class PosTerminalController : ControllerBase
     {
         var result = await _discountEngine.ValidateDiscountAsync(request);
         
-        if (!result.IsAllowed && result.ErrorCode == "ERR_DISCOUNT_EXCEEDED_LIMIT")
+        if (!result.IsAllowed && result.ErrorCode is "ERR_DISCOUNT_EXCEEDED_LIMIT"
+                or "ERR_LINE_DISCOUNT_EXCEEDS_PRICE" or "ERR_INVALID_DISCOUNT" or "ERR_INVALID_UNIT_PRICE")
         {
             // Return 422 Unprocessable Entity with standardized error code and safe message
             return UnprocessableEntity(result);
@@ -278,6 +279,16 @@ public class PosTerminalController : ControllerBase
                 ? "ERR_SERIAL_NOT_AVAILABLE_FOR_SALE"
                 : ex.Message.Contains("ERR_SERIAL_NOT_FOUND")
                 ? "ERR_SERIAL_NOT_FOUND"
+                : ex.Message.Contains("ERR_LINE_DISCOUNT_EXCEEDS_PRICE")
+                ? "ERR_LINE_DISCOUNT_EXCEEDS_PRICE"
+                : ex.Message.Contains("ERR_INVALID_UNIT_PRICE")
+                ? "ERR_INVALID_UNIT_PRICE"
+                : ex.Message.Contains("ERR_INVALID_DISCOUNT")
+                ? "ERR_INVALID_DISCOUNT"
+                : ex.Message.Contains("ERR_DISCOUNT_EXCEEDS_TOTAL")
+                ? "ERR_DISCOUNT_EXCEEDS_TOTAL"
+                : ex.Message.Contains("ERR_DISCOUNT_REQUIRES_OVERRIDE")
+                ? "ERR_DISCOUNT_REQUIRES_OVERRIDE"
                 : (ex.Message.Contains("ERR_INSUFFICIENT_STOCK") || ex.Message.Contains("غير كافٍ") || ex.Message.Contains("الرصيد"))
                 ? "ERR_INSUFFICIENT_STOCK"
                 : (ex.Message.Contains("INVALID_WAREHOUSE") || ex.Message.Contains("المستودع") || ex.Message.Contains("مستودع"))

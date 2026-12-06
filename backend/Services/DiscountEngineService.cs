@@ -29,6 +29,10 @@ public class DiscountEngineService : IDiscountEngineService
     // Standardized generic error message (Strict Cost Masking: Never leak CostPrice or Margins)
     private const string ErrorCodeLimitExceeded = "ERR_DISCOUNT_EXCEEDED_LIMIT";
     private const string GenericExceededMessageAr = "تجاوزت الحد المسموح به للخصم على هذه المادة";
+    private const string ErrorCodeInvalidDiscount = "ERR_INVALID_DISCOUNT";
+    private const string ErrorCodeLineDiscountExceedsPrice = "ERR_LINE_DISCOUNT_EXCEEDS_PRICE";
+    private const string ErrorCodeInvalidUnitPrice = "ERR_INVALID_UNIT_PRICE";
+    private const string ErrorCodeDiscountExceedsTotal = "ERR_DISCOUNT_EXCEEDS_TOTAL";
 
     public DiscountEngineService(
         AppDbContext context,
@@ -239,11 +243,28 @@ public class DiscountEngineService : IDiscountEngineService
         decimal discountAmount;
         decimal proposedUnitPrice;
 
-        if (request.UnitPrice.HasValue && request.UnitPrice.Value >= 0 &&
-            (string.Equals(request.DiscountType, "NONE", StringComparison.OrdinalIgnoreCase) || request.DiscountValue == 0))
+        bool isExplicitUnitPrice = request.UnitPrice.HasValue &&
+            (string.Equals(request.DiscountType, "NONE", StringComparison.OrdinalIgnoreCase) || request.DiscountValue == 0);
+
+        var inputError = GetLinePricingInputError(
+            product.SellingPrice, request.UnitPrice, isExplicitUnitPrice, request.DiscountType, request.DiscountValue);
+        if (inputError != null)
         {
-            proposedUnitPrice = request.UnitPrice.Value;
-            discountAmount = Math.Max(0m, product.SellingPrice - proposedUnitPrice);
+            return new ValidateDiscountResponse
+            {
+                IsAllowed = false,
+                ErrorCode = inputError,
+                OriginalPrice = product.SellingPrice,
+                DiscountAmount = 0m,
+                FinalPrice = product.SellingPrice
+            };
+        }
+
+        if (isExplicitUnitPrice)
+        {
+            proposedUnitPrice = request.UnitPrice!.Value;
+            // A price above the catalog price is a markup, not a discount.
+            discountAmount = proposedUnitPrice < product.SellingPrice ? product.SellingPrice - proposedUnitPrice : 0m;
         }
         else
         {
@@ -333,6 +354,20 @@ public class DiscountEngineService : IDiscountEngineService
         var product = await _context.Products.AsNoTracking().FirstOrDefaultAsync(p => p.Id == request.ProductId);
         if (product != null)
         {
+            var inputError = GetLinePricingInputError(
+                product.SellingPrice, null, false, request.DiscountType, request.DiscountValue);
+            if (inputError != null)
+            {
+                return new ManagerOverrideResponse
+                {
+                    Success = false,
+                    ErrorCode = inputError,
+                    ErrorMessage = inputError == ErrorCodeLineDiscountExceedsPrice
+                        ? "الخصم أكبر من سعر المادة."
+                        : "قيمة الخصم أو نوعه غير صالح."
+                };
+            }
+
             var (_, discountPercent, proposedUnitPrice) = CalculateDiscount(
                 product.SellingPrice, request.DiscountType, request.DiscountValue);
 
@@ -930,21 +965,37 @@ public class DiscountEngineService : IDiscountEngineService
                 decimal finalUnitPrice;
 
                 bool hasManualOverrideSource = string.Equals(itemReq.PricingSource, "manual_override", StringComparison.OrdinalIgnoreCase);
-                bool isExplicitUnitPrice = itemReq.UnitPrice.HasValue && itemReq.UnitPrice.Value >= 0 &&
+                bool isExplicitUnitPrice = itemReq.UnitPrice.HasValue &&
                     (hasManualOverrideSource ||
                      string.Equals(effectiveDiscountType, "NONE", StringComparison.OrdinalIgnoreCase) ||
                      effectiveDiscountValue == 0);
 
+                var lineInputError = GetLinePricingInputError(
+                    resolvedUnitBasePrice, itemReq.UnitPrice, isExplicitUnitPrice, effectiveDiscountType, effectiveDiscountValue);
+                if (lineInputError != null)
+                {
+                    throw new ApplicationException(lineInputError == ErrorCodeLineDiscountExceedsPrice
+                        ? $"{lineInputError}: الخصم على المادة {product.Name} أكبر من سعرها."
+                        : lineInputError == ErrorCodeInvalidUnitPrice
+                        ? $"{lineInputError}: سعر المادة {product.Name} لا يمكن أن يكون سالباً."
+                        : $"{lineInputError}: قيمة الخصم أو نوعه غير صالح للمادة {product.Name}.");
+                }
+
                 if (isExplicitUnitPrice)
                 {
                     finalUnitPrice = itemReq.UnitPrice!.Value;
-                    discountAmountPerUnit = Math.Max(0m, resolvedUnitBasePrice - finalUnitPrice);
+                    // A price above the base price is a markup, not a discount.
+                    discountAmountPerUnit = finalUnitPrice < resolvedUnitBasePrice ? resolvedUnitBasePrice - finalUnitPrice : 0m;
                     discountPercent = resolvedUnitBasePrice > 0 ? (discountAmountPerUnit / resolvedUnitBasePrice) * 100m : 0m;
                 }
                 else
                 {
                     (discountAmountPerUnit, discountPercent, finalUnitPrice) = CalculateDiscount(
                         resolvedUnitBasePrice, effectiveDiscountType, effectiveDiscountValue);
+                    if (finalUnitPrice < 0m)
+                    {
+                        throw new ApplicationException($"{ErrorCodeLineDiscountExceedsPrice}: الخصم على المادة {product.Name} أكبر من سعرها.");
+                    }
                 }
 
                 var costFloor = resolvedLineUnitCost + product.MinProfitMargin;
@@ -1097,7 +1148,11 @@ public class DiscountEngineService : IDiscountEngineService
             salesInvoice.CustomerId = resolvedCustomer.Id;
             salesInvoice.CustomerName = resolvedCustomer.Name;
 
-            var subtotalAfterItemDiscounts = Math.Max(0m, calculatedSubtotal - calculatedTotalDiscount);
+            var subtotalAfterItemDiscounts = calculatedSubtotal - calculatedTotalDiscount;
+            if (subtotalAfterItemDiscounts < 0m)
+            {
+                throw new ApplicationException($"{ErrorCodeDiscountExceedsTotal}: مجموع خصومات المواد يتجاوز إجمالي الفاتورة.");
+            }
             if (request.InvoiceDiscountAmount < 0m)
             {
                 throw new ApplicationException("ERR_INVALID_DISCOUNT: قيمة الخصم على الفاتورة لا يمكن أن تكون سالبة.");
@@ -1119,7 +1174,8 @@ public class DiscountEngineService : IDiscountEngineService
                     }
                 }
             }
-            var maxLoyaltyRedemptionCap = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount);
+            // Both terms were checked above: the invoice discount is not negative and does not exceed the net.
+            var maxLoyaltyRedemptionCap = subtotalAfterItemDiscounts - invoiceLevelDiscount;
             var actorName = !string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : request.CashierId;
 
             // 2. Profit-Based Loyalty Points Redemption & Earning inside ACID Transaction
@@ -1138,7 +1194,11 @@ public class DiscountEngineService : IDiscountEngineService
 
             salesInvoice.Subtotal = calculatedSubtotal;
             salesInvoice.DiscountAmount = calculatedTotalDiscount + invoiceLevelDiscount + loyaltyResult.LoyaltyDiscountAmount;
-            var subtotalAfterDiscount = Math.Max(0m, subtotalAfterItemDiscounts - invoiceLevelDiscount - loyaltyResult.LoyaltyDiscountAmount);
+            var subtotalAfterDiscount = subtotalAfterItemDiscounts - invoiceLevelDiscount - loyaltyResult.LoyaltyDiscountAmount;
+            if (subtotalAfterDiscount < 0m)
+            {
+                throw new ApplicationException($"{ErrorCodeDiscountExceedsTotal}: مجموع الخصومات ونقاط الولاء يتجاوز إجمالي الفاتورة.");
+            }
             // The tax rate belongs to the selling tenant. It is not read through the customer:
             // the walk-in customer is shared by all tenants (no tenant), and reading through it
             // dropped the tax on every walk-in sale.
@@ -1593,8 +1653,43 @@ public class DiscountEngineService : IDiscountEngineService
         return existing.LastNumber;
     }
 
-    // Helper: Compute discount amounts
-    private static (decimal discountAmount, decimal discountPercent, decimal finalPrice) CalculateDiscount(
+    /// <summary>
+    /// Returns the error code for line pricing input that cannot be applied as sent, or null when it is valid.
+    /// A negative unit price or discount value is always rejected. The discount type and value are checked
+    /// against the base price only when they set the price, that is when no explicit unit price is used.
+    /// </summary>
+    public static string? GetLinePricingInputError(
+        decimal unitBasePrice, decimal? unitPrice, bool usesExplicitUnitPrice, string? discountType, decimal discountValue)
+    {
+        if (unitPrice is < 0m)
+        {
+            return ErrorCodeInvalidUnitPrice;
+        }
+        if (discountValue < 0m)
+        {
+            return ErrorCodeInvalidDiscount;
+        }
+        if (usesExplicitUnitPrice)
+        {
+            return null;
+        }
+        if (string.Equals(discountType, "PERCENT", StringComparison.OrdinalIgnoreCase))
+        {
+            return discountValue > 100m ? ErrorCodeLineDiscountExceedsPrice : null;
+        }
+        if (string.Equals(discountType, "FIXED", StringComparison.OrdinalIgnoreCase))
+        {
+            return discountValue > unitBasePrice ? ErrorCodeLineDiscountExceedsPrice : null;
+        }
+        if (string.IsNullOrWhiteSpace(discountType) || string.Equals(discountType, "NONE", StringComparison.OrdinalIgnoreCase))
+        {
+            return discountValue == 0m ? null : ErrorCodeInvalidDiscount;
+        }
+        return ErrorCodeInvalidDiscount;
+    }
+
+    // Helper: Compute discount amounts. The input must have passed GetLinePricingInputError.
+    public static (decimal discountAmount, decimal discountPercent, decimal finalPrice) CalculateDiscount(
         decimal originalPrice, string discountType, decimal discountValue)
     {
         decimal amount = 0;
@@ -1602,16 +1697,16 @@ public class DiscountEngineService : IDiscountEngineService
 
         if (string.Equals(discountType, "PERCENT", StringComparison.OrdinalIgnoreCase))
         {
-            percent = Math.Max(0, discountValue);
+            percent = discountValue;
             amount = Math.Round(originalPrice * (percent / 100.0m), 2);
         }
         else if (string.Equals(discountType, "FIXED", StringComparison.OrdinalIgnoreCase))
         {
-            amount = Math.Max(0, discountValue);
+            amount = discountValue;
             percent = originalPrice > 0 ? Math.Round((amount / originalPrice) * 100.0m, 2) : 0m;
         }
 
-        var finalUnitPrice = Math.Max(0, originalPrice - amount);
+        var finalUnitPrice = originalPrice - amount;
         return (amount, percent, finalUnitPrice);
     }
 
