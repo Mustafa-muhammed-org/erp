@@ -164,7 +164,6 @@ public class PayInstallmentItemDto
 {
     public Guid ScheduleItemId { get; set; }
     public decimal PaidAmount { get; set; }
-    public Guid? CashierShiftId { get; set; }
     public string PaymentMethod { get; set; } = "CASH";
     public string? Notes { get; set; }
 }

@@ -238,6 +238,7 @@ public class InstallmentsController : ControllerBase
         [FromBody] PayInstallmentItemDto dto,
         [FromServices] IPaymentAccountResolver paymentAccountResolver,
         [FromServices] IBranchContextService branchContext,
+        [FromServices] IShiftAutomationService shiftAutomation,
         [FromServices] ILoyaltyService? loyaltyService,
         [FromServices] IAuditLogService? auditLogService = null,
         [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
@@ -261,11 +262,21 @@ public class InstallmentsController : ControllerBase
 
         try
         {
+            // The shift is the one the server has open for this branch, never a client value.
+            // With no open shift the payment is still accepted; it then belongs to no drawer.
+            var tenantId = _context.CurrentTenantId;
+            Guid? openShiftId = null;
+            if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+            {
+                var openShift = await shiftAutomation.FindActiveShiftAsync(tenantId.Value, branchAccess.EffectiveBranchId.Value, HttpContext.RequestAborted);
+                openShiftId = openShift?.Id;
+            }
+
             var handler = new PayInstallmentCommandHandler(_context, paymentAccountResolver, loyaltyService, auditLogService, sequenceGenerator);
             var cmd = new PayInstallmentCommand(
                 dto.ScheduleItemId,
                 dto.PaidAmount,
-                dto.CashierShiftId,
+                openShiftId,
                 branchAccess.EffectiveBranchId.Value,
                 dto.PaymentMethod,
                 dto.Notes

@@ -4,6 +4,7 @@ import {
   ActiveShiftStatusDto,
   ReconcileShiftPayload,
   ServerShiftRecordDto,
+  ShiftBreakdownSummaryDto,
   ShiftConfigurationDto,
   UpdateShiftConfigurationPayload
 } from '../types/shifts';
@@ -94,13 +95,30 @@ export function resolveShiftErrorMessage(lang: string, err: unknown, fallbackKey
   return getTranslation(lang, fallbackKey, getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN'));
 }
 
-export async function fetchShiftSummaryFromServer<T>(
+/** The shift's drawer figures and documents, computed by the server exactly as the close computes them. */
+export async function fetchShiftSummaryFromServer(
   shiftId: string,
-  headers: Record<string, string>,
-  signal: AbortSignal
-): Promise<T> {
-  const res = await fetch(`/api/pos/shifts/${encodeURIComponent(shiftId)}/summary`, { headers, signal });
-  return parseApiResponse<T>(res);
+  signal?: AbortSignal
+): Promise<ShiftBreakdownSummaryDto> {
+  const res = await fetch(`/api/pos/shifts/${encodeURIComponent(shiftId)}/summary`, {
+    headers: buildAuthHeaders(),
+    signal
+  });
+  return parseApiResponse<ShiftBreakdownSummaryDto>(res);
+}
+
+/** Opens a shift on the server. The cashier and the opening time are set by the server. */
+export async function openShiftOnServer(payload: {
+  terminalId: string;
+  openingFloat: number;
+  currencyCode: string;
+}): Promise<ServerShiftRecordDto> {
+  const res = await fetch('/api/pos/shifts/open', {
+    method: 'POST',
+    headers: buildAuthHeaders(),
+    body: JSON.stringify(payload)
+  });
+  return parseApiResponse<ServerShiftRecordDto>(res);
 }
 
 export async function fetchShiftConfiguration(): Promise<ShiftConfigurationDto> {
@@ -135,20 +153,11 @@ export async function fetchShiftHistoryFromServer(page = 1, pageSize = 50): Prom
   return parseApiResponse<ServerShiftRecordDto[]>(res);
 }
 
+/** Closes the shift. The server computes every total; the client sends only the counted cash. */
 export async function closeShiftOnServer(payload: {
   shiftId: string;
-  cashierName: string;
-  terminalId: string;
-  openingFloat: number;
-  cashSales: number;
-  cardSales: number;
-  zainCashSales?: number;
-  qiCardSales?: number;
-  pettyExpenses?: number;
   actualCash: number;
-  zReportNumber?: string;
-  openedAt?: string;
-  closedAt?: string;
+  notes?: string;
 }): Promise<ServerShiftRecordDto> {
   const res = await fetch('/api/pos/shifts/close', {
     method: 'POST',

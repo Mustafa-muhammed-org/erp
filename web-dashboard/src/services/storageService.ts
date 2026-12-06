@@ -1395,7 +1395,7 @@ export interface PosSaleTransactionResult {
  * 2. If IN_STORE: Immediately deducts sold quantities from stock & records Outbound movement.
  * 3. If WAREHOUSE_DISPATCH: Staged fulfillment; reserves item quantities, creates keeper dispatch order, marks PENDING_DISPATCH.
  * 4. Saves the Sales Invoice.
- * 5. Updates Cashier Shift sales.
+ * The shift totals are computed by the server; nothing about the shift is stored here.
  */
 export function executePosSaleTransaction(
   req: PosSaleTransactionRequest
@@ -1544,10 +1544,9 @@ export function executePosSaleTransaction(
     }
   }
 
-  // 3. Enforce Strict Active POS Shift & Dispatch Attributes
-  const activeShift = getStoredActiveShift();
-  const resolvedShiftId = req.shiftId || activeShift?.id;
-  if (!activeShift || activeShift.status !== 'ACTIVE' || !resolvedShiftId) {
+  // 3. The sale was confirmed by the server, which bound it to its open shift (req.shiftId).
+  const resolvedShiftId = req.shiftId;
+  if (!resolvedShiftId) {
     throw new Error('ERR_NO_ACTIVE_SHIFT');
   }
   const invoiceCreatedIso = new Date().toISOString();
@@ -1700,9 +1699,6 @@ export function executePosSaleTransaction(
 
   const currentInvoices = getStoredInvoices();
   saveStoredInvoices([salesInvoice, ...currentInvoices]);
-
-  // 5. Update Cashier Shift Sales (strictly isolated to resolvedShiftId)
-  recordShiftSale(req.paymentMethod, netGrandTotal, resolvedShiftId);
 
   return {
     invoice: salesInvoice,
@@ -2233,203 +2229,6 @@ export function resetToDemoDefaults(): void {
   safeSet(KEYS.WAREHOUSES, initialWarehouses);
 }
 
-export interface ActiveShift {
-  id: string;
-  cashierName: string;
-  terminalId: string;
-  startTime: string;
-  openedAt?: string;
-  closedAt?: string;
-  duration?: string;
-  openingFloat: number;
-  openingBalance?: number;
-  cashSales: number;
-  cardSales: number;
-  zainCashSales: number;
-  qiCardSales: number;
-  refunds: number;
-  expenses?: number;
-  status: 'ACTIVE' | 'CLOSED';
-}
-
-export function recordShiftExpense(amount: number): void {
-  const current = getStoredActiveShift();
-  if (!current) return;
-  current.expenses = (current.expenses || 0) + amount;
-  saveStoredActiveShift(current);
-}
-
-export function getStoredActiveShift(): ActiveShift | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(KEYS.ACTIVE_SHIFT);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.status === 'ACTIVE') {
-      let needsSave = false;
-
-      // Iraqi Dinar Cash Rounding Self-Healing:
-      // Minimum physical banknote is 250 IQD (denominations: 250, 500, 1000, 5000, 10000, 25000, 50000).
-      // Eliminate odd single-dinar amounts (e.g. 635,187 or 635,188) by rounding to nearest 250 IQD.
-      if (parsed.cashSales && Number(parsed.cashSales) > 250) {
-        const roundedCash = Math.round(Number(parsed.cashSales) / 250) * 250;
-        if (roundedCash !== parsed.cashSales) {
-          parsed.cashSales = roundedCash;
-          needsSave = true;
-        }
-      }
-      if (parsed.openingFloat && Number(parsed.openingFloat) > 250) {
-        const roundedFloat = Math.round(Number(parsed.openingFloat) / 250) * 250;
-        if (roundedFloat !== parsed.openingFloat) {
-          parsed.openingFloat = roundedFloat;
-          needsSave = true;
-        }
-      }
-
-      // Automatic reconciliation strictly scoped to invoices belonging to THIS exact shiftId
-      if (!parsed.cashSales || Number(parsed.cashSales) === 0) {
-        const invoices = safeGet<any[]>(KEYS.INVOICES, []);
-        const cashSum = invoices
-          .filter(
-            inv =>
-              inv &&
-              inv.shiftId === parsed.id &&
-              (inv.status === 'paid' || inv.status === 'PAID') &&
-              ((inv.paymentMethod || '').toUpperCase() === 'CASH' || !inv.paymentMethod)
-          )
-          .reduce((sum, inv) => sum + (Number(inv.total) || 0), 0);
-        if (cashSum > 0) {
-          parsed.cashSales = cashSum > 250 ? Math.round(cashSum / 250) * 250 : cashSum;
-          needsSave = true;
-        }
-      }
-
-      if (needsSave) {
-        try {
-          localStorage.setItem(KEYS.ACTIVE_SHIFT, JSON.stringify(parsed));
-        } catch {}
-      }
-
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveStoredActiveShift(shift: ActiveShift | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (shift) {
-      localStorage.setItem(KEYS.ACTIVE_SHIFT, JSON.stringify(shift));
-    } else {
-      localStorage.removeItem(KEYS.ACTIVE_SHIFT);
-    }
-    window.dispatchEvent(new CustomEvent('erp_active_shift_updated', { detail: shift }));
-  } catch (e) {
-    console.error(e);
-  }
-}
-
-export function recordShiftSale(method: string, amount: number, targetShiftId?: string): void {
-  const normMethod = (method || '').toUpperCase();
-  const numAmount = Number(amount) || 0;
-  if (numAmount <= 0) return;
-
-  // POS Cash stays strictly inside the Shift Drawer until Shift Close / Z-Report
-  const current = getStoredActiveShift();
-  if (current && (!targetShiftId || current.id === targetShiftId)) {
-    if (normMethod === 'CASH' || normMethod === 'نقد' || normMethod === 'نقداً') {
-      const isIqdCash = numAmount >= 250;
-      const cashAddition = isIqdCash ? Math.round(numAmount / 250) * 250 : numAmount;
-      const totalCash = (Number(current.cashSales) || 0) + cashAddition;
-      current.cashSales = isIqdCash ? Math.round(totalCash / 250) * 250 : totalCash;
-    } else if (normMethod === 'CARD' || normMethod === 'بطاقة') {
-      current.cardSales = (Number(current.cardSales) || 0) + numAmount;
-    } else if (normMethod === 'ZAIN_CASH' || normMethod === 'زين كاش') {
-      current.zainCashSales = (Number(current.zainCashSales) || 0) + numAmount;
-    } else if (normMethod === 'QI_CARD' || normMethod === 'كي كارد') {
-      current.qiCardSales = (Number(current.qiCardSales) || 0) + numAmount;
-    }
-    saveStoredActiveShift(current);
-  }
-}
-
-export interface LocalShiftBreakdown {
-  invoices: SalesInvoice[];
-  cashSales: number;
-  cardSales: number;
-  zainCashSales: number;
-  qiCardSales: number;
-}
-
-export function getLocalShiftBreakdown(shiftId: string): LocalShiftBreakdown {
-  if (!shiftId) {
-    return {
-      invoices: [],
-      cashSales: 0,
-      cardSales: 0,
-      zainCashSales: 0,
-      qiCardSales: 0
-    };
-  }
-
-  const allInvoices = getStoredInvoices();
-  const shiftInvoices = allInvoices.filter(
-    inv =>
-      inv &&
-      inv.shiftId === shiftId &&
-      (inv.status === 'paid' || (inv.status as string) === 'PAID')
-  );
-
-  let cashSales = 0;
-  let cardSales = 0;
-  let zainCashSales = 0;
-  let qiCardSales = 0;
-
-  for (const inv of shiftInvoices) {
-    const amt = Number(inv.total) || 0;
-    const method = (inv.paymentMethod || 'cash').toUpperCase();
-    if (method === 'CARD' || method === 'CREDIT_CARD') {
-      cardSales += amt;
-    } else if (method === 'ZAIN_CASH') {
-      zainCashSales += amt;
-    } else if (method === 'QI_CARD') {
-      qiCardSales += amt;
-    } else if (method === 'CASH') {
-      cashSales += amt;
-    }
-  }
-
-  return {
-    invoices: shiftInvoices,
-    cashSales,
-    cardSales,
-    zainCashSales,
-    qiCardSales
-  };
-}
-
-export function getStoredPastShifts(): any[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(KEYS.SHIFTS_HISTORY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveStoredPastShifts(shifts: any[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(KEYS.SHIFTS_HISTORY, JSON.stringify(shifts));
-  } catch (e) {
-    console.error(e);
-  }
-}
-
 export function getStoredLastPosTerminal(defaultTerminal = 'كاشير 1'): string {
   if (typeof window === 'undefined') return defaultTerminal;
   try {
@@ -2466,14 +2265,6 @@ export function getAvailablePosTerminals(presets: string[] = ['كاشير 1', '�
   const savedLast = getStoredLastPosTerminal('');
   addUnique(savedLast);
   presets.forEach(addUnique);
-
-  const active = getStoredActiveShift();
-  addUnique(active?.terminalId);
-
-  const past = getStoredPastShifts();
-  if (Array.isArray(past)) {
-    past.forEach((s: any) => addUnique(s?.terminalId));
-  }
 
   return result;
 }

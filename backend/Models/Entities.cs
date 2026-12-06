@@ -1481,6 +1481,14 @@ public class TreasuryTransaction : ITenantEntity
     [Column("transfer_group_id")]
     public Guid? TransferGroupId { get; set; }
 
+    /// <summary>
+    /// The cashier shift whose drawer took this cash. Set only for receipts that no sales invoice or
+    /// repair ticket already ties to the shift (cash installment collections), so the shift's expected
+    /// cash counts each amount once.
+    /// </summary>
+    [Column("cashier_shift_id")]
+    public Guid? CashierShiftId { get; set; }
+
     [MaxLength(500)]
     [Column("notes")]
     public string? Notes { get; set; }

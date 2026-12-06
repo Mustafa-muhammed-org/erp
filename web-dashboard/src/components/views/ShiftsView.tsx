@@ -35,30 +35,18 @@ import { useSettings } from '../../context/settings-context';
 import { useBranch } from '../../context/BranchContext';
 import { BranchRequiredNotice } from '../layout/BranchRequiredNotice';
 import { DialogPortal, DialogOverlay, DialogContent } from '../ui/dialog';
-import { 
-  ActiveShift, 
-  getStoredActiveShift, 
-  saveStoredActiveShift, 
-  getStoredPastShifts, 
-  saveStoredPastShifts,
-  getStoredInvoices,
-  getLocalShiftBreakdown,
-  recordLocalAuditLog
-} from '../../services/storageService';
 import { SalesInvoice } from '../../types/warehouse';
 import { getTranslation } from '../../lib/i18n';
-import { getTenantAuthHeaders } from '../../lib/api-client';
-import { getAuthToken } from '../../services/purchasesService';
 import {
   closeShiftOnServer,
-  fetchCurrentShiftStatus,
   fetchShiftHistoryFromServer,
   formatShiftClockTime12h,
   fetchShiftSummaryFromServer,
   isShiftAuthError,
   resolveShiftErrorMessage
 } from '../../services/shiftService';
-import { ServerShiftRecordDto, ShiftConfigurationDto } from '../../types/shifts';
+import { ServerShiftRecordDto, ShiftBreakdownSummaryDto, ShiftConfigurationDto } from '../../types/shifts';
+import { useActiveShift } from '../../services/activeShiftStore';
 import ReconcileShiftModal from '../shifts/ReconcileShiftModal';
 import { toast } from 'sonner';
 import InvoiceDetailsModal from '../modals/InvoiceDetailsModal';
@@ -82,65 +70,46 @@ export const IQD_DENOMINATIONS = [
   { value: 250,   labelAr: '250 د.ع',    labelEn: '250 IQD',    nameAr: 'مائتان وخمسون دينار', color: '#4b5563' },
 ];
 
-export interface ShiftRecord {
-  id: string;
-  shiftEntityId?: string | null;
-  zReportNumber: string;
-  cashierName: string;
-  terminalId: string;
-  startTime: string;   // تاريخ ووقت الفتح
-  endTime: string;     // تاريخ ووقت الإغلاق
-  openedAt?: string;
-  closedAt?: string;
-  duration?: string;   // إجمالي مدة الوردية
-  openingFloat: number;
-  cashSales: number;
-  cardSales: number;
-  zainCashSales?: number;
-  qiCardSales?: number;
-  pettyExpenses?: number;
-  expectedCash: number;
-  actualCash: number;
-  actualCountedCash?: number | null;
-  difference: number;
-  variance?: number | null;
-  status: 'CLOSED' | 'ACTIVE' | 'AutoClosedPendingAudit';
-  openTrigger?: 'Manual' | 'Automatic';
-  closeTrigger?: 'Manual' | 'Automatic' | null;
-}
-
 interface ShiftsViewProps {
   lang: 'en' | 'ar';
   currentUser?: UserProfile | null;
 }
 
-type ShiftServerSummary = {
-  cashSales: number;
-  cardSales: number;
-  zainCashSales: number;
-  qiCardSales: number;
-  pettyExpenses: number;
-  invoices: Array<{
-    id: string;
-    invoiceNumber: string;
-    createdAt: string;
-    paymentMethod: string;
-    paymentStatus: string;
-    dispenseMode: string;
-    totalAmount: number;
-    cashierName: string;
-    itemsCount: number;
-  }>;
-  expenses: Array<{
-    id: string;
-    createdAt: string;
-    categoryName: string;
-    amount: number;
-    currency: string;
-    notes?: string;
-    createdBy?: string;
-  }>;
+type ShiftMovementRow = {
+  key: string;
+  kind: 'INVOICE' | 'REPAIR' | 'INSTALLMENT' | 'EXPENSE';
+  /** ui.shiftBreakdown key of the row's type label. */
+  typeKey: string;
+  /** IN adds to the drawer, OUT takes from it. */
+  direction: 'IN' | 'OUT';
+  reference: string;
+  timestamp: string;
+  paymentMethodKey: string;
+  amount: number;
+  cashierOrUser: string;
+  note?: string;
+  invoiceObj?: SalesInvoice;
 };
+
+function mapPaymentKey(rawMethod: string): string {
+  const m = rawMethod.toUpperCase();
+  if (m === 'CARD' || m === 'CREDIT_CARD') return 'methodCard';
+  if (m === 'ZAIN_CASH') return 'methodZainCash';
+  if (m === 'QI_CARD') return 'methodQiCard';
+  if (m === 'BANK_TRANSFER') return 'methodBankTransfer';
+  if (m === 'INSTALLMENT') return 'methodInstallment';
+  return 'methodCash';
+}
+
+function normalizeMethodCode(rawMethod: string): SalesInvoice['paymentMethod'] {
+  const m = rawMethod.toUpperCase();
+  if (m === 'CARD' || m === 'CREDIT_CARD') return 'card';
+  if (m === 'ZAIN_CASH') return 'zain_cash';
+  if (m === 'QI_CARD') return 'qi_card';
+  if (m === 'BANK_TRANSFER') return 'bank_transfer';
+  if (m === 'INSTALLMENT') return 'installment';
+  return 'cash';
+}
 
 export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   const isAr = lang === 'ar';
@@ -172,58 +141,39 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     currentUser.role === 'SuperAdmin' || currentUser.role === 'BranchManager'
   ) : false;
 
-  const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
-  const [pastShifts, setPastShifts] = useState<ShiftRecord[]>(() => {
-    const stored = getStoredPastShifts();
-    const clean = stored.filter(s => s.id !== 'SH-8901' && s.cashierName !== 'أحمد حيدر الموسوي');
-    if (clean.length !== stored.length) {
-      saveStoredPastShifts(clean);
-    }
-    return clean;
-  });
+  // The current shift comes only from the server (GET /api/pos/shifts/current) through the shared store.
+  const shiftState = useActiveShift();
+  const activeShift = shiftState.activeShift;
+  const shiftConfig: ShiftConfigurationDto | null = shiftState.status === 'ready' ? shiftState.data.configuration : null;
+  const shiftBlockReason = shiftState.status === 'ready' ? (shiftState.data.blockReasonCode ?? null) : null;
+  const refreshShift = shiftState.refresh;
+  // Until the server answers, nothing is claimed about the shift: no 'no shift open' card, no open button.
+  const isShiftStatusKnown = shiftState.status === 'ready';
 
-  // Strictly bind cashier identity to authenticated session (never dummy "a" or "admin@a")
-  const effectiveCashierName = useMemo(() => {
-    const raw = currentUser?.fullName?.trim() || '';
-    const userRaw = currentUser?.username?.trim() || '';
+  // Closed shifts (Z-reports) of the active branch, from the server only.
+  const [pastShifts, setPastShifts] = useState<ServerShiftRecordDto[]>([]);
+  const [historyError, setHistoryError] = useState<unknown>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
 
-    if (raw && raw !== 'a' && !raw.includes('@') && raw.toLowerCase() !== 'admin') {
-      return raw;
-    }
-    if (userRaw && userRaw !== 'a' && !userRaw.includes('@') && userRaw.toLowerCase() !== 'admin') {
-      return userRaw;
-    }
-    if (currentUser?.roleNameAr && currentUser.roleNameAr.trim()) {
-      return currentUser.roleNameAr;
-    }
-    return isAr ? 'المدير العام' : 'General Manager';
-  }, [currentUser, isAr]);
-
-  // Open Shift Modal State (Starts from 0 and binds to logged-in user)
   const [isOpenShiftModalOpen, setIsOpenShiftModalOpen] = useState(false);
-  const [newTerminalId, setNewTerminalId] = useState(isAr ? 'كاشير 1' : 'POS-01');
-  const [newOpeningFloat, setNewOpeningFloat] = useState<number>(0);
 
   // Close Shift Verification State
   const [countedCash, setCountedCash] = useState<string>('0');
   const [showCloseShiftModal, setShowCloseShiftModal] = useState<boolean>(false);
   const [showZReportModal, setShowZReportModal] = useState<boolean>(false);
-  const [currentZReport, setCurrentZReport] = useState<ShiftRecord | null>(null);
-  const [toastMsg, setToastMsg] = useState('');
-  const [shiftConfig, setShiftConfig] = useState<ShiftConfigurationDto | null>(null);
-  const [shiftBlockReason, setShiftBlockReason] = useState<string | null>(null);
+  const [currentZReport, setCurrentZReport] = useState<ServerShiftRecordDto | null>(null);
   const [reconcilingShift, setReconcilingShift] = useState<ServerShiftRecordDto | null>(null);
-  const [serverError, setServerError] = useState('');
-  const [isServerAuthError, setIsServerAuthError] = useState(false);
+  const [closeError, setCloseError] = useState('');
   const [isClosingShift, setIsClosingShift] = useState(false);
 
-  // Active Shift Breakdown Drawer / Table State
+  // Active Shift Breakdown: totals and movements of the open shift, computed by the server.
   const [isBreakdownOpen, setIsBreakdownOpen] = useState<boolean>(true);
   const [breakdownTab, setBreakdownTab] = useState<'ALL' | 'INVOICES' | 'EXPENSES'>('ALL');
   const [selectedBreakdownInvoice, setSelectedBreakdownInvoice] = useState<SalesInvoice | null>(null);
-  const [localRevision, setLocalRevision] = useState<number>(0);
-  const [backendBreakdown, setBackendBreakdown] = useState<ShiftServerSummary | null>(null);
-  const [breakdownError, setBreakdownError] = useState('');
+  const [summary, setSummary] = useState<ShiftBreakdownSummaryDto | null>(null);
+  const [summaryError, setSummaryError] = useState('');
+  const [summaryRevision, setSummaryRevision] = useState(0);
+
 
   // Iraqi Denominations Banknote Counter State
   const [showDenomCalculator, setShowDenomCalculator] = useState<boolean>(false);
@@ -237,356 +187,171 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
     250: 0
   });
 
-  // Re-sync with active shift from localStorage if changed
+
   useEffect(() => {
-    const handleStorageChange = () => {
-      setActiveShift(getStoredActiveShift());
-      setLocalRevision(prev => prev + 1);
-    };
-    window.addEventListener('erp_active_shift_updated', handleStorageChange);
-    window.addEventListener('storage', handleStorageChange);
-    return () => {
-      window.removeEventListener('erp_active_shift_updated', handleStorageChange);
-      window.removeEventListener('storage', handleStorageChange);
-    };
-  }, []);
-
-  // Fetch authoritative current shift status + persisted shift history from PostgreSQL
-  const mapServerShiftToRecord = React.useCallback((dto: ServerShiftRecordDto): ShiftRecord => ({
-    id: dto.id,
-    shiftEntityId: dto.shiftEntityId,
-    zReportNumber: dto.zReportNumber || '—',
-    cashierName: dto.cashierName,
-    terminalId: dto.terminalId,
-    startTime: dto.startTime,
-    endTime: dto.endTime,
-    openedAt: dto.openedAt,
-    closedAt: dto.closedAt || undefined,
-    duration: dto.duration,
-    openingFloat: Number(dto.openingFloat) || 0,
-    cashSales: Number(dto.cashSales) || 0,
-    cardSales: Number(dto.cardSales) || 0,
-    zainCashSales: Number(dto.zainCashSales) || 0,
-    qiCardSales: Number(dto.qiCardSales) || 0,
-    pettyExpenses: Number(dto.pettyExpenses) || 0,
-    expectedCash: Number(dto.expectedCash) || 0,
-    actualCash: Number(dto.actualCountedCash ?? dto.actualCash ?? 0),
-    actualCountedCash: dto.actualCountedCash ?? null,
-    difference: Number(dto.variance ?? dto.difference ?? 0),
-    variance: dto.variance ?? null,
-    status: dto.status,
-    openTrigger: dto.openTrigger,
-    closeTrigger: dto.closeTrigger ?? null
-  }), []);
-
-  const refreshServerShifts = React.useCallback(async () => {
-    setActiveShift(null);
     setPastShifts([]);
-    setBackendBreakdown(null);
-    if (!getAuthToken() || isAllBranchesMode) return;
-    setServerError('');
-    setIsServerAuthError(false);
-    try {
-      const [statusDto, historyDtos] = await Promise.all([
-        fetchCurrentShiftStatus(),
-        fetchShiftHistoryFromServer(1, 50)
-      ]);
-      setShiftConfig(statusDto.configuration);
-      setShiftBlockReason(statusDto.blockReasonCode ?? null);
-
-      if (statusDto.activeShift) {
-        const s = statusDto.activeShift;
-        const mappedActive: ActiveShift = {
-          id: s.id,
-          cashierName: s.cashierName,
-          terminalId: s.terminalId,
-          startTime: s.startTime,
-          openedAt: s.openedAt,
-          openingFloat: Number(s.openingFloat) || 0,
-          cashSales: Number(s.cashSales) || 0,
-          cardSales: Number(s.cardSales) || 0,
-          zainCashSales: Number(s.zainCashSales) || 0,
-          qiCardSales: Number(s.qiCardSales) || 0,
-          expenses: Number(s.pettyExpenses) || 0,
-          refunds: 0,
-          status: 'ACTIVE'
-        };
-        saveStoredActiveShift(mappedActive);
-        setActiveShift(mappedActive);
-      } else {
-        const existingLocal = getStoredActiveShift();
-        const isServerManaged = Boolean(existingLocal?.id && /^SH-\d{8}-/i.test(existingLocal.id));
-        if (statusDto.configuration.shiftMode === 'Automatic' || isServerManaged) {
-          saveStoredActiveShift(null);
-          setActiveShift(null);
-        }
+    setHistoryError(null);
+    if (isAllBranchesMode) return;
+    let cancelled = false;
+    fetchShiftHistoryFromServer(1, 50).then(
+      rows => {
+        if (!cancelled) setPastShifts(rows);
+      },
+      (err: unknown) => {
+        if (!cancelled) setHistoryError(err);
       }
-
-      const mappedHistory = historyDtos.map(mapServerShiftToRecord);
-      setPastShifts(mappedHistory);
-      saveStoredPastShifts(mappedHistory);
-    } catch (err) {
-      setIsServerAuthError(isShiftAuthError(err));
-      setServerError(resolveShiftErrorMessage(lang, err, 'shifts.errors.loadFailed'));
-    }
-  }, [lang, mapServerShiftToRecord, activeBranchId, isAllBranchesMode]);
-
-  useEffect(() => {
-    void refreshServerShifts();
-  }, [refreshServerShifts]);
-
-  // Fetch authoritative ShiftId-isolated summary & movements from .NET Core Backend
-  useEffect(() => {
-    if (!activeShift?.id || isAllBranchesMode) {
-      setBackendBreakdown(null);
-      setBreakdownError('');
-      return;
-    }
-
-    let isCancelled = false;
-    const controller = new AbortController();
-    const headers = getTenantAuthHeaders();
-    if (settings.tenantCountryCode) headers['X-Tenant-Country'] = settings.tenantCountryCode;
-
-    fetchShiftSummaryFromServer<ShiftServerSummary>(activeShift.id, headers, controller.signal)
-      .then(data => {
-        if (isCancelled) return;
-        if (!data || !Array.isArray(data.invoices) || !Array.isArray(data.expenses)) {
-          setBackendBreakdown(null);
-          setBreakdownError(getTranslation(lang, 'shifts.errors.summaryLoadFailed'));
-          return;
-        }
-        setBackendBreakdown(data);
-        setBreakdownError('');
-      })
-      .catch(err => {
-        if (isCancelled || controller.signal.aborted) return;
-        setBackendBreakdown(null);
-        setBreakdownError(resolveShiftErrorMessage(lang, err, 'shifts.errors.summaryLoadFailed'));
-      });
-
+    );
     return () => {
-      isCancelled = true;
+      cancelled = true;
+    };
+  }, [activeBranchId, isAllBranchesMode, historyRevision]);
+
+  const activeShiftId = activeShift?.id ?? null;
+
+  // A different shift (or none): drop the previous shift's totals at once.
+  useEffect(() => {
+    setSummary(null);
+    setSummaryError('');
+  }, [activeShiftId]);
+
+  // Reload the totals whenever the store reloads the shift (sale, expense, focus) or on refresh.
+  useEffect(() => {
+    if (!activeShift || isAllBranchesMode) return;
+    const controller = new AbortController();
+    fetchShiftSummaryFromServer(activeShift.id, controller.signal).then(
+      data => {
+        if (controller.signal.aborted) return;
+        setSummary(data);
+        setSummaryError('');
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        setSummary(null);
+        setSummaryError(resolveShiftErrorMessage(lang, err, 'shifts.errors.summaryLoadFailed'));
+      }
+    );
+    return () => {
       controller.abort();
     };
-  }, [activeShift?.id, localRevision, settings.tenantCountryCode, lang]);
+  }, [activeShift, isAllBranchesMode, summaryRevision, lang]);
 
-  const shiftBreakdownData = useMemo(() => {
-    if (!activeShift) {
-      return {
-        movements: [] as Array<{
-          key: string;
-          kind: 'INVOICE' | 'EXPENSE';
-          reference: string;
-          timestamp: string;
-          paymentMethodKey: string;
-          amount: number;
-          cashierOrUser: string;
-          note?: string;
-          invoiceObj?: SalesInvoice;
-        }>,
-        invoicesCount: 0,
-        expensesCount: 0,
-        cashSales: 0,
-        cardSales: 0,
-        zainCashSales: 0,
-        qiCardSales: 0,
-        pettyExpenses: null as number | null,
-        serverSynced: Boolean(backendBreakdown)
+  const refreshAll = () => {
+    void refreshShift();
+    setHistoryRevision(prev => prev + 1);
+    setSummaryRevision(prev => prev + 1);
+  };
+
+  const serverErrorSource: unknown = shiftState.status === 'error' ? shiftState.error : historyError;
+  const serverError = serverErrorSource ? resolveShiftErrorMessage(lang, serverErrorSource, 'shifts.errors.loadFailed') : '';
+  const isServerAuthError = serverErrorSource ? isShiftAuthError(serverErrorSource) : false;
+
+  const shiftMovements = useMemo<ShiftMovementRow[]>(() => {
+    if (!activeShift || !summary) return [];
+
+    const invoiceRows: ShiftMovementRow[] = summary.invoices.map(inv => {
+      const previewInvoice: SalesInvoice = {
+        id: String(inv.id),
+        invoiceNo: inv.invoiceNumber,
+        customerName: tr('typePosSale'),
+        warehouseName: activeShift.terminalId,
+        shiftId: activeShift.id,
+        sourceModule: 'POS',
+        dispenseMode: inv.dispenseMode === 'WAREHOUSE_DISPATCH' ? 'WAREHOUSE_DISPATCH' : 'IN_STORE',
+        itemsCount: inv.itemsCount,
+        subtotal: inv.totalAmount,
+        tax: 0,
+        discount: 0,
+        total: inv.totalAmount,
+        paymentMethod: normalizeMethodCode(inv.paymentMethod),
+        status: 'paid',
+        date: inv.createdAt,
+        createdAt: inv.createdAt,
+        operator: inv.cashierName,
+        items: []
       };
-    }
-
-    const localData = getLocalShiftBreakdown(activeShift.id);
-    const allStoredInvoices = getStoredInvoices();
-    const seenInvoiceNos = new Set<string>();
-    type ShiftMovementRow = {
-      key: string;
-      kind: 'INVOICE' | 'EXPENSE';
-      reference: string;
-      timestamp: string;
-      paymentMethodKey: string;
-      amount: number;
-      cashierOrUser: string;
-      note?: string;
-      invoiceObj?: SalesInvoice;
-    };
-
-    const invoiceEntries: ShiftMovementRow[] = [];
-
-    const mapPaymentKey = (rawMethod?: string): string => {
-      const m = (rawMethod || 'CASH').toUpperCase();
-      if (m === 'CARD' || m === 'CREDIT_CARD') return 'methodCard';
-      if (m === 'ZAIN_CASH') return 'methodZainCash';
-      if (m === 'QI_CARD') return 'methodQiCard';
-      if (m === 'BANK_TRANSFER') return 'methodBankTransfer';
-      if (m === 'INSTALLMENT') return 'methodInstallment';
-      return 'methodCash';
-    };
-
-    const normalizeMethodCode = (rawMethod?: string): SalesInvoice['paymentMethod'] => {
-      const m = (rawMethod || 'CASH').toUpperCase();
-      if (m === 'CARD' || m === 'CREDIT_CARD') return 'card';
-      if (m === 'ZAIN_CASH') return 'zain_cash';
-      if (m === 'QI_CARD') return 'qi_card';
-      if (m === 'BANK_TRANSFER') return 'bank_transfer';
-      if (m === 'INSTALLMENT') return 'installment';
-      return 'cash';
-    };
-
-    // 1. Local invoices strictly belonging to activeShift.id
-    for (const inv of localData.invoices) {
-      seenInvoiceNos.add(inv.invoiceNo);
-      invoiceEntries.push({
+      return {
         key: `inv-${inv.id}`,
         kind: 'INVOICE',
-        reference: inv.invoiceNo,
-        timestamp: inv.createdAt || inv.date,
+        typeKey: 'typePosSale',
+        direction: 'IN',
+        reference: inv.invoiceNumber,
+        timestamp: inv.createdAt,
         paymentMethodKey: mapPaymentKey(inv.paymentMethod),
-        amount: Number(inv.total) || 0,
-        cashierOrUser: inv.operator || activeShift.cashierName,
-        invoiceObj: inv
-      });
-    }
-
-    // 2. Merge any backend invoices for activeShift.id not yet in localStorage
-    if (backendBreakdown?.invoices) {
-      for (const bInv of backendBreakdown.invoices) {
-        if (seenInvoiceNos.has(bInv.invoiceNumber)) continue;
-        seenInvoiceNos.add(bInv.invoiceNumber);
-        const matchedStored = allStoredInvoices.find(i => i.invoiceNo === bInv.invoiceNumber);
-        const previewInvoice: SalesInvoice = matchedStored || {
-          id: String(bInv.id),
-          invoiceNo: bInv.invoiceNumber,
-          customerName: tr('typePosSale'),
-          warehouseName: activeShift.terminalId,
-          shiftId: activeShift.id,
-          sourceModule: 'POS',
-          dispenseMode: bInv.dispenseMode === 'WAREHOUSE_DISPATCH' ? 'WAREHOUSE_DISPATCH' : 'IN_STORE',
-          itemsCount: bInv.itemsCount || 1,
-          subtotal: Number(bInv.totalAmount) || 0,
-          tax: 0,
-          discount: 0,
-          total: Number(bInv.totalAmount) || 0,
-          paymentMethod: normalizeMethodCode(bInv.paymentMethod),
-          status: 'paid',
-          date: bInv.createdAt,
-          createdAt: bInv.createdAt,
-          operator: bInv.cashierName || activeShift.cashierName,
-          items: []
-        };
-
-        invoiceEntries.push({
-          key: `binv-${bInv.id}`,
-          kind: 'INVOICE',
-          reference: bInv.invoiceNumber,
-          timestamp: bInv.createdAt,
-          paymentMethodKey: mapPaymentKey(bInv.paymentMethod),
-          amount: Number(bInv.totalAmount) || 0,
-          cashierOrUser: bInv.cashierName || activeShift.cashierName,
-          invoiceObj: previewInvoice
-        });
-      }
-    }
-
-    // 3. Petty cash expenses of activeShift.id. They are recorded only on the server,
-    // so the server summary is their only source.
-    const expenseEntries: ShiftMovementRow[] = [];
-
-    if (backendBreakdown) {
-      for (const bExp of backendBreakdown.expenses) {
-        const expIdStr = String(bExp.id);
-        expenseEntries.push({
-          key: `bexp-${expIdStr}`,
-          kind: 'EXPENSE',
-          reference: `EXP-${expIdStr.slice(0, 6).toUpperCase()}`,
-          timestamp: bExp.createdAt,
-          paymentMethodKey: 'typeExpense',
-          amount: Number(bExp.amount) || 0,
-          cashierOrUser: bExp.createdBy || activeShift.cashierName,
-          note: bExp.notes ? `${bExp.categoryName} — ${bExp.notes}` : bExp.categoryName
-        });
-      }
-    }
-
-    const movements = [...invoiceEntries, ...expenseEntries].sort((a, b) => {
-      const ta = new Date(a.timestamp).getTime() || 0;
-      const tb = new Date(b.timestamp).getTime() || 0;
-      return tb - ta;
+        amount: inv.totalAmount,
+        cashierOrUser: inv.cashierName,
+        invoiceObj: previewInvoice
+      };
     });
 
-    const useBackendTotals = Boolean(
-      backendBreakdown &&
-      (backendBreakdown.invoices.length >= invoiceEntries.length || localData.invoices.length === 0) &&
-      (backendBreakdown.invoices.length > 0 || backendBreakdown.expenses.length > 0)
-    );
+    const repairRows: ShiftMovementRow[] = summary.repairs.map(rep => ({
+      key: `rep-${rep.id}`,
+      kind: 'REPAIR',
+      typeKey: 'typeRepair',
+      direction: 'IN',
+      reference: rep.ticketNumber,
+      timestamp: rep.deliveredAt || '',
+      paymentMethodKey: mapPaymentKey(rep.paymentMethod),
+      amount: rep.totalAmount,
+      cashierOrUser: '—'
+    }));
 
-    const rawCashSales = useBackendTotals ? Number(backendBreakdown!.cashSales) || 0 : localData.cashSales;
-    const rawCardSales = useBackendTotals ? Number(backendBreakdown!.cardSales) || 0 : localData.cardSales;
-    const rawZainCashSales = useBackendTotals ? Number(backendBreakdown!.zainCashSales) || 0 : localData.zainCashSales;
-    const rawQiCardSales = useBackendTotals ? Number(backendBreakdown!.qiCardSales) || 0 : localData.qiCardSales;
-    const rawPettyExpenses = backendBreakdown ? Number(backendBreakdown.pettyExpenses) : null;
+    const installmentRows: ShiftMovementRow[] = summary.installmentReceipts.map((rec, index) => ({
+      key: `ins-${rec.kind}-${rec.referenceNumber}-${index}`,
+      kind: 'INSTALLMENT',
+      typeKey: rec.kind === 'DOWN_PAYMENT' ? 'typeInstallmentDownPayment' : 'typeInstallmentCollection',
+      direction: 'IN',
+      reference: rec.referenceNumber,
+      timestamp: rec.createdAt,
+      paymentMethodKey: 'methodCash',
+      amount: rec.amount,
+      cashierOrUser: '—',
+      note: rec.partyName || undefined
+    }));
 
-    return {
-      movements,
-      invoicesCount: invoiceEntries.length,
-      expensesCount: expenseEntries.length,
-      cashSales: isIqd && rawCashSales > 250 ? Math.round(rawCashSales / 250) * 250 : rawCashSales,
-      cardSales: rawCardSales,
-      zainCashSales: rawZainCashSales,
-      qiCardSales: rawQiCardSales,
-      pettyExpenses: rawPettyExpenses,
-      serverSynced: Boolean(backendBreakdown)
-    };
-  }, [activeShift, backendBreakdown, localRevision, isIqd]);
+    const expenseRows: ShiftMovementRow[] = summary.expenses.map(exp => {
+      const expIdStr = String(exp.id);
+      return {
+        key: `exp-${expIdStr}`,
+        kind: 'EXPENSE',
+        typeKey: 'typeExpense',
+        direction: 'OUT',
+        reference: `EXP-${expIdStr.slice(0, 6).toUpperCase()}`,
+        timestamp: exp.createdAt,
+        paymentMethodKey: 'typeExpense',
+        amount: exp.amount,
+        cashierOrUser: exp.createdBy || '—',
+        note: exp.notes ? `${exp.categoryName} — ${exp.notes}` : exp.categoryName
+      };
+    });
+
+    return [...invoiceRows, ...repairRows, ...installmentRows, ...expenseRows].sort((x, y) => {
+      const tx = new Date(x.timestamp).getTime() || 0;
+      const ty = new Date(y.timestamp).getTime() || 0;
+      return ty - tx;
+    });
+  }, [activeShift, summary, lang]);
+
+  const invoiceMovementsCount = summary ? summary.invoices.length : 0;
+  const expenseMovementsCount = summary ? summary.expenses.length : 0;
 
   const filteredShiftMovements = useMemo(() => {
     if (breakdownTab === 'INVOICES') {
-      return shiftBreakdownData.movements.filter(m => m.kind === 'INVOICE');
+      return shiftMovements.filter(m => m.kind === 'INVOICE');
     }
     if (breakdownTab === 'EXPENSES') {
-      return shiftBreakdownData.movements.filter(m => m.kind === 'EXPENSE');
+      return shiftMovements.filter(m => m.kind === 'EXPENSE');
     }
-    return shiftBreakdownData.movements;
-  }, [shiftBreakdownData.movements, breakdownTab]);
+    return shiftMovements;
+  }, [shiftMovements, breakdownTab]);
 
-  const normalizedActiveCashSales = activeShift
-    ? (isIqd && activeShift.cashSales > 250 ? Math.round(activeShift.cashSales / 250) * 250 : activeShift.cashSales)
-    : 0;
+  /** A summary amount for display, or a dash while the server summary is not loaded. */
+  const summaryAmount = (pick: (s: ShiftBreakdownSummaryDto) => number, sign: '' | '+' | '-' = '') =>
+    summary ? `${sign}${formatShiftMoney(pick(summary))}` : '—';
 
-  const hasCashDiscrepancy = Boolean(
-    activeShift && Math.abs(normalizedActiveCashSales - shiftBreakdownData.cashSales) > 0.01
-  );
-
-  const handleRecalculateShiftFromInvoices = () => {
-    if (!activeShift) return;
-    const reconciled: ActiveShift = {
-      ...activeShift,
-      cashSales: shiftBreakdownData.cashSales,
-      cardSales: shiftBreakdownData.cardSales,
-      zainCashSales: shiftBreakdownData.zainCashSales,
-      qiCardSales: shiftBreakdownData.qiCardSales,
-      // Expenses are overwritten only from the server summary; without it the shift keeps its own total.
-      ...(shiftBreakdownData.pettyExpenses !== null ? { expenses: shiftBreakdownData.pettyExpenses } : {})
-    };
-    saveStoredActiveShift(reconciled);
-    setActiveShift(reconciled);
-    setLocalRevision(prev => prev + 1);
-    showToast(tr('reconcileSuccessToast'));
-  };
-
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(''), 3500);
-  };
-
-  const rawExpectedCash = activeShift 
-    ? activeShift.openingFloat + activeShift.cashSales - (activeShift.refunds || 0) - (activeShift.expenses || 0)
-    : 0;
-  // Strictly enforce 250 IQD cash rounding rule: in physical Iraqi Dinars, no single-dinar notes exist
-  const expectedCash = isIqd ? Math.round(rawExpectedCash / 250) * 250 : rawExpectedCash;
-  const countedNum = parseFloat(countedCash) || 0;
-  const discrepancy = countedNum - expectedCash;
-
+  // Counted cash is validated, never defaulted: an empty or invalid entry cannot close the shift.
+  const countedNum = Number(countedCash);
+  const isCountedCashValid = countedCash.trim() !== '' && Number.isFinite(countedNum) && countedNum >= 0;
+  const discrepancy = summary && isCountedCashValid ? countedNum - summary.expectedCash : null;
   const handleDenomChange = (val: number, count: number) => {
     const safeCount = Math.max(0, Math.floor(count) || 0);
     const updated = { ...denomCounts, [val]: safeCount };
@@ -609,8 +374,10 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
   };
 
   const handleMatchExpected = () => {
+    if (!summary) return;
+    const expected = summary.expectedCash;
     if (isIqd) {
-      let remaining = expectedCash;
+      let remaining = expected;
       const newCounts: Record<number, number> = {
         50000: 0, 25000: 0, 10000: 0, 5000: 0, 1000: 0, 500: 0, 250: 0
       };
@@ -622,125 +389,46 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
         }
       }
       setDenomCounts(newCounts);
-      setCountedCash(Math.round(expectedCash).toString());
-    } else {
-      setCountedCash(decimals === 0 ? Math.round(expectedCash).toString() : expectedCash.toFixed(decimals));
     }
+    setCountedCash(String(expected));
   };
 
-  // Handle Open New Shift
-  const handleStartShift = (e: React.FormEvent) => {
-    e.preventDefault();
-    const finalFloat = isIqd && newOpeningFloat >= 250 
-      ? Math.round(newOpeningFloat / 250) * 250 
-      : Math.max(0, newOpeningFloat);
-
-    const now = new Date();
-    const formattedStartTime = formatShiftDateTime(now, isAr);
-
-    const newShift: ActiveShift = {
-      id: `SH-${Date.now().toString().slice(-4)}`,
-      cashierName: effectiveCashierName,
-      terminalId: newTerminalId.trim() || 'POS-01',
-      startTime: formattedStartTime,
-      openedAt: now.toISOString(),
-      openingFloat: finalFloat,
-      cashSales: 0.00,
-      cardSales: 0.00,
-      zainCashSales: 0.00,
-      qiCardSales: 0.00,
-      refunds: 0.00,
-      status: 'ACTIVE'
-    };
-
-    saveStoredActiveShift(newShift);
-    setActiveShift(newShift);
-    setIsOpenShiftModalOpen(false);
-    showToast(isAr ? `تم فتح الوردية بنجاح وتوثيق وقت البدء: ${formattedStartTime}` : `Shift opened successfully at: ${formattedStartTime}`);
+  const openCloseShiftDialog = () => {
+    if (!summary) return;
+    setCountedCash(String(summary.expectedCash));
+    setCloseError('');
+    setShowCloseShiftModal(true);
   };
 
-  // Handle Confirm Close Shift and Generate Z-Report
+  // Close the shift on the server; the server computes expected cash and the variance.
   const handleConfirmCloseShift = async () => {
     if (!activeShift || isClosingShift) return;
-
-    const now = new Date();
-    const formattedEndTime = formatShiftDateTime(now, isAr);
-    const duration = calculateShiftDuration(activeShift.openedAt || activeShift.startTime, now, isAr);
-
-    if (getAuthToken()) {
-      setIsClosingShift(true);
-      setServerError('');
-      try {
-        const closedDto = await closeShiftOnServer({
-          shiftId: activeShift.id,
-          cashierName: activeShift.cashierName,
-          terminalId: activeShift.terminalId,
-          openingFloat: activeShift.openingFloat,
-          cashSales: isIqd ? Math.round(activeShift.cashSales / 250) * 250 : activeShift.cashSales,
-          cardSales: activeShift.cardSales,
-          zainCashSales: activeShift.zainCashSales || 0,
-          qiCardSales: activeShift.qiCardSales || 0,
-          pettyExpenses: activeShift.expenses || 0,
-          actualCash: countedNum,
-          openedAt: activeShift.openedAt,
-          closedAt: now.toISOString()
-        });
-
-        const zReport = mapServerShiftToRecord(closedDto);
-        saveStoredActiveShift(null);
-        setActiveShift(null);
-        const updatedPast = [zReport, ...pastShifts.filter(s => s.id !== zReport.id)];
-        setPastShifts(updatedPast);
-        saveStoredPastShifts(updatedPast);
-
-        setCurrentZReport(zReport);
-        setShowCloseShiftModal(false);
-        setShowZReportModal(true);
-        window.dispatchEvent(new CustomEvent('zilox_audit_logs_updated'));
-        toast.success(isAr ? `تم إغلاق الوردية وتوثيق وقت الإغلاق: ${zReport.endTime}` : `Shift closed at: ${zReport.endTime}`);
-      } catch (err) {
-        const msg = resolveShiftErrorMessage(lang, err, 'shifts.errors.closeFailed');
-        setServerError(msg);
-        toast.error(msg);
-      } finally {
-        setIsClosingShift(false);
-      }
+    if (!isCountedCashValid) {
+      setCloseError(getTranslation(lang, 'shifts.errors.invalidCountedCash'));
       return;
     }
 
-    const zReport: ShiftRecord = {
-      id: activeShift.id,
-      zReportNumber: `Z-2026-${Date.now().toString().slice(-4)}`,
-      cashierName: activeShift.cashierName,
-      terminalId: activeShift.terminalId,
-      startTime: activeShift.startTime,
-      endTime: formattedEndTime,
-      openedAt: activeShift.openedAt || activeShift.startTime,
-      closedAt: now.toISOString(),
-      duration: duration,
-      openingFloat: activeShift.openingFloat,
-      cashSales: isIqd ? Math.round(activeShift.cashSales / 250) * 250 : activeShift.cashSales,
-      cardSales: activeShift.cardSales,
-      zainCashSales: activeShift.zainCashSales,
-      qiCardSales: activeShift.qiCardSales,
-      expectedCash: expectedCash,
-      actualCash: countedNum,
-      difference: discrepancy,
-      status: 'CLOSED',
-      openTrigger: 'Manual',
-      closeTrigger: 'Manual'
-    };
-
-    saveStoredActiveShift(null);
-    setActiveShift(null);
-    const updatedPast = [zReport, ...pastShifts];
-    setPastShifts(updatedPast);
-    saveStoredPastShifts(updatedPast);
-
-    setCurrentZReport(zReport);
-    setShowCloseShiftModal(false);
-    setShowZReportModal(true);
-    showToast(isAr ? `تم إغلاق الوردية وتوثيق وقت الإغلاق: ${formattedEndTime}` : `Shift closed at: ${formattedEndTime}`);
+    setIsClosingShift(true);
+    setCloseError('');
+    try {
+      const closedDto = await closeShiftOnServer({
+        shiftId: activeShift.id,
+        actualCash: countedNum
+      });
+      setCurrentZReport(closedDto);
+      setShowCloseShiftModal(false);
+      setShowZReportModal(true);
+      setHistoryRevision(prev => prev + 1);
+      void refreshShift();
+      window.dispatchEvent(new CustomEvent('zilox_audit_logs_updated'));
+      toast.success(getTranslation(lang, 'shifts.toasts.closed').replace('{time}', closedDto.endTime));
+    } catch (err) {
+      const msg = resolveShiftErrorMessage(lang, err, 'shifts.errors.closeFailed');
+      setCloseError(msg);
+      toast.error(msg);
+    } finally {
+      setIsClosingShift(false);
+    }
   };
 
   if (isAllBranchesMode) {
@@ -753,29 +441,6 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
 
   return (
     <div className="view-content-wrapper fade-in" style={{ paddingBottom: '3rem' }}>
-      {toastMsg && (
-        <div 
-          className="toast-banner glass-panel" 
-          style={{ 
-            position: 'fixed', 
-            bottom: '24px', 
-            left: '24px', 
-            zIndex: 99999,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 18px',
-            borderRadius: '12px',
-            backgroundColor: '#064e3b',
-            color: '#ecfdf5',
-            fontWeight: 700
-          }}
-        >
-          <CheckCircle2 size={16} color="#34d399" />
-          <span>{toastMsg}</span>
-        </div>
-      )}
-
       {/* Module Context Header */}
       <div className="module-header-clean" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
         <div className="module-context-box">
@@ -809,7 +474,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
           )}
           <button
             type="button"
-            onClick={() => void refreshServerShifts()}
+            onClick={refreshAll}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-foreground text-xs font-semibold cursor-pointer"
           >
             <RefreshCw size={13} />
@@ -831,7 +496,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }}></span>
               <span>{isAr ? 'الوردية الحالية: نشطة ومفتوحة' : 'Current Shift: Active'}</span>
             </span>
-          ) : (
+          ) : isShiftStatusKnown ? (
             <button
               type="button"
               id="open-shift-top-btn"
@@ -854,7 +519,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               <Unlock size={16} />
               <span>{shiftConfig?.shiftMode === 'Automatic' ? getTranslation(lang, 'shifts.pos.openEarlyBtn') : (isAr ? 'فتح وردية كاشير جديدة' : 'Open New Shift')}</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -876,7 +541,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             )}
             <button
               type="button"
-              onClick={() => void refreshServerShifts()}
+              onClick={refreshAll}
               className="px-2.5 py-1 rounded-lg border border-destructive/30 bg-background text-destructive text-[11px] font-bold cursor-pointer"
             >
               {getTranslation(lang, 'common.actions.retry')}
@@ -928,10 +593,9 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             <button 
               type="button"
               id="open-close-shift-dialog-btn"
-              onClick={() => {
-                setCountedCash(decimals === 0 ? Math.round(expectedCash).toString() : expectedCash.toFixed(decimals));
-                setShowCloseShiftModal(true);
-              }}
+              onClick={openCloseShiftDialog}
+              disabled={!summary}
+              title={summary ? undefined : (summaryError || getTranslation(lang, 'errors.ERR.POS.ERR_SHIFT_STATUS_LOADING'))}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -943,7 +607,8 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                 border: 'none',
                 fontWeight: 700,
                 fontSize: '13px',
-                cursor: 'pointer',
+                cursor: summary ? 'pointer' : 'not-allowed',
+                opacity: summary ? 1 : 0.6,
                 boxShadow: '0 4px 12px rgba(220, 38, 38, 0.25)'
               }}
             >
@@ -964,14 +629,14 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             <div style={{ background: 'var(--muted, #f8fafc)', border: '1px solid var(--border)', padding: '14px', borderRadius: '10px' }}>
               <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>{isAr ? 'المبيعات النقدية (Cash):' : 'Cash Sales:'}</span>
               <h4 style={{ margin: '6px 0 0', fontSize: '20px', fontWeight: 800, color: '#059669', fontFamily: 'monospace' }}>
-                +{formatShiftMoney(activeShift.cashSales)}
+                {summaryAmount(x => x.cashSales, '+')}
               </h4>
             </div>
 
             <div style={{ background: 'var(--muted, #f8fafc)', border: '1px solid var(--border)', padding: '14px', borderRadius: '10px' }}>
               <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>{isAr ? 'مبيعات البطاقات (Card):' : 'Card Payments:'}</span>
               <h4 style={{ margin: '6px 0 0', fontSize: '20px', fontWeight: 800, color: 'var(--primary)', fontFamily: 'monospace' }}>
-                +{formatShiftMoney(activeShift.cardSales)}
+                {summaryAmount(x => x.cardSales, '+')}
               </h4>
             </div>
 
@@ -980,7 +645,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               <div style={{ background: 'rgba(219, 39, 119, 0.08)', border: '1px solid rgba(219, 39, 119, 0.25)', padding: '14px', borderRadius: '10px' }}>
                 <span style={{ fontSize: '12px', color: '#be185d', fontWeight: 700 }}>{isAr ? 'محفظة زين كاش:' : 'ZainCash:'}</span>
                 <h4 style={{ margin: '6px 0 0', fontSize: '20px', fontWeight: 800, color: '#9d174d', fontFamily: 'monospace' }}>
-                  +{formatShiftMoney(activeShift.zainCashSales || 0)}
+                  {summaryAmount(x => x.zainCashSales, '+')}
                 </h4>
               </div>
             )}
@@ -989,16 +654,34 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               <div style={{ background: 'rgba(217, 119, 6, 0.08)', border: '1px solid rgba(217, 119, 6, 0.25)', padding: '14px', borderRadius: '10px' }}>
                 <span style={{ fontSize: '12px', color: '#b45309', fontWeight: 700 }}>{isAr ? 'مدفوعات كي كارد:' : 'Qi Card:'}</span>
                 <h4 style={{ margin: '6px 0 0', fontSize: '20px', fontWeight: 800, color: '#92400e', fontFamily: 'monospace' }}>
-                  +{formatShiftMoney(activeShift.qiCardSales || 0)}
+                  {summaryAmount(x => x.qiCardSales, '+')}
                 </h4>
               </div>
             )}
 
-            {Boolean(activeShift.expenses && activeShift.expenses > 0) && (
+            {summary && summary.installmentDownPayments > 0 && (
+              <div className="rounded-[10px] border border-primary/25 bg-primary/5 p-3.5">
+                <span className="text-xs font-bold text-primary">{tr('installmentDownPaymentsLabel')}</span>
+                <h4 className="mt-1.5 mb-0 font-mono text-xl font-extrabold text-foreground">
+                  +{formatShiftMoney(summary.installmentDownPayments)}
+                </h4>
+              </div>
+            )}
+
+            {summary && summary.installmentCollections > 0 && (
+              <div className="rounded-[10px] border border-primary/25 bg-primary/5 p-3.5">
+                <span className="text-xs font-bold text-primary">{tr('installmentCollectionsLabel')}</span>
+                <h4 className="mt-1.5 mb-0 font-mono text-xl font-extrabold text-foreground">
+                  +{formatShiftMoney(summary.installmentCollections)}
+                </h4>
+              </div>
+            )}
+
+            {summary && summary.pettyExpenses > 0 && (
               <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', padding: '14px', borderRadius: '10px' }}>
                 <span style={{ fontSize: '12px', color: '#dc2626', fontWeight: 700 }}>{isAr ? 'مصروفات نثرية مسجلة:' : 'Petty Expenses:'}</span>
                 <h4 style={{ margin: '6px 0 0', fontSize: '20px', fontWeight: 800, color: '#dc2626', fontFamily: 'monospace' }}>
-                  -{formatShiftMoney(activeShift.expenses || 0)}
+                  -{formatShiftMoney(summary.pettyExpenses)}
                 </h4>
               </div>
             )}
@@ -1006,32 +689,10 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             <div style={{ background: 'rgba(2, 132, 199, 0.08)', border: '1px solid rgba(2, 132, 199, 0.25)', padding: '14px', borderRadius: '10px' }}>
               <span style={{ fontSize: '12px', color: '#0369a1', fontWeight: 700 }}>{isAr ? 'النقد الدفتري المتوقع بالدرج:' : 'Expected in Drawer:'}</span>
               <h4 style={{ margin: '6px 0 0', fontSize: '20px', fontWeight: 800, color: 'var(--primary)', fontFamily: 'monospace' }}>
-                {formatShiftMoney(expectedCash)}
+                {summaryAmount(x => x.expectedCash)}
               </h4>
             </div>
           </div>
-
-          {/* Audit Alert when recorded drawer cash does not match ShiftId-filtered POS invoices */}
-          {hasCashDiscrepancy && (
-            <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
-                <AlertTriangle size={18} className="shrink-0 text-amber-500" />
-                <span>
-                  {tr('reconcileWarningTitle')
-                    .replace('{recorded}', formatShiftMoney(normalizedActiveCashSales))
-                    .replace('{matched}', formatShiftMoney(shiftBreakdownData.cashSales))}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleRecalculateShiftFromInvoices}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                <RefreshCw size={13} />
-                <span>{tr('reconcileFixBtn')}</span>
-              </button>
-            </div>
-          )}
 
           {/* Shift Invoices & Cash Movements Breakdown Section */}
           <div className="rounded-xl border border-border bg-muted/20 overflow-hidden">
@@ -1049,7 +710,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                       <ShieldCheck size={12} />
                       <span>{tr('strictIsolationBadge')}</span>
                     </span>
-                    {shiftBreakdownData.serverSynced && (
+                    {summary && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-primary/10 text-primary border border-primary/20">
                         <span>{tr('liveDbSyncLabel')}</span>
                       </span>
@@ -1058,10 +719,10 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                   <p className="text-xs text-muted-foreground mt-0.5 mb-0">
                     {tr('sectionSubtitle')}
                   </p>
-                  {breakdownError && (
+                  {summaryError && (
                     <p role="alert" className="mt-1.5 mb-0 flex items-center gap-1.5 text-xs font-semibold text-destructive">
                       <AlertTriangle size={13} className="shrink-0" />
-                      <span>{breakdownError}</span>
+                      <span>{summaryError}</span>
                     </p>
                   )}
                 </div>
@@ -1078,7 +739,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    {tr('allTab')} ({shiftBreakdownData.movements.length})
+                    {tr('allTab')} ({shiftMovements.length})
                   </button>
                   <button
                     type="button"
@@ -1089,7 +750,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    {tr('invoicesTab')} ({shiftBreakdownData.invoicesCount})
+                    {tr('invoicesTab')} ({invoiceMovementsCount})
                   </button>
                   <button
                     type="button"
@@ -1100,7 +761,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    {tr('expensesTab')} ({shiftBreakdownData.expensesCount})
+                    {tr('expensesTab')} ({expenseMovementsCount})
                   </button>
                 </div>
 
@@ -1167,20 +828,20 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                                 )}
                               </td>
                               <td className="py-2.5 px-3">
-                                {row.kind === 'INVOICE' ? (
+                                {row.direction === 'IN' ? (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                                     <ArrowUpRight size={12} />
-                                    <span>{tr('typePosSale')}</span>
+                                    <span>{tr(row.typeKey)}</span>
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/10 text-red-600 dark:text-red-400">
                                     <ArrowDownRight size={12} />
-                                    <span>{tr('typeExpense')}</span>
+                                    <span>{tr(row.typeKey)}</span>
                                   </span>
                                 )}
                               </td>
                               <td className="py-2.5 px-3 font-mono text-muted-foreground whitespace-nowrap">
-                                {formatMovementDate(row.timestamp, lang)}
+                                {row.timestamp ? formatMovementDate(row.timestamp, lang) : '—'}
                               </td>
                               <td className="py-2.5 px-3">
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-muted border border-border text-[11px] font-medium text-foreground">
@@ -1188,8 +849,8 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap">
-                                <span className={row.kind === 'INVOICE' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
-                                  {row.kind === 'INVOICE' ? '+' : '-'}{formatShiftMoney(row.amount)}
+                                <span className={row.direction === 'IN' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
+                                  {row.direction === 'IN' ? '+' : '-'}{formatShiftMoney(row.amount)}
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-foreground whitespace-nowrap">
@@ -1224,10 +885,10 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                   <span>{tr('clickRowHint')}</span>
                   <div className="flex flex-wrap items-center gap-3 font-mono">
                     <span>
-                      {shiftBreakdownData.invoicesCount} {tr('invoicesCountLabel')} • {shiftBreakdownData.expensesCount} {tr('expensesCountLabel')}
+                      {invoiceMovementsCount} {tr('invoicesCountLabel')} • {expenseMovementsCount} {tr('expensesCountLabel')}
                     </span>
                     <span className="font-bold text-foreground">
-                      {tr('cashImpactNet')}: {formatShiftMoney(expectedCash)}
+                      {tr('cashImpactNet')}: {summaryAmount(x => x.expectedCash)}
                     </span>
                   </div>
                 </div>
@@ -1235,7 +896,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             )}
           </div>
         </div>
-      ) : (
+      ) : isShiftStatusKnown ? (
         /* NO ACTIVE SHIFT PROMPT CARD */
         <div 
           style={{ 
@@ -1281,7 +942,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
             <span>{isAr ? 'فتح وردية جديدة وبدء العهدة' : 'Open Shift & Float'}</span>
           </button>
         </div>
-      )}
+      ) : null}
 
       {/* Past Shifts Z-Reports Table */}
       <div className="transactions-table-card" style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: '14px', overflow: 'hidden' }}>
@@ -1312,7 +973,13 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
               </tr>
             </thead>
             <tbody>
-              {pastShifts.length === 0 ? (
+              {historyError ? (
+                <tr>
+                  <td colSpan={isIraqTenant ? 11 : 10} className="px-5 py-12 text-center text-sm font-semibold text-destructive">
+                    {resolveShiftErrorMessage(lang, historyError, 'shifts.errors.loadFailed')}
+                  </td>
+                </tr>
+              ) : pastShifts.length === 0 ? (
                 <tr>
                   <td colSpan={isIraqTenant ? 11 : 10} style={{ textAlign: 'center', padding: '48px 20px', color: '#64748b' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
@@ -1376,32 +1043,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                               {s.shiftEntityId && (
                                 <button
                                   type="button"
-                                  onClick={() => setReconcilingShift({
-                                    id: s.id,
-                                    shiftEntityId: s.shiftEntityId,
-                                    zReportNumber: s.zReportNumber,
-                                    cashierName: s.cashierName,
-                                    terminalId: s.terminalId,
-                                    openedAt: s.openedAt || s.startTime,
-                                    closedAt: s.closedAt || null,
-                                    startTime: s.startTime,
-                                    endTime: s.endTime,
-                                    duration: s.duration || shiftDuration,
-                                    openingFloat: s.openingFloat,
-                                    cashSales: s.cashSales,
-                                    cardSales: s.cardSales,
-                                    zainCashSales: s.zainCashSales || 0,
-                                    qiCardSales: s.qiCardSales || 0,
-                                    pettyExpenses: s.pettyExpenses || 0,
-                                    expectedCash: s.expectedCash,
-                                    actualCash: s.actualCash,
-                                    actualCountedCash: s.actualCountedCash ?? null,
-                                    difference: s.difference,
-                                    variance: s.variance ?? null,
-                                    status: s.status,
-                                    openTrigger: s.openTrigger || 'Automatic',
-                                    closeTrigger: s.closeTrigger ?? 'Automatic'
-                                  })}
+                                  onClick={() => setReconcilingShift(s)}
                                   className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground hover:opacity-90 text-[11px] font-bold cursor-pointer border-0"
                                 >
                                   {getTranslation(lang, 'shifts.actions.reconcileBtn')}
@@ -1430,31 +1072,13 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
         onClose={() => setIsOpenShiftModalOpen(false)}
         currentUser={currentUser}
         lang={lang}
-        onConfirm={({ id, cashierName, terminalId, openingFloat, openedAt, formattedStartTime }) => {
-          const now = new Date();
-          const startTime = formattedStartTime || formatShiftDateTime(now, isAr);
-          const newShift: ActiveShift = {
-            id: id || `SH-${Date.now().toString().slice(-4)}`,
-            cashierName,
-            terminalId,
-            startTime,
-            openedAt: openedAt || now.toISOString(),
-            openingFloat,
-            cashSales: 0,
-            cardSales: 0,
-            zainCashSales: 0,
-            qiCardSales: 0,
-            refunds: 0,
-            status: 'ACTIVE'
-          };
-          saveStoredActiveShift(newShift);
-          setActiveShift(newShift);
-          showToast(isAr ? `تم فتح الوردية بنجاح وتوثيق وقت البدء: ${startTime}` : `Shift opened successfully at: ${startTime}`);
+        onConfirm={(shift) => {
+          toast.success(getTranslation(lang, 'shifts.toasts.opened').replace('{time}', shift.startTime));
         }}
       />
 
       {/* 2. MODAL: CLOSE SHIFT CASH COUNT VERIFICATION */}
-      {showCloseShiftModal && activeShift && (
+      {showCloseShiftModal && activeShift && summary && (
         <DialogPortal>
           <DialogOverlay onClick={() => setShowCloseShiftModal(false)} />
           <DialogContent
@@ -1530,30 +1154,66 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                       <span>{isAr ? 'المبيعات النقدية المسجلة (Cash):' : 'Recorded Cash Sales:'}</span>
                     </span>
                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      +{formatShiftMoney(activeShift.cashSales)}
+                      +{formatShiftMoney(summary.cashSales)}
                     </span>
                   </div>
 
-                  {isIraqTenant && (activeShift.zainCashSales || 0) > 0 && (
+                  {isIraqTenant && summary.zainCashSales > 0 && (
                     <div className="flex items-center justify-between text-xs pb-2 border-b border-border/60">
                       <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
                         <Smartphone size={15} className="text-primary" />
                         <span>{isAr ? 'مبيعات محفظة زين كاش:' : 'ZainCash Sales:'}</span>
                       </span>
                       <span className="font-mono font-bold text-primary">
-                        +{formatShiftMoney(activeShift.zainCashSales || 0)}
+                        +{formatShiftMoney(summary.zainCashSales)}
                       </span>
                     </div>
                   )}
 
-                  {isIraqTenant && (activeShift.qiCardSales || 0) > 0 && (
+                  {isIraqTenant && summary.qiCardSales > 0 && (
                     <div className="flex items-center justify-between text-xs pb-2 border-b border-border/60">
                       <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
                         <CreditCard size={15} className="text-amber-500" />
                         <span>{isAr ? 'مدفوعات كي كارد الإلكترونية:' : 'Qi Card Sales:'}</span>
                       </span>
                       <span className="font-mono font-bold text-amber-500">
-                        +{formatShiftMoney(activeShift.qiCardSales || 0)}
+                        +{formatShiftMoney(summary.qiCardSales)}
+                      </span>
+                    </div>
+                  )}
+
+                  {summary.installmentDownPayments > 0 && (
+                    <div className="flex items-center justify-between text-xs pb-2 border-b border-border/60">
+                      <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                        <Banknote size={15} className="text-primary" />
+                        <span>{tr('installmentDownPaymentsLabel')}</span>
+                      </span>
+                      <span className="font-mono font-bold text-primary">
+                        +{formatShiftMoney(summary.installmentDownPayments)}
+                      </span>
+                    </div>
+                  )}
+
+                  {summary.installmentCollections > 0 && (
+                    <div className="flex items-center justify-between text-xs pb-2 border-b border-border/60">
+                      <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                        <Banknote size={15} className="text-primary" />
+                        <span>{tr('installmentCollectionsLabel')}</span>
+                      </span>
+                      <span className="font-mono font-bold text-primary">
+                        +{formatShiftMoney(summary.installmentCollections)}
+                      </span>
+                    </div>
+                  )}
+
+                  {summary.pettyExpenses > 0 && (
+                    <div className="flex items-center justify-between text-xs pb-2 border-b border-border/60">
+                      <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                        <Receipt size={15} className="text-destructive" />
+                        <span>{tr('pettyExpensesLabel')}</span>
+                      </span>
+                      <span className="font-mono font-bold text-destructive">
+                        -{formatShiftMoney(summary.pettyExpenses)}
                       </span>
                     </div>
                   )}
@@ -1563,7 +1223,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                       {isAr ? 'النقد الدفتري المطلوب بالدرج:' : 'Expected Cash in Drawer:'}
                     </span>
                     <span className="font-mono font-extrabold text-primary text-base">
-                      {formatShiftMoney(expectedCash)}
+                      {formatShiftMoney(summary.expectedCash)}
                     </span>
                   </div>
                 </div>
@@ -1599,7 +1259,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                         className={`w-full h-11 ps-3.5 pe-14 rounded-xl border-2 bg-background text-foreground text-base font-bold font-mono outline-none shadow-xs transition-all ${
                           discrepancy === 0
                             ? 'border-emerald-500/80 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20'
-                            : discrepancy > 0
+                            : discrepancy !== null && discrepancy > 0
                             ? 'border-blue-500/80 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20'
                             : 'border-destructive/80 focus:border-destructive focus:ring-2 focus:ring-destructive/20'
                         }`}
@@ -1609,7 +1269,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                       </div>
                     </div>
 
-                    {countedNum > 0 && (
+                    {isCountedCashValid && countedNum > 0 && (
                       <p className="text-[10px] text-muted-foreground font-mono ps-1">
                         {isAr ? `المبلغ المسجل: ${formatShiftMoney(countedNum)}` : `Entered: ${formatShiftMoney(countedNum)}`}
                       </p>
@@ -1717,6 +1377,12 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                   )}
 
                   {/* Live Reconciliation Difference Card */}
+                  {discrepancy === null ? (
+                    <p role="alert" className="m-0 flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs font-semibold text-destructive">
+                      <AlertTriangle size={16} className="shrink-0" />
+                      <span>{getTranslation(lang, 'shifts.errors.invalidCountedCash')}</span>
+                    </p>
+                  ) : (
                   <div
                     className={`p-3 rounded-xl border flex items-center justify-between text-xs transition-all ${
                       discrepancy === 0
@@ -1756,11 +1422,18 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                         : `-${formatShiftMoney(Math.abs(discrepancy))}`}
                     </span>
                   </div>
+                  )}
                 </div>
               </div>
             </div>
 
             {/* Modal Footer */}
+            {closeError && (
+              <div role="alert" className="mx-6 mb-0 mt-0 flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs font-semibold text-destructive">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span>{closeError}</span>
+              </div>
+            )}
             <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-border bg-muted/20">
               <button
                 type="button"
@@ -1773,7 +1446,8 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
                 type="button"
                 id="confirm-close-shift-btn"
                 onClick={handleConfirmCloseShift}
-                className="px-5 py-2 rounded-xl bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-bold flex items-center gap-2 shadow-sm transition-all cursor-pointer"
+                disabled={isClosingShift || !isCountedCashValid}
+                className="px-5 py-2 rounded-xl bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-bold flex items-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Check size={16} />
                 <span>{isAr ? 'اعتماد الإغلاق وطباعة Z-Report' : 'Confirm Close & Print Z-Report'}</span>
@@ -1907,10 +1581,7 @@ export default function ShiftsView({ lang, currentUser }: ShiftsViewProps) {
         currencyCode={baseCurrencyCode}
         onClose={() => setReconcilingShift(null)}
         onReconciled={(updatedDto) => {
-          const updatedRecord = mapServerShiftToRecord(updatedDto);
-          const next = pastShifts.map(s => (s.id === updatedRecord.id ? updatedRecord : s));
-          setPastShifts(next);
-          saveStoredPastShifts(next);
+          setPastShifts(prev => prev.map(s => (s.id === updatedDto.id ? updatedDto : s)));
           setReconcilingShift(null);
           toast.success(getTranslation(lang, 'shifts.reconcileModal.successToast'));
         }}

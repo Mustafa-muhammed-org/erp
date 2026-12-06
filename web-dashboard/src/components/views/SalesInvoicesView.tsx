@@ -27,7 +27,9 @@ import { useBranch } from '../../context/BranchContext';
 import { localizeWarehouse } from '../../lib/localeHelpers';
 import { getTranslation } from '../../lib/i18n';
 import { getTenantAuthHeaders } from '../../lib/api-client';
-import { ActiveShift, getStoredActiveShift, getStoredAuthSession } from '../../services/storageService';
+import { getStoredAuthSession } from '../../services/storageService';
+import { useActiveShift, refreshActiveShift } from '../../services/activeShiftStore';
+import { resolveShiftErrorMessage } from '../../services/shiftService';
 import { formatActiveShiftLabel } from '../../lib/salesWarehouseUtils';
 import { formatInvoiceWhatsAppMessage, openWhatsAppShare } from '../../utils/whatsappUtils';
 import { toast } from 'sonner';
@@ -108,11 +110,10 @@ export default function SalesInvoicesView({
     toast.success(getTranslation(lang, 'whatsapp.openedToast'));
   };
 
-  const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
+  const { activeShift } = useActiveShift();
   const [showNoShiftModal, setShowNoShiftModal] = useState(false);
 
   useEffect(() => {
-    setActiveShift(getStoredActiveShift());
     setReturnModalInvoice(null);
   }, [activeBranchId]);
 
@@ -296,16 +297,6 @@ export default function SalesInvoicesView({
     }
   };
 
-  useEffect(() => {
-    const syncShift = () => setActiveShift(getStoredActiveShift());
-    window.addEventListener('erp_active_shift_updated', syncShift);
-    window.addEventListener('storage', syncShift);
-    return () => {
-      window.removeEventListener('erp_active_shift_updated', syncShift);
-      window.removeEventListener('storage', syncShift);
-    };
-  }, []);
-
   const isShiftActive = Boolean(activeShift && activeShift.status === 'ACTIVE');
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -349,9 +340,13 @@ export default function SalesInvoicesView({
     return matchesSearch && matchesStatus;
   });
 
-  const handleCreateClick = () => {
-    const liveShift = getStoredActiveShift();
-    setActiveShift(liveShift);
+  const handleCreateClick = async () => {
+    const latestShift = await refreshActiveShift();
+    if (latestShift.status === 'error') {
+      toast.error(resolveShiftErrorMessage(lang, latestShift.error));
+      return;
+    }
+    const liveShift = latestShift.status === 'ready' ? latestShift.data.activeShift : null;
     if (!liveShift || liveShift.status !== 'ACTIVE') {
       setShowNoShiftModal(true);
       return;

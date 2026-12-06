@@ -187,14 +187,14 @@ import {
   getStoredUsers,
   getAllStoredUsersMaster,
   saveStoredUsers,
-  getStoredActiveShift,
-  recordShiftSale,
   getStoredProductBundles,
   applyLocalCheckoutLoyalty,
   resolveProductUnitCost,
   recordLocalAuditLog
 } from './services/storageService';
 import { syncWarehouseToServer, warehouseApiRef, WarehouseSyncResult } from './services/warehouseSync';
+import { refreshActiveShift, getActiveShiftSnapshot } from './services/activeShiftStore';
+import { resolveShiftErrorMessage } from './services/shiftService';
 import { syncWarehousesFromServer } from './services/purchasesService';
 import './App.css';
 
@@ -1429,8 +1429,13 @@ function DashboardApp() {
       || currentUser?.username?.trim()
       || (isAr ? 'أمين الصندوق' : 'Cashier');
 
-    // Strictly bind Standard Sales Invoice to the current active open shift
-    const liveShift = getStoredActiveShift();
+    // The invoice needs a shift open on the server; the server binds it to that shift itself.
+    const latestShift = await refreshActiveShift();
+    if (latestShift.status === 'error') {
+      toast.error(resolveShiftErrorMessage(lang, latestShift.error));
+      return false;
+    }
+    const liveShift = latestShift.status === 'ready' ? latestShift.data.activeShift : null;
     if (!liveShift || liveShift.status !== 'ACTIVE') {
       toast.error(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
       return false;
@@ -1775,14 +1780,8 @@ function DashboardApp() {
       });
     }
 
-    // 4. Route Paid Sales Invoice into the Active Shift Drawer (transferred to Main Safe once upon closing shift / Z-Report)
-    if (finalizedInvoice.status === 'paid' && finalizedInvoice.shiftId) {
-      recordShiftSale(
-        finalizedInvoice.paymentMethod || 'CASH',
-        Number(finalizedInvoice.total) || 0,
-        finalizedInvoice.shiftId
-      );
-    }
+    // 4. The shift's totals are computed by the server from its invoices; reload them.
+    void refreshActiveShift();
 
     setSelectedInvoiceForModal(finalizedInvoice);
     showToast(
@@ -2832,7 +2831,7 @@ function DashboardApp() {
             products={products}
             lang={lang}
             onOpenCreateModal={() => {
-              const liveShift = getStoredActiveShift();
+              const liveShift = getActiveShiftSnapshot();
               if (!liveShift || liveShift.status !== 'ACTIVE') {
                 showToast(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
                 return;
@@ -2840,7 +2839,7 @@ function DashboardApp() {
               setIsCreateInvoiceOpen(true);
             }}
             onNavigateToCreate={() => {
-              const liveShift = getStoredActiveShift();
+              const liveShift = getActiveShiftSnapshot();
               if (!liveShift || liveShift.status !== 'ACTIVE') {
                 showToast(getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle'));
                 return;

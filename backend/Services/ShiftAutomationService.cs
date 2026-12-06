@@ -15,7 +15,10 @@ public interface IShiftAutomationService
     Task<ApiResponse<ShiftAuditRecordDto>> CloseShiftManuallyAsync(Guid tenantId, CloseShiftApiRequest request, string? actorName, CancellationToken ct = default);
     Task<ApiResponse<ShiftAuditRecordDto>> ReconcileAutoClosedShiftAsync(Guid tenantId, Guid shiftEntityId, ReconcileShiftRequest request, string? actorName, CancellationToken ct = default);
     Task<ApiResponse<List<ShiftAuditRecordDto>>> GetShiftHistoryAsync(Guid tenantId, Guid? branchId, int page, int pageSize, CancellationToken ct = default);
-    Task<ApiResponse<CashierShift>> EnsureActiveShiftForPosCheckoutAsync(Guid tenantId, Guid? branchId, string? requestedShiftId, string? actorId, string? actorName, CancellationToken ct = default);
+    Task<ApiResponse<CashierShift>> EnsureActiveShiftForPosCheckoutAsync(Guid tenantId, Guid? branchId, string? actorId, string? actorName, CancellationToken ct = default);
+    Task<CashierShift?> FindShiftAsync(Guid tenantId, string shiftIdOrCode, CancellationToken ct = default);
+    Task<CashierShift?> FindActiveShiftAsync(Guid tenantId, Guid? branchId, CancellationToken ct = default);
+    Task<ShiftBreakdownSummaryDto> GetShiftSummaryAsync(Guid tenantId, CashierShift shift, CancellationToken ct = default);
     Task ProcessAllTenantsDueTransitionsAsync(CancellationToken ct = default);
 }
 
@@ -447,9 +450,12 @@ public class ShiftAutomationService : IShiftAutomationService
             }
         }
 
-        var effectiveCashier = !string.IsNullOrWhiteSpace(request.CashierName)
-            ? request.CashierName.Trim()
-            : (!string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : "POS Cashier");
+        // The cashier is the authenticated user; a name sent by the client is not accepted.
+        if (string.IsNullOrWhiteSpace(actorName))
+        {
+            return ApiResponse<ShiftAuditRecordDto>.Fail("ERR_USER_IDENTITY_REQUIRED", "AUTH");
+        }
+        var effectiveCashier = actorName.Trim();
         var terminalId = string.IsNullOrWhiteSpace(request.TerminalId) ? "POS-1" : request.TerminalId.Trim();
 
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
@@ -479,9 +485,7 @@ public class ShiftAutomationService : IShiftAutomationService
                 new Dictionary<string, object> { { "shiftCode", existingActive.ShiftCode } });
         }
 
-        var openedAt = request.OpenedAt.HasValue
-            ? new DateTimeOffset(DateTime.SpecifyKind(request.OpenedAt.Value, DateTimeKind.Utc), TimeSpan.Zero)
-            : DateTimeOffset.UtcNow;
+        var openedAt = DateTimeOffset.UtcNow;
 
         var shiftCode = await GenerateNextShiftCodeAsync(tenantId, openedAt, ct);
         DateTimeOffset? scheduledClose = null;
@@ -558,39 +562,35 @@ public class ShiftAutomationService : IShiftAutomationService
             return ApiResponse<ShiftAuditRecordDto>.Fail("ERR_INVALID_PAYLOAD", "POS");
         }
 
+        // The client names the shift it is closing, so a stale screen cannot close a newer shift.
+        if (string.IsNullOrWhiteSpace(request.ShiftId))
+        {
+            return ApiResponse<ShiftAuditRecordDto>.Fail("ERR_INVALID_SHIFT_ID", "POS");
+        }
+
+        if (string.IsNullOrWhiteSpace(actorName))
+        {
+            return ApiResponse<ShiftAuditRecordDto>.Fail("ERR_USER_IDENTITY_REQUIRED", "AUTH");
+        }
+
         await using var tx = await _context.Database.BeginTransactionAsync(ct);
 
-        CashierShift? shift = null;
-        if (!string.IsNullOrWhiteSpace(request.ShiftId))
-        {
-            var reqCode = request.ShiftId.Trim();
-            Guid.TryParse(reqCode, out var reqGuid);
-            shift = await _context.CashierShifts
-                .FromSqlInterpolated($@"
-                    SELECT * FROM cashier_shifts
-                    WHERE tenant_id = {tenantId}
-                      AND (shift_code = {reqCode} OR id = {reqGuid})
-                    FOR UPDATE")
-                .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(ct);
-        }
+        // FOR UPDATE waits for every sale, expense and collection that holds the shift FOR SHARE
+        // to commit, so the totals below include all of them and nothing new can join the shift.
+        var reqCode = request.ShiftId.Trim();
+        Guid.TryParse(reqCode, out var reqGuid);
+        var shift = await _context.CashierShifts
+            .FromSqlInterpolated($@"
+                SELECT * FROM cashier_shifts
+                WHERE tenant_id = {tenantId}
+                  AND (shift_code = {reqCode} OR id = {reqGuid})
+                FOR UPDATE")
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(ct);
 
         if (shift == null)
         {
-            shift = await _context.CashierShifts
-                .FromSqlInterpolated($@"
-                    SELECT * FROM cashier_shifts
-                    WHERE tenant_id = {tenantId} AND status = {CashierShiftStatuses.Active}
-                    ORDER BY opened_at DESC
-                    LIMIT 1
-                    FOR UPDATE")
-                .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(ct);
-        }
-
-        if (shift == null)
-        {
-            return ApiResponse<ShiftAuditRecordDto>.Fail("ERR_NO_ACTIVE_SHIFT", "POS");
+            return ApiResponse<ShiftAuditRecordDto>.Fail("ERR_SHIFT_NOT_FOUND", "POS");
         }
 
         if (!string.Equals(shift.Status, CashierShiftStatuses.Active, StringComparison.OrdinalIgnoreCase))
@@ -606,14 +606,12 @@ public class ShiftAutomationService : IShiftAutomationService
         var cfg = await LoadEffectiveConfigAsync(tenantId, shift.BranchId, asNoTracking: true, ct);
         var financials = await ComputeShiftFinancialsAsync(tenantId, shift, ct);
 
-        var closedAt = request.ClosedAt.HasValue
-            ? new DateTimeOffset(DateTime.SpecifyKind(request.ClosedAt.Value, DateTimeKind.Utc), TimeSpan.Zero)
-            : DateTimeOffset.UtcNow;
+        var closedAt = DateTimeOffset.UtcNow;
 
         var zReport = await GenerateNextZReportNumberAsync(tenantId, closedAt, ct);
         var actualCounted = Math.Round(request.ActualCash, 4, MidpointRounding.AwayFromZero);
         var variance = Math.Round(actualCounted - financials.ExpectedCash, 4, MidpointRounding.AwayFromZero);
-        var closedBy = !string.IsNullOrWhiteSpace(actorName) ? actorName.Trim() : (!string.IsNullOrWhiteSpace(request.CashierName) ? request.CashierName.Trim() : shift.CashierName);
+        var closedBy = actorName.Trim();
 
         // Fix B6: Cash sales were already posted to the treasury at checkout time.
         // Closing strictly records drawer figures, variance, and Z-Report without double-crediting cash boxes.
@@ -631,6 +629,7 @@ public class ShiftAutomationService : IShiftAutomationService
         shift.ClosedAt = closedAt;
         shift.ReconciledBy = closedBy;
         shift.ReconciledAt = closedAt;
+        shift.ReconciliationNotes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
         shift.UpdatedAt = DateTimeOffset.UtcNow;
 
         _auditLogService.QueueLog(
@@ -779,7 +778,6 @@ public class ShiftAutomationService : IShiftAutomationService
     public async Task<ApiResponse<CashierShift>> EnsureActiveShiftForPosCheckoutAsync(
         Guid tenantId,
         Guid? branchId,
-        string? requestedShiftId,
         string? actorId,
         string? actorName,
         CancellationToken ct = default)
@@ -807,6 +805,65 @@ public class ShiftAutomationService : IShiftAutomationService
         }
 
         return ApiResponse<CashierShift>.Fail("ERR_NO_ACTIVE_SHIFT", "POS");
+    }
+
+    /// <summary>Finds a shift of the tenant by its code or id, without tracking it.</summary>
+    public async Task<CashierShift?> FindShiftAsync(Guid tenantId, string shiftIdOrCode, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(shiftIdOrCode))
+        {
+            return null;
+        }
+
+        var normalized = shiftIdOrCode.Trim();
+        Guid.TryParse(normalized, out var parsedGuid);
+        return await _context.CashierShifts
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s =>
+                s.TenantId == tenantId &&
+                (s.ShiftCode == normalized || (parsedGuid != Guid.Empty && s.Id == parsedGuid)), ct);
+    }
+
+    /// <summary>
+    /// The shift currently open for the branch, after applying the automatic schedule. Null when none is open.
+    /// Unlike the POS checkout, this never fails: a caller that can work without a drawer decides what to do.
+    /// </summary>
+    public async Task<CashierShift?> FindActiveShiftAsync(Guid tenantId, Guid? branchId, CancellationToken ct = default)
+    {
+        var cfg = await LoadEffectiveConfigAsync(tenantId, branchId, asNoTracking: true, ct);
+        if (cfg?.ShiftMode == ShiftAutomationModes.Automatic)
+        {
+            await ReconcileScheduleForTenantAsync(tenantId, branchId, ct);
+        }
+
+        return await LoadActiveShiftAsync(tenantId, branchId, asNoTracking: true, ct);
+    }
+
+    public async Task<ShiftBreakdownSummaryDto> GetShiftSummaryAsync(Guid tenantId, CashierShift shift, CancellationToken ct = default)
+    {
+        var f = await ComputeShiftFinancialsAsync(tenantId, shift, ct);
+        return new ShiftBreakdownSummaryDto
+        {
+            ShiftId = shift.ShiftCode,
+            ShiftEntityId = shift.Id,
+            Status = shift.Status,
+            OpeningFloat = shift.OpeningFloat,
+            CashSales = f.CashSales,
+            CardSales = f.CardSales,
+            ZainCashSales = f.ZainCashSales,
+            QiCardSales = f.QiCardSales,
+            InstallmentDownPayments = f.InstallmentDownPayments,
+            InstallmentCollections = f.InstallmentCollections,
+            PettyExpenses = f.PettyExpenses,
+            ExpectedCash = f.ExpectedCash,
+            InvoicesCount = f.Invoices.Count,
+            ExpensesCount = f.Expenses.Count,
+            Invoices = f.Invoices,
+            Repairs = f.Repairs,
+            InstallmentReceipts = f.InstallmentReceipts,
+            Expenses = f.Expenses
+        };
     }
 
     public async Task ProcessAllTenantsDueTransitionsAsync(CancellationToken ct = default)
@@ -1054,7 +1111,25 @@ public class ShiftAutomationService : IShiftAutomationService
             .FirstOrDefaultAsync(ct);
     }
 
-    private async Task<(decimal CashSales, decimal CardSales, decimal ZainCashSales, decimal QiCardSales, decimal PettyExpenses, decimal ExpectedCash)> ComputeShiftFinancialsAsync(
+    /// <summary>
+    /// The shift's drawer figures and the documents behind them. The summary screen, the manual close,
+    /// the automatic close and the reconcile all use this one computation, so they cannot disagree.
+    /// </summary>
+    private sealed record ShiftFinancials(
+        decimal CashSales,
+        decimal CardSales,
+        decimal ZainCashSales,
+        decimal QiCardSales,
+        decimal InstallmentDownPayments,
+        decimal InstallmentCollections,
+        decimal PettyExpenses,
+        decimal ExpectedCash,
+        List<ShiftInvoiceMovementDto> Invoices,
+        List<ShiftRepairMovementDto> Repairs,
+        List<ShiftInstallmentReceiptDto> InstallmentReceipts,
+        List<ShiftCashExpenseMovementDto> Expenses);
+
+    private async Task<ShiftFinancials> ComputeShiftFinancialsAsync(
         Guid tenantId,
         CashierShift shift,
         CancellationToken ct)
@@ -1066,7 +1141,90 @@ public class ShiftAutomationService : IShiftAutomationService
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(i => i.TenantId == tenantId && (i.ShiftId == shiftCode || i.ShiftId == shiftGuidStr) && i.PaymentStatus == "PAID")
-            .Select(i => new { i.PaymentMethod, i.TotalAmount })
+            .OrderByDescending(i => i.CreatedAt)
+            .Select(i => new ShiftInvoiceMovementDto
+            {
+                Id = i.Id,
+                InvoiceNumber = i.InvoiceNumber,
+                CreatedAt = i.CreatedAt,
+                PaymentMethod = i.PaymentMethod,
+                PaymentStatus = i.PaymentStatus,
+                DispenseMode = i.DispenseMode,
+                TotalAmount = i.TotalAmount,
+                CashierName = i.CashierName ?? i.CashierId,
+                ItemsCount = i.Items.Sum(it => it.Quantity)
+            })
+            .ToListAsync(ct);
+
+        var repairs = await _context.RepairTickets
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(t => t.TenantId == tenantId
+                        && t.Status == RepairTicketStatuses.Delivered
+                        && t.PaymentStatus == RepairPaymentStatuses.Paid
+                        && (t.ShiftId == shiftCode || t.ShiftId == shiftGuidStr))
+            .OrderByDescending(t => t.DeliveredAtUtc)
+            .Select(t => new ShiftRepairMovementDto
+            {
+                Id = t.Id,
+                TicketNumber = t.TicketNumber,
+                DeliveredAt = t.DeliveredAtUtc,
+                PaymentMethod = t.PaymentMethod ?? SalePaymentMethods.Cash,
+                TotalAmount = t.TotalAmount
+            })
+            .ToListAsync(ct);
+
+        // Down payments: cash taken at the counter for the shift's installment sales.
+        // A cancelled sale drops out, exactly like a voided cash sale drops out of CashSales.
+        var downPayments = await (
+                from c in _context.InstallmentContracts.IgnoreQueryFilters().AsNoTracking()
+                join i in _context.SalesInvoices.IgnoreQueryFilters().AsNoTracking() on c.InvoiceId equals i.Id
+                where c.TenantId == tenantId
+                      && i.TenantId == tenantId
+                      && (i.ShiftId == shiftCode || i.ShiftId == shiftGuidStr)
+                      && i.PaymentStatus != "VOID"
+                      && c.Status != InstallmentContractStatus.Cancelled
+                      && c.DownPayment > 0m
+                select new ShiftInstallmentReceiptDto
+                {
+                    Kind = ShiftInstallmentReceiptKinds.DownPayment,
+                    ReferenceNumber = i.InvoiceNumber,
+                    PartyName = c.CustomerName,
+                    Amount = c.DownPayment,
+                    CreatedAt = new DateTimeOffset(i.CreatedAt, TimeSpan.Zero)
+                })
+            .ToListAsync(ct);
+
+        // Collections: cash installment payments whose receipt row records this shift's drawer.
+        var collections = await _context.TreasuryTransactions
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(t => t.TenantId == tenantId && t.CashierShiftId == shift.Id && t.TransactionType == "RECEIPT")
+            .Select(t => new ShiftInstallmentReceiptDto
+            {
+                Kind = ShiftInstallmentReceiptKinds.Collection,
+                ReferenceNumber = t.ReferenceNumber ?? string.Empty,
+                PartyName = t.PartyName,
+                Amount = t.Amount,
+                CreatedAt = t.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        var expenses = await _context.CashExpenses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(e => e.TenantId == tenantId && (e.ShiftId == shiftCode || e.ShiftId == shiftGuidStr))
+            .OrderByDescending(e => e.CreatedAt)
+            .Select(e => new ShiftCashExpenseMovementDto
+            {
+                Id = e.Id,
+                CreatedAt = e.CreatedAt,
+                CategoryName = e.CategoryName,
+                Amount = e.Amount,
+                Currency = e.Currency,
+                Notes = e.Notes,
+                CreatedBy = e.CreatedBy
+            })
             .ToListAsync(ct);
 
         decimal cashSales = 0m;
@@ -1074,66 +1232,42 @@ public class ShiftAutomationService : IShiftAutomationService
         decimal zainCashSales = 0m;
         decimal qiCardSales = 0m;
 
-        foreach (var inv in invoices)
+        void AddByMethod(string? paymentMethod, decimal amount)
         {
-            var method = (inv.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-            switch (method)
+            switch ((paymentMethod ?? SalePaymentMethods.Cash).Trim().ToUpperInvariant())
             {
                 case "CASH":
-                    cashSales += inv.TotalAmount;
+                    cashSales += amount;
                     break;
                 case "CARD":
                 case "CREDIT_CARD":
-                    cardSales += inv.TotalAmount;
+                    cardSales += amount;
                     break;
                 case "ZAIN_CASH":
-                    zainCashSales += inv.TotalAmount;
+                    zainCashSales += amount;
                     break;
                 case "QI_CARD":
-                    qiCardSales += inv.TotalAmount;
+                    qiCardSales += amount;
                     break;
             }
         }
 
-        var paidRepairs = await _context.RepairTickets
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(t => t.TenantId == tenantId
-                        && t.Status == RepairTicketStatuses.Delivered
-                        && t.PaymentStatus == RepairPaymentStatuses.Paid
-                        && (t.ShiftId == shiftCode || t.ShiftId == shiftGuidStr))
-            .Select(t => new { t.PaymentMethod, t.TotalAmount })
-            .ToListAsync(ct);
+        foreach (var inv in invoices) AddByMethod(inv.PaymentMethod, inv.TotalAmount);
+        foreach (var rep in repairs) AddByMethod(rep.PaymentMethod, rep.TotalAmount);
 
-        foreach (var rep in paidRepairs)
-        {
-            var method = (rep.PaymentMethod ?? "CASH").Trim().ToUpperInvariant();
-            switch (method)
-            {
-                case "CASH":
-                    cashSales += rep.TotalAmount;
-                    break;
-                case "CARD":
-                case "CREDIT_CARD":
-                    cardSales += rep.TotalAmount;
-                    break;
-                case "ZAIN_CASH":
-                    zainCashSales += rep.TotalAmount;
-                    break;
-                case "QI_CARD":
-                    qiCardSales += rep.TotalAmount;
-                    break;
-            }
-        }
+        var installmentDownPayments = downPayments.Sum(d => d.Amount);
+        var installmentCollections = collections.Sum(c => c.Amount);
+        var pettyExpenses = expenses.Sum(e => e.Amount);
 
-        var pettyExpenses = await _context.CashExpenses
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(e => e.TenantId == tenantId && (e.ShiftId == shiftCode || e.ShiftId == shiftGuidStr))
-            .SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
+        var expectedCash = Math.Round(
+            shift.OpeningFloat + cashSales + installmentDownPayments + installmentCollections - pettyExpenses,
+            4, MidpointRounding.AwayFromZero);
 
-        var expectedCash = Math.Round(shift.OpeningFloat + cashSales - pettyExpenses, 4, MidpointRounding.AwayFromZero);
-        return (cashSales, cardSales, zainCashSales, qiCardSales, pettyExpenses, expectedCash);
+        var receipts = downPayments.Concat(collections).OrderByDescending(r => r.CreatedAt).ToList();
+        return new ShiftFinancials(
+            cashSales, cardSales, zainCashSales, qiCardSales,
+            installmentDownPayments, installmentCollections, pettyExpenses, expectedCash,
+            invoices, repairs, receipts, expenses);
     }
 
     private async Task<string> GenerateNextShiftCodeAsync(Guid tenantId, DateTimeOffset timestampUtc, CancellationToken ct)

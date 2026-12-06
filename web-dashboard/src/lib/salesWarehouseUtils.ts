@@ -1,5 +1,5 @@
 import { toLatinDigits } from './formatters';
-import type { ActiveShift } from '../services/storageService';
+import type { ServerShiftRecordDto } from '../types/shifts';
 import type { Warehouse } from '../types/warehouse';
 
 export function isStoreInternalWarehouse(wh: Partial<Warehouse> | null | undefined): boolean {
@@ -55,12 +55,7 @@ export function formatSalesWarehouseLabel(
   return rawName;
 }
 
-export function formatActiveShiftLabel(shift: ActiveShift | null | undefined): string {
+export function formatActiveShiftLabel(shift: ServerShiftRecordDto | null | undefined): string {
   if (!shift) return '';
-  const candidate =
-    (shift as { shiftCode?: string; code?: string }).shiftCode ||
-    (shift as { code?: string }).code ||
-    shift.id ||
-    '';
-  return toLatinDigits(String(candidate).trim());
+  return toLatinDigits(String(shift.id || '').trim());
 }

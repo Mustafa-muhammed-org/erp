@@ -218,7 +218,37 @@ public class FinanceController : ControllerBase
             cashBox.CurrentBalance = Math.Round(cashBox.CurrentBalance - roundedAmount, 4, MidpointRounding.AwayFromZero);
             cashBox.UpdatedAt = DateTime.UtcNow;
 
-            var normalizedShiftId = string.IsNullOrWhiteSpace(request.ShiftId) ? null : request.ShiftId.Trim();
+            // A drawer expense names its shift. The server accepts it only while that shift is open
+            // (held FOR SHARE until this expense commits) and stores the server's shift code.
+            string? normalizedShiftId = null;
+            if (!string.IsNullOrWhiteSpace(request.ShiftId))
+            {
+                var shiftTenantId = cashBox.TenantId ?? tenantId;
+                var requestedShift = request.ShiftId.Trim();
+                Guid.TryParse(requestedShift, out var requestedShiftGuid);
+                var shift = shiftTenantId.HasValue
+                    ? await _context.CashierShifts
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(s => s.TenantId == shiftTenantId.Value
+                            && (s.ShiftCode == requestedShift || (requestedShiftGuid != Guid.Empty && s.Id == requestedShiftGuid)))
+                    : null;
+                var shiftBranchMatches = shift?.BranchId == null || activeBranchId == null || shift.BranchId == activeBranchId;
+                if (shift == null
+                    || !shiftBranchMatches
+                    || !await _context.LockActiveShiftForShareAsync(shiftTenantId!.Value, shift.Id))
+                {
+                    await tx.RollbackAsync();
+                    return Conflict(new
+                    {
+                        success = false,
+                        errorCode = "ERR_SHIFT_NOT_ACTIVE",
+                        domain = "POS"
+                    });
+                }
+                normalizedShiftId = shift.ShiftCode;
+            }
+
             var seqTenantId = cashBox.TenantId ?? tenantId
                 ?? throw new InvalidOperationException("ERR_TENANT_REQUIRED");
             var refNumber = await _sequenceGenerator.NextCodeAsync(seqTenantId, SequenceEntityType.PaymentVoucher);

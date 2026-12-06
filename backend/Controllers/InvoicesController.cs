@@ -179,18 +179,13 @@ public class InvoicesController : ControllerBase
 
     /// <summary>
     /// POST /api/invoices
-    /// Creates a Standard Sales Invoice strictly requiring an active open ShiftId (ERR_NO_ACTIVE_SHIFT if missing).
-    /// Binds SalesInvoice.ShiftId to the active shift for unified drawer &amp; Z-Report tracking.
+    /// Creates a Standard Sales Invoice. The server binds it to the shift open for the branch
+    /// (ERR_NO_ACTIVE_SHIFT when none is open); a shift id sent by the client is ignored.
     /// </summary>
     [HttpPost]
     [HasPermission(Permissions.Sales.InvoicesCreate)]
     public async Task<ActionResult<PosInvoiceResponse>> CreateStandardInvoice([FromBody] CreatePosInvoiceRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.ShiftId))
-        {
-            return BadRequest(new { errorCode = "ERR_NO_ACTIVE_SHIFT" });
-        }
-
         request.Source = InvoiceSource.StandardInvoice;
 
         var branchAccess = await _branchContext.ResolveBranchContextAsync(request.BranchId, requireSingleBranch: true);
@@ -242,6 +237,8 @@ public class InvoicesController : ControllerBase
                 ? "ERR_BRANCH_NOT_FOUND"
                 : ex.Message.Contains("ERR_LINKED_WAREHOUSE_SALES_DISABLED")
                 ? "ERR_LINKED_WAREHOUSE_SALES_DISABLED"
+                : ex.Message.Contains("ERR_OUTSIDE_SHIFT_HOURS")
+                ? "ERR_OUTSIDE_SHIFT_HOURS"
                 : ex.Message.Contains("ERR_NO_ACTIVE_SHIFT")
                 ? "ERR_NO_ACTIVE_SHIFT"
                 : ex.Message.Contains("ERR_INSUFFICIENT_LOYALTY_POINTS")

@@ -118,6 +118,7 @@ public static class SchemaScriptRunner
         "69_purchase_bills_tenant_bill_number.sql",
         "72_repair_maintenance_module.sql",
         "73_installment_contracts_tenant_contract_number.sql",
+        "74_treasury_transactions_cashier_shift.sql",
     };
 
     public static void Apply(string connectionString, ILogger logger)

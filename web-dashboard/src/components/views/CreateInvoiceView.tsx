@@ -36,9 +36,9 @@ import {
   type DriverSummaryDto
 } from '../../services/deliveryService';
 import { UserProfile } from '../../types/rbac';
+import { useActiveShift, refreshActiveShift } from '../../services/activeShiftStore';
+import { resolveShiftErrorMessage } from '../../services/shiftService';
 import {
-  ActiveShift,
-  getStoredActiveShift,
   getStoredCustomers,
   getStoredWarehouses,
   getStoredDispatchOrders,
@@ -101,21 +101,10 @@ export default function CreateInvoiceView({
   const { settings, formatMoney, tenantCountryCode } = useSettings();
   const isIraqTenant = (tenantCountryCode === 'IQ' || settings?.tenantCountryCode === 'IQ');
 
-  const [activeShift, setActiveShift] = useState<ActiveShift | null>(() => getStoredActiveShift());
+  // The shift comes only from the server; the server binds the invoice to it again when saving.
+  const shiftState = useActiveShift();
+  const activeShift = shiftState.activeShift;
   const isShiftActive = Boolean(activeShift && activeShift.status === 'ACTIVE');
-
-  useEffect(() => {
-    const syncShift = () => setActiveShift(getStoredActiveShift());
-    syncShift();
-    window.addEventListener('storage', syncShift);
-    window.addEventListener('focus', syncShift);
-    const interval = setInterval(syncShift, 2000);
-    return () => {
-      window.removeEventListener('storage', syncShift);
-      window.removeEventListener('focus', syncShift);
-      clearInterval(interval);
-    };
-  }, []);
 
   const [customersList, setCustomersList] = useState<any[]>(() => getStoredCustomers());
   const { activeBranchId } = useBranch();
@@ -491,8 +480,12 @@ export default function CreateInvoiceView({
     if (isSubmitting) return;
     setFormError('');
 
-    const liveShift = getStoredActiveShift();
-    setActiveShift(liveShift);
+    const latestShift = await refreshActiveShift();
+    if (latestShift.status === 'error') {
+      setFormError(resolveShiftErrorMessage(lang, latestShift.error));
+      return;
+    }
+    const liveShift = latestShift.status === 'ready' ? latestShift.data.activeShift : null;
     if (!liveShift || liveShift.status !== 'ACTIVE') {
       setFormError(getTranslation(lang, 'ui.invoiceShiftGate.shiftClosedWhileEditing'));
       return;
@@ -627,7 +620,6 @@ export default function CreateInvoiceView({
       }
       : undefined;
 
-    const liveShiftForStamp = getStoredActiveShift();
     const shouldAttachDelivery = includeDelivery || paymentMethod === 'cod';
     const computedDeliveryCod = shouldAttachDelivery
       ? (paymentMethod === 'cod' ? grandTotal : 0) + (deliveryFeeBearer === 'CUSTOMER' ? parsedDeliveryFee : 0)
@@ -644,7 +636,7 @@ export default function CreateInvoiceView({
       warehouseId: effectiveWarehouseId,
       targetWarehouseId: isWarehouseDispatch ? effectiveWarehouseId : undefined,
       warehouseName: resolvedWarehouseName,
-      shiftId: liveShiftForStamp?.id || activeShift?.id || null,
+      shiftId: liveShift.id,
       sourceModule: 'STANDARD_INVOICE',
       dispenseMode,
       fulfillmentStatus: isWarehouseDispatch ? 'PENDING_DISPATCH' : 'FULFILLED',
@@ -750,7 +742,7 @@ export default function CreateInvoiceView({
       </div>
 
       {/* Strict Shift Blocking Banner */}
-      {!isShiftActive && (
+      {!isShiftActive && shiftState.status !== 'loading' && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive animate-in fade-in duration-200">
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-lg bg-destructive/15 flex items-center justify-center shrink-0 mt-0.5">
@@ -761,7 +753,9 @@ export default function CreateInvoiceView({
                 {getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftTitle')}
               </div>
               <p className="text-xs text-destructive/90 leading-relaxed m-0">
-                {getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftMessage')}
+                {shiftState.status === 'error'
+                  ? resolveShiftErrorMessage(lang, shiftState.error)
+                  : getTranslation(lang, 'ui.invoiceShiftGate.noActiveShiftMessage')}
               </p>
             </div>
           </div>

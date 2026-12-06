@@ -76,6 +76,11 @@
     "reconcileFailed": "Failed to save shift reconciliation on server.",
     "openFailed": "Failed to open cashier shift on server.",
     "closeFailed": "Failed to close cashier shift on server.",
+    "invalidCountedCash": "Enter the cash you counted in the drawer (zero or more).",
     "reloginBtn": "Sign In Again"
+  },
+  "toasts": {
+    "opened": "Shift opened at {time}.",
+    "closed": "Shift closed at {time}."
   }
 }

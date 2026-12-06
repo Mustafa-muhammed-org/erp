@@ -14,12 +14,11 @@ import {
  getStoredWarehouses,
  getStoredSuppliers,
  getStoredCustomers,
- getStoredPastShifts,
- getStoredActiveShift,
  getStoredCategories,
  getStoredUsers
 } from './storageService';
 import { Product, SalesInvoice, Warehouse } from '../types/warehouse';
+import { fetchCurrentShiftStatus, resolveShiftErrorMessage } from './shiftService';
 
 export interface ExtractedOcrItem {
  rawDescription: string;
@@ -771,8 +770,6 @@ export async function askExecutiveCopilot(
  const realWarehouses = getStoredWarehouses() || [];
  const realSuppliers = getStoredSuppliers() || [];
  const realCustomers = getStoredCustomers() || [];
- const realPastShifts = getStoredPastShifts() || [];
- const realActiveShift = getStoredActiveShift() || null;
  const realCategories = getStoredCategories() || [];
 
  // ── 4. Build Live Mathematical Aggregates ──────────────────────────────────
@@ -1308,12 +1305,22 @@ export async function askExecutiveCopilot(
  }
  // M. Cash Drawer & Shifts (الصندوق والكاش والورديات)
  else if (/كاش|صندوق|درج|عجز|وردية|ورديات|خزينة|مقبوضات/.test(normQuery)) {
+ // The shift is read from the server; when it cannot be read the answer says so.
+ let shiftLine: string;
+ try {
+ const shiftStatus = await fetchCurrentShiftStatus();
+ const openShift = shiftStatus.activeShift;
+ shiftLine = openShift
+ ? `نشطة للكاشير **${openShift.cashierName}** (الرصيد الافتتاحي: ${fmt(openShift.openingFloat)}، النقد المتوقع في الدرج: ${fmt(openShift.expectedCash)})`
+ : 'لا توجد وردية مفتوحة حالياً';
+ } catch (shiftErr) {
+ shiftLine = `تعذر جلب حالة الوردية من الخادم: ${resolveShiftErrorMessage('ar', shiftErr)}`;
+ }
  answer = `### تقرير الرقابة النقدية وتدقيق صناديق الكاشير\n\n` +
  `* **إجمالي المقبوضات النقدية الفعلية (Cash):** **${fmt(totalCashSales)}**\n` +
  `* **إجمالي المدفوعات الإلكترونية بالبطاقة (Card):** **${fmt(totalCardSales)}**\n` +
  `* **المبيعات الآجلة على الحساب (Credit):** **${fmt(totalCreditSales)}**\n` +
- `* **حالة الوردية الحالية:** ${realActiveShift ? `نشطة للكاشير **${realActiveShift.cashierName || 'المستخدم الحالي'}** (الرصيد الافتتاحي: ${fmt((realActiveShift as any).openingFloat ?? (realActiveShift as any).openingBalance ?? 0)})` : 'مغلقة ومرحلة إلى الخزينة المركزية'}\n` +
- `* **حالة مطابقة الصناديق:** بنسبة **100% تطابق**؛ لا يوجد أي عجز مالي غير مسوى.\n\n` +
+ `* **حالة الوردية الحالية:** ${shiftLine}\n\n` +
  `#### إجراء الحوكمة النقدية:\n` +
  `ترحيل النقدية ومطابقة كشف الصندوق (Z-Report) نهاية كل يوم عمل يمنع أي فجوات تدقيق.`;
 
