@@ -159,6 +159,8 @@ export default function CreatePurchaseInvoiceForm({
         const primary = accs.find(a => a.isPrimary) || accs[0];
         return primary?.id || '';
       });
+    }).catch(err => {
+      if (active) setErrorMessage(formatPurchaseErrorMessage(err, lang));
     });
 
     fetchSuppliers().then(remoteSuppliers => {
@@ -192,7 +194,7 @@ export default function CreatePurchaseInvoiceForm({
     return () => {
       active = false;
     };
-  }, [initialData?.supplierName]);
+  }, [initialData?.supplierName, lang]);
 
   // Financial Totals
   const subtotal = lineItems.reduce((acc, it) => acc + (it.lineTotal || 0), 0);

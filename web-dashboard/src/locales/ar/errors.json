@@ -320,6 +320,8 @@
       "ERR_EXPENSE_ACCOUNT_NOT_FOUND": "لم يتم العثور على حساب خزينة نشط للخصم."
     },
     "TREASURY": {
+      "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "تعذّر تحميل الصناديق والحسابات من الخادم.",
+      "ERR_TREASURY_VOUCHERS_LOAD_FAILED": "تعذّر تحميل سندات الخزينة من الخادم.",
       "ERR_LOAD_FAILED": "تعذر تحميل بيانات الخزينة من الخادم.",
       "ERR_INVALID_AMOUNT": "يجب أن يكون المبلغ أكبر من الصفر.",
       "ERR_TREASURY_ACCOUNT_REQUIRED": "يرجى اختيار الحساب أو الصندوق المستهدف.",
@@ -514,12 +516,16 @@
       "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "عملة الحساب تختلف عن العملة الأساسية للشركة."
     },
     "PURCHASES": {
+      "ERR_PURCHASE_NOT_FOUND": "فاتورة الشراء غير موجودة على الخادم.",
+      "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "تعذّر تحميل الصناديق والحسابات من الخادم.",
       "ERR_INVALID_REFUND_METHOD": "طريقة الاسترداد المحددة غير صالحة.",
       "ERR_BATCH_SUPPLIER_RETURN_FAILED": "تعذر تنفيذ إرجاع الدفعة إلى المورد.",
       "ERR_SUPPLIER_NOT_FOUND": "المورد المحدد غير موجود.",
       "ERR_TREASURY_ACCOUNT_NOT_FOUND": "حساب الخزينة المحدد غير موجود أو معطل."
     },
     "COMMON": {
+      "ERR_UNAUTHORIZED": "انتهت جلسة الدخول أو لم يتم تسجيل الدخول؛ يرجى إعادة تسجيل الدخول.",
+      "ERR_DASHBOARD_SUMMARY_FAILED": "تعذّر تحميل أرقام لوحة التحكم من الخادم. لا تُعرض أرقام غير مؤكدة.",
       "ERR_UNKNOWN": "حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى.",
       "ERR_NETWORK": "تعذّر الاتصال بالخادم، يرجى التحقق من الشبكة."
     }

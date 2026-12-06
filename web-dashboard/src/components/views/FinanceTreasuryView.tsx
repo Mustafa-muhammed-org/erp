@@ -68,6 +68,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   const [voucherTypeFilter, setVoucherTypeFilter] = useState<'ALL' | 'RECEIPT' | 'PAYMENT' | 'TRANSFER'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [toastMsg, setToastMsg] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   // Receipt / Payment Voucher Modal State
   const [voucherModalMode, setVoucherModalMode] = useState<'RECEIPT' | 'PAYMENT' | null>(null);
@@ -113,16 +114,21 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
   const loadTreasuryData = useCallback(async () => {
     setAccounts([]);
     setVouchers([]);
+    setLoadError('');
     if (isAllBranchesMode) {
       return;
     }
-    const [accList, voucherRes] = await Promise.all([
-      fetchTreasuryAccountsList(true),
-      fetchTreasuryVouchers({ page: 1, pageSize: 100 })
-    ]);
-    setAccounts(accList);
-    setVouchers(voucherRes.items);
-  }, [activeBranchId, isAllBranchesMode]);
+    try {
+      const [accList, voucherRes] = await Promise.all([
+        fetchTreasuryAccountsList(true),
+        fetchTreasuryVouchers({ page: 1, pageSize: 100 })
+      ]);
+      setAccounts(accList);
+      setVouchers(voucherRes.items);
+    } catch (err) {
+      setLoadError(formatTreasuryErrorMessage(err, lang));
+    }
+  }, [activeBranchId, isAllBranchesMode, lang]);
 
   useEffect(() => {
     loadTreasuryData();
@@ -460,6 +466,15 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
         }
       />
 
+      {loadError && (
+        <div role="alert" className="mb-4 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-semibold flex items-center gap-2">
+          <AlertCircle size={15} className="shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {/* Balances are hidden while the server cannot be reached, so no placeholder zero is shown */}
+      {!loadError && (
       <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
         <LeadPanel className="md:col-span-2 xl:col-span-6 xl:row-span-2">
           <div className="mt-auto space-y-5">
@@ -529,6 +544,7 @@ export default function FinanceTreasuryView({ lang, initialTab = 'ACCOUNTS' }: F
           value={formatMoney(walletBalancesPrimary)}
         />
       </div>
+      )}
 
       {/* Toolbar */}
       <div className="module-toolbar flex-wrap gap-3">

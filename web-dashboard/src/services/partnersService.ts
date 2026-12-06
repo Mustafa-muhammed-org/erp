@@ -608,36 +608,34 @@ export async function fetchDashboardSummary(
   warehouseId?: string,
   customRange?: { from?: string; to?: string },
   branchId?: string
-): Promise<DashboardSummaryResponse | null> {
+): Promise<DashboardSummaryResponse> {
   const mappedPeriod = mapDashboardPeriod(dateRangeId);
-  const token = getAuthToken();
-  if (!token) return null;
+  if (!getAuthToken()) throw new Error('ERR_UNAUTHORIZED');
 
+  const params = new URLSearchParams({ period: mappedPeriod });
+  if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
+    params.set('warehouseId', warehouseId);
+  }
+  if (branchId && branchId !== 'ALL' && UUID_REGEX.test(branchId)) {
+    params.set('branchId', branchId);
+  }
+  if (mappedPeriod === 'custom') {
+    if (customRange?.from) params.set('fromDate', customRange.from);
+    if (customRange?.to) params.set('toDate', customRange.to);
+  }
+  let res: Response;
   try {
-    const params = new URLSearchParams({ period: mappedPeriod });
-    if (warehouseId && warehouseId !== 'ALL' && UUID_REGEX.test(warehouseId)) {
-      params.set('warehouseId', warehouseId);
-    }
-    if (branchId && branchId !== 'ALL' && UUID_REGEX.test(branchId)) {
-      params.set('branchId', branchId);
-    }
-    if (mappedPeriod === 'custom') {
-      if (customRange?.from) params.set('fromDate', customRange.from);
-      if (customRange?.to) params.set('toDate', customRange.to);
-    }
-    const res = await fetch(`/api/dashboard/summary?${params.toString()}`, {
+    res = await fetch(`/api/dashboard/summary?${params.toString()}`, {
       headers: authHeaders()
     });
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json?.success && json.data) {
-        return json.data as DashboardSummaryResponse;
-      }
-    }
   } catch {
-    // Fallback handled by caller
+    throw new Error('ERR_NETWORK');
   }
-  return null;
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.errorCode || 'ERR_DASHBOARD_SUMMARY_FAILED');
+  }
+  return json.data as DashboardSummaryResponse;
 }
 
 export async function fetchDashboardPartnersSummary(

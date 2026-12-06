@@ -113,46 +113,40 @@ public class DashboardController : ControllerBase
             // Live Treasury Liquidity (Cashboxes vs Bank/Digital accounts)
             decimal treasuryCashBalance = 0m;
             decimal treasuryBankBalance = 0m;
-            try
+            // A failed balance query fails the whole summary (500) instead of showing zero balances.
+            var boxQuery = _context.CashBoxes
+                .AsNoTracking()
+                .Where(cb => cb.IsActive);
+
+            if (branchAccess.EffectiveBranchId.HasValue)
             {
-                var boxQuery = _context.CashBoxes
-                    .AsNoTracking()
-                    .Where(cb => cb.IsActive);
-
-                if (branchAccess.EffectiveBranchId.HasValue)
-                {
-                    var filterBranchId = branchAccess.EffectiveBranchId.Value;
-                    boxQuery = boxQuery.Where(cb => cb.BranchId == filterBranchId);
-                }
-                else if (!branchAccess.AllBranchesAllowed)
-                {
-                    var allowedIds = branchAccess.AllowedBranchIds;
-                    boxQuery = boxQuery.Where(cb => cb.BranchId.HasValue && allowedIds.Contains(cb.BranchId.Value));
-                }
-
-                var activeBoxes = await boxQuery
-                    .Select(cb => new { cb.AccountType, cb.CurrentBalance })
-                    .ToListAsync(ct);
-
-                foreach (var cb in activeBoxes)
-                {
-                    var type = (cb.AccountType ?? "Cashbox").Trim();
-                    if (string.Equals(type, "BankAccount", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(type, "DigitalWallet", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(type, "BANK", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(type, "WALLET", StringComparison.OrdinalIgnoreCase))
-                    {
-                        treasuryBankBalance += cb.CurrentBalance;
-                    }
-                    else
-                    {
-                        treasuryCashBalance += cb.CurrentBalance;
-                    }
-                }
+                var filterBranchId = branchAccess.EffectiveBranchId.Value;
+                boxQuery = boxQuery.Where(cb => cb.BranchId == filterBranchId);
             }
-            catch (Exception ex)
+            else if (!branchAccess.AllBranchesAllowed)
             {
-                _logger.LogWarning(ex, "Dashboard summary treasury query warning.");
+                var allowedIds = branchAccess.AllowedBranchIds;
+                boxQuery = boxQuery.Where(cb => cb.BranchId.HasValue && allowedIds.Contains(cb.BranchId.Value));
+            }
+
+            var activeBoxes = await boxQuery
+                .Select(cb => new { cb.AccountType, cb.CurrentBalance })
+                .ToListAsync(ct);
+
+            foreach (var cb in activeBoxes)
+            {
+                var type = (cb.AccountType ?? "Cashbox").Trim();
+                if (string.Equals(type, "BankAccount", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(type, "DigitalWallet", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(type, "BANK", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(type, "WALLET", StringComparison.OrdinalIgnoreCase))
+                {
+                    treasuryBankBalance += cb.CurrentBalance;
+                }
+                else
+                {
+                    treasuryCashBalance += cb.CurrentBalance;
+                }
             }
 
             // Inventory Valuation & Low Stock Alert Count

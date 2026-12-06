@@ -320,6 +320,8 @@
       "ERR_EXPENSE_ACCOUNT_NOT_FOUND": "No active treasury cashbox account was found for deduction."
     },
     "TREASURY": {
+      "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "Cash boxes and accounts could not be loaded from the server.",
+      "ERR_TREASURY_VOUCHERS_LOAD_FAILED": "Treasury vouchers could not be loaded from the server.",
       "ERR_LOAD_FAILED": "Failed to load treasury data from server.",
       "ERR_INVALID_AMOUNT": "Amount must be greater than zero.",
       "ERR_TREASURY_ACCOUNT_REQUIRED": "Please select a target Treasury account.",
@@ -514,12 +516,16 @@
       "ERR_PAYMENT_ACCOUNT_CURRENCY_MISMATCH": "The account currency differs from the company's base currency."
     },
     "PURCHASES": {
+      "ERR_PURCHASE_NOT_FOUND": "This purchase bill does not exist on the server.",
+      "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "Cash boxes and accounts could not be loaded from the server.",
       "ERR_INVALID_REFUND_METHOD": "Selected refund method is invalid.",
       "ERR_BATCH_SUPPLIER_RETURN_FAILED": "Failed to return batch to supplier.",
       "ERR_SUPPLIER_NOT_FOUND": "Selected supplier was not found.",
       "ERR_TREASURY_ACCOUNT_NOT_FOUND": "Selected treasury account was not found or is inactive."
     },
     "COMMON": {
+      "ERR_UNAUTHORIZED": "Your session has expired or you are not signed in. Please sign in again.",
+      "ERR_DASHBOARD_SUMMARY_FAILED": "Dashboard figures could not be loaded from the server. Unconfirmed figures are not shown.",
       "ERR_UNKNOWN": "An unexpected error occurred. Please try again.",
       "ERR_NETWORK": "Cannot reach server. Please check your connection."
     }
