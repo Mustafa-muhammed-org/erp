@@ -28,6 +28,34 @@ jobs:
       - name: Build and compare warnings with baseline
         run: bash scripts/ci/backend-build.sh
 
+  backend-tests:
+    name: Backend tests (unit + PostgreSQL integration)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Throwaway database for this job only; it accepts local connections without a password.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Unit tests
+        run: dotnet test backend.Tests/ERP.Warehouse.Tests.csproj -nologo
+      - name: Integration tests (real PostgreSQL)
+        env:
+          ERP_TEST_POSTGRES: Host=localhost;Port=5432;Username=postgres
+        run: dotnet test backend.IntegrationTests/ERP.Warehouse.IntegrationTests.csproj -nologo
+
   dashboard:
     name: Dashboard build and lint
     runs-on: ubuntu-latest
