@@ -1,15 +1,5 @@
+import { getStoredAuthSession } from './storageService';
 import {
-  KEYS,
-  getStoredExpenseCategories,
-  getStoredExpenseVouchers,
-  saveStoredExpenseVouchers,
-  getStoredAuthSession,
-  safeGet,
-  safeSet
-} from './storageService';
-import {
-  RecurringFrequency,
-  RecurringExecutionMode,
   RecurringExpenseRule,
   UpsertRecurringExpensePayload,
   ConfirmRecurringExpensePayload
@@ -17,25 +7,6 @@ import {
 import { getTranslation, MESSAGES } from '../lib/i18n';
 import { getStoredJwtToken, getTenantAuthHeaders } from '../lib/api-client';
 import { checkUserHasPermission } from '../config/navigationSchema';
-
-interface LocalStoredRecurringRule {
-  id: string;
-  title: string;
-  category: string;
-  amount: number;
-  frequency: RecurringFrequency;
-  dayOfMonth?: number | null;
-  dayOfWeek?: number | null;
-  intervalDays?: number | null;
-  nextDueDate: string;
-  lastExecutedDate?: string | null;
-  executionMode: RecurringExecutionMode;
-  isActive: boolean;
-  isDeleted?: boolean;
-  notes?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
 
 function getAuthToken(): string | null {
   return getStoredJwtToken();
@@ -67,14 +38,6 @@ export function formatRecurringErrorMessage(err: unknown, lang: string): string 
     if (val) return val;
   }
   return getTranslation(lang, 'errors.ERR.COMMON.ERR_UNKNOWN', code);
-}
-
-function daysInMonth(year: number, monthZeroIndexed: number): number {
-  return new Date(Date.UTC(year, monthZeroIndexed + 1, 0)).getUTCDate();
-}
-
-function toUtcDateStart(date: Date): Date {
-  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 0, 0, 0));
 }
 
 export function computeProjectedMonthlyAmount(
@@ -112,120 +75,6 @@ export function computeSuggestedSplitAmount(
   return Math.round(raw * 100) / 100;
 }
 
-export function computeInitialNextDueDate(
-  frequency: RecurringFrequency,
-  dayOfMonth?: number | null,
-  dayOfWeek?: number | null,
-  intervalDays?: number | null
-): string {
-  const today = toUtcDateStart(new Date());
-  const y = today.getUTCFullYear();
-  const m = today.getUTCMonth();
-  const d = today.getUTCDate();
-
-  if (frequency === 'Monthly') {
-    const targetDay = Math.min(31, Math.max(1, dayOfMonth ?? d));
-    const currentMonthMax = daysInMonth(y, m);
-    const currentCandidate = new Date(Date.UTC(y, m, Math.min(targetDay, currentMonthMax)));
-    if (currentCandidate.getTime() >= today.getTime()) {
-      return currentCandidate.toISOString();
-    }
-    const nextMonth = m + 1;
-    const nextY = y + Math.floor(nextMonth / 12);
-    const nextM = nextMonth % 12;
-    const nextMax = daysInMonth(nextY, nextM);
-    return new Date(Date.UTC(nextY, nextM, Math.min(targetDay, nextMax))).toISOString();
-  }
-
-  if (frequency === 'Weekly') {
-    const targetDow = Math.min(6, Math.max(0, dayOfWeek ?? today.getUTCDay()));
-    const delta = (targetDow - today.getUTCDay() + 7) % 7;
-    return new Date(today.getTime() + delta * 86400000).toISOString();
-  }
-
-  if (frequency === 'Yearly') {
-    const targetDay = Math.min(31, Math.max(1, dayOfMonth ?? d));
-    const thisYearMax = daysInMonth(y, m);
-    const thisYear = new Date(Date.UTC(y, m, Math.min(targetDay, thisYearMax)));
-    if (thisYear.getTime() >= today.getTime()) return thisYear.toISOString();
-    const nextMax = daysInMonth(y + 1, m);
-    return new Date(Date.UTC(y + 1, m, Math.min(targetDay, nextMax))).toISOString();
-  }
-
-  const interval = Math.max(1, intervalDays ?? 30);
-  return new Date(today.getTime() + interval * 86400000).toISOString();
-}
-
-function isRuleDue(rule: LocalStoredRecurringRule): boolean {
-  if (!rule.isActive || rule.isDeleted) return false;
-  const due = toUtcDateStart(new Date(rule.nextDueDate)).getTime();
-  const today = toUtcDateStart(new Date()).getTime();
-  return due <= today;
-}
-
-function buildCategoryCapsMap(): Map<string, number> {
-  const map = new Map<string, number>();
-  const categories = getStoredExpenseCategories();
-  for (const c of categories) {
-    const cap = Number(c.monthlyBudgetCap ?? c.budgetLimit ?? 0);
-    if (cap > 0) {
-      if (c.name) map.set(c.name.trim().toLowerCase(), cap);
-      if (c.nameAr) map.set(c.nameAr.trim().toLowerCase(), cap);
-      if (c.code) map.set(c.code.trim().toLowerCase(), cap);
-    }
-  }
-  return map;
-}
-
-function mapLocalDto(rule: LocalStoredRecurringRule, caps?: Map<string, number>): RecurringExpenseRule {
-  const resolvedCaps = caps ?? buildCategoryCapsMap();
-  const projected = computeProjectedMonthlyAmount(rule.amount, rule.frequency, rule.intervalDays);
-  const cap = rule.category ? (resolvedCaps.get(rule.category.trim().toLowerCase()) ?? null) : null;
-
-  return {
-    id: rule.id,
-    title: rule.title,
-    category: rule.category,
-    amount: rule.amount,
-    frequency: rule.frequency,
-    dayOfMonth: rule.dayOfMonth ?? null,
-    dayOfWeek: rule.dayOfWeek ?? null,
-    intervalDays: rule.intervalDays ?? null,
-    nextDueDate: rule.nextDueDate,
-    lastExecutedDate: rule.lastExecutedDate ?? null,
-    executionMode: rule.executionMode,
-    isActive: rule.isActive,
-    isDue: isRuleDue(rule),
-    projectedMonthlyAmount: projected,
-    categoryMonthlyBudgetCap: cap,
-    exceedsMonthlyCap: Boolean(cap && cap > 0 && projected > cap),
-    notes: rule.notes ?? null,
-    createdAt: rule.createdAt,
-    updatedAt: rule.updatedAt
-  };
-}
-
-function cleanupLocalTestArtifacts(): void {
-  const vouchers = getStoredExpenseVouchers();
-  const filteredVouchers = vouchers.filter(v => v.voucherNo !== 'RECV-20261126-1110');
-  if (filteredVouchers.length !== vouchers.length) {
-    saveStoredExpenseVouchers(filteredVouchers);
-  }
-
-  const rules = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  let modifiedRules = false;
-  const fixedRules = rules.map(r => {
-    if (!r.isDeleted && r.title.trim() === 'عامل' && r.frequency === 'Weekly' && r.amount === 900000) {
-      modifiedRules = true;
-      return { ...r, amount: 150000, updatedAt: new Date().toISOString() };
-    }
-    return r;
-  });
-  if (modifiedRules) {
-    safeSet(KEYS.RECURRING_EXPENSES, fixedRules);
-  }
-}
-
 export function formatRecurringScheduleLabel(rule: RecurringExpenseRule, lang: string): string {
   const normLocale = lang === 'ar' ? 'ar' : 'en';
   if (rule.frequency === 'Monthly') {
@@ -244,30 +93,37 @@ export function formatRecurringScheduleLabel(rule: RecurringExpenseRule, lang: s
   return getTranslation(lang, 'ui.recurringExpenses.freqCustomDays').replace('{days}', String(rule.intervalDays ?? 30));
 }
 
-export async function fetchRecurringExpenses(): Promise<RecurringExpenseRule[]> {
-  cleanupLocalTestArtifacts();
+interface RecurringApiEnvelope<T> {
+  success?: boolean;
+  data?: T;
+  errorCode?: string;
+}
 
-  const token = getAuthToken();
-  if (token) {
-    let res: Response;
-    try {
-      res = await fetch('/api/expenses/recurring', { headers: authHeaders() });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success && Array.isArray(json.data)) {
-      return json.data;
-    }
+async function recurringRequest<T>(url: string, init: RequestInit = {}): Promise<RecurringApiEnvelope<T>> {
+  if (!getAuthToken()) throw createApiError('ERR_UNAUTHORIZED');
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers: authHeaders() });
+  } catch {
+    throw createApiError('ERR_NETWORK');
+  }
+  const json = (await res.json().catch(() => null)) as RecurringApiEnvelope<T> | null;
+  if (!res.ok || !json?.success) {
     throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
   }
+  return json;
+}
 
-  const caps = buildCategoryCapsMap();
-  const rules = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, [])
-    .filter(r => !r.isDeleted)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || a.id.localeCompare(b.id));
+function notifyRecurringChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+  }
+}
 
-  return rules.map(r => mapLocalDto(r, caps));
+export async function fetchRecurringExpenses(): Promise<RecurringExpenseRule[]> {
+  const json = await recurringRequest<RecurringExpenseRule[]>('/api/expenses/recurring');
+  if (!Array.isArray(json.data)) throw createApiError('ERR_REQUEST_FAILED');
+  return json.data;
 }
 
 export async function fetchDueRecurringExpenses(): Promise<RecurringExpenseRule[]> {
@@ -278,204 +134,58 @@ export async function fetchDueRecurringExpenses(): Promise<RecurringExpenseRule[
     return [];
   }
 
-  const token = getAuthToken();
-  if (token) {
-    let res: Response;
-    try {
-      res = await fetch('/api/dashboard/summary?period=today', { headers: authHeaders() });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success && Array.isArray(json.data?.dueRecurringExpenses)) {
-      return json.data.dueRecurringExpenses;
-    }
-    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
-  }
-
-  const all = await fetchRecurringExpenses();
-  return all.filter(r => r.isActive && r.isDue);
+  const json = await recurringRequest<{ dueRecurringExpenses?: RecurringExpenseRule[] }>(
+    '/api/dashboard/summary?period=today'
+  );
+  if (!Array.isArray(json.data?.dueRecurringExpenses)) throw createApiError('ERR_REQUEST_FAILED');
+  return json.data.dueRecurringExpenses;
 }
 
 export async function createRecurringExpense(payload: UpsertRecurringExpensePayload): Promise<RecurringExpenseRule> {
   if (!payload.title.trim()) throw createApiError('ERR_RECURRING_TITLE_REQUIRED');
   if (payload.amount <= 0) throw createApiError('ERR_INVALID_RECURRING_AMOUNT');
 
-  const token = getAuthToken();
-  if (token) {
-    let res: Response;
-    try {
-      res = await fetch('/api/expenses/recurring', {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify(payload)
-      });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success && json.data) {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-      }
-      return json.data;
-    }
-    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
-  }
-
-  const now = new Date().toISOString();
-  const nextDueDate = payload.nextDueDate || computeInitialNextDueDate(
-    payload.frequency,
-    payload.dayOfMonth,
-    payload.dayOfWeek,
-    payload.intervalDays
-  );
-
-  const created: LocalStoredRecurringRule = {
-    id: `REC-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-    title: payload.title.trim(),
-    category: payload.category.trim(),
-    amount: Math.round(payload.amount * 10000) / 10000,
-    frequency: payload.frequency,
-    dayOfMonth: payload.frequency === 'Monthly' || payload.frequency === 'Yearly' ? (payload.dayOfMonth ?? 1) : null,
-    dayOfWeek: payload.frequency === 'Weekly' ? (payload.dayOfWeek ?? 0) : null,
-    intervalDays: payload.frequency === 'CustomDays' ? Math.max(1, payload.intervalDays ?? 30) : null,
-    nextDueDate,
-    lastExecutedDate: null,
-    executionMode: payload.executionMode,
-    isActive: payload.isActive,
-    isDeleted: false,
-    notes: payload.notes?.trim() || null,
-    createdAt: now,
-    updatedAt: now
-  };
-
-  const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  safeSet(KEYS.RECURRING_EXPENSES, [created, ...existing]);
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-  return mapLocalDto(created);
+  const json = await recurringRequest<RecurringExpenseRule>('/api/expenses/recurring', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  if (!json.data) throw createApiError('ERR_REQUEST_FAILED');
+  notifyRecurringChanged();
+  return json.data;
 }
 
 export async function updateRecurringExpense(id: string, payload: UpsertRecurringExpensePayload): Promise<RecurringExpenseRule> {
   if (!payload.title.trim()) throw createApiError('ERR_RECURRING_TITLE_REQUIRED');
   if (payload.amount <= 0) throw createApiError('ERR_INVALID_RECURRING_AMOUNT');
+  if (!isUuid(id)) throw createApiError('ERR_RECURRING_NOT_FOUND');
 
-  const token = getAuthToken();
-  if (token && isUuid(id)) {
-    let res: Response;
-    try {
-      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        headers: authHeaders(),
-        body: JSON.stringify(payload)
-      });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success && json.data) {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-      }
-      return json.data;
-    }
-    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
-  }
-
-  const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  const idx = existing.findIndex(r => r.id === id && !r.isDeleted);
-  if (idx < 0) throw createApiError('ERR_RECURRING_NOT_FOUND');
-
-  const nextDueDate = payload.nextDueDate || computeInitialNextDueDate(
-    payload.frequency,
-    payload.dayOfMonth,
-    payload.dayOfWeek,
-    payload.intervalDays
-  );
-
-  const updated: LocalStoredRecurringRule = {
-    ...existing[idx],
-    title: payload.title.trim(),
-    category: payload.category.trim(),
-    amount: Math.round(payload.amount * 10000) / 10000,
-    frequency: payload.frequency,
-    dayOfMonth: payload.frequency === 'Monthly' || payload.frequency === 'Yearly' ? (payload.dayOfMonth ?? 1) : null,
-    dayOfWeek: payload.frequency === 'Weekly' ? (payload.dayOfWeek ?? 0) : null,
-    intervalDays: payload.frequency === 'CustomDays' ? Math.max(1, payload.intervalDays ?? 30) : null,
-    nextDueDate,
-    executionMode: payload.executionMode,
-    isActive: payload.isActive,
-    notes: payload.notes?.trim() || null,
-    updatedAt: new Date().toISOString()
-  };
-
-  const nextList = [...existing];
-  nextList[idx] = updated;
-  safeSet(KEYS.RECURRING_EXPENSES, nextList);
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-  return mapLocalDto(updated);
+  const json = await recurringRequest<RecurringExpenseRule>(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+  if (!json.data) throw createApiError('ERR_REQUEST_FAILED');
+  notifyRecurringChanged();
+  return json.data;
 }
 
 export async function toggleRecurringExpense(id: string): Promise<RecurringExpenseRule> {
-  const token = getAuthToken();
-  if (token && isUuid(id)) {
-    let res: Response;
-    try {
-      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}/toggle`, {
-        method: 'PATCH',
-        headers: authHeaders()
-      });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success && json.data) {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-      }
-      return json.data;
-    }
-    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
-  }
+  if (!isUuid(id)) throw createApiError('ERR_RECURRING_NOT_FOUND');
 
-  const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  const idx = existing.findIndex(r => r.id === id && !r.isDeleted);
-  if (idx < 0) throw createApiError('ERR_RECURRING_NOT_FOUND');
-
-  const updated = { ...existing[idx], isActive: !existing[idx].isActive, updatedAt: new Date().toISOString() };
-  const nextList = [...existing];
-  nextList[idx] = updated;
-  safeSet(KEYS.RECURRING_EXPENSES, nextList);
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-  return mapLocalDto(updated);
+  const json = await recurringRequest<RecurringExpenseRule>(`/api/expenses/recurring/${encodeURIComponent(id)}/toggle`, {
+    method: 'PATCH'
+  });
+  if (!json.data) throw createApiError('ERR_REQUEST_FAILED');
+  notifyRecurringChanged();
+  return json.data;
 }
 
 export async function deleteRecurringExpense(id: string): Promise<void> {
-  const token = getAuthToken();
-  if (token && isUuid(id)) {
-    let res: Response;
-    try {
-      res = await fetch(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: authHeaders()
-      });
-    } catch {
-      throw createApiError('ERR_NETWORK');
-    }
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success) {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
-      }
-      return;
-    }
-    throw createApiError(json?.errorCode || 'ERR_REQUEST_FAILED');
-  }
+  if (!isUuid(id)) throw createApiError('ERR_RECURRING_NOT_FOUND');
 
-  const existing = safeGet<LocalStoredRecurringRule[]>(KEYS.RECURRING_EXPENSES, []);
-  const nextList = existing.map(r => r.id === id ? { ...r, isDeleted: true, isActive: false, updatedAt: new Date().toISOString() } : r);
-  safeSet(KEYS.RECURRING_EXPENSES, nextList);
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('erp_recurring_expenses_updated'));
+  await recurringRequest<unknown>(`/api/expenses/recurring/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  notifyRecurringChanged();
 }
 
 export async function confirmRecurringExpense(

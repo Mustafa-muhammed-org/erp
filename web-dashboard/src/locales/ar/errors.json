@@ -230,6 +230,8 @@
       "ERR_INVALID_EXPENSE_AMOUNT": "مبلغ المصروف غير صالح، يجب أن يكون أكبر من الصفر.",
       "ERR_CURRENCY_MISMATCH": "عملة الصندوق المحدد لا تطابق عملة المصروف. يرجى اختيار صندوق بنفس العملة.",
       "ERR_QUICK_EXPENSE_FAILED": "تعذر تسجيل المصروف وخصمه من الخزينة.",
+      "ERR_EXPENSE_NOTES_REQUIRED": "اكتب تفاصيل المصروف في حقل الملاحظات.",
+      "ERR_EXPENSE_CASHBOX_REQUIRED": "اختر الصندوق الذي سيُصرف منه المصروف.",
       "ERR_EXPENSE_CATEGORY_INVALID": "تصنيف المصروف المحدد غير صالح أو معطل.",
       "ERR_VOUCHER_NOT_FOUND": "سند المصروف المطلوب غير موجود.",
       "ERR_VOUCHER_ALREADY_APPROVED": "تم اعتماد وصرف هذا السند مسبقاً.",
@@ -303,6 +305,7 @@
       "ERR_INSUFFICIENT_TREASURY_BALANCE": "رصيد الصندوق المختار لا يكفي لهذا المبلغ.",
       "ERR_BRANCH_ACCESS_DENIED": "ليس لديك صلاحية على فرع هذا الصندوق.",
       "ERR_PARTNER_TRANSACTION_FAILED": "تعذّر تسجيل حركة الشريك. لم يتغير أي رصيد.",
+      "ERR_PARTNERS_SUMMARY_FAILED": "تعذر تحميل أرباح الشركاء من الخادم.",
       "ERR_TREASURY_ACCOUNTS_LOAD_FAILED": "تعذّر تحميل الصناديق من الخادم.",
       "ERR_UNAUTHORIZED": "يجب تسجيل الدخول لتسجيل حركات الشركاء.",
       "ERR_NETWORK": "تعذّر الاتصال بالخادم. لم يُسجَّل شيء."
@@ -314,6 +317,7 @@
       "ERR_INVALID_RECURRING_SCHEDULE": "إعدادات تكرار الموعد غير صالحة.",
       "ERR_INVALID_EXECUTION_MODE": "وضع التنفيذ المحدد غير صالح.",
       "ERR_RECURRING_NOT_FOUND": "لم يتم العثور على سجل المصروف الدوري المطلوب.",
+      "ERR_REQUEST_FAILED": "تعذر على الخادم إكمال طلب المصاريف الدورية، ولم يتغير شيء.",
       "ERR_CONCURRENCY_LOCK_TIMEOUT": "هذا المصروف الدوري قيد المعالجة الآن، يرجى المحاولة بعد لحظات.",
       "ERR_RECURRING_CONFIRM_FAILED": "تعذر تأكيد دفع المصروف الدوري وتسجيل السند.",
       "ERR_INSUFFICIENT_TREASURY_BALANCE": "رصيد الصندوق المحدد غير كافٍ لتغطية مبلغ هذا المصروف.",
@@ -463,6 +467,8 @@
       "ERR_RESET_SELECTION_EMPTY": "يرجى اختيار قسم واحد على الأقل لتنفيذ التصفير.",
       "ERR_INVALID_PASSWORD": "كلمة مرور المالك غير صحيحة؛ تم رفض عملية التصفير.",
       "ERR_FORBIDDEN_ACTION": "عذراً، هذه العملية مقتصرة على مالك المنشأة (SuperAdmin) فقط.",
+      "ERR_RESET_DEPENDENCY_CONFLICT": "تعذر تنفيذ التصفير لوجود سجلات تابعة مرتبطة؛ تم التراجع ولم تُحذف أي بيانات.",
+      "ERR_RESET_IMMUTABILITY_BLOCKED": "تعذر تنفيذ التصفير بسبب قيد حماية السجلات غير القابلة للتعديل؛ تم التراجع بالكامل.",
       "ERR_TENANT_RESET_FAILED": "تعذر تنفيذ التصفير الانتقائي على الخادم وتم التراجع لحماية سلامة البيانات."
     },
     "COMMON": {

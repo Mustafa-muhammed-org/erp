@@ -70,6 +70,8 @@ public sealed class TenantResetController : ControllerBase
                     "ERR_FORBIDDEN_ACTION" => StatusCode(403, result),
                     "ERR_INVALID_PASSWORD" => StatusCode(403, result),
                     "ERR_UNAUTHORIZED" => Unauthorized(result),
+                    "ERR_RESET_DEPENDENCY_CONFLICT" => StatusCode(409, result),
+                    "ERR_RESET_IMMUTABILITY_BLOCKED" => StatusCode(409, result),
                     "ERR_TENANT_RESET_FAILED" => StatusCode(500, result),
                     _ => BadRequest(result)
                 };

@@ -20,9 +20,7 @@ import { fetchTreasuryAccountsList, TreasuryAccountRecord } from '../../services
 import { fetchCurrentShiftStatus } from '../../services/shiftService';
 import {
   getStoredActiveShift,
-  recordShiftExpense,
-  saveStoredQuickExpense,
-  QuickExpenseRecord
+  recordShiftExpense
 } from '../../services/storageService';
 import { useSettings } from '../../context/settings-context';
 import {
@@ -36,7 +34,22 @@ export interface QuickExpenseModalProps {
   isOpen: boolean;
   onClose: () => void;
   lang?: 'ar' | 'en';
-  onExpenseRecorded?: (expense: QuickExpenseRecord) => void;
+}
+
+interface QuickExpenseResponseBody {
+  success?: boolean;
+  errorCode?: string;
+  cashBoxName?: string;
+}
+
+function quickExpenseErrorText(lang: string, code: string | undefined): string {
+  if (code) {
+    for (const group of ['EXPENSES', 'TREASURY', 'COMMON']) {
+      const text = getTranslation(lang, `errors.ERR.${group}.${code}`, '');
+      if (text) return text;
+    }
+  }
+  return getTranslation(lang, 'errors.ERR.EXPENSES.ERR_QUICK_EXPENSE_FAILED');
 }
 
 export const EXPENSE_CATEGORIES = [
@@ -50,8 +63,7 @@ export const EXPENSE_CATEGORIES = [
 export default function QuickExpenseModal({
   isOpen,
   onClose,
-  lang = 'ar',
-  onExpenseRecorded
+  lang = 'ar'
 }: QuickExpenseModalProps) {
   const isAr = lang === 'ar';
   const amountInputRef = useRef<HTMLInputElement>(null);
@@ -68,6 +80,7 @@ export default function QuickExpenseModal({
   const [treasuryAccounts, setTreasuryAccounts] = useState<TreasuryAccountRecord[]>([]);
   const [selectedCashBoxId, setSelectedCashBoxId] = useState<string>('');
   const [isLoadingAccounts, setIsLoadingAccounts] = useState<boolean>(false);
+  const [accountsLoadFailed, setAccountsLoadFailed] = useState(false);
   const [liveShift, setLiveShift] = useState<{ id: string; cashierName: string } | null>(null);
 
   const localActiveShift = getStoredActiveShift();
@@ -122,6 +135,7 @@ export default function QuickExpenseModal({
     setErrorMsg('');
     setIsSubmitting(false);
     setIsLoadingAccounts(true);
+    setAccountsLoadFailed(false);
 
     const loadContext = async () => {
       try {
@@ -142,8 +156,14 @@ export default function QuickExpenseModal({
             setSelectedCashBoxId('');
           }
         }
-      } catch {
-        if (!cancelled) setTreasuryAccounts([]);
+        if (!cancelled) setAccountsLoadFailed(false);
+      } catch (err) {
+        if (!cancelled) {
+          setTreasuryAccounts([]);
+          setSelectedCashBoxId('');
+          setAccountsLoadFailed(true);
+          setErrorMsg(quickExpenseErrorText(lang, err instanceof Error ? err.message : undefined));
+        }
       } finally {
         if (!cancelled) setIsLoadingAccounts(false);
       }
@@ -175,7 +195,7 @@ export default function QuickExpenseModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, financialSettings.baseCurrency.code, financialSettings.isMultiCurrencyEnabled, financialSettings.secondaryCurrency]);
+  }, [isOpen, lang, financialSettings.baseCurrency.code, financialSettings.isMultiCurrencyEnabled, financialSettings.secondaryCurrency]);
 
   const selectedAccount = useMemo(
     () => treasuryAccounts.find(a => a.id === selectedCashBoxId),
@@ -214,79 +234,70 @@ export default function QuickExpenseModal({
 
     const parsedAmount = parseFloat(amount);
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
-      setErrorMsg(isAr ? 'يرجى إدخال مبلغ صحيح أكبر من الصفر' : 'Please enter a valid amount greater than zero');
+      setErrorMsg(quickExpenseErrorText(lang, 'ERR_INVALID_EXPENSE_AMOUNT'));
       amountInputRef.current?.focus();
       return;
     }
 
     if (expenseCategoryId === 'OTHER' && !notes.trim()) {
-      setErrorMsg(isAr ? 'يرجى كتابة بيان وتفاصيل المصروف في حقل الملاحظات' : 'Please specify expense details in notes');
+      setErrorMsg(quickExpenseErrorText(lang, 'ERR_EXPENSE_NOTES_REQUIRED'));
+      return;
+    }
+
+    if (accountsLoadFailed) {
+      setErrorMsg(quickExpenseErrorText(lang, 'ERR_TREASURY_ACCOUNTS_LOAD_FAILED'));
       return;
     }
 
     if (treasuryAccounts.length > 0 && !selectedCashBoxId) {
-      setErrorMsg(isAr ? 'يرجى اختيار الصندوق أو الخزينة التي سيُخصم منها المبلغ' : 'Please select a source cash box');
+      setErrorMsg(quickExpenseErrorText(lang, 'ERR_EXPENSE_CASHBOX_REQUIRED'));
       return;
     }
 
     if (selectedAccount && selectedAccount.currency.toUpperCase() !== activeCurrency.code.toUpperCase()) {
-      setErrorMsg(
-        isAr
-          ? `عملة الصندوق «${selectedAccount.name}» (${selectedAccount.currency}) لا تطابق عملة المصروف (${activeCurrency.code})`
-          : `Selected account currency (${selectedAccount.currency}) does not match expense currency (${activeCurrency.code})`
-      );
+      setErrorMsg(quickExpenseErrorText(lang, 'ERR_CURRENCY_MISMATCH'));
+      return;
+    }
+
+    if (!getAuthToken()) {
+      setErrorMsg(quickExpenseErrorText(lang, 'ERR_UNAUTHORIZED'));
       return;
     }
 
     setIsSubmitting(true);
 
-    const categoryObj = EXPENSE_CATEGORIES.find(c => c.id === expenseCategoryId);
-    const categoryName = categoryObj ? (isAr ? categoryObj.nameAr : categoryObj.nameEn) : expenseCategoryId;
-
     try {
-      const res = await fetch('/api/finance/expenses/quick', {
-        method: 'POST',
-        headers: getTenantAuthHeaders(),
-        body: JSON.stringify({
-          amount: parsedAmount,
-          currency: activeCurrency.code,
-          currencyCode: activeCurrency.code,
-          expenseCategoryId,
-          cashBoxId: selectedCashBoxId || null,
-          shiftId: effectiveShift?.id || null,
-          notes: notes.trim() || null
-        })
-      });
-
-      const data = await res.json().catch(() => null);
-      if (!res.ok || data?.success === false) {
-        const errCode = data?.errorCode as string | undefined;
-        const translated =
-          (errCode && getTranslation(lang, `errors.ERR.EXPENSES.${errCode}`, '')) ||
-          (errCode && getTranslation(lang, `errors.ERR.TREASURY.${errCode}`, '')) ||
-          data?.message ||
-          (isAr ? 'فشل قيد المصروف وخصمه من الخزينة' : 'Failed to record expense');
-        setErrorMsg(translated);
+      let res: Response;
+      try {
+        res = await fetch('/api/finance/expenses/quick', {
+          method: 'POST',
+          headers: getTenantAuthHeaders(),
+          body: JSON.stringify({
+            amount: parsedAmount,
+            currency: activeCurrency.code,
+            currencyCode: activeCurrency.code,
+            expenseCategoryId,
+            cashBoxId: selectedCashBoxId || null,
+            shiftId: effectiveShift?.id || null,
+            notes: notes.trim() || null
+          })
+        });
+      } catch {
+        setErrorMsg(quickExpenseErrorText(lang, 'ERR_NETWORK'));
         return;
       }
 
-      const expenseRecord: QuickExpenseRecord = {
-        id: data?.expenseId || `EXP-${Date.now().toString().slice(-5)}`,
-        amount: parsedAmount,
-        currency: activeCurrency.code,
-        currencyCode: activeCurrency.code,
-        expenseCategoryId,
-        categoryName,
-        shiftId: data?.shiftId ?? effectiveShift?.id,
-        notes: notes.trim() || undefined,
-        createdAt: data?.createdAt || new Date().toISOString()
-      };
+      const data = (await res.json().catch(() => null)) as QuickExpenseResponseBody | null;
+      if (!res.ok || !data?.success) {
+        setErrorMsg(quickExpenseErrorText(lang, data?.errorCode));
+        return;
+      }
 
+      // The local shift total stays until shifts move to the server (PR-5): closing a
+      // local shift computes expected cash from it.
       if (effectiveShift && localActiveShift && localActiveShift.id === effectiveShift.id) {
         recordShiftExpense(parsedAmount);
       }
-
-      saveStoredQuickExpense(expenseRecord);
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('storage'));
@@ -300,10 +311,7 @@ export default function QuickExpenseModal({
           : `${formatCurrencyAmount(parsedAmount, activeCurrency)} ${activeCurrency.code} deducted from "${cashBoxLabel}"`
       );
 
-      onExpenseRecorded?.(expenseRecord);
       onClose();
-    } catch (err: any) {
-      setErrorMsg(err?.message || (isAr ? 'تعذر الاتصال بالخادم لقيد المصروف' : 'Network error recording expense'));
     } finally {
       setIsSubmitting(false);
     }

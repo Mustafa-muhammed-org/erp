@@ -234,6 +234,48 @@ public sealed class TenantResetService : ITenantResetService
                         .ExecuteDeleteAsync(ct);
                 }
 
+                if (await TableExistsAsync("delivery_sync_outbox", ct))
+                {
+                    step = "delete_delivery_sync_outbox";
+                    deletedCounts["deliverySyncOutbox"] = await _context.DeliverySyncOutboxes
+                        .IgnoreQueryFilters()
+                        .Where(o => o.TenantId == tenantId ||
+                                    _context.DeliveryShipments.IgnoreQueryFilters()
+                                        .Any(ds => ds.Id == o.ShipmentId && ds.TenantId == tenantId))
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("delivery_status_logs", ct))
+                {
+                    step = "delete_delivery_status_logs";
+                    deletedCounts["deliveryStatusLogs"] = await _context.DeliveryStatusLogs
+                        .IgnoreQueryFilters()
+                        .Where(l => l.TenantId == tenantId ||
+                                    _context.DeliveryShipments.IgnoreQueryFilters()
+                                        .Any(ds => ds.Id == l.ShipmentId && ds.TenantId == tenantId))
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("delivery_shipment_items", ct))
+                {
+                    step = "delete_delivery_shipment_items";
+                    deletedCounts["deliveryShipmentItems"] = await _context.DeliveryShipmentItems
+                        .IgnoreQueryFilters()
+                        .Where(dsi => dsi.TenantId == tenantId ||
+                                      _context.DeliveryShipments.IgnoreQueryFilters()
+                                          .Any(ds => ds.Id == dsi.ShipmentId && ds.TenantId == tenantId))
+                        .ExecuteDeleteAsync(ct);
+                }
+
+                if (await TableExistsAsync("delivery_shipments", ct))
+                {
+                    step = "delete_delivery_shipments";
+                    deletedCounts["deliveryShipments"] = await _context.DeliveryShipments
+                        .IgnoreQueryFilters()
+                        .Where(ds => ds.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
                 step = "delete_sales_invoice_items";
                 deletedCounts["salesInvoiceItems"] = await _context.SalesInvoiceItems
                     .IgnoreQueryFilters()
@@ -260,6 +302,7 @@ public sealed class TenantResetService : ITenantResetService
                 step = "reset_sales_sequences";
                 await ResetSequenceAsync(tenantId, "Invoice", 1000, nowOffsetUtc, resetSequenceKeys, ct);
                 await ResetSequenceAsync(tenantId, "SalesReturn", 1000, nowOffsetUtc, resetSequenceKeys, ct);
+                await ResetSequenceAsync(tenantId, "DeliveryShipment", 1000, nowOffsetUtc, resetSequenceKeys, ct);
             }
 
             // 2. Purchases, Purchase Returns, FIFO Batches, Supplier Ledgers (and optionally Suppliers)
@@ -397,6 +440,24 @@ public sealed class TenantResetService : ITenantResetService
             // 3. Treasury & Expenses (keeps CashBoxes structure, zeros balances)
             if (effectiveTreasuryAndExpenses)
             {
+                if (!effectiveSalesAndReturns && await TableExistsAsync("driver_cod_settlements", ct))
+                {
+                    step = "unlink_driver_cod_settlements_from_treasury";
+                    await _context.DriverCodSettlements
+                        .IgnoreQueryFilters()
+                        .Where(dcs => dcs.TenantId == tenantId && dcs.TreasuryTransactionId != null)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(dcs => dcs.TreasuryTransactionId, (Guid?)null), ct);
+                }
+                else if (effectiveSalesAndReturns && await TableExistsAsync("driver_cod_settlements", ct))
+                {
+                    step = "delete_driver_cod_settlements";
+                    deletedCounts["driverCodSettlements"] = await _context.DriverCodSettlements
+                        .IgnoreQueryFilters()
+                        .Where(dcs => dcs.TenantId == tenantId)
+                        .ExecuteDeleteAsync(ct);
+                }
+
                 if (await TableExistsAsync("treasury_transactions", ct))
                 {
                     step = "delete_treasury_transactions";
@@ -466,6 +527,10 @@ public sealed class TenantResetService : ITenantResetService
                 step = "reset_treasury_sequences";
                 await ResetSequenceAsync(tenantId, "ReceiptVoucher", 1000, nowOffsetUtc, resetSequenceKeys, ct);
                 await ResetSequenceAsync(tenantId, "PaymentVoucher", 1000, nowOffsetUtc, resetSequenceKeys, ct);
+                if (effectiveSalesAndReturns)
+                {
+                    await ResetSequenceAsync(tenantId, "DriverSettlement", 1000, nowOffsetUtc, resetSequenceKeys, ct);
+                }
             }
 
             // 4. Products, Categories, Price Lists, Bundles, Tiers, Stocks, Movements, Serials
@@ -837,29 +902,39 @@ public sealed class TenantResetService : ITenantResetService
                 pgEx?.TableName ?? "N/A",
                 pgEx?.ConstraintName ?? "N/A");
 
-            var metadata = new Dictionary<string, object>
-            {
-                ["step"] = step,
-                ["sqlState"] = pgEx?.SqlState ?? ex.GetType().Name
-            };
-            if (!string.IsNullOrWhiteSpace(pgEx?.TableName))
-            {
-                metadata["table"] = pgEx.TableName;
-            }
-            if (!string.IsNullOrWhiteSpace(pgEx?.ConstraintName))
-            {
-                metadata["constraint"] = pgEx.ConstraintName;
-            }
-            if (!string.IsNullOrWhiteSpace(pgEx?.MessageText))
-            {
-                metadata["detail"] = pgEx.MessageText;
-            }
-
+            var (errorCode, metadata) = MapResetFailure(step, ex);
             return ApiResponse<SelectiveTenantResetSummaryDto>.Fail(
-                "ERR_TENANT_RESET_FAILED",
+                errorCode,
                 "SYSTEM",
                 metadata);
         }
+    }
+
+    internal static (string ErrorCode, Dictionary<string, object> Metadata) MapResetFailure(string step, Exception ex)
+    {
+        var pgEx = FindPostgresException(ex);
+        var metadata = new Dictionary<string, object>
+        {
+            ["step"] = step,
+            ["sqlState"] = pgEx?.SqlState ?? ex.GetType().Name
+        };
+        if (!string.IsNullOrWhiteSpace(pgEx?.TableName))
+        {
+            metadata["table"] = pgEx.TableName;
+        }
+        if (!string.IsNullOrWhiteSpace(pgEx?.ConstraintName))
+        {
+            metadata["constraint"] = pgEx.ConstraintName;
+        }
+
+        var errorCode = pgEx?.SqlState switch
+        {
+            PostgresErrorCodes.RestrictViolation or PostgresErrorCodes.ForeignKeyViolation => "ERR_RESET_DEPENDENCY_CONFLICT",
+            PostgresErrorCodes.RaiseException => "ERR_RESET_IMMUTABILITY_BLOCKED",
+            _ => "ERR_TENANT_RESET_FAILED"
+        };
+
+        return (errorCode, metadata);
     }
 
     private static PostgresException? FindPostgresException(Exception? ex)
