@@ -43,7 +43,6 @@ import {
   getStoredWarehouses,
   getStoredDispatchOrders,
   saveStoredDispatchOrders,
-  createInstallmentContract,
   resolveQuantityUnitPrice,
   getStoredProductBundles,
   getEffectiveProductStock,
@@ -618,27 +617,15 @@ export default function CreateInvoiceView({
       saveStoredDispatchOrders([dispatchOrder, ...currentOrders]);
     }
 
-    let installmentContractId: string | undefined = undefined;
-    if (paymentMethod === 'installment') {
-      const remainingInstallment = Math.max(0, grandTotal - downPayment);
-      const monthlyAmount = installmentCount > 0 ? Math.round(remainingInstallment / installmentCount) : 0;
-      const contract = createInstallmentContract({
-        invoiceId,
-        customerId: resolvedCustomer.customerId,
-        customerName: resolvedCustomer.customerName,
-        guarantorName: guarantorName.trim(),
-        guarantorPhone: guarantorPhone.trim(),
-        totalCashPrice: subtotal,
-        totalInstallmentPrice: grandTotal,
+    // The server creates the installment contract in the same transaction as the invoice.
+    const installmentPlan = paymentMethod === 'installment'
+      ? {
+        months: installmentCount,
         downPayment,
-        remainingAmount: remainingInstallment,
-        installmentCount,
-        monthlyAmount,
-        startDate: new Date().toISOString(),
-        notes: notes.trim()
-      });
-      installmentContractId = contract.id;
-    }
+        guarantorName: guarantorName.trim(),
+        guarantorPhone: guarantorPhone.trim()
+      }
+      : undefined;
 
     const liveShiftForStamp = getStoredActiveShift();
     const shouldAttachDelivery = includeDelivery || paymentMethod === 'cod';
@@ -693,8 +680,9 @@ export default function CreateInvoiceView({
             codAmountOverride: computedDeliveryCod
           }
         : undefined,
-      installmentContractId,
-      status: paymentMethod === 'credit' ? 'credit' : (paymentMethod === 'cod' ? 'pending' : 'paid'),
+      installmentPlan,
+      // An installment sale is not settled until its contract is paid off: it shows as credit, as the server list does.
+      status: paymentMethod === 'credit' || paymentMethod === 'installment' ? 'credit' : (paymentMethod === 'cod' ? 'pending' : 'paid'),
       date: new Date().toISOString().split('T')[0],
       dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       operator: currentUser.fullName || (isAr ? 'أمين الصندوق' : 'Cashier'),

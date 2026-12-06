@@ -159,6 +159,8 @@ export interface SalesInvoice {
   deliveryTrackingNumber?: string;
   deliveryStatus?: string;
   installmentContractId?: string;
+  /** Terms of an installment sale; sent to the server, which creates the contract with the invoice. */
+  installmentPlan?: InstallmentPlanRequest;
   shiftId?: string | null;
   sourceModule?: 'POS' | 'STANDARD_INVOICE' | 'INVOICE';
   treasuryAccountId?: string;
@@ -325,6 +327,14 @@ export interface WarehouseDispatchOrder {
   cancelledAt?: string;
   cancelledBy?: string;
   cancelReason?: string;
+}
+
+export interface InstallmentPlanRequest {
+  months: number;
+  downPayment: number;
+  firstDueDate?: string;
+  guarantorName: string;
+  guarantorPhone: string;
 }
 
 export type InstallmentStatus = 'ACTIVE' | 'COMPLETED' | 'DEFAULTED' | 'CANCELLED';

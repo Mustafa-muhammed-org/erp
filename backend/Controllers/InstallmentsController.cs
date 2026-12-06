@@ -40,9 +40,8 @@ public class InstallmentsController : ControllerBase
     {
         try
         {
-            var now = DateTime.UtcNow;
-            var startOfMonth = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-            var endOfMonth = startOfMonth.AddMonths(1).AddTicks(-1);
+            // Month boundaries follow the tenant's calendar (Iraq, Asia/Baghdad), not UTC.
+            var (todayLocal, startOfMonth, startOfNextMonth) = BaghdadCalendar();
 
             var contracts = await _context.InstallmentContracts
                 .Include(c => c.Schedules)
@@ -52,11 +51,11 @@ public class InstallmentsController : ControllerBase
             var allSchedules = contracts.SelectMany(c => c.Schedules).ToList();
 
             var dueThisMonth = allSchedules
-                .Where(s => s.DueDate >= startOfMonth && s.DueDate <= endOfMonth && s.Status != InstallmentScheduleStatus.Paid)
+                .Where(s => s.DueDate.Date >= startOfMonth && s.DueDate.Date < startOfNextMonth && s.Status != InstallmentScheduleStatus.Paid)
                 .ToList();
 
             var overdue = allSchedules
-                .Where(s => s.DueDate < now && s.Status != InstallmentScheduleStatus.Paid)
+                .Where(s => s.DueDate.Date < todayLocal && s.Status != InstallmentScheduleStatus.Paid)
                 .ToList();
 
             var totalCollected = allSchedules.Sum(s => s.PaidAmount) + contracts.Sum(c => c.DownPayment);
@@ -91,8 +90,8 @@ public class InstallmentsController : ControllerBase
         [FromQuery] int daysAhead = 7,
         CancellationToken ct = default)
     {
-        var now = DateTime.UtcNow;
-        var horizon = now.AddDays(Math.Clamp(daysAhead, 0, 90));
+        var (todayLocal, _, _) = BaghdadCalendar();
+        var horizon = todayLocal.AddDays(Math.Clamp(daysAhead, 0, 90));
 
         var contracts = await _context.InstallmentContracts
             .Include(c => c.Schedules)
@@ -102,12 +101,12 @@ public class InstallmentsController : ControllerBase
 
         var reminders = contracts
             .SelectMany(c => c.Schedules
-                .Where(s => s.Status != InstallmentScheduleStatus.Paid && s.DueDate <= horizon)
+                .Where(s => s.Status != InstallmentScheduleStatus.Paid && s.DueDate.Date <= horizon)
                 .Select(s =>
                 {
-                    var dueAmt = Math.Round(Math.Max(0m, s.Amount - s.PaidAmount), 4, MidpointRounding.AwayFromZero);
-                    var isOverdue = s.DueDate < now;
-                    var daysOverdue = isOverdue ? Math.Max(0, (int)(now.Date - s.DueDate.Date).TotalDays) : 0;
+                    var dueAmt = Math.Round(s.Amount - s.PaidAmount, 4, MidpointRounding.AwayFromZero);
+                    var isOverdue = s.DueDate.Date < todayLocal;
+                    var daysOverdue = isOverdue ? (int)(todayLocal - s.DueDate.Date).TotalDays : 0;
                     return new DueInstallmentReminderDto(
                         ScheduleItemId: s.Id,
                         ContractId: c.Id,
@@ -134,8 +133,8 @@ public class InstallmentsController : ControllerBase
 
     /// <summary>
     /// GET /api/installments/contracts
-    /// Lists installment contracts with optional status filter and search.
-    /// Also updates overdue status for past-due pending items.
+    /// Lists installment contracts with optional status filter and search. Read-only: a pending
+    /// installment whose due day has passed is reported as overdue in the response, nothing is written.
     /// </summary>
     [HttpGet("contracts")]
     public async Task<ActionResult<IEnumerable<InstallmentContract>>> GetContracts(
@@ -146,7 +145,8 @@ public class InstallmentsController : ControllerBase
         try
         {
             var query = _context.InstallmentContracts
-                .Include(c => c.Schedules)
+                .AsNoTracking()
+                .Include(c => c.Schedules.OrderBy(s => s.InstallmentNumber))
                 .OrderByDescending(c => c.CreatedAt)
                 .AsQueryable();
 
@@ -163,35 +163,15 @@ public class InstallmentsController : ControllerBase
             }
 
             var contracts = await query.Take(limit).ToListAsync();
-            var now = DateTime.UtcNow;
+            var (todayLocal, _, _) = BaghdadCalendar();
 
-            // Mark overdue items in memory and persist if needed
-            bool hasStatusChanges = false;
-            foreach (var contract in contracts)
+            // The entities are not tracked, so this only shapes the response.
+            foreach (var schedule in contracts.SelectMany(c => c.Schedules))
             {
-                bool hasOverdueSchedule = false;
-                foreach (var schedule in contract.Schedules)
+                if (schedule.Status == InstallmentScheduleStatus.Pending && schedule.DueDate.Date < todayLocal)
                 {
-                    if (schedule.DueDate < now && schedule.Status == InstallmentScheduleStatus.Pending)
-                    {
-                        schedule.Status = InstallmentScheduleStatus.Overdue;
-                        hasStatusChanges = true;
-                    }
-                    if (schedule.Status == InstallmentScheduleStatus.Overdue)
-                    {
-                        hasOverdueSchedule = true;
-                    }
+                    schedule.Status = InstallmentScheduleStatus.Overdue;
                 }
-
-                if (hasOverdueSchedule && contract.Status == InstallmentContractStatus.Active)
-                {
-                    // Optional defaulted / overdue flag
-                }
-            }
-
-            if (hasStatusChanges)
-            {
-                await _context.SaveChangesAsync();
             }
 
             // Apply status filter
@@ -249,67 +229,6 @@ public class InstallmentsController : ControllerBase
     }
 
     /// <summary>
-    /// POST /api/installments/contracts
-    /// Creates a new installment contract with auto-calculated schedules.
-    /// </summary>
-    [HttpPost("contracts")]
-    [HasPermission(Permissions.Sales.InvoicesCreate)]
-    public async Task<ActionResult<InstallmentContract>> CreateContract(
-        [FromBody] CreateInstallmentContractDto dto,
-        [FromServices] IAuditLogService? auditLogService = null,
-        [FromServices] ITenantSequenceGenerator? sequenceGenerator = null,
-        [FromServices] IRealtimeEventPublisher? realtimePublisher = null)
-    {
-        try
-        {
-            var handler = new CreateInstallmentContractCommandHandler(_context, auditLogService, sequenceGenerator);
-            var cmd = new CreateInstallmentContractCommand(
-                dto.InvoiceId,
-                dto.InvoiceNumber,
-                dto.CustomerId,
-                dto.CustomerName,
-                dto.CustomerPhone,
-                dto.GuarantorName,
-                dto.GuarantorPhone,
-                dto.GuarantorNationalId,
-                dto.TotalCashPrice,
-                dto.TotalInstallmentPrice,
-                dto.DownPayment,
-                dto.InstallmentCount,
-                dto.StartDate,
-                dto.CashierShiftId,
-                dto.Notes
-            );
-
-            var result = await handler.Handle(cmd, HttpContext.RequestAborted);
-            if (!result.IsSuccess)
-            {
-                return BadRequest(new
-                {
-                    errorCode = result.ErrorCode,
-                    message = result.Errors?.FirstOrDefault()?.ErrorMessage ?? "فشل إنشاء عقد التقسيط"
-                });
-            }
-
-            if (realtimePublisher != null && _context.CurrentTenantId.HasValue && _context.CurrentTenantId.Value != Guid.Empty)
-            {
-                await realtimePublisher.PublishTenantEventAsync(
-                    _context.CurrentTenantId.Value,
-                    RealtimeEventTypes.InvoiceOrTreasuryUpdated,
-                    result.Value!.Id.ToString(),
-                    HttpContext.RequestAborted);
-            }
-
-            return CreatedAtAction(nameof(GetContractById), new { id = result.Value!.Id }, result.Value);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to create installment contract");
-            return StatusCode(500, new { errorCode = "ERR_CREATE_CONTRACT", message = "حدث خطأ غير متوقع أثناء إنشاء عقد التقسيط" });
-        }
-    }
-
-    /// <summary>
     /// POST /api/installments/pay
     /// Processes payment for an installment schedule item and generates a receipt voucher.
     /// </summary>
@@ -357,8 +276,9 @@ public class InstallmentsController : ControllerBase
             {
                 return BadRequest(new
                 {
+                    success = false,
                     errorCode = result.ErrorCode,
-                    message = result.Errors?.FirstOrDefault()?.ErrorMessage ?? "فشل سداد القسط"
+                    domain = result.Domain ?? "INSTALLMENT"
                 });
             }
 
@@ -379,8 +299,20 @@ public class InstallmentsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to pay installment schedule item");
-            return StatusCode(500, new { errorCode = "ERR_PAY_INSTALLMENT", message = "حدث خطأ غير متوقع أثناء معالجة سداد القسط" });
+            return StatusCode(500, new { success = false, errorCode = "ERR_PAY_INSTALLMENT", domain = "INSTALLMENT" });
         }
+    }
+
+    /// <summary>
+    /// Today and the current month in Iraq time (Asia/Baghdad). Due dates are calendar dates,
+    /// so they are compared by day against these local dates.
+    /// </summary>
+    private static (DateTime TodayLocal, DateTime MonthStartLocal, DateTime NextMonthStartLocal) BaghdadCalendar()
+    {
+        var baghdadTz = ShiftAutomationService.ResolveTimeZone("Asia/Baghdad");
+        var todayLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, baghdadTz).Date;
+        var monthStart = new DateTime(todayLocal.Year, todayLocal.Month, 1);
+        return (todayLocal, monthStart, monthStart.AddMonths(1));
     }
 }
 

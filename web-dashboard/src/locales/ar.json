@@ -2494,6 +2494,7 @@
     "chooseCustomerOption": "-- اختر عميلاً مسجلاً --",
     "downPaymentLabel": "الدفعة المقدمة:",
     "installmentMonthsLabel": "عدد الأقساط (بالأشهر):",
+    "installmentContractNumberLabel": "رقم العقد:",
     "firstDueDateLabel": "تاريخ أول قسط:",
     "methodCash": "نقداً (Cash)",
     "methodCredit": "آجل (Credit)",

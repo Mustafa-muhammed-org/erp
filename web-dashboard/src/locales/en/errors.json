@@ -261,6 +261,9 @@
       "ERR_CUSTOMER_REQUIRED_FOR_CREDIT": "Please select a registered customer for Credit checkout.",
       "ERR_CUSTOMER_REQUIRED_FOR_INSTALLMENT": "Please select a registered customer for Installment checkout.",
       "ERR_INVALID_INSTALLMENT_TERMS": "Invalid installment terms: months must be >= 1 and down payment must be less than final total.",
+      "ERR_GUARANTOR_REQUIRED": "Enter the guarantor's name and phone number to sell on installments.",
+      "ERR_CUSTOMER_NOT_FOUND": "Selected customer was not found or is inactive.",
+      "ERR_CREDIT_LIMIT_EXCEEDED": "This sale would take the customer over their credit limit. Lower the amount on account (or raise the down payment) or change the limit.",
       "ERR_INVALID_SHIFT_SCHEDULE": "Invalid shift schedule or opening balance policy (open and close times must differ).",
       "ERR_OUTSIDE_SHIFT_HOURS": "POS checkout or manual open is blocked outside scheduled shift hours.",
       "ERR_SHIFT_ALREADY_OPEN": "An active cashier shift is already open; close it before opening another.",
@@ -552,6 +555,18 @@
       "ERR_DASHBOARD_SUMMARY_FAILED": "Dashboard figures could not be loaded from the server. Unconfirmed figures are not shown.",
       "ERR_UNKNOWN": "An unexpected error occurred. Please try again.",
       "ERR_NETWORK": "Cannot reach server. Please check your connection."
+    },
+    "INSTALLMENT": {
+      "ERR_INSTALLMENTS_LOAD_FAILED": "Installment contracts could not be loaded from the server. No local copy is shown.",
+      "ERR_PAY_INSTALLMENT": "The server did not record this payment. Nothing was collected; please try again.",
+      "ERR_INVALID_PAYMENT_AMOUNT": "Enter a payment amount greater than zero.",
+      "ERR_SCHEDULE_ITEM_NOT_FOUND": "This installment was not found on the server. Refresh the list.",
+      "ERR_ALREADY_PAID": "This installment is already fully paid.",
+      "ERR_EXCEEDS_REMAINING_ON_ITEM": "The amount is more than what is still owed on this installment.",
+      "ERR_EXCEEDS_CONTRACT_REMAINING": "The amount is more than what is still owed on the contract.",
+      "ERR_CONTRACT_NOT_ACTIVE": "This contract is not active (completed or cancelled) and cannot take payments.",
+      "ERR_INSTALLMENT_CONTRACT_NOT_FOUND": "This installment invoice has no installment contract, so it cannot be cancelled.",
+      "ERR_INSTALLMENT_CONTRACT_MISMATCH": "The installment contract amounts do not match the invoice total, so the invoice cannot be cancelled. Review the contract first."
     },
     "REPAIRS": {
       "ERR_REPAIR_NOT_FOUND": "Repair ticket was not found.",

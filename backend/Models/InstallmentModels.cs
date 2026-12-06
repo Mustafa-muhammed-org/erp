@@ -160,25 +160,6 @@ public class InstallmentScheduleItem : ITenantEntity
 }
 
 // Request and Response DTOs
-public class CreateInstallmentContractDto
-{
-    public Guid InvoiceId { get; set; }
-    public string InvoiceNumber { get; set; } = string.Empty;
-    public Guid CustomerId { get; set; }
-    public string CustomerName { get; set; } = string.Empty;
-    public string CustomerPhone { get; set; } = string.Empty;
-    public string GuarantorName { get; set; } = string.Empty;
-    public string GuarantorPhone { get; set; } = string.Empty;
-    public string? GuarantorNationalId { get; set; }
-    public decimal TotalCashPrice { get; set; }
-    public decimal TotalInstallmentPrice { get; set; }
-    public decimal DownPayment { get; set; }
-    public int InstallmentCount { get; set; }
-    public DateTime? StartDate { get; set; }
-    public Guid? CashierShiftId { get; set; }
-    public string? Notes { get; set; }
-}
-
 public class PayInstallmentItemDto
 {
     public Guid ScheduleItemId { get; set; }
